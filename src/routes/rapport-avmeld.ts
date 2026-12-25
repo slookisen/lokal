@@ -56,6 +56,8 @@ import {
   verifyOwnerChangesUnsubToken,
 } from "../services/owner-changes-digest";
 import type { SetOwnerFeatureResult } from "../owner-features/resolve";
+import { getOwnerFeature, ownerFeatureRegistryFor, ownerFeatureStatus } from "../owner-features/registry";
+import { isOwnerMonthlyReportSendEnabled } from "../services/owner-report-flag";
 
 const router = Router();
 
@@ -128,6 +130,25 @@ interface UnsubKind {
   done: string;
   again: string;
   conflict: string;
+  /** When set and it returns a string, that sentence replaces the «Mine valg» line. */
+  againInstead?: () => string | null;
+}
+
+/**
+ * Produsentløftet P3: while the monthly report is being sent
+ * (OWNER_MONTHLY_REPORT_SEND_ENABLED on) and the choice is not open in
+ * «Mine valg» yet (notify.report not live), the owner cannot switch the
+ * report back on there, so the page does not say so. Flag off, or the choice
+ * open: null (the «Mine valg» line as before).
+ */
+export const REPORT_AGAIN_BY_CONTACT = "Vil du ha rapporten igjen, kan du skrive til kontakt@rettfrabonden.com.";
+function reportAgainInstead(): string | null {
+  if (!isOwnerMonthlyReportSendEnabled()) return null;
+  try {
+    return ownerFeatureStatus(getOwnerFeature("notify.report", ownerFeatureRegistryFor("rfb"))) === "live" ? null : REPORT_AGAIN_BY_CONTACT;
+  } catch {
+    return null;
+  }
 }
 
 const REPORT: UnsubKind = {
@@ -144,6 +165,7 @@ const REPORT: UnsubKind = {
   done: "Vi sender ikke flere rapporter om profilen din på Rett fra Bonden.",
   again: "Vil du ha rapporten igjen",
   conflict: "så stopper vi rapportene for deg",
+  againInstead: reportAgainInstead,
 };
 
 // S5-5: the milestone e-mail (notify.milestones = false).
@@ -182,8 +204,11 @@ const CHANGES: UnsubKind = {
 
 function mountUnsubscribe(k: UnsubKind): void {
   const rapportAvmeldLimiter = makeAvmeldLimiter();
-  const mineValgLine = (agentId: string) =>
-    `<p>${esc(k.again)}, kan du endre det i <a href="${esc(k.mineValgUrl(agentId))}">«Mine valg»</a>.</p>`;
+  const mineValgLine = (agentId: string) => {
+    const instead = k.againInstead ? k.againInstead() : null;
+    if (instead) return `<p>${esc(instead)}</p>`;
+    return `<p>${esc(k.again)}, kan du endre det i <a href="${esc(k.mineValgUrl(agentId))}">«Mine valg»</a>.</p>`;
+  };
 
   router.get(k.path, rapportAvmeldLimiter, (req: Request, res: Response) => {
     noStore(res);

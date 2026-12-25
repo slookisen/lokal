@@ -27,6 +27,7 @@
 // handle is passed, and every call here passes one). Throws on SQL errors;
 // callers decide how to report them.
 
+import { botSumWindow, isSummedBotRow, readBotPageSums } from "./bot-view-retention";
 import type Database from "better-sqlite3";
 import type { VerticalId } from "./analytics-service";
 import { humanAgentViewSql } from "../database/analytics-sql";
@@ -608,7 +609,8 @@ export function computeVisitors(db: Db, hours: number, limit: number, vertical: 
 export interface TopPageRow {
   path: string;
   views: number;
-  visitors: number;
+  /** null when some of the views are bot days before the 30-day limit (bot-view-retention.ts). */
+  visitors: number | null;
   humanViews?: number;
   aiViews?: number;
   aiSearchViews?: number;
@@ -683,6 +685,12 @@ const UMBRELLA_SEARCH_SOURCES = new Set(["google", "bing", "duckduckgo"]);
  * the meaning of each counter). Sorted by pageViews_total descending.
  */
 export function computeUmbrellaTraffic(db: Db, sinceHours: number, nowMs: number): UmbrellaTrafficBucket[] {
+  // One read transaction: raw rows and bot sums from the same moment.
+  const run = () => computeUmbrellaTrafficInTx(db, sinceHours, nowMs);
+  return db.inTransaction ? run() : db.transaction(run)();
+}
+
+function computeUmbrellaTrafficInTx(db: Db, sinceHours: number, nowMs: number): UmbrellaTrafficBucket[] {
   const umbrellas = db.prepare(`
     SELECT id, name, umbrella_type
     FROM agents
@@ -737,18 +745,20 @@ export function computeUmbrellaTraffic(db: Db, sinceHours: number, nowMs: number
   );
   const cols = new Set((db.prepare("PRAGMA table_info(analytics_page_views)").all() as Array<{ name: string }>).map((c) => c.name));
   const col = (name: string) => (cols.has(name) ? name : `NULL AS ${name}`);
+  const sums = botSumWindow(db, cutoff, sqliteDatetime(new Date(nowMs)));
   const paths = [...byPath.keys()];
   for (let i = 0; i < paths.length; i += 500) {
     const chunk = paths.slice(i, i + 500);
     const rows = db.prepare(`
-      SELECT path, session_id, ${col("client_class")}, ${col("referrer")}, ${col("status_code")}
+      SELECT path, session_id, ${col("client_class")}, ${col("referrer")}, ${col("status_code")}, created_at
       FROM analytics_page_views
       WHERE path IN (${chunk.map(() => "?").join(",")})
         AND created_at > ?
         AND (is_owner IS NULL OR is_owner = 0)
-    `).raw(true).all(...chunk, cutoff) as Array<[string, string | null, string | null, string | null, number | null]>;
-    for (const [path, sid, cls, referrer, status] of rows) {
+    `).raw(true).all(...chunk, cutoff) as Array<[string, string | null, string | null, string | null, number | null, string]>;
+    for (const [path, sid, cls, referrer, status, at] of rows) {
       if (!isPageViewStatus(status)) continue;
+      if (isSummedBotRow(sums, at, sid, cls, 0)) continue; // in the sums below
       const stored = groupOf(storedClientClass(sid ?? "", cls));
       const final = stored === "human" ? reclassified.get(sid ?? "") : undefined;
       const g = final ? groupOf(final) : stored;
@@ -762,6 +772,15 @@ export function computeUmbrellaTraffic(db: Db, sinceHours: number, nowMs: number
         if (g === "ai_search") b.ai_search_pageviews += 1;
         else if (g === "ai_crawler") b.ai_crawler_pageviews += 1;
         if (fromSearch) b.search_referrals += 1;
+      }
+    }
+  }
+  // Bot views before the 30-day limit: their daily sums per page.
+  if (sums) {
+    for (const r of readBotPageSums(db, sums, undefined, "/produsent/")) {
+      for (const { b, profile } of byPath.get(r.path) ?? []) {
+        if (profile) b.pageViews_via_profile += r.views; else b.pageViews_via_members += r.views;
+        if (r.grp === "ai_crawler") { b.ai_bot_pageviews += r.views; b.ai_crawler_pageviews += r.views; }
       }
     }
   }

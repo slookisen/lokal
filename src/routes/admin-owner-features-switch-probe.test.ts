@@ -47,6 +47,7 @@ const SAVED_ENV = [
   "OWNER_FEATURES_ENFORCE", "OWNER_PAUSE_ENABLED", "OWNER_VISIBILITY_ENFORCE_BY_ID", "OWNER_LOCK_ENFORCE_WRITES",
   "OUTREACH_UNSUBSCRIBE_ENABLED", "STOCK_CHECK_EMAIL_ENABLED", "OWNER_ORDERABILITY_PORTAL_ENABLED", "OWNER_ORDER_EMAIL_ENABLED", "RFB_DISABLE_ORDER_FOLLOWUPS", "UNSUBSCRIBE_TOKEN_SECRET",
   "OWNER_AUTO_UPDATES_ENABLED", "PRODUCT_AUTO_SYNC_ENABLED", "RFB_WEBSHOP_LINK_ENABLED",
+  "ORDER_CAP_V2_ENABLED", "ORDER_OWNER_DAILY_CAP_ENABLED", "ORDER_CAP_PRODUCER_CEILING_PER_DAY",
 ];
 const KEY = "switch-probe-admin-key-for-tests";
 const FIX = "sp-fixture";
@@ -181,6 +182,9 @@ export async function runAdminOwnerFeaturesSwitchProbeTests(opts: { log?: boolea
       process.env.PRODUCT_AUTO_SYNC_ENABLED = "1";
       // «Kjøp i nettbutikken» skive 2: orders.webshop (liveFlag); the fixture is on the pilot list.
       process.env.RFB_WEBSHOP_LINK_ENABLED = "1";
+      // T17: orders.daily_cap (liveFlag + liveFlagAlso).
+      process.env.ORDER_CAP_V2_ENABLED = "1";
+      process.env.ORDER_OWNER_DAILY_CAP_ENABLED = "1";
     };
     setBaseEnv();
 
@@ -303,6 +307,8 @@ export async function runAdminOwnerFeaturesSwitchProbeTests(opts: { log?: boolea
           if (e.type === "choice") {
             const want = reg.visibleOwnerFeatureOptions(e).map((o) => `value:${o.value}`).sort();
             assertEq(dirs, want, `run-5: ${e.key} × ${s} probed with every offered option`);
+          } else if (e.type === "number") {
+            assertEq(dirs, ["value:10", "value:5", "value:none"], `run-5: ${e.key} × ${s} probed with two suggestions and no value`);
           } else {
             assertTrue(dirs.includes("off") && dirs.includes("on"), `run-5: ${e.key} × ${s} probed off and on (${dirs.join(",")})`);
           }
@@ -313,6 +319,15 @@ export async function runAdminOwnerFeaturesSwitchProbeTests(opts: { log?: boolea
       assertEq(au.map((x: any) => [x.direction, x.result, x.write_status, x.change_logged, x.discriminating]), [
         ["value:automatic", "PASS", 200, true, true], ["value:never", "PASS", 200, true, true], ["value:fill_empty", "PASS", 200, true, true],
       ], "run-5b: auto.updates — automatic, never, then back to fill_empty: each written (200, logged) and the owner refresh follows it");
+      // T17: orders.daily_cap — the gate's own decision per cap, and not one order made.
+      const dc = (b.rows ?? []).filter((x: any) => x.key === "orders.daily_cap");
+      assertEq(dc.map((x: any) => [x.direction, x.result, x.write_status, x.change_logged, x.observed]), [
+        ["value:5", "PASS", 200, true, "egen grense 5 (plattformtak 50): bestilling nr. 5 → ordre, neste → owner_daily_cap [5=ja]"],
+        ["value:10", "PASS", 200, true, "egen grense 10 (plattformtak 50): bestilling nr. 10 → ordre, neste → owner_daily_cap [10=ja]"],
+        ["value:none", "PASS", 200, true, "ingen egen grense (plattformtak 50): bestilling nr. 50 → ordre, neste → platform_ceiling [none=ja]"],
+      ], "run-5c: orders.daily_cap — 5, 10, then back to no cap: written, logged, and the order gate's decision follows it");
+      assertEq([count("SELECT COUNT(*) AS n FROM orders"), count("SELECT COUNT(*) AS n FROM carts"), count("SELECT COUNT(*) AS n FROM order_cap_events")], [0, 0, 0], "run-5d: the probe creates no order, cart or cap event");
+      assertEq([b.env_flags?.ORDER_CAP_V2_ENABLED, b.env_flags?.ORDER_OWNER_DAILY_CAP_ENABLED], ["1", "1"], "run-5e: both flags are reported while the cap is in force");
       assertTrue((b.rows ?? []).filter((x: any) => x.key === "visibility.profile").length === 24, "run-6: visibility.profile: 12 surfaces × 2 directions");
       assertTrue((b.rows ?? []).filter((x: any) => x.direction === "parent_off" || x.direction === "parent_on").length === 6, "run-7: the locked keys follow orders.enabled off and on (3 surfaces × 2)");
       const vis = (b.rows ?? []).filter((x: any) => x.key === "visibility.profile");
@@ -579,8 +594,9 @@ export async function runAdminOwnerFeaturesSwitchProbeTests(opts: { log?: boolea
       assertTrue(v.rows.filter((x) => x.key === "visibility.profile" && x.direction === "on").every((x) => x.result === "PASS"), "flags-8: … while «on» still PASSes");
       // T14a: without OWNER_FEATURES_ENFORCE the eleven choices have no effect — every row of theirs FAILs «flag off».
       const t14aRows = v.rows.filter((x) => probe.SWITCH_PROBE_FLAG_DEPENDENCIES[`${x.key} × ${x.surface}`] === "OWNER_FEATURES_ENFORCE");
-      assertTrue(t14aRows.length === 84 && t14aRows.every((x) => x.result === "FAIL" && /flag off in this environment \(OWNER_FEATURES_ENFORCE=unset\)/.test(x.reason || "")),
-        `flags-8b (T14a): enforce off → the T14a rows (42 key × surface, 2 rows each) FAIL «flag off» (${t14aRows.length} rows)`);
+      // + visibility.ai_assistants × rest_card (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren).
+      assertTrue(t14aRows.length === 86 && t14aRows.every((x) => x.result === "FAIL" && /flag off in this environment \(OWNER_FEATURES_ENFORCE=unset\)/.test(x.reason || "")),
+        `flags-8b (T14a): enforce off → the T14a rows (43 key × surface, 2 rows each) FAIL «flag off» (${t14aRows.length} rows)`);
       assertEq([v.restored, rawState(FIX)], [true, before], "flags-9: restored byte-identical");
       setBaseEnv();
       // auto.updates without OWNER_AUTO_UPDATES_ENABLED (between deploy and flag-on): a planned
@@ -593,6 +609,17 @@ export async function runAdminOwnerFeaturesSwitchProbeTests(opts: { log?: boolea
       assertEq([flagOff.fail, flagOff.not_observable, flagOff.ready_for_daniel_test, flagOff.restored], [0, 0, true, true], "flags-11: flag off — the probe still reads 100 % (ready), restored");
       assertEq(rawState(FIX), before, "flags-12: restored byte-identical");
       setBaseEnv();
+      // T17: with either flag off orders.daily_cap is planned as before, and the report names neither flag.
+      for (const off of ["ORDER_OWNER_DAILY_CAP_ENABLED", "ORDER_CAP_V2_ENABLED"]) {
+        delete process.env[off];
+        const t17Off = await probe.runSwitchProbe(FIX, { db, maxWaitMs: 0 });
+        const chk = t17Off.checks.find((x) => x.check === "coming_soon:orders.daily_cap");
+        assertEq([t17Off.rows.filter((x) => x.key === "orders.daily_cap").length, chk?.result, chk?.observed], [0, "PASS", "PUT 1 → 409 coming_soon; ingen effekt"],
+          `flags-13: ${off} off — no rows, one coming_soon check that PASSes`);
+        assertEq([Object.keys(t17Off.env_flags), t17Off.fail, t17Off.ready_for_daniel_test, rawState(FIX)], [[...probe.SWITCH_PROBE_ENV_FLAGS], 0, true, before],
+          `flags-14: ${off} off — the reported flags are the ones from before, 100 %, restored`);
+        setBaseEnv();
+      }
     }
 
     // ═══ Forced failures still restore ════════════════════════════════════

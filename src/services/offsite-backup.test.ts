@@ -264,7 +264,7 @@ export async function runOffsiteBackupTests(opts: { log?: boolean } = {}): Promi
     ok(r.attempts === 1, "backup uploaded on the first attempt");
     // AK-F3b: per-phase timings
     const ph = r.phasesMs;
-    ok(!!ph && (["copy", "gzip", "upload", "retention"] as const).every((k) => typeof ph[k] === "number" && ph[k]! >= 0), "AK-F3b: successful run returns phasesMs {copy,gzip,upload,retention}");
+    ok(!!ph && (["lock", "gzip", "upload", "retention"] as const).every((k) => typeof ph[k] === "number" && ph[k]! >= 0), "AK-F3b: successful run returns phasesMs {lock,gzip,upload,retention}");
 
     // AK-F3a: pacing
     {
@@ -295,16 +295,15 @@ export async function runOffsiteBackupTests(opts: { log?: boolean } = {}): Promi
       const paced = await ob.backupOneDb(target, lcfg, { ...deps, ioMaxBytesPerSec: 50_000_000, now: () => new Date("2026-10-10T04:00:05.123Z") });
       ok(paced.ok && paced.key === r.key && typeof paced.phasesMs?.upload === "number", "AK-F3a: backupOneDb with pacing on succeeds (same key, upload via paced read)");
 
-      // N1: limiter wiring — injected ioSleep recorder on a real backupOneDb. Raw file present = gzip phase,
-      // raw file gone = sha256 + upload phase (each builds its own paced read, so >= 2 sleeps there).
+      // N1: limiter wiring on a real backupOneDb. The gzip phase runs in the child process, so its
+      // pacing is measured on the clock; the sha256 and upload reads use the injected recorder.
       {
-        let gzipSleeps = 0; let postSleeps = 0;
-        const rec = async (_ms: number) => {
-          if (fs.readdirSync(tmpDir).some((n) => n.endsWith(".db"))) gzipSleeps++; else postSleeps++;
-        };
-        const w = await ob.backupOneDb(target, lcfg, { ...deps, ioMaxBytesPerSec: 1000, ioClockMs: () => 0, ioSleep: rec, now: () => new Date("2026-10-10T04:00:05.123Z") });
+        let postSleeps = 0;
+        const rec = async (_ms: number) => { postSleeps++; };
+        const dbBytes = r.dbBytes ?? 0;
+        const w = await ob.backupOneDb(target, lcfg, { ...deps, ioMaxBytesPerSec: Math.ceil(dbBytes / 1.5), ioClockMs: () => 0, ioSleep: rec, now: () => new Date("2026-10-10T04:00:05.123Z") });
         ok(w.ok === true, `AK-F3a: backupOneDb with recorded ioSleep succeeds (${w.error ?? "ok"})`);
-        ok(gzipSleeps >= 1, `AK-F3a: gzip phase is paced (sleeps ${gzipSleeps})`);
+        ok((w.phasesMs?.gzip ?? 0) >= 1400, `AK-F3a: gzip phase is paced (${dbBytes} B at 1.5 s/DB took ${w.phasesMs?.gzip} ms)`);
         ok(postSleeps >= 2, `AK-F3a: sha256 and upload reads are both paced (sleeps ${postSleeps})`);
       }
 
@@ -409,6 +408,174 @@ export async function runOffsiteBackupTests(opts: { log?: boolean } = {}): Promi
     const puts = fake.log.filter((l) => l.method === "PUT").length;
     const low = await ob.backupOneDb(target, lcfg, { ...deps, freeBytes: () => 1 });
     ok(!low.ok && low.skipped === "low_disk" && fake.log.filter((l) => l.method === "PUT").length === puts, "low disk: skipped before any copy or upload");
+
+    // disk need = the gzip reserve + margin: no raw copy
+    const liveBytes = fs.statSync(target.db.name).size + (fs.existsSync(target.db.name + "-wal") ? fs.statSync(target.db.name + "-wal").size : 0);
+    const need = ob.offsiteBackupNeededBytes(liveBytes);
+    ok(need <= 0.35 * liveBytes + ob.OFFSITE_FREE_SPACE_MARGIN_BYTES && need > 0.34 * liveBytes + ob.OFFSITE_FREE_SPACE_MARGIN_BYTES,
+      "disk need: at most 0.35 x live DB + margin");
+    ok(ob.offsiteBackupNeededBytes(1_914_633_332) < 4_078_567_424, "disk need: the rfb DB skipped on 2026-12-24 now fits");
+    const under = await ob.backupOneDb(target, lcfg, { ...deps, freeBytes: () => need - 1 });
+    ok(!under.ok && under.skipped === "low_disk" && fake.log.filter((l) => l.method === "PUT").length === puts, "one byte short: skipped, nothing sent");
+    const fits = await ob.backupOneDb(target, lcfg, { ...deps, freeBytes: () => need, now: () => new Date("2026-10-11T04:40:05.000Z") });
+    ok(fits.ok && fake.log.filter((l) => l.method === "PUT").length === puts + 1, "exactly enough under the new rule: backed up");
+    // the volume fills while the copy runs: the gzip file stops at the margin, nothing is uploaded, temp files go
+    const putsCap = fake.log.filter((l) => l.method === "PUT").length;
+    for (const ioMaxBytesPerSec of [50_000_000, 0]) {
+      let asked = 0;
+      const capped = await ob.backupOneDb(target, lcfg, {
+        ...deps, ioMaxBytesPerSec, freeBytes: () => (asked++ === 0 ? need : ob.OFFSITE_FREE_SPACE_MARGIN_BYTES + 10),
+      });
+      ok(!capped.ok && /over its disk limit of 10 B/.test(capped.error || "") && asked === 2 &&
+        fake.log.filter((l) => l.method === "PUT").length === putsCap && fs.readdirSync(tmpDir).length === 0,
+        `gzip over its disk limit (pacing ${ioMaxBytesPerSec > 0 ? "on" : "off"}): stopped, not uploaded, temp dir clean`);
+    }
+    ok(ob.OFFSITE_FREE_SPACE_MARGIN_BYTES === 268_435_456, "disk margin is 256 MiB");
+
+    // /health warning when a DB has had no successful backup for more than 30 h
+    {
+      const at = (h: number) => new Date(Date.parse("2026-12-24T12:00:00.000Z") - h * 3600_000).toISOString();
+      const nowW = new Date("2026-12-24T12:00:00.000Z");
+      const warn = (rfb: string | null, configured = true) =>
+        ob.offsiteBackupStaleWarning({ configured, lastSuccessAt: { rfb, dental: at(8), experiences: at(8) } }, nowW);
+      ok(warn(at(8)) === null && warn(at(30)) === null, "stale warning: quiet up to and including 30 h");
+      ok(warn(at(30.1)) === "Offsite backup overdue: last success rfb (30 h ago)", "stale warning: fires just past 30 h");
+      ok(warn(at(32)) === "Offsite backup overdue: last success rfb (32 h ago)", "stale warning: names only the overdue DB");
+      ok(warn(null) === "Offsite backup overdue: last success rfb (never)", "stale warning: a configured DB with no backup at all");
+      ok(warn(at(99), false) === null && ob.offsiteBackupStaleWarning({ configured: true, lastSuccessAt: null }, nowW) === null,
+        "stale warning: quiet when not configured or the state is unreadable");
+      const idx = fs.readFileSync(path.join(__dirname, "..", "index.ts"), "utf8");
+      ok(/const backupWarning = offsiteBackupStaleWarning\(getOffsiteBackupHealth\(\)\);\s*if \(backupWarning\) \{ if \(status !== "critical"\) status = "warning"; warnings\.push\(backupWarning\); \}/.test(idx),
+        "/health pushes the stale-backup warning");
+    }
+
+    // ── snapshot lock (A2A dev-request 2026-12-24-rfb-offsite-backup-uten-mellomkopi) ──
+    {
+      const st = require("./offsite-backup-stream") as typeof import("./offsite-backup-stream");
+      const lk = require("./db-read-lock") as typeof import("./db-read-lock");
+
+      // the proof itself
+      const s = (mxFrame: number, nBackfill: number, salt = "a") => ({ mxFrame, nBackfill, salt });
+      ok(st.snapshotIsInMainFile(s(5, 5), s(5, 5)) && st.snapshotIsInMainFile(s(0, 0), s(0, 0)),
+        "snapshot proof: the whole WAL is in the main file");
+      ok(!st.snapshotIsInMainFile(s(5, 4), s(5, 4)) && !st.snapshotIsInMainFile(s(5, 5), s(6, 5)) && !st.snapshotIsInMainFile(s(9, 5), s(9, 5)) &&
+        !st.snapshotIsInMainFile(s(5, 5), s(5, 5, "b")) && !st.snapshotIsInMainFile(null, s(5, 5)) && !st.snapshotIsInMainFile(s(5, 5), null),
+        "snapshot proof: refused when frames are missing, a commit came in between, the WAL was restarted or the header is unreadable");
+      const idx = Buffer.alloc(100);
+      new Uint32Array(idx.buffer, idx.byteOffset, 1)[0] = 3007000;
+      idx[12] = 1;
+      idx.copy(idx, 48, 0, 48);
+      ok(st.parseWalIndex(idx)?.mxFrame === 0, "WAL index: a valid header is read");
+      idx[16] ^= 1;
+      ok(st.parseWalIndex(idx) === null && st.parseWalIndex(Buffer.alloc(100)) === null, "WAL index: differing copies or an unset header give null");
+
+      const bigFile = path.join(tmp, "big.db");
+      const big = new Database(bigFile);
+      big.pragma("journal_mode = WAL");
+      big.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v BLOB, gen INTEGER)");
+      const add = big.prepare("INSERT INTO t (v, gen) VALUES (?, ?)");
+      big.transaction(() => { for (let i = 0; i < 3000; i++) add.run(crypto.randomBytes(2000), 0); })();
+      const digest = (d: InstanceType<typeof Database>) => {
+        const h = crypto.createHash("sha256");
+        for (const row of d.prepare("SELECT id, v, gen FROM t ORDER BY id").iterate() as Iterable<any>) h.update(`${row.id}:${row.gen}:`).update(row.v);
+        return h.digest("hex");
+      };
+      const bigTarget = { vertical: "rfb" as const, db: big as any };
+      const restored = (key: string) => {
+        const p = path.join(tmp, "big-restored.db");
+        fs.rmSync(p, { force: true });
+        fs.writeFileSync(p, zlib.gunzipSync(fake.store.get(key)!.body));
+        const d = new Database(p);
+        const out = { integrity: d.pragma("integrity_check", { simple: true }), digest: digest(d) };
+        d.close();
+        return out;
+      };
+      // Rewrites, inserts and deletes all over the file, with checkpoints, every few ms.
+      let gen = 0;
+      const change = big.transaction(() => {
+        gen++;
+        big.prepare("UPDATE t SET v = ?, gen = ? WHERE id % 97 = ?").run(crypto.randomBytes(2000), gen, gen % 97);
+        big.prepare("DELETE FROM t WHERE id % 211 = ?").run(gen % 211);
+        for (let i = 0; i < 5; i++) add.run(crypto.randomBytes(2000), gen);
+      });
+      const names = new Set<string>();
+      const startWriter = (checkpoints: boolean) => setInterval(() => {
+        change();
+        if (checkpoints) big.pragma("wal_checkpoint(PASSIVE)");
+        for (const n of fs.readdirSync(tmpDir)) names.add(n);
+      }, 10);
+
+      // AC1: the copy equals the snapshot although the DB is rewritten and checkpointed meanwhile
+      const want = digest(big);
+      let writer: NodeJS.Timeout | null = null;
+      let modeWhile = ""; let refused = ""; let waited = -1;
+      const c1 = await ob.backupOneDb(bigTarget, lcfg, {
+        ...deps, ioMaxBytesPerSec: 6_000_000,
+        onLocked: () => {
+          change(); // so that a checkpoint has something to wait for
+          const t0 = Date.now();
+          modeWhile = lk.truncateWal(big);
+          waited = Date.now() - t0;
+          try { lk.assertDbNotBeingRead(big); } catch (e: any) { refused = e.message; }
+          writer = startWriter(true);
+        },
+      });
+      clearInterval(writer!);
+      const r1 = c1.key ? restored(c1.key) : null;
+      ok(c1.ok && gen > 20, `snapshot: backup under heavy writes ok, ${gen} write transactions while reading (${c1.error ?? "ok"})`);
+      ok(r1?.integrity === "ok" && r1?.digest === want && digest(big) !== want, "snapshot: integrity_check ok and the same content as when the lock was taken");
+      ok(names.size > 0 && [...names].every((n) => n.endsWith(".db.gz")), `AC2: only a gzip file is ever on the volume (${[...names].join(", ")})`);
+      ok(modeWhile === "passive" && waited < 1000, `a TRUNCATE checkpoint is downgraded while the file is read (${modeWhile}, ${waited} ms)`);
+      ok(/reading this database/.test(refused), "VACUUM is refused while the file is read");
+      ok(!lk.isDbBeingRead(bigFile) && lk.truncateWal(big) === "truncate" && fs.statSync(bigFile + "-wal").size === 0,
+        "after the backup: mark gone, lock released, TRUNCATE works and the WAL file is still the live one");
+
+      // writes from before the start: the copy is some consistent state (the lock may need a checkpoint)
+      writer = startWriter(false);
+      const c2 = await ob.backupOneDb(bigTarget, lcfg, { ...deps, ioMaxBytesPerSec: 12_000_000 });
+      clearInterval(writer);
+      ok(c2.ok && !!c2.key && restored(c2.key).integrity === "ok", `snapshot: ok when writes never pause (${c2.error ?? "ok"})`);
+
+      // AC1: an older reader holds the checkpoint back -> no proof -> nothing read, nothing uploaded
+      const old = new Database(bigFile, { readonly: true });
+      change();
+      old.exec("BEGIN");
+      old.prepare("SELECT COUNT(*) FROM t").get();
+      change();
+      p0 = putsOf();
+      let lockedCalls = 0;
+      const c3 = await ob.backupOneDb(bigTarget, lcfg, { ...deps, lockTimeoutMs: 300, onLocked: () => { lockedCalls++; } });
+      ok(!c3.ok && /could not prove a locked snapshot/.test(c3.error || "") && lockedCalls === 0 && putsOf() === p0 && fs.readdirSync(tmpDir).length === 0,
+        `no proof: backup stops before reading (${c3.error})`);
+      old.exec("ROLLBACK");
+      old.close();
+      ok((await ob.backupOneDb(bigTarget, lcfg, deps)).ok, "…and works again when the older reader is gone");
+
+      // AC3: WAL limit
+      writer = null;
+      const c4 = await ob.backupOneDb(bigTarget, lcfg, {
+        ...deps, ioMaxBytesPerSec: 1_500_000, walGrowthMaxBytes: 500_000, onLocked: () => { writer = startWriter(false); },
+      });
+      clearInterval(writer!);
+      ok(!c4.ok && /the WAL grew by more than 500000 B/.test(c4.error || "") && c4.durationMs < 4000 && putsOf() === p0 + 1 && fs.readdirSync(tmpDir).length === 0,
+        `WAL limit: backup stops, nothing uploaded (${c4.error}, ${c4.durationMs} ms)`);
+      big.pragma("wal_checkpoint(TRUNCATE)");
+      ok(fs.statSync(bigFile + "-wal").size === 0, "WAL limit: the lock is released");
+      big.close();
+
+      const rollbackDb = new Database(path.join(tmp, "norm.db"));
+      rollbackDb.exec("CREATE TABLE t (id INTEGER)");
+      const c5 = await ob.backupOneDb({ vertical: "rfb", db: rollbackDb as any }, lcfg, deps);
+      ok(!c5.ok && /not in WAL mode/.test(c5.error || ""), "a DB outside WAL mode is refused");
+      rollbackDb.close();
+
+      // restore test: where the copy may be unpacked
+      const u = { dirDev: 1, dbDev: 2, fsType: 0xef53, free: 100, needed: 100 };
+      ok(ob.isScratchUsable(u) && !ob.isScratchUsable({ ...u, dirDev: 2 }) && !ob.isScratchUsable({ ...u, fsType: 0x01021994 }) &&
+        !ob.isScratchUsable({ ...u, free: 99 }) && !ob.isScratchUsable({ ...u, free: null }),
+        "restore scratch: own disk with room only; never the DB volume or memory");
+      ok(rt.scratch === "volume", "restore scratch: falls back to the volume");
+    }
 
     // run wrapper + status
     ob.__resetOffsiteBackupForTesting();

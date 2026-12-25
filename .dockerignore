@@ -8,3 +8,4 @@ data
 .env
 *.log
 test-agent-simulation.ps1
+src/kart3d/terreng.pak

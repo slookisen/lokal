@@ -51,13 +51,15 @@ export function getDentalOpenapi(): object {
             "Returns a raw, paginated list of stored dental clinic records, with no public-catalog filtering. " +
             "For searching, use /api/tannlege/discover. All parameters are optional and combinable. " +
             "helfo_agreement and acute_vakt claim a Helfo agreement or an emergency duty only with a stored source, " +
-            "as the clinic card does, and their filters match the values in the answer.",
+            "as the clinic card does. Without the admin key, verification_status follows the same rule as the «Verifisert» badge " +
+            "(\"verified\" only when the rule passes, else \"pending_verify\"). Their filters match the values in the answer.",
           parameters: [
             { name: "q", in: "query", description: "Free-text search (name or city)", schema: { type: "string" }, example: "Oslo tannklinikk" },
             { name: "fylke", in: "query", description: "County name (e.g. «Oslo», «Vestland»)", schema: { type: "string" }, example: "Vestland" },
             { name: "specialty", in: "query", description: "Specialty slug (e.g. «kjeveortopedi», «endodonti»)", schema: { type: "string" }, example: "kjeveortopedi" },
             { name: "helfo_agreement", in: "query", description: "Lists only clinics whose helfo_agreement in this answer has the value given. \"true\" matches only a Helfo agreement with a stored source; a stored \"true\" without a source is answered and matched as \"unknown\"", schema: { type: "string", enum: ["true", "false", "unknown"] } },
             { name: "acute_vakt", in: "query", description: "Lists only clinics whose acute_vakt in this answer has the value given. 1 matches only an emergency duty (akuttvakt) with a stored source quote; a stored 1 without one is answered as null and not matched", schema: { type: "integer", enum: [0, 1] } },
+            { name: "verification_status", in: "query", description: "Lists only clinics whose verification_status in this answer has the value given. Without the admin key the value follows the same rule as the «Verifisert» badge: \"verified\" matches only a stored \"verified\" that passes the rule; a stored \"verified\" that fails it is answered and matched as \"pending_verify\"", schema: { type: "string", enum: ["pending_verify", "verified", "needs_review", "rejected"] } },
             { name: "enrichment_state", in: "query", description: "Filter by enrichment state", schema: { type: "string", enum: ["raw", "enriched", "thin_site"] } },
             { name: "limit", in: "query", description: "Max results (default 50, max 500)", schema: { type: "integer", default: 50, minimum: 1, maximum: 500 } },
             { name: "offset", in: "query", description: "Pagination offset", schema: { type: "integer", default: 0, minimum: 0 } },
@@ -317,7 +319,7 @@ export function getDentalOpenapi(): object {
             available_specialties: { type: "array", items: { type: "string" } },
             chain_brand: { type: "string", nullable: true },
             is_chain_member: { type: "integer" },
-            verification_status: { type: "string" },
+            verification_status: { type: "string", description: "Without the admin key, the same rule as the «Verifisert» badge: \"verified\" only when the rule passes on the stored fields, else \"pending_verify\". Other values as stored" },
             enrichment_state: { type: "string" },
             lat: { type: "number", nullable: true },
             lng: { type: "number", nullable: true },

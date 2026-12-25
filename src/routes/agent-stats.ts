@@ -75,7 +75,7 @@ export const PUBLIC_STATS_COUNT_FIELDS = ["humanViews", "aiViews", "aiBreakdown"
  * threshold.ts) and stats.public_counts not off. Otherwise the count fields
  * are left out and `publicCounts: false` says why; conversations stay.
  */
-function publicStatsPayload(payload: any, agentId: string, path: string): any {
+export function publicStatsPayload(payload: any, agentId: string, path: string): any {
   if (!payload || typeof payload !== "object") return payload;
   const choices = publicFieldChoices(agentId);
   // The gate counts the owner's «Sett» (no scraper/velocity filter); this
@@ -103,6 +103,9 @@ router.get("/api/agents/:id/stats", async (req: Request, res: Response) => {
     // same rule as /agents/:id/card, /info, /vcard, and /trust in
     // marketplace.ts. Reuses the shared helper rather than reimplementing
     // the quarantine check inline.
+    // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
+    // the public stats tiles on the profile page and the visibility routine's
+    // probe read this — a human/internal surface, not an AI one.
     if (marketplaceRegistry.isQuarantinedFromPublicView(agentId)) {
       return res.status(404).json({ error: "agent not found" });
     }

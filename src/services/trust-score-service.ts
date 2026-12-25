@@ -70,6 +70,9 @@ const WEIGHTS = {
   community:    0.10,
 } as const;
 
+/** The weights, for the public page «Slik rangerer vi» (routes/slik-rangerer-vi.ts), which prints them. */
+export const TRUST_SCORE_WEIGHTS = WEIGHTS;
+
 /** Community signal for every agent until the platform collects its own reviews. */
 const COMMUNITY_NEUTRAL = 0.3;
 

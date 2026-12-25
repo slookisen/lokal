@@ -150,6 +150,7 @@ import { diskUsage } from "../routes/admin-db-backup";
 import { MEMORY_THRESHOLDS } from "./memory-thresholds";
 import { markJobCompleted, resolveDailyJobLastRunAt } from "./boot-job-gate";
 import { emailService } from "./email-service";
+import { isOutreachBlackout } from "./outreach-blackout";
 import { recordRun } from "./run-ledger";
 import { resolveOutreachSeedRecipients, sendOutreachSeedCopies, type OutreachSeedCopyResult } from "./outreach-seed-copies";
 import { unsubscribeHeaderValues } from "./avmeld-service";
@@ -179,6 +180,7 @@ import {
 import { slugify } from "../utils/slug";
 import { RFB_VERIFIER_SCOPE_SQL } from "../agents/lokal-agent-verifier";
 import { isColdRecipientAllowed, PERSONAL_ADDRESS_REASON } from "./recipient-policy";
+import { RFB_MAX_TWO_TOUCHES_REASON, rfbAlreadyHadTwoTouches } from "./rfb-outreach-two-touch";
 import {
   createOutreachDnsCheck,
   DNS_HOLD_REASON_PREFIX,
@@ -199,11 +201,13 @@ import {
   RFB_OUTREACH_TEMPLATE_ID,
   RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID,
   RFB_OUTREACH_THIN_TEMPLATE_ID,
+  RFB_OUTREACH_V5_FOLLOWUP_TEMPLATE_ID,
+  RFB_OUTREACH_V5_THIN_FOLLOWUP_TEMPLATE_ID,
   isValidRfbProfileUrl,
   renderRfbOutreachEmail,
-  renderRfbOutreachFollowup,
   renderRfbOutreachThinEmail,
-  renderRfbOutreachThinFollowup,
+  renderRfbOutreachV5Followup,
+  renderRfbOutreachV5ThinFollowup,
   rfbOutreachProducerCountLabel,
   roundProducerCountDown,
   type RfbOutreachRendered,
@@ -273,7 +277,7 @@ export function isRfbMarketingPlatformEnabled(): boolean {
  * gate and check is unchanged (blocklist, replies, customer, quarantine, the
  * promise rule, sibling profiles, address type, the about-text check), and so
  * is the daily cap. The selection is per run: the reasons are re-read after
- * the pre-send refresh, and a profile without them gets H/I as before.
+ * the pre-send refresh, and a profile without them gets the ordinary text (H, or the v5 second contact) as before.
  * Default OFF; turning it on is Daniel's step. Read per run.
  */
 export const RFB_THIN_PROFILE_TEXT_FLAG = "RFB_THIN_PROFILE_TEXT_ENABLED";
@@ -313,6 +317,7 @@ export function shouldRunRfbMarketingDaily(opts: {
 }): boolean {
   if (opts.now.getUTCHours() !== RFB_MARKETING_DAILY_WINDOW_HOUR_UTC) return false;
   if (opts.now.getUTCMinutes() < RFB_MARKETING_DAILY_WINDOW_START_MINUTE_UTC) return false;
+  if (isOutreachBlackout(opts.now)) return false;
   if (opts.lastRunAt) {
     const minHoursBetween = opts.minHoursBetween ?? 20;
     if (opts.now.getTime() - opts.lastRunAt.getTime() < minHoursBetween * 3600_000) return false;
@@ -869,6 +874,9 @@ export function countRfbProducersForSocialProof(db: Db): number {
 export function resolveRfbCanonicalProfileUrl(
   agentId: string,
 ): { ok: true; url: string } | { ok: false; reason: "quarantined" | "agent_not_found" | "profile_url_invalid"; url?: string } {
+  // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
+  // this resolves the human profile page URL for the marketing lane, not the
+  // AI card — only the profile's own visibility applies.
   if (marketplaceRegistry.isQuarantinedFromPublicView(agentId)) return { ok: false, reason: "quarantined" };
   const info = knowledgeService.getAgentInfo(agentId);
   if (!info) return { ok: false, reason: "agent_not_found" };
@@ -1286,6 +1294,17 @@ function ledgerBlocksRecipient(
   return recent ? "recently_contacted_by_platform_job" : null;
 }
 
+/**
+ * At most two cold RFB e-mails per producer (dev-request 2026-12-13-
+ * oppfolgingstekster-uten-loftet-rfb-og-opplevagent-runde-2-3). The rule lives
+ * in services/rfb-outreach-two-touch.ts, shared with the candidate gate
+ * (mode=second drops held rows before the limit cut). The job re-checks each
+ * second-touch candidate with it as defence in depth. Note: two or more RFB
+ * rows in outreach_sent_log (e.g. an old manual mail + the job's first touch)
+ * also hold the address — intentionally on the safe side of «høyst to».
+ */
+export { RFB_MAX_TWO_TOUCHES_REASON, rfbAlreadyHadTwoTouches };
+
 // ─── The ledger: reserve before send ───────────────────────────────────────
 
 type ReservationResult =
@@ -1311,6 +1330,8 @@ function reserveLedgerSlot(
     email: string;
     touch: "first" | "second";
     variant: RfbOutreachSubjectVariant;
+    /** Template id of the e-mail about to be sent (read by the promise rule's ledger leg). */
+    template: string;
   },
 ): ReservationResult {
   const tx = db.transaction((): ReservationResult => {
@@ -1326,10 +1347,10 @@ function reserveLedgerSlot(
     const info = db
       .prepare(
         `INSERT INTO rfb_marketing_send_ledger
-           (day, run_id, agent_id, recipient_email, touch, subject_variant, status, reserved_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'reserved', ?)`,
+           (day, run_id, agent_id, recipient_email, touch, subject_variant, template, status, reserved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', ?)`,
       )
-      .run(utcDay(p.now), p.runId, p.agentId, p.email, p.touch, p.variant, p.reservedAt);
+      .run(utcDay(p.now), p.runId, p.agentId, p.email, p.touch, p.variant, p.template, p.reservedAt);
     return { kind: "reserved", ledgerId: Number(info.lastInsertRowid) };
   });
   return tx();
@@ -1662,8 +1683,10 @@ export interface RfbMarketingResultRow {
   subject_variant?: RfbOutreachSubjectVariant;
   subject?: string;
   /**
-   * Template id of this send: rfb-outreach-v4 (first) / rfb-outreach-v4-followup
-   * (second), or for a thin profile rfb-outreach-v4-thin / rfb-outreach-v4-thin-followup.
+   * Template id of this send: rfb-outreach-v4 (first) / rfb-outreach-v5-followup
+   * (second), or for a thin profile rfb-outreach-v4-thin / rfb-outreach-v5-thin-followup.
+   * (Second touches before 2026-12-13's switch were rfb-outreach-v4-followup /
+   * rfb-outreach-v4-thin-followup.)
    */
   template?: string;
   /**
@@ -2125,7 +2148,7 @@ async function runRfbMarketingDailyGuarded(opts: {
         ` budget=${report.budget} daily_cap=${report.daily_cap} ` +
         `sent_today_before=${report.sent_today_before} template=${RFB_OUTREACH_TEMPLATE_ID}` +
         (thinProfileText
-          ? ` thin=${report.summary.by_template[RFB_OUTREACH_THIN_TEMPLATE_ID] ?? 0}/${report.summary.by_template[RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID] ?? 0}`
+          ? ` thin=${report.summary.by_template[RFB_OUTREACH_THIN_TEMPLATE_ID] ?? 0}/${report.summary.by_template[RFB_OUTREACH_V5_THIN_FOLLOWUP_TEMPLATE_ID] ?? 0}`
           : "") +
         (report.homepage_refresh?.mode === "applied"
           ? ` refresh=${report.homepage_refresh.refreshed}/${report.homepage_refresh.attempted}` +
@@ -2272,6 +2295,10 @@ async function runRfbMarketingDailyGuarded(opts: {
                         [RFB_OUTREACH_THIN_TEMPLATE_ID]: report.summary.by_template[RFB_OUTREACH_THIN_TEMPLATE_ID] ?? 0,
                         [RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID]:
                           report.summary.by_template[RFB_OUTREACH_THIN_FOLLOWUP_TEMPLATE_ID] ?? 0,
+                        [RFB_OUTREACH_V5_FOLLOWUP_TEMPLATE_ID]:
+                          report.summary.by_template[RFB_OUTREACH_V5_FOLLOWUP_TEMPLATE_ID] ?? 0,
+                        [RFB_OUTREACH_V5_THIN_FOLLOWUP_TEMPLATE_ID]:
+                          report.summary.by_template[RFB_OUTREACH_V5_THIN_FOLLOWUP_TEMPLATE_ID] ?? 0,
                       },
                       metric: true,
                     },
@@ -2626,6 +2653,9 @@ async function runRfbMarketingDailyGuarded(opts: {
     seenEmails.add(email);
     const ledgerBlock = ledgerBlocksRecipient(db, email, cand.agent_id, now, cooldownDays);
     if (ledgerBlock) return { kind: "skip", row: { ...row, reason: ledgerBlock } };
+    if (touch === "second" && rfbAlreadyHadTwoTouches(db, email, cand.agent_id)) {
+      return { kind: "skip", row: { ...row, reason: RFB_MAX_TWO_TOUCHES_REASON } };
+    }
     const profile = resolveRfbCanonicalProfileUrl(cand.agent_id);
     if (!profile.ok) {
       return {
@@ -2656,7 +2686,7 @@ async function runRfbMarketingDailyGuarded(opts: {
     }
     // Thin profile (RFB_THIN_PROFILE_TEXT_ENABLED): admitted by the gate for
     // data-quality reasons only. Re-read them now (after the pre-send
-    // refresh): a profile that got evidence gets the ordinary text H/I.
+    // refresh): a profile that got evidence gets the ordinary text (H, or the v5 second contact).
     let thin = false;
     if (cand.data_quality_reasons && cand.data_quality_reasons.length > 0) {
       const current = currentDataQualityHoldReasons(db, cand.agent_id);
@@ -2667,14 +2697,16 @@ async function runRfbMarketingDailyGuarded(opts: {
     let inReplyTo: string | undefined;
     try {
       if (touch === "second") {
-        // Text I: threads on the first mail (In-Reply-To/References, Re: <first
-        // subject>) when it is known; otherwise a new mail with subject A.
+        // Second contact v5 (dev-request 2026-12-13-oppfolgingstekster-uten-
+        // loftet-rfb-og-opplevagent-runde-2-3; replaces texts I/L, which are no
+        // longer sent): threads on the first mail (In-Reply-To/References,
+        // Re: <first subject>) when it is known; otherwise a new mail with subject A.
         const first = findRfbFirstTouch(db, cand.agent_id, String(cand.email ?? "").trim());
         if (!first || !first.sentAt) {
           return { kind: "render_failed", row: { ...row, status: "error", reason: "render_failed: followup_without_prior_send" } };
         }
         if (first.messageIdHeader && first.subject) inReplyTo = first.messageIdHeader;
-        rendered = (thin ? renderRfbOutreachThinFollowup : renderRfbOutreachFollowup)({
+        rendered = (thin ? renderRfbOutreachV5ThinFollowup : renderRfbOutreachV5Followup)({
           agentId: cand.agent_id,
           producerName: cand.name,
           profileUrl,
@@ -2861,6 +2893,7 @@ async function runRfbMarketingDailyGuarded(opts: {
           email: row.recipient_email,
           touch,
           variant: rendered.variant,
+          template: rendered.template,
         });
       } catch (err) {
         const msg = errMessage(err);

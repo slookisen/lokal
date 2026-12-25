@@ -55,6 +55,7 @@ import { geocodingService } from "./geocoding-service";
 import { AGENTS_GEOCODE_MAX_ATTEMPTS } from "./agents-geocode-worker";
 import { isPlausibleNorwayCoord, NORWAY_BBOX } from "./geo-distance";
 import { getJobLastCompletedAt, markJobCompleted, shouldSkipRecentRun } from "./boot-job-gate";
+import { gardssalgEnkAddressHiddenSql } from "./gardssalg-enk-address";
 
 /** serverheng slice 5: Step 0 (bbox repair) runs daily, not every tick. */
 export const EXPERIENCES_BBOX_REPAIR_JOB = "experiences-geocode-bbox-repair";
@@ -1040,6 +1041,10 @@ export async function experiencesGeocodeTick(
   // here either. Propagating it to experiences (as its own 'sted' precision,
   // say) is the same distinct, un-asked-for future-slice feature the
   // 'approximate' comment above already defers.
+  // Skive 5 (self-registration): a self-registered ENK whose owner has not
+  // confirmed the visiting address has no public position, so it is never
+  // copied onto its experiences either (gardssalg-enk-address.ts). Once the
+  // owner confirms, the next tick propagates it as usual.
   try {
     const propagateRows = db
       .prepare(
@@ -1053,6 +1058,7 @@ export async function experiencesGeocodeTick(
             AND p.lon IS NOT NULL
             AND p.geocode_confidence IS NOT NULL
             AND p.geocode_confidence NOT IN ('no_match', 'approximate', 'sted')
+            AND NOT ${gardssalgEnkAddressHiddenSql("p")}
           ORDER BY e.id
           LIMIT ?`
       )
@@ -1155,6 +1161,7 @@ export async function experiencesGeocodeTick(
   //
   // Strictly an upgrade: kommune → address. Nothing here can move a row the
   // other way.
+  // Skive 5: the same hidden-ENK exclusion as Step B.
   try {
     const upgradeRows = db
       .prepare(
@@ -1166,6 +1173,7 @@ export async function experiencesGeocodeTick(
             AND p.lon IS NOT NULL
             AND p.geocode_confidence IS NOT NULL
             AND p.geocode_confidence NOT IN ('no_match', 'approximate', 'sted')
+            AND NOT ${gardssalgEnkAddressHiddenSql("p")}
           ORDER BY e.id
           LIMIT ?`
       )

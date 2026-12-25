@@ -27,7 +27,8 @@
  * the OWNER_FEATURES_ALLOWED_SUBJECTS allowlist) that testmiljo.env turns on
  * in its «UNDER TEST» block. The app gets them from the file as it is (so the
  * flag file itself is what is tested), and tmci-2b checks that the file's
- * allowlist names exactly the owners read from the seeded files.
+ * allowlist names exactly the owners read from the seeded files, except the
+ * owners with a withheld or declined badge (tmci-8b, tmci-8c).
  *
  * Nothing touches this process's DB singletons: the seed and the app are
  * child processes; the seeded files are only read here. The child (its whole
@@ -46,6 +47,7 @@ import * as os from "os";
 import * as path from "path";
 import Database from "better-sqlite3";
 import { ENV_FILE, buildAppEnv, parseEnvFile, tsxCli } from "../scripts/testmiljo/launch";
+import { OWNER_BADGE_DECLINED_TEXT, OWNER_BADGE_WITHHELD_TEXT } from "../src/routes/owner-portal";
 
 export interface TestSummary {
   passed: number;
@@ -86,6 +88,9 @@ const MAIN_PAGES: Record<string, string[]> = {
     "/slik-fungerer-det",
     "/personvern",
     "/testmiljo",
+    // The WebMCP trial's tool (OPPLEVAGENT_WEBMCP_ENABLED=1 in «UNDER TEST»): its script and its endpoint.
+    "/opplevagent-webmcp-sok.js",
+    "/api/webmcp/opplevagent/sok?q=testopplevelse",
   ],
   [DENTAL_HOST]: ["/", "/sok", "/sok?q=Oslo", "/om", "/hvordan-det-fungerer", "/personvern", "/fylke/oslo"],
 };
@@ -98,6 +103,8 @@ const PROFILE_LINK: Record<string, RegExp> = {
 };
 
 const RFB_OWNER_TAILS = ["", "/portal", "/ordrer", "/varer", "/statistikk", "/valg", "/profil"];
+/** The owner pages an owner off OWNER_FEATURES_ALLOWED_SUBJECTS has. */
+const RFB_UNLISTED_OWNER_TAILS = ["", "/portal", "/ordrer"];
 const GARDSSALG_TABS = ["/portal", "/besok", "/valg", "/statistikk"];
 
 /**
@@ -129,7 +136,7 @@ export function isErrorLine(line: string, stream: "stdout" | "stderr"): boolean 
  */
 const BASE_ENV_KEYS = ["PATH", "Path", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "SystemRoot", "SYSTEMROOT", "windir", "WINDIR", "ComSpec", "PATHEXT", "LANG", "LC_ALL"];
 
-function baseEnv(parent: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function baseEnv(parent: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const k of BASE_ENV_KEYS) if (parent[k] !== undefined) env[k] = parent[k];
   return env;
@@ -158,9 +165,9 @@ const NODE_WARNING_RE = /^\(node:\d+\) (?:\[[A-Z0-9]+\] )?\w*Warning:/;
 
 const SEED_TIMEOUT_MS = 120_000;
 
-interface RunResult { code: number | null; stdout: string; stderr: string; spawnError?: NodeJS.ErrnoException }
+export interface RunResult { code: number | null; stdout: string; stderr: string; spawnError?: NodeJS.ErrnoException }
 
-function runSeed(dir: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
+export function runSeed(dir: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
   return new Promise((resolve) => {
     let child: ChildProcess;
     try {
@@ -182,7 +189,7 @@ function runSeed(dir: string, env: NodeJS.ProcessEnv): Promise<RunResult> {
   });
 }
 
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
     srv.unref();
@@ -194,10 +201,10 @@ function freePort(): Promise<number> {
   });
 }
 
-interface Res { status: number; headers: http.IncomingHttpHeaders; body: string }
+export interface Res { status: number; headers: http.IncomingHttpHeaders; body: string }
 
 /** One HTTP request to 127.0.0.1:port with the given Host (fetch() cannot set Host). No redirects followed. */
-function request(
+export function request(
   port: number,
   host: string,
   p: string,
@@ -351,7 +358,7 @@ function killTree(child: ChildProcess, sig: NodeJS.Signals): void {
  * signal. These handlers kill the group and remove the dir synchronously.
  * Returns the function that removes them again (called in `finally`).
  */
-function installEmergencyCleanup(tmpRoot: string, getChild: () => ChildProcess | null): () => void {
+export function installEmergencyCleanup(tmpRoot: string, getChild: () => ChildProcess | null): () => void {
   const cleanup = () => {
     const child = getChild();
     if (child && child.exitCode === null && child.signalCode === null) killTree(child, "SIGKILL");
@@ -377,7 +384,7 @@ function installEmergencyCleanup(tmpRoot: string, getChild: () => ChildProcess |
   return remove;
 }
 
-function stopChild(child: ChildProcess): Promise<void> {
+export function stopChild(child: ChildProcess): Promise<void> {
   return new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) return resolve();
     const kill = (sig: NodeJS.Signals) => killTree(child, sig);
@@ -472,11 +479,27 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
     const fileEnv = parseEnvFile(fs.readFileSync(ENV_FILE, "utf8"));
     // The owner dashboards are on through testmiljo.env's «UNDER TEST» block,
     // whose allowlist must name exactly the seeded owners (fixed ids).
-    const seededSubjects = [...owners.rfb.map((o) => `rfb:${o.id}`), ...owners.gardssalg.map((o) => `gardssalg:${o.id}`)].sort();
+    // The owners with a withheld or declined badge (3b below) are left off the
+    // list on purpose: without «Mine valg» their portal page keeps the
+    // «Bestillinger» card, which is where the text about the badge is shown
+    // (tmci-8b, tmci-8c).
+    const withheldSql = `SELECT a.id AS v FROM agents a JOIN agent_claims c ON c.agent_id = a.id
+      WHERE a.id = ? AND c.status = 'verified' AND c.recommendation = 'farm_email_free_mail'
+        AND COALESCE(a.is_verified, 0) = 0 AND COALESCE(a.order_notifications_opt_in, 0) = 0`;
+    const declinedSql = `SELECT c.badge_declined_at AS v FROM agent_claims c WHERE c.agent_id = ? AND c.status = 'verified'`;
+    const withheldOwners = owners.rfb.filter((o) => readRfbValue(dir, withheldSql, o.id) === o.id);
+    const isDeclined = (id: string) => readRfbValue(dir, declinedSql, id) != null;
+    const withheldOwner = withheldOwners.find((o) => !isDeclined(o.id));
+    const declinedOwner = withheldOwners.find((o) => isDeclined(o.id));
+    const unlistedIds = new Set(withheldOwners.map((o) => o.id));
+    const seededSubjects = [
+      ...owners.rfb.filter((o) => !unlistedIds.has(o.id)).map((o) => `rfb:${o.id}`),
+      ...owners.gardssalg.map((o) => `gardssalg:${o.id}`),
+    ].sort();
     const fileSubjects = (fileEnv.OWNER_FEATURES_ALLOWED_SUBJECTS || "").split(",").map((s) => s.trim()).filter(Boolean).sort();
     check(
       JSON.stringify(fileSubjects) === JSON.stringify(seededSubjects),
-      "tmci-2b: testmiljo.env's OWNER_FEATURES_ALLOWED_SUBJECTS lists exactly the seeded owners",
+      "tmci-2b: testmiljo.env's OWNER_FEATURES_ALLOWED_SUBJECTS lists exactly the seeded owners, except those with a withheld or declined badge",
       `file ${fileSubjects.join(",")} — seed ${seededSubjects.join(",")}`,
     );
     Object.assign(fileEnv, {
@@ -557,6 +580,11 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
     };
 
     // ── 3a. Main pages, and the profiles they link to ───────────────────
+    // The first version of the site sends an old link on to the search, before express.static would answer with the file.
+    for (const [old, to] of [["/app", "/sok"], ["/app.html", "/sok"], ["/en/app", "/en/sok"]]) {
+      const sent = await request(port, RFB_HOST, old);
+      check(sent.status === 301 && sent.headers.location === to, `tmci-4: ${RFB_HOST}${old} sends to the search`, `${sent.status} ${sent.headers.location}`);
+    }
     for (const [host, pages] of Object.entries(MAIN_PAGES)) {
       const profiles = new Set<string>();
       for (const p of pages) {
@@ -597,6 +625,13 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
       if (!cookie) continue;
       rfbCookies.set(owner.id, cookie);
       const base = `/eier/${encodeURIComponent(owner.id)}`;
+      if (unlistedIds.has(owner.id)) {
+        // Off the pilot list (tmci-2b), like an owner in production today: the
+        // pages every owner has. The pilot pages («Mine valg», «Varer»,
+        // «Statistikk», «Profil») are covered by the listed owners.
+        for (const t of RFB_UNLISTED_OWNER_TAILS) await expect200(RFB_HOST, base + t, cookie);
+        continue;
+      }
       for (const t of RFB_OWNER_TAILS) {
         // The owner shell's menu (OWNER_DASHBOARD_ENABLED on) links to every page.
         await expect200(RFB_HOST, base + t, cookie, t === "" ? [] : [`${base}/ordrer`, `${base}/statistikk`, `${base}/valg`]);
@@ -612,6 +647,38 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
         const extra = t === "/portal" ? ['id="gc-address-form"', `action="${base}/adresse"`] : [];
         await expect200(OA_HOST, base + t, cookie, [...GARDSSALG_TABS.map((x) => `href="${base}${x}"`), ...extra]);
       }
+    }
+
+    // ── 3b. Owner with a withheld badge (punkt 4 A) ─────────────────────
+    // dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-eierskifte,
+    // slice 6: one seeded owner took over with a rule-1 code to a free-mail
+    // address — a verified claim with recommendation farm_email_free_mail, no
+    // «Verifisert» badge — and its owner pages answered 200 in the loop above.
+    check(!!withheldOwner && rfbCookies.has(withheldOwner.id),
+      "tmci-8: the seed has a logged-in RFB owner with a withheld badge (farm_email_free_mail, is_verified 0, orders off)",
+      JSON.stringify(owners.rfb));
+    // The text an owner with a withheld badge reads on the «Bestillinger» card
+    // is on its portal page, so it can be read in the test environment.
+    const withheldCookie = withheldOwner ? rfbCookies.get(withheldOwner.id) : undefined;
+    if (withheldOwner && withheldCookie) {
+      const page = await request(port, RFB_HOST, `/eier/${encodeURIComponent(withheldOwner.id)}/portal`, { cookie: withheldCookie });
+      check(
+        page.status === 200 && page.body.includes(OWNER_BADGE_WITHHELD_TEXT),
+        "tmci-8b: the owner with a withheld badge reads the text about it on the «Bestillinger» card (/portal)",
+        `status ${page.status}`,
+      );
+    }
+    // An owner whose withheld badge an admin declined reads Daniel's text
+    // (OWNER_BADGE_DECLINED_TEXT) on the same card, not the «kommer»-text.
+    const declinedCookie = declinedOwner ? rfbCookies.get(declinedOwner.id) : undefined;
+    check(!!declinedOwner && !!declinedCookie, "tmci-8c: the seed has a logged-in RFB owner whose withheld badge was declined", JSON.stringify(owners.rfb));
+    if (declinedOwner && declinedCookie) {
+      const page = await request(port, RFB_HOST, `/eier/${encodeURIComponent(declinedOwner.id)}/portal`, { cookie: declinedCookie });
+      check(
+        page.status === 200 && page.body.includes(OWNER_BADGE_DECLINED_TEXT) && !page.body.includes(OWNER_BADGE_WITHHELD_TEXT),
+        "tmci-8c: … and reads the declined text on the «Bestillinger» card (/portal)",
+        `status ${page.status}`,
+      );
     }
 
     // ── 3c. Orders: switch on and accept one (punkt 7 / AK7) ────────────

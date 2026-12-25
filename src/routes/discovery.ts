@@ -14,6 +14,7 @@
 import { Router, Request, Response } from "express";
 import { RFB_CHATGPT_APP_URL, RFB_CLAUDE_CONNECTOR_URL } from "../config/distribution-channels";
 import { marketplaceRegistry } from "../services/marketplace-registry";
+import { rfbJsonRpcMethods } from "../services/order-a2a-card";
 import { knowledgeService, publicOwnerAboutText } from "../services/knowledge-service";
 import { slugify } from "../utils/slug";
 import { failsProducerRoleGate, withoutOwnerHidden } from "../services/agent-visibility";
@@ -26,6 +27,9 @@ import { companyFooterLineHtml, companyOperatorSentence } from "../services/comp
 import { debioProcessText } from "../services/debio-approval";
 import { isForProdusenterPageEnabled } from "./rfb-for-produsenter";
 import { FRONT_PAGE_FAQ_ANCHOR } from "./front-page-faq";
+import { isRfbForsideV2Enabled } from "./rfb-forside-v2";
+import { rfbProducerLlmsSection } from "../services/produsent-ai-flater";
+import { guideLlmsLines } from "./produsentguider";
 
 /** ONE catalog number for every RFB discovery document (services/honest-count.ts); falls back to the list the handler already holds. */
 function rfbCatalogCount(fallback: number): number {
@@ -58,8 +62,20 @@ const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
 export function rfbFaqLlmsLines(): string {
   if (!isForProdusenterPageEnabled()) return "";
   return `
-- [Spørsmål og svar](${BASE_URL}/#${FRONT_PAGE_FAQ_ANCHOR}): Spørsmål og svar for kjøpere og produsenter på forsiden
+- [Spørsmål og svar](${BASE_URL}/#${FRONT_PAGE_FAQ_ANCHOR}): ${isRfbForsideV2Enabled() ? "Spørsmål og svar på forsiden" : "Spørsmål og svar for kjøpere og produsenter på forsiden"}
 - [For produsenter](${BASE_URL}/for-produsenter): Slik fungerer Rett fra Bonden for produsenter, med spørsmål og svar`;
+}
+
+// «Produsentløftet» P5-1 (A2A dev-request 2026-12-15-produsentloftet-p5): the
+// section an assistant reads when a PRODUCER asks how to be found (T13), and
+// under it the guides (P5-4). "" while PRODUSENT_AI_SVAR_ENABLED is off, so
+// llms.txt is byte-identical. Exported for tests.
+export function rfbProducerLlmsBlock(env: NodeJS.ProcessEnv = process.env): string {
+  return rfbProducerLlmsSection(
+    BASE_URL,
+    { forProdusenterPage: isForProdusenterPageEnabled(env), guideLines: guideLlmsLines("rfb", BASE_URL, env) },
+    env,
+  );
 }
 
 router.get("/llms.txt", (_req: Request, res: Response) => {
@@ -287,7 +303,7 @@ Content-Type: application/json
 - [Teknologi](${BASE_URL}/teknologi): Hvordan A2A-teknologien fungerer${rfbFaqLlmsLines()}
 - [Personvern](${BASE_URL}/personvern): Bare nødvendige informasjonskapsler (innlogging for selgere, språkvalg), ingen annonse- eller sporingscookies og ingen tredjeparts sporing. Sidebesøk og søk logges i vår egen database med saltet IP-hash.
 
-## ChatGPT-app
+${rfbProducerLlmsBlock()}## ChatGPT-app
 
 ChatGPT app — Rett fra Bonden: ${RFB_CHATGPT_APP_URL}
 
@@ -751,7 +767,17 @@ router.get("/.well-known/agents.json", (_req: Request, res: Response) => {
 // our REST API structure. This is the gold standard for API docs.
 // ═══════════════════════════════════════════════════════════════
 
+export function rfbOpenApiA2aMethods(): string[] {
+  return [...rfbJsonRpcMethods(), "agent/info"];
+}
+
+export function rfbOpenApiA2aDescription(methods: string[] = rfbOpenApiA2aMethods()): string {
+  return `Agent-to-agent communication. Supports methods: ${methods.join(", ")}. ` +
+    "message/stream, tasks/pushNotificationConfig/* and agent/getAuthenticatedExtendedCard are not supported (capabilities.streaming and pushNotifications are false).";
+}
+
 router.get("/openapi.json", (_req: Request, res: Response) => {
+  const a2aMethods = rfbOpenApiA2aMethods();
   res.header("Content-Type", "application/json");
   res.header("Cache-Control", "public, max-age=86400");
   res.json({
@@ -860,7 +886,7 @@ router.get("/openapi.json", (_req: Request, res: Response) => {
         post: {
           summary: "A2A JSON-RPC 2.0 endpoint",
           operationId: "a2aJsonRpc",
-          description: "Agent-to-agent communication. Supports methods: message/send, tasks/get, tasks/list, agent/info",
+          description: rfbOpenApiA2aDescription(a2aMethods),
           requestBody: {
             content: {
               "application/json": {
@@ -869,7 +895,7 @@ router.get("/openapi.json", (_req: Request, res: Response) => {
                   required: ["jsonrpc", "method", "id"],
                   properties: {
                     jsonrpc: { type: "string", const: "2.0" },
-                    method: { type: "string", enum: ["message/send", "tasks/get", "tasks/list", "agent/info"] },
+                    method: { type: "string", enum: a2aMethods },
                     params: { type: "object" },
                     id: { type: "string" },
                   },

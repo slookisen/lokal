@@ -342,7 +342,8 @@ export function redeemClaimActionLink(token: unknown, opts: { now?: Date; db?: D
     if (ctx.action === "approve") {
       const r = applyClaimApprove(ctx.claim_id);
       if (!r.ok) { refusedCtx = ctx; throw new DecisionRefused(r.error); }
-      approved = { agentId: r.agentId, email: r.email, isVerified: r.isVerified };
+      // A badge-only approval (slice 6) sends no login mail: the owner has access.
+      approved = r.badgeOnly ? undefined : { agentId: r.agentId, email: r.email, isVerified: r.isVerified };
       result = "approved";
     } else if (ctx.action === "reject") {
       const r = applyClaimReject(ctx.claim_id);

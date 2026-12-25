@@ -46,7 +46,11 @@ import { poststedForPostnummer } from "../services/norway-postnummer";
 import { isCrossSiteWrite, writeGuardRefusedBody, WRITE_GUARD_REFUSED_TITLE, WRITE_GUARD_CONTACT_OPPLEVAGENT } from "../middleware/same-origin-write";
 import { SlidingWindowCap } from "../services/a2a-traffic-classifier";
 import { getDb as getVerticalDb } from "../database/db-factory";
+import { getDb as getMainDb } from "../database/init";
+import { isClaimBannerClick, recordClaimBannerClick } from "../services/claim-banner-clicks";
 import crypto from "crypto";
+import { isGardssalgSelfRegisterEnabled, confirmGardssalgVisitAddress } from "../services/gardssalg-self-register";
+import { visitAddressConfirmCardHtml } from "./gardssalg-self-register";
 
 // ─────────────────────────────────────────────────────────────────
 // GÅRDSSALG PRODUCER OWNER-CLAIM — dev-request 2026-07-21-opplevagent-
@@ -629,6 +633,15 @@ router.get("/kategori/gardssalg/eier/:providerSlug", generalLimiter, async (req:
     const provider = getClaimProviderBySlug(slug);
     if (!provider) return res.status(404).send(notFoundPage());
 
+    // «Produsentløftet» (A2A dev-request 2026-12-15-produsentloftet-p1, P1-3):
+    // the profile banner's button comes here with ?ref=profilbanner. The click
+    // is counted (day and profile, nothing else); never while the flag is off.
+    try {
+      if (isClaimBannerClick(req.query.ref, req.headers["user-agent"])) {
+        recordClaimBannerClick(getMainDb(), "experiences", String(provider.id));
+      }
+    } catch { /* counting must never break the page */ }
+
     // Slice 5 (dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-
     // testfunn): the logged-in owner of THIS profile, with the owner dashboard
     // on, goes straight to «Oversikt» instead of «Er dette din bedrift?».
@@ -1017,7 +1030,7 @@ router.get("/kategori/gardssalg/eier/:providerSlug/portal", generalLimiter, (req
           <div id="gc-save-status" aria-live="polite"></div>
         </form>
         <form id="gc-release-form" method="post" action="${releaseAction}"></form>
-      </div>${ownerAddressCardHtml(slug, provider, req.query as Record<string, unknown>)}
+      </div>${ownerAddressCardHtml(slug, provider, req.query as Record<string, unknown>)}${ownerVisitAddressCardHtml(slug, provider.id, req.query as Record<string, unknown>)}
       ${mineValg && ownerControlsVisibility(visibilityState) ? mineValgMovedCardHtml(slug) : visibilityCardHtml(slug, visibilityState)}
       ${dashboardOn ? "" : `<div class="gc-card">
         <h2>Statistikk</h2>
@@ -1410,6 +1423,83 @@ router.post(
     } catch (err) {
       console.error("[gardssalg-claim] POST update-address error:", err);
       return res.status(500).json({ success: false, error: "feil", message: "Klarte ikke å lagre adressen. Prøv igjen." });
+    }
+  },
+);
+
+// ─────────────────────────────────────────────────────────────────
+// Skive 5 of the self-registration dev-request (2026-11-01-opplevagent-
+// drikkeprodusent-selvregistrering): the owner of an approved self-
+// registered sole proprietorship (ENK) confirms the Brreg address is the
+// visiting address. Until then no public surface shows the street address,
+// postnummer or map point (services/gardssalg-enk-address.ts). The route
+// exists only while GARDSSALG_SELF_REGISTER_ENABLED is on (off → next('route'),
+// 404, nothing read or written); POST only. Same checks as the address POST
+// above: the producer row (404), the owner session (login page), the
+// session is this producer's and a live claim (403), the same-origin write
+// check (isCrossSiteWrite, 403).
+//   POST /kategori/gardssalg/eier/:providerSlug/besoksadresse   303 back to the card
+// ─────────────────────────────────────────────────────────────────
+
+export const GARDSSALG_OWNER_VISIT_ADDRESS_SUFFIX = "/besoksadresse";
+
+/** The portal's «Besøksadresse» card: "" unless the flag is on and the row is a self-registered ENK whose address is hidden. Never throws. */
+function ownerVisitAddressCardHtml(slug: string, providerId: string, q: Record<string, unknown>): string {
+  try {
+    if (!isGardssalgSelfRegisterEnabled()) return "";
+    const row = getVerticalDb("experiences")
+      .prepare(`SELECT adresse, postnummer, poststed, origin, organisasjonsform, visit_address_confirmed_at FROM experience_providers WHERE id = ?`)
+      .get(providerId) as
+      | { adresse: string | null; postnummer: string | null; poststed: string | null; origin: string | null; organisasjonsform: string | null; visit_address_confirmed_at: string | null }
+      | undefined;
+    if (!row) return "";
+    const confirmedNow = q.besoksadresse === "bekreftet";
+    const card = visitAddressConfirmCardHtml(row, {
+      action: `/kategori/gardssalg/eier/${encodeURIComponent(slug)}${GARDSSALG_OWNER_VISIT_ADDRESS_SUFFIX}`,
+      wrapClass: "gc-card",
+      buttonClass: "gc-btn gc-btn-primary",
+      showConfirmed: confirmedNow,
+    });
+    if (!card) return "";
+    const notice = q.besoksadresse === "feil"
+      ? `<div class="gc-alert gc-alert-error" role="alert">Klarte ikke å bekrefte adressen. Prøv igjen.</div>`
+      : confirmedNow
+      ? `<div class="gc-alert gc-alert-ok" role="status">Takk! Adressen er bekreftet og vises nå på profilen.</div>`
+      : "";
+    return notice ? card.replace("<h2>Besøksadresse</h2>", `<h2>Besøksadresse</h2>${notice}`) : card;
+  } catch {
+    return "";
+  }
+}
+
+router.post(
+  `/kategori/gardssalg/eier/:providerSlug${GARDSSALG_OWNER_VISIT_ADDRESS_SUFFIX}`,
+  generalLimiter,
+  (_req: Request, _res: Response, next: (arg?: unknown) => void) => (isGardssalgSelfRegisterEnabled() ? next() : next("route")),
+  express.urlencoded({ extended: false, limit: "4kb" }),
+  (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    const slug = String((req.params as any).providerSlug || "");
+    const base = `/kategori/gardssalg/eier/${encodeURIComponent(slug)}/portal`;
+    try {
+      const provider = getClaimProviderBySlug(slug);
+      if (!provider) return res.status(404).send(notFoundPage());
+      const session = sessionFromRequest(req);
+      if (!session.valid || !session.token) return res.redirect(303, `/kategori/gardssalg/eier/${encodeURIComponent(slug)}`);
+      if (session.providerId !== provider.id || !isGardssalgProviderClaimed(provider.id)) {
+        return res.status(403).send(shell("Ingen tilgang", `<div class="gc-card"><h1>Ingen tilgang</h1><p>Du har ikke tilgang til denne produsenten.</p></div>`));
+      }
+      if (isCrossSiteWrite(req)) {
+        return res.status(403).send(shell(WRITE_GUARD_REFUSED_TITLE, `<div class="gc-card">${writeGuardRefusedBody({
+          contact: WRITE_GUARD_CONTACT_OPPLEVAGENT, backHref: base, backLabel: "Tilbake til eiersiden",
+        })}</div>`));
+      }
+      const out = confirmGardssalgVisitAddress(provider.id, "owner");
+      if (!out.ok) return res.redirect(303, `${base}?besoksadresse=feil#besoksadresse`);
+      return res.redirect(303, `${base}?besoksadresse=bekreftet#besoksadresse`);
+    } catch (err) {
+      console.error("[gardssalg-claim] POST besoksadresse error:", err);
+      return res.redirect(303, `${base}?besoksadresse=feil#besoksadresse`);
     }
   },
 );

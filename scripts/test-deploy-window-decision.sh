@@ -40,4 +40,18 @@ t "schedule late 06:45"     false EVENT=schedule NOW_HHMM=0645 LIVE_SHA=abc THIS
 t "schedule 21:00 ok"       true  EVENT=schedule NOW_HHMM=2100 LIVE_SHA=abc THIS_SHA=def
 t "schedule NOW_HHMM junk"  true  EVENT=schedule NOW_HHMM=xx LIVE_SHA=abc THIS_SHA=abc
 t "schedule NOW_HHMM empty" true  EVENT=schedule LIVE_SHA=abc THIS_SHA=abc
+C="EVENT=workflow_dispatch ACTOR=github-actions[bot] CATCHUP=true"
+t "catch-up unequal SHA"    true  $C NOW_HHMM=1220 LIVE_SHA=abc THIS_SHA=def
+t "catch-up equal SHA"      false $C NOW_HHMM=1220 LIVE_SHA=abc THIS_SHA=abc
+t "catch-up 06:20 ok"       true  $C NOW_HHMM=0620 LIVE_SHA=abc THIS_SHA=def
+t "catch-up 06:29 ok"       true  $C NOW_HHMM=0629 LIVE_SHA=abc THIS_SHA=def
+t "catch-up 06:30 blocked"  false $C NOW_HHMM=0630 LIVE_SHA=abc THIS_SHA=def
+t "catch-up 09:29 blocked"  false $C NOW_HHMM=0929 LIVE_SHA=abc THIS_SHA=def
+t "catch-up 09:30 ok"       true  $C NOW_HHMM=0930 LIVE_SHA=abc THIS_SHA=def
+t "catch-up clock junk"     false $C NOW_HHMM=xx LIVE_SHA=abc THIS_SHA=def
+t "catch-up clock empty"    false $C LIVE_SHA=abc THIS_SHA=def
+t "catch-up ignores PR rules in send window" false $C NOW_HHMM=0800 LIVE_SHA=abc THIS_SHA=def PR_LOOKUP=ok PR_COUNT=1 PR_MERGED_BY=slookisen
+t "bot dispatch CATCHUP=false waits" false $B CATCHUP=false NOW_HHMM=1220 LIVE_SHA=abc THIS_SHA=def PR_MERGED_BY=github-actions[bot]
+t "human dispatch with catch-up input stays manual" true EVENT=workflow_dispatch ACTOR=slookisen CATCHUP=true NOW_HHMM=0800 LIVE_SHA=abc THIS_SHA=abc
+t "push ignores CATCHUP"    false $P CATCHUP=true NOW_HHMM=1220 LIVE_SHA=abc THIS_SHA=def PR_MERGED_BY=github-actions[bot]
 exit $fail

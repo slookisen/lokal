@@ -13,6 +13,7 @@
 #   NOW_HHMM        current UTC time as HHMM (e.g. 0645)
 #   LIVE_SHA        prod /health.git_sha ("" if unknown)
 #   THIS_SHA        commit being considered (schedule: main HEAD)
+#   CATCHUP         "true" for the drift sweep's window catch-up (input window_catchup)
 #
 # Output: one line "deploy=true|false reason=<text>" on stdout. Always exit 0.
 #
@@ -22,8 +23,11 @@
 # ACTOR=github-actions[bot]. Such a dispatch is NOT a manual deploy: it is
 # evaluated with the same rules as a push of THIS_SHA (revert / merged by
 # Daniel / label deploy-nå / PR lookup fail-open), so a fleet merge waits for
-# the window unless one of those rules matches. A dispatch by anyone else
-# (including an empty/unknown actor) counts as manual and deploys now.
+# the window unless one of those rules matches. With CATCHUP=true the bot
+# dispatch replaces a scheduled run that never started, so the schedule rules
+# apply instead, except that an unparseable clock fails closed. A dispatch by
+# anyone else (including an empty/unknown actor) counts as manual and deploys
+# now, whatever CATCHUP says.
 set -u
 DANIEL="slookisen"
 BOT="github-actions[bot]"
@@ -52,26 +56,34 @@ merged_commit_rules() {
   out false "${p}waiting for deploy window"
 }
 
+# Rules for a window run. $1: "schedule" or "catch-up".
+schedule_rules() {
+  local p=$1 hhmm
+  # Never inside the 06:30-09:30 UTC send window (cron times already avoid it).
+  case "${NOW_HHMM:-}" in
+    [0-9][0-9][0-9][0-9]) ;;
+    *)
+      [ "$p" = "schedule" ] || out false "$p: NOW_HHMM unparseable (fail-closed)"
+      out true "NOW_HHMM unparseable ('${NOW_HHMM:-}') (fail-open)" ;;
+  esac
+  hhmm=$((10#$NOW_HHMM))
+  if [ "$hhmm" -ge 630 ] && [ "$hhmm" -lt 930 ]; then
+    out false "$p inside 06:30-09:30 UTC send window"
+  fi
+  if [ -n "${LIVE_SHA:-}" ] && [ "$LIVE_SHA" = "${THIS_SHA:-}" ]; then
+    out false "$p: prod already runs main HEAD"
+  fi
+  out true "$p window: main HEAD differs from prod (${LIVE_SHA:-unknown})"
+}
+
 case "${EVENT:-}" in
   workflow_dispatch)
     if [ "${ACTOR:-}" = "$BOT" ]; then
+      if [ "${CATCHUP:-false}" = "true" ]; then schedule_rules "catch-up"; fi
       merged_commit_rules "gate dispatch: "
     fi
     out true "manual workflow_dispatch" ;;
-  schedule)
-    # Never inside the 06:30-09:30 UTC send window (cron times already avoid it).
-    case "${NOW_HHMM:-}" in
-      [0-9][0-9][0-9][0-9]) ;;
-      *) out true "NOW_HHMM unparseable ('${NOW_HHMM:-}') (fail-open)" ;;
-    esac
-    hhmm=$((10#$NOW_HHMM))
-    if [ "$hhmm" -ge 630 ] && [ "$hhmm" -lt 930 ]; then
-      out false "schedule inside 06:30-09:30 UTC send window"
-    fi
-    if [ -n "${LIVE_SHA:-}" ] && [ "$LIVE_SHA" = "${THIS_SHA:-}" ]; then
-      out false "schedule: prod already runs main HEAD"
-    fi
-    out true "schedule window: main HEAD differs from prod (${LIVE_SHA:-unknown})" ;;
+  schedule) schedule_rules "schedule" ;;
   push) merged_commit_rules "" ;;
   *) out true "unknown event '${EVENT:-}' (fail-open)" ;;
 esac

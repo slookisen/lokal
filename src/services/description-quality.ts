@@ -30,7 +30,7 @@
 // signal, or several weaker nav-word signals *clustered together*) rather
 // than penalizing any single normal-sounding word in isolation.
 
-import { containsOrganicClaim, isDebioVerifiedValue, stripOrganicFromEntry } from "./organic-claims";
+import { containsOrganicClaim, isDebioVerifiedValue, isOrganicListEntry, stripOrganicFromEntry } from "./organic-claims";
 
 // Strong, near-unambiguous nav/menu tokens that legitimately show up on
 // scraped nav bars and skip-links, but essentially never as ordinary words
@@ -329,8 +329,25 @@ export function isJunkDescription(text: string | null | undefined): boolean {
 //   - "Vi bruker moderne verktøy og teknologi for å sikre kvalitet i alle
 //      ledd av produksjonen."                                  -> false
 //     (names "moderne verktøy"; no code syntax)
+//
+// Judges the text as given AND with its HTML codes decoded, so a gate or a
+// reader gives the same verdict whichever of the two it holds
+// («&lt;script&gt;…» is what a page would show as «<script>…»).
 export function looksLikeCodeArtifact(text: string | null | undefined): boolean {
   if (!text || typeof text !== "string") return false;
+  if (isCodeArtifactAsWritten(text)) return true;
+  return hasHtmlEntity(text) && isCodeArtifactAsWritten(decodeEntitiesFully(text));
+}
+
+/**
+ * «{» and a CSS property (or a custom one, «--min-viewport») with its value, up
+ * to the «;». Words a person could put in braces («{min: 10; maks: 40}») count
+ * only in their CSS form with a hyphen («min-width»).
+ */
+const CSS_RULE_BODY =
+  /\{\s*(?:--[a-z]|(?:align|box|flex|grid|justify|letter|line|list|max|min|object|text|vertical|white|word|-webkit|-moz|-ms)-[a-z]|(?:background|border|bottom|clear|color|content|cursor|display|filter|flex|float|font|gap|grid|height|left|margin|opacity|outline|overflow|padding|position|right|top|transform|transition|visibility|width|z-index)(?:-[a-z]|\s*:))[^{};]{0,300};/i;
+
+function isCodeArtifactAsWritten(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
 
@@ -365,6 +382,23 @@ export function looksLikeCodeArtifact(text: string | null | undefined): boolean 
     trimmed.includes("Static.SQUARESPACE_CONTEXT");
   if (providerSignatureSignal) return true;
 
+  // Class 1c — unambiguous alone: page code that is not a script tag. Found
+  // live 2026-12-22 in 11 of 1721 descriptions, where the scrape took the
+  // page title and then the first inline style, script or template («Fokhol
+  // Gård – … :root{--wp--preset--aspect-ratio--square»). Each pattern is
+  // syntax, never a word: a CSS rule body with a CSS property («{font-size:
+  // 16px;»), a CSS root, font or media block, an unfilled template field
+  // («{{product.name}}»), a strict-mode directive, or a named function with
+  // its body. Two neighbouring `\s*` around an optional word is quadratic on
+  // a long run of spaces; none of these has that.
+  const pageCodeSignal =
+    CSS_RULE_BODY.test(trimmed) ||
+    /:root\s*\{|--wp--|@font-face\s*\{|@media[^{}()]{0,60}\(\s*(?:min-|max-|width|height|orientation|prefers-|hover|pointer)/i.test(trimmed) ||
+    /\{\{\s*[A-Za-z_$][\w$.]*\s*(?:\|[^{}]*)?\}\}/.test(trimmed) ||
+    /["']use strict["']\s*;/.test(trimmed) ||
+    /\bfunction\s+[A-Za-z_$][\w$]*\s*\([\w$,\s]*\)\s*\{/.test(trimmed);
+  if (pageCodeSignal) return true;
+
   // Class 2 — CMS/framework bootstrap tokens. `document.` is anchored the
   // same way `window.` already was — the identifier right after the dot
   // must itself be immediately followed by `.`/`(` (an actual member-
@@ -398,7 +432,9 @@ export function looksLikeCodeArtifact(text: string | null | undefined): boolean 
     (/\bconst\s+\w+\s*=/.test(trimmed) ? 1 : 0);
   const repeatedVarDeclarations = (trimmed.match(/\bvar\s+\w+\s*=/g) ?? []).length;
   // Paren-wrapped IIFE: `(function(...){ ... })(...)`.
-  const isParenIifeWrapper = /\(\s*function\s*\([^)]*\)\s*\{/.test(trimmed) && /\}\s*\)\s*\(/.test(trimmed);
+  // `[^()]*`, not `[^)]*`: a scan stops at the next «(», so «function(» written
+  // ten thousand times is read once and not once per repetition.
+  const isParenIifeWrapper = /\(\s*function\s*\([^()]*\)\s*\{/.test(trimmed) && /\}\s*\)\s*\(/.test(trimmed);
   // Unary-operator IIFE: `!function(...){ ... }(...)` (the classic Facebook
   // Pixel bootstrap shape) and its siblings `+function(`/`-function(`/
   // `~function(` — all four unary operators are used interchangeably in
@@ -413,7 +449,7 @@ export function looksLikeCodeArtifact(text: string | null | undefined): boolean 
   // check above (an unrelated `}(` substring could in principle exist
   // elsewhere in a very large string, but that shape essentially never
   // occurs in Norwegian prose).
-  const isUnaryIifeWrapper = /[!+\-~]\s*function\s*\([^)]*\)\s*\{/.test(trimmed) && /\}\s*\(/.test(trimmed);
+  const isUnaryIifeWrapper = /[!+\-~]\s*function\s*\([^()]*\)\s*\{/.test(trimmed) && /\}\s*\(/.test(trimmed);
   const isIifeWrapper = isParenIifeWrapper || isUnaryIifeWrapper;
   const hasAssignmentActivity =
     distinctAssignmentKeywords >= 2 || repeatedVarDeclarations >= 2 || isIifeWrapper;
@@ -672,6 +708,9 @@ export function looksTruncatedMidWord(text: string | null | undefined): boolean 
 
 /** Sentence-level predicates for an internal verification/pipeline note. */
 const INTERNAL_NOTE_SENTENCE_RULES: readonly RegExp[] = [
+  // What the market scraper wrote as the text of a place it found, until 2026-12-25.
+  /^\(auto-opprettet fra bondens marked-skraper\b/i,
+  /^venter daniel-bekreftelse\b/i,
   // "NB: … verifier …" — an editorial aside addressed at the fleet.
   /\bnb:\s*[^]*?\bverifier\b/i,
   // "… bør bekreftes av verifier" (with or without the NB: prefix).
@@ -681,6 +720,13 @@ const INTERNAL_NOTE_SENTENCE_RULES: readonly RegExp[] = [
   /\bverifisering pågår\b/i,
   // "Kontakt(en) (er) ikke verifisert".
   /\bkontakt(?:en)?\s+(?:er\s+)?ikke verifisert\b/i,
+  // «Oppdaget via <routine or register>»: what /admin/agents/register wrote as
+  // the text of a new profile without one until 2026-12-25. 27 public profiles
+  // had it as their whole description that day, in the page's description, in
+  // search and in the answers to AI assistants.
+  // Known sources only (a routine's or a file's name, a register), so a
+  // producer's own «Oppdaget via Instagram …» stays.
+  /^oppdaget via (?:[a-z0-9]+(?:[-_][a-z0-9]+)+|(?:brreg|brønnøysund|debio|hanen|bondens marked|openstreetmap|osm)\b[^!?]{0,60}|discovery|automatisk registrering)[.!?]?$/i,
 ];
 
 /** True iff ONE sentence is an internal verification/pipeline note. */
@@ -739,12 +785,28 @@ export function stripInternalNotes(text: string | null | undefined): string {
 // Only the entities a scrape realistically leaves behind. Idempotent, and a
 // no-op on text without entities, so it is safe to wrap around any prose.
 
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+/**
+ * Letters and punctuation scraped copy spells as named entities. Shared with
+ * search-enrich.ts's decoder (the homepage refresh that writes `about`), so a
+ * name added here is decoded where the text is stored as well as where it is
+ * shown. `amp`, `lt` and `gt` are NOT here: the two decoders treat them
+ * differently on purpose.
+ */
+export const TEXT_NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
   aring: "å", Aring: "Å", oslash: "ø", Oslash: "Ø", aelig: "æ", AElig: "Æ",
-  eacute: "é", egrave: "è", uuml: "ü", ouml: "ö", auml: "ä", ndash: "–", mdash: "—",
-  hellip: "…", laquo: "«", raquo: "»", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
-};
+  aacute: "á", Aacute: "Á", agrave: "à", acirc: "â", auml: "ä", Auml: "Ä",
+  ccedil: "ç", eacute: "é", Eacute: "É", egrave: "è", Egrave: "È", ecirc: "ê", euml: "ë",
+  ntilde: "ñ", oacute: "ó", ograve: "ò", Ograve: "Ò", ocirc: "ô", Ocirc: "Ô", ouml: "ö", Ouml: "Ö",
+  uacute: "ú", uuml: "ü", Uuml: "Ü", yacute: "ý", eth: "ð", thorn: "þ", szlig: "ß",
+  ndash: "–", mdash: "—", hellip: "…", laquo: "«", raquo: "»",
+  lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
+  acute: "´", middot: "·", bull: "•", deg: "°", frac12: "½", times: "×", euro: "€",
+});
+
+const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+  ...TEXT_NAMED_ENTITIES,
+});
 
 /** Decode numeric (&#39; &#039; &#x27;) and common named HTML entities. */
 export function decodeHtmlEntities(text: string | null | undefined): string {
@@ -753,13 +815,166 @@ export function decodeHtmlEntities(text: string | null | undefined): string {
   return text
     .replace(/&#x([0-9a-f]{1,6});/gi, (_, hex) => safeFromCodePoint(parseInt(hex, 16)))
     .replace(/&#(\d{1,7});/g, (_, dec) => safeFromCodePoint(parseInt(dec, 10)))
-    .replace(/&([a-zA-Z]{2,8});/g, (m, name) => (name in NAMED_ENTITIES ? NAMED_ENTITIES[name] : m));
+    .replace(/&([a-zA-Z]{2,8}|frac12);/g, (m, name) => (Object.hasOwn(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name] : m));
 }
 
 function safeFromCodePoint(cp: number): string {
-  // Never decode into control characters or the surrogate range.
-  if (!Number.isFinite(cp) || cp < 0x20 || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return "";
+  // Never decode into control characters (C0, DEL, C1) or the surrogate range.
+  if (!Number.isFinite(cp) || cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) return "";
+  // The private-use area is where icon fonts keep their glyphs («&#xE145;» in
+  // front of a phone number): an empty box in every other font, never text.
+  if (isPrivateUse(cp)) return "";
+  // A numeric non-breaking space reads as the named one does.
+  if (cp === 0xa0) return " ";
   return String.fromCodePoint(cp);
+}
+
+/** The BMP private-use area, U+E000–U+F8FF (icon fonts). */
+export function isPrivateUse(cp: number): boolean {
+  return cp >= 0xe000 && cp <= 0xf8ff;
+}
+
+/**
+ * decodeHtmlEntities until nothing more decodes. Text scraped twice carries
+ * its codes twice («&amp;#229;» is «å»), and prose can pass through more than
+ * one of the steps below, so the result must not depend on how many times it
+ * was decoded. A chain of encoded ampersands («&amp;amp;amp;») is taken in one
+ * step; the bound on the rounds is a stop for hostile input, not a limit real
+ * copy reaches.
+ */
+function decodeEntitiesFully(text: string | null | undefined): string {
+  if (!text || typeof text !== "string") return "";
+  let current = decodeHtmlEntities(text.replace(/&(?:(?:amp|#0{0,4}38|#[xX]0{0,4}26);)+/g, "&"));
+  for (let i = 0; i < 4 && current.includes("&"); i++) {
+    const next = decodeHtmlEntities(current);
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+/**
+ * Remove the HTML tags scraped text can carry («Liamyrane 6<br />5132
+ * Nyborg»): a line break tag and the end of a block (</p>, </div>, </li>,
+ * </h1>…) become `lineBreak`, other tags are removed, and the lines are
+ * trimmed, with empty ones dropped. Only tag-shaped text counts as a tag
+ * («<b>», «</p>», «<a href=…>»), so «a < b» and «<3» stay; each pattern is
+ * linear in the text. Text without a tag is returned exactly as given.
+ *
+ * A stored description can end inside a tag, cut off before its «>»
+ * («<div data-…», «<link rel='stylesheet' …»). A «<» (or «</») and a letter
+ * with no «<» or «>» after it, to the end of the text, is such a fragment and
+ * is removed too. The trade-off: a tag left unclosed in the middle of the text
+ * looks the same, so the text after it goes with it («Velkommen <img src="x"
+ * Vi selger lam» keeps «Velkommen»). Showing less is the safer side; a tag's
+ * attributes never reach the text.
+ *
+ * This makes text readable. It is not a sanitizer: whoever puts the text on a
+ * page still escapes it.
+ */
+export function stripHtmlTags(text: string, lineBreak = "\n"): string {
+  const withBreaks = text
+    .replace(/<br\s*\/?>|<\/(?:p|div|li|h[1-6]|tr)\s*>/gi, "\n")
+    .replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/g, "")
+    .replace(/<\/?[a-zA-Z][^<>]*$/, "");
+  if (withBreaks === text) return text;
+  return withBreaks
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(lineBreak);
+}
+
+/** One code decodeHtmlEntities replaces: a number, or a name it knows. */
+const KNOWN_ENTITY = new RegExp(`&(?:#[xX][0-9a-fA-F]{1,6}|#\\d{1,7}|${Object.keys(NAMED_ENTITIES).join("|")});`);
+
+/** Does the text carry an HTML code (entity) that decodes to something? Stops at the first one. */
+export function hasHtmlEntity(text: string | null | undefined): boolean {
+  return typeof text === "string" && KNOWN_ENTITY.test(text);
+}
+
+const HTML_TAG_NAMES =
+  "a|abbr|address|article|aside|audio|b|big|blockquote|body|br|button|canvas|center|cite|code|col|colgroup|dd|div|dl|dt|em|embed|fieldset|figcaption|figure|font|footer|form|h[1-6]|head|header|hr|html|i|iframe|img|input|ins|label|legend|li|link|main|mark|meta|nav|noscript|object|ol|option|p|path|picture|pre|q|s|script|section|select|small|source|span|strike|strong|style|sub|sup|svg|table|tbody|td|textarea|tfoot|th|thead|title|tr|u|ul|video|wbr";
+const HTML_TAG = new RegExp(`</?(?:${HTML_TAG_NAMES})(?:\\s[^<>]*)?/?>`, "gi");
+/** «<br», «</p» or «<div» as the last thing in the text. */
+const BARE_TAG_AT_END = new RegExp(`</?(?:${HTML_TAG_NAMES})\\s*/?$`, "i");
+/**
+ * An HTML tag with an attribute, cut off before its «>» at the end of the text
+ * («Findal Gård | Et godt sted å være <link rel='stylesheet' id=…»): a scrape
+ * that stopped inside the page's markup.
+ */
+const CUT_OFF_TAG = new RegExp(`<(?:${HTML_TAG_NAMES})\\s+[a-zA-Z][\\w:-]*\\s*=[^<>]*$`, "i");
+
+function hasCutOffTag(text: string | null | undefined): boolean {
+  return typeof text === "string" && text.includes("<") && CUT_OFF_TAG.test(text);
+}
+
+/**
+ * Takes away HTML tags, and only those. Stricter than stripHtmlTags (which MCP
+ * uses on the text of one answer) because the result is also stored: a name in
+ * angle brackets («<Kari Hansen>») and a stray «<» with words after it
+ * («barn <b år gratis. Åpent hver lørdag») are a person's text and stay.
+ */
+function stripKnownHtmlTags(text: string): string {
+  const withBreaks = text
+    .replace(/<br\s*\/?>|<\/(?:p|div|li|h[1-6]|tr)\s*>/gi, "\n")
+    .replace(HTML_TAG, "")
+    .replace(CUT_OFF_TAG, "")
+    .replace(BARE_TAG_AT_END, "");
+  if (withBreaks === text) return text;
+  return withBreaks.split("\n").map((line) => line.trim()).filter(Boolean).join("\n");
+}
+
+/**
+ * A stored producer text as every reader should get it: HTML codes decoded,
+ * and the tags that were written as codes («&lt;p&gt;Vi selger…») removed, as
+ * is a tag the scrape cut off at the end (CUT_OFF_TAG). Text with neither is
+ * returned exactly as it is, so this is safe around any value. The result is
+ * plain text and can contain «<»: a page escapes it, as it does with every
+ * other text.
+ *
+ * Page code is returned exactly as it is too. Taking the tags out of
+ * «<script>fbq('init')…</script>» would leave the script as prose, with
+ * nothing left for looksLikeCodeArtifact / isJunkDescription to recognise.
+ *
+ * Used where rows become the agent every surface reads (marketplace-registry
+ * rowToAgent), because rows an owner has locked keep their stored text.
+ */
+export function readableProse<T extends string | null | undefined>(text: T): T | string {
+  return cleanedProse(text) ?? text;
+}
+
+/** The text readableProse gives, or null when it is to be left exactly as it is. */
+function cleanedProse(text: string | null | undefined): string | null {
+  if (typeof text !== "string") return null;
+  const coded = hasHtmlEntity(text);
+  if (!coded && !hasCutOffTag(text)) return null;
+  let plain = coded ? decodeEntitiesFully(text) : text;
+  if (isCodeArtifactAsWritten(text) || (coded && isCodeArtifactAsWritten(plain))) return null;
+  // Again while it changes: «<scr<b>ipt>» is a tag only once «<b>» is gone.
+  for (let i = 0; i < 4; i++) {
+    const next = stripKnownHtmlTags(plain);
+    if (next === plain) break;
+    plain = next;
+  }
+  return plain.replace(/[ \t]{2,}/g, " ").trim();
+}
+
+/**
+ * readableProse for a value about to be STORED. The one difference: a «<» that
+ * could open a tag is kept as «&lt;», so decoding on the way in can never put
+ * markup in the database that was not there before. (readableProse shows it as
+ * «<» again.) Idempotent; text readableProse would leave alone is stored exactly
+ * as given, page code included: the write doors refuse that by its own check.
+ */
+export function storableProse<T extends string | null | undefined>(text: T): T | string {
+  const cleaned = cleanedProse(text);
+  return cleaned === null ? text : cleaned.replace(/<(?=[a-zA-Z/!?])/g, "&lt;");
+}
+
+/** storableProse for a name. A name of nothing but icon codes is kept as given, never stored empty. */
+export function storableName(name: string): string {
+  return storableProse(name) || name;
 }
 
 /**
@@ -768,7 +983,7 @@ function safeFromCodePoint(cp: number): string {
  * a note-only value, exactly like stripInternalNotes.
  */
 export function normalizeProse(text: string | null | undefined): string {
-  return stripInternalNotes(decodeHtmlEntities(text));
+  return stripInternalNotes(decodeEntitiesFully(text));
 }
 
 // ─── looksLikeThemeSpam — gambling/"theme spam" from a hijacked domain ───────
@@ -963,13 +1178,17 @@ export function organicClaimGateApplies(
  * other entry — and every non-string element — is kept in place, unchanged.
  * No de-duplication (a list without organic words comes back equal).
  * `changed` = something was stripped.
+ *
+ * `kind` is "name" for a list of product names: «KRAV», «Bio» and «Eco» are
+ * label words in a label list only (organic-claims.ts), and a product name
+ * is cut by the words it was cut by before («Bio-egg» stays).
  */
-export function stripOrganicListForWrite<T>(list: readonly T[]): { list: T[]; changed: boolean } {
+export function stripOrganicListForWrite<T>(list: readonly T[], kind: "label" | "name" = "label"): { list: T[]; changed: boolean } {
   const out: T[] = [];
   let changed = false;
   for (const item of list) {
     if (typeof item !== "string") { out.push(item); continue; }
-    const cleaned = stripOrganicFromEntry(item);
+    const cleaned = stripOrganicFromEntry(item, kind);
     if (cleaned === null) { changed = true; continue; }
     if (cleaned !== item) changed = true;
     out.push(cleaned as unknown as T);
@@ -982,7 +1201,7 @@ export function stripOrganicListForWrite<T>(list: readonly T[]): { list: T[]; ch
  * word is dropped whole (S0b's stripOrganicCategories rule), others kept.
  */
 export function stripOrganicCategoriesForWrite<T>(list: readonly T[]): { list: T[]; changed: boolean } {
-  const out = list.filter((c) => !(typeof c === "string" && containsOrganicClaim(c)));
+  const out = list.filter((c) => !(typeof c === "string" && isOrganicListEntry(c)));
   return { list: out, changed: out.length !== list.length };
 }
 
@@ -1004,7 +1223,7 @@ export function gateOrganicProductsForWrite<T>(products: readonly T[]): OrganicP
   for (let i = 0; i < products.length; i++) {
     const p = products[i] as unknown;
     if (typeof p === "string") {
-      const cleaned = stripOrganicFromEntry(p);
+      const cleaned = stripOrganicFromEntry(p, "name");
       if (cleaned === null) { changed = true; continue; }
       if (cleaned !== p) changed = true;
       out.push(cleaned as unknown as T);
@@ -1017,7 +1236,7 @@ export function gateOrganicProductsForWrite<T>(products: readonly T[]): OrganicP
     }
     let next: Record<string, unknown> = obj;
     if (typeof obj.name === "string") {
-      const cleaned = stripOrganicFromEntry(obj.name);
+      const cleaned = stripOrganicFromEntry(obj.name, "name");
       if (cleaned === null) { changed = true; continue; }
       if (cleaned !== obj.name) { next = { ...next, name: cleaned }; changed = true; }
     }

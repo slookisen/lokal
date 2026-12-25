@@ -383,6 +383,8 @@ export async function runA2aSpamGuardTests(opts: { log?: boolean } = {}): Promis
       ins.run("sg-row-internal", "honning intern sjekk", 1, "external");
       ins.run("sg-row-pii", "egg til 91234567", 0, "external");
       ins.run("sg-row-junk", "ping", 0, "external");
+      for (const n of ["", "-2", "-3"]) ins.run(`sg-row-ad${n}`, "Hello. We list company AI agents at https://example.com/directory, and yours is listed there.", 0, "external");
+      db.prepare("UPDATE conversations SET updated_at = '2099-02-01T00:00:00.000Z' WHERE id LIKE 'sg-row-ad%'").run();
 
       const { conversationService } = require("../services/conversation-service") as typeof import("../services/conversation-service");
       const pubIds = new Set(conversationService.listConversations({ limit: 500 }).map(c => c.id));
@@ -391,6 +393,13 @@ export async function runA2aSpamGuardTests(opts: { log?: boolean } = {}): Promis
       assertTrue(pubIds.has("sg-row-pii"), "(k) …and keeps external rows");
       const admIds = new Set(conversationService.listConversations({ limit: 500, includeInternal: true }).map(c => c.id));
       assertTrue(admIds.has("sg-row-spam") && admIds.has("sg-row-probe"), "(k) admin listing still sees spam/probe");
+      assertTrue(!pubIds.has("sg-row-ad") && admIds.has("sg-row-ad"), "(k) an advertisement stored before the rule came is off the public list, and still there for the admin");
+      const three = conversationService.listConversations({ limit: 3 }).map(c => c.id);
+      assertTrue(three.length === 3 && !three.some(id => id.startsWith("sg-row-ad")), `(k) three advertisements on top take nobody's place (got ${three.join(", ")})`);
+      const plain = db.transaction(() => { for (let n = 0; n < 1100; n++) ins.run(`sg-row-many-${n}`, "egg i Oslo", 0, "external"); });
+      plain();
+      assertTrue(conversationService.listConversations({ limit: -1 }).length === pubIds.size + 1100, "(k) a negative limit is no bound, as before");
+      db.prepare("DELETE FROM conversations WHERE id LIKE 'sg-row-many-%'").run();
 
       const publicTotal = conversationService.getSourceStats().reduce((s, r) => s + r.count, 0);
       const adminTotal = conversationService.getSourceStats({ includeInternal: true }).reduce((s, r) => s + r.count, 0);

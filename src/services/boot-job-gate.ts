@@ -46,6 +46,10 @@ export const SEARCH_CONSOLE_BOOT_DELAY_MS = 2 * 60 * 1000;
  *  2026-10-16-siteringspanel), well after every boot job above; behind AI_CITATION_PANEL_ENABLED.
  *  Like the GSC/Bing check it waits for runExclusiveBootJob, then makes its calls outside the gate. */
 export const AI_CITATION_PANEL_BOOT_DELAY_MS = 15 * 60 * 1000;
+/** Search Console per query and page (services/search-insights.ts, A2A 2026-12-24-sokeinnsikt-per-sok-og-side),
+ *  in the free slot between the agents geocode (9 min) and the citation panel. Same pattern: waits for
+ *  runExclusiveBootJob, then makes its calls outside the gate. */
+export const SEARCH_INSIGHTS_BOOT_DELAY_MS = 12 * 60 * 1000;
 
 /** Resolve on the next macrotask so queued I/O and timers can run. */
 export function yieldToEventLoop(): Promise<void> {

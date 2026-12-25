@@ -341,7 +341,7 @@ export async function runRfbThinProfileTextTests(opts: { log?: boolean } = {}): 
       const byTemplate = claimsOf().find((c) => c?.meta?.kind === "rfb_marketing_sent_by_template");
       assertEq(
         [byTemplate?.value, byTemplate?.meta?.by_template],
-        [1, { "rfb-outreach-v4": 0, "rfb-outreach-v4-followup": 0, "rfb-outreach-v4-thin": 1, "rfb-outreach-v4-thin-followup": 0 }],
+        [1, { "rfb-outreach-v4": 0, "rfb-outreach-v4-followup": 0, "rfb-outreach-v4-thin": 1, "rfb-outreach-v4-thin-followup": 0, "rfb-outreach-v5-followup": 0, "rfb-outreach-v5-thin-followup": 0 }],
         "AK1: the run's claims count sends per template",
       );
       assertEq(r.summary.by_template, { "rfb-outreach-v4-thin": 1 }, "AK1: report summary per template");
@@ -371,19 +371,26 @@ export async function runRfbThinProfileTextTests(opts: { log?: boolean } = {}): 
       const row = r.results[0];
       assertEq(
         [row?.status, row?.touch, row?.template, row?.threaded, row?.data_quality_reasons],
-        ["sent", "second", "rfb-outreach-v4-thin-followup", true, ["categories_not_corroborated"]],
-        "AK2: flag on → text L, second contact, threaded",
+        ["sent", "second", "rfb-outreach-v5-thin-followup", true, ["categories_not_corroborated"]],
+        "AK2: flag on → thin second contact (v5 since 2026-12-13, replaces L), threaded",
       );
       assertEq(t.calls[0]?.inReplyToMessageId, "<first-mail-1@mail.rettfrabonden.com>", "AK2: In-Reply-To points at the first mail");
       assertEq(t.calls[0]?.subject, "Re: Spørsmål om varene til Kategorigård", "AK2: subject «Re: <first subject>»");
       assertEq(
         t.calls[0]?.textContent,
-        fill(APPROVED_L_LINES, { navn: "Kategorigård", måned: "i august", url: row?.profile_url ?? "" }),
-        "AK2: the wire body is the approved text L",
+        tmpl.renderRfbOutreachV5ThinFollowup({
+          agentId: "t-0000-0002",
+          producerName: "Kategorigård AS, Voss",
+          profileUrl: row?.profile_url ?? "",
+          producerCountTotal: 0,
+          monthPhrase: "i august",
+          firstSubject: null,
+        }).text,
+        "AK2: the wire body is the v5 thin second contact (no promise)",
       );
-      assertEq(promise.hasRfbPromiseGiven(db, "post@kategori.gard-test.no"), true, "AK2: after L the promise rule holds the address");
+      assertEq(promise.hasRfbPromiseGiven(db, "post@kategori.gard-test.no"), false, "AK2: the v5 thin second contact is not a promise template");
       const again = aoc.computeOutreachCandidates(db, { mode: "second", cooldownDays: 1, limit: 100, admitDataQualityOnly: true });
-      assertEq(again.candidates.map((c) => c.agent_id), [], "AK2: no further contact after L, even with the option");
+      assertEq(again.candidates.map((c) => c.agent_id), [], "AK2: no further contact after the second touch (two-touch limit), even with the option");
     }
 
     // ── AK4: blocklisted / promise given → nothing ─────────────────────────

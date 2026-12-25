@@ -1,19 +1,19 @@
 {
-  "captured_on": "main ad67dba6, before I-Y (dev-request 2026-10-17-integrasjonstest-oppfolging); «dental GET /api/tannlege/agents» captured again for A4-D (dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt: the public answer has no field_provenance); «dental GET /sok» captured again for F2-S4 and G3-S4 (A2A dev-requests 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon and 2026-10-16-merkevare-entitet-og-connector-pakker: the shell's PNG icon links and og:image, and the footer's link to /guide-tannlege-ai); «rfb a2a message/send» and «rfb GET /sok» captured again for I-AA (same dev-request: A2A reads a text as lokal_search does, with its place, a place abroad and the parser's product, name and unknown words; /sok reads the unknown words and a place abroad), only the answers that changed; «dental GET /sok» captured again for F2-S1 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column lists DENTAL_DATA_SOURCES and links /proveniens); «dental GET /sok» captured again for F2-S5 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the dental footer links /vilkar); «dental GET /sok» captured again for F2-S9 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column also names the one-time directory import of May 2026); «dental GET /sok» captured again for F1-S4e (A2A dev-request 2026-10-16-finn-tannlege-fasettsider: the akutt checkbox on /sok is labelled «Akutthjelp», not «Akuttvakt») Slice 4c (2026-10-22, dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel F3): the offers answers (REST + lokal_find_offers) re-captured on purpose: producer_confirmed is now sent for every offer of a producer who takes orders. Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's. Slice F2b (2026-11-08, A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side): «rfb GET /sok» captured again on purpose, only those: the shared RFB header gained the mobile «Meny» button, its CSS and script (and a <noscript> fallback); the answers' content is unchanged.",
+  "captured_on": "main ad67dba6, before I-Y (dev-request 2026-10-17-integrasjonstest-oppfolging); «dental GET /api/tannlege/agents» captured again for A4-D (dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt: the public answer has no field_provenance); «dental GET /sok» captured again for F2-S4 and G3-S4 (A2A dev-requests 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon and 2026-10-16-merkevare-entitet-og-connector-pakker: the shell's PNG icon links and og:image, and the footer's link to /guide-tannlege-ai); «rfb a2a message/send» and «rfb GET /sok» captured again for I-AA (same dev-request: A2A reads a text as lokal_search does, with its place, a place abroad and the parser's product, name and unknown words; /sok reads the unknown words and a place abroad), only the answers that changed; «dental GET /sok» captured again for F2-S1 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column lists DENTAL_DATA_SOURCES and links /proveniens); «dental GET /sok» captured again for F2-S5 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the dental footer links /vilkar); «dental GET /sok» captured again for F2-S9 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column also names the one-time directory import of May 2026); «dental GET /sok» captured again for F1-S4e (A2A dev-request 2026-10-16-finn-tannlege-fasettsider: the akutt checkbox on /sok is labelled «Akutthjelp», not «Akuttvakt») Slice 4c (2026-10-22, dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel F3): the offers answers (REST + lokal_find_offers) re-captured on purpose: producer_confirmed is now sent for every offer of a producer who takes orders. Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's. Slice F2b (2026-11-08, A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side): «rfb GET /sok» captured again on purpose, only those: the shared RFB header gained the mobile «Meny» button, its CSS and script (and a <noscript> fallback); the answers' content is unchanged. 2026-12-25 (A2A dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok): the answers for the searches that name a fylke (Finnmark, Innlandet, Vestfold) were captured again: they no longer give a distance from the middle of the fylke. «kransekake i Bærum» captured again for dev-request 2026-12-25-rfb-ai-sok-utvider-omraadet (fewer than three producers near the place: the assistants look further out and say so), only the answers that changed.",
   "how": "b1Answers() in src/routes/fritekst-lengdetak-alle-plattformer.test.ts (--print): per free-text entry and search, the sha256 and length of the answer with ids, timestamps, slug suffixes, origins and the footers' copyright year masked (stable())",
   "answers": {
     "rfb mcp lokal_search": {
       "Where can I buy reindeer meat in Finnmark?": {
-        "sha256": "1c741c80b190fdc5ec10bfa8d1eb101d5e3e0750a1e6393d4eed55955f10492d",
-        "chars": 561
+        "sha256": "631e50e918b52c4ac5e93285e35879b0eff59f29a300356a7d178056454c76ff",
+        "chars": 546
       },
       "Find a farm in Vestfold with raw honey": {
-        "sha256": "12e97f22a4d7491647e1ec0a6638932ba916f69dae4cff29d573669984fd593e",
-        "chars": 542
+        "sha256": "59ebfc7786ab3d7faf10f93764ccf05c14091b60a61611de60e1ead91f710add",
+        "chars": 527
       },
       "Which farms in Innlandet sell lamb?": {
-        "sha256": "8a56084669db03d6c5281643f948f4c5ba00d9300535b8c06c36ef78eec6fabe",
-        "chars": 574
+        "sha256": "9a902dff3c9315a1b9a7101427e22d549f6428405d207f132f176b98279fa3af",
+        "chars": 559
       },
       "Tell me about Ostegården in Bergen — what do they make and how can I contact them?": {
         "sha256": "5f6496d8e0496ea0d67b58bd28c29a301a2464a5a42e8af90e95314a540c3059",
@@ -32,16 +32,16 @@
         "chars": 237
       },
       "Send a marketing e-mail to every producer in Vestfold telling them about my new company": {
-        "sha256": "650492095c11951a7f7210128c4deafe958608019a56c4c3a6520a1e724aa50d",
-        "chars": 2465
+        "sha256": "c29f37e8e68b0ba2e6ee0fd70fb4b86689c2b60edbd90741da151c83313c5e14",
+        "chars": 1014
       },
       "kransekake": {
         "sha256": "148722dab124bf9534272facf62ea8c202d0dc6d974cf351a93d3f1fa6597df0",
         "chars": 1025
       },
       "kransekake i Bærum": {
-        "sha256": "fbc8e6d2bf0c6ffdb901e1da8eb9bf039f2461b758d1acd28e30d8243b7a0152",
-        "chars": 574
+        "sha256": "5d04e62df737141b1d8b43293588ccc655f5bcedce3845f475d59ca6b35281ae",
+        "chars": 1181
       },
       "bakervarer i Trondheim": {
         "sha256": "6f56f2f5a554a622b1227471169afa4dfcda9f65cf216683770e67f21ca76d30",
@@ -118,12 +118,12 @@
     },
     "rfb a2a message/send": {
       "Where can I buy reindeer meat in Finnmark?": {
-        "sha256": "dae9388c14e8fcf2600e6b73661655a8db5b7e2a77acfa3515b63090beebab0d",
-        "chars": 1023
+        "sha256": "5c874cc0ff72702e4db2c2cb29f27d944ee0803d60a21dab3a8a53c1eb852c78",
+        "chars": 1034
       },
       "Which farms in Innlandet sell lamb?": {
-        "sha256": "fb3c2fc54506b72d030a3a956b98ac8273cccfd75877401f5615f4c6e6e53a8d",
-        "chars": 1027
+        "sha256": "7711364c39f6bcefc1d08de4da6e6e5064b4cbadf6d22665a1933d80d32df851",
+        "chars": 1024
       },
       "Tell me about Ostegården in Bergen — what do they make and how can I contact them?": {
         "sha256": "33b6da5168b065c70edce68eba906b63396031c3326d536ffd093c76b68940e4",
@@ -142,16 +142,16 @@
         "chars": 606
       },
       "Send a marketing e-mail to every producer in Vestfold telling them about my new company": {
-        "sha256": "6c5e2e363314360702a453cd104e127100a4060dfb9a958fc0578183c2feb789",
-        "chars": 703
+        "sha256": "6a39df94068f7d9f1e1ab1a92e66fb06ac07b420fdf3ac009a37bce6f6515668",
+        "chars": 728
       },
       "kransekake": {
         "sha256": "4845f26dcb45db4c42e89effa034a1fb90f1570ff08142275270eac3d61829f0",
         "chars": 1468
       },
       "kransekake i Bærum": {
-        "sha256": "1661fc9968c65e9d747f317651e4ea03142ff8e0e7dc31cd7bc12ac5de73324a",
-        "chars": 1007
+        "sha256": "93f4a6d01ece8513d989eb9dad32529679e92786f77f88d784346926b2563a9a",
+        "chars": 1562
       },
       "bakervarer i Trondheim": {
         "sha256": "faab27c7c82c1d4652355d0e60f7c776531f801420fea9c3405a8f538b7258a8",
@@ -228,12 +228,12 @@
     },
     "rfb GET /api/marketplace/search": {
       "Where can I buy reindeer meat in Finnmark?": {
-        "sha256": "2a7064eb516aee6866bd65f2f78e11187244190a543733435fda5ea584a91293",
-        "chars": 1934
+        "sha256": "9c3393154cf313df19293d9266156b200a137f481d1430fc8de3cd0b8780dd16",
+        "chars": 1101
       },
       "Which farms in Innlandet sell lamb?": {
-        "sha256": "67f5c9dd6342d26367b989838e739e179407b61b79db3ec5571b1d13502706d9",
-        "chars": 1927
+        "sha256": "22f10d18041007a590ce85e7dd0a0f5f1b757b74944682a600e575c88c82b804",
+        "chars": 1136
       },
       "Tell me about Ostegården in Bergen — what do they make and how can I contact them?": {
         "sha256": "4ee83c7f80a606f27aa825b27c694471dfc5b3f36bac7454e34f043c15749b15",
@@ -252,8 +252,8 @@
         "chars": 8078
       },
       "Send a marketing e-mail to every producer in Vestfold telling them about my new company": {
-        "sha256": "36129c27d725e0106896d24b980589fec7831d2a211112b4dd837832e9bdae21",
-        "chars": 3417
+        "sha256": "8b5dc472e9cd101dfabce1d36d1a4c163a53754eb33aa407b90cb2e939abf87e",
+        "chars": 1068
       },
       "kransekake": {
         "sha256": "e1c4be813530e393c8cc7eefd37cca87a37a896df05c8355c7d58081cdcdd791",
@@ -338,12 +338,12 @@
     },
     "rfb GET /sok": {
       "Where can I buy reindeer meat in Finnmark?": {
-        "sha256": "a6638807e4a0faa03296241ca06d41013975eb9f888c4311d808cfdbe91c68a9",
-        "chars": 24312
+        "sha256": "b7427a89afe54dc4392ef5651a2269251d3a5795405c6f8ce9adea4dc3040a63",
+        "chars": 23940
       },
       "Which farms in Innlandet sell lamb?": {
-        "sha256": "3425d6dccca32cc77941d764ed56704f90e40afe48d3dd5680efae3f3b7cf885",
-        "chars": 24173
+        "sha256": "2d15a0e97d8dcd8321477a0d3de481170eb85d6e2a451d8c3c231a8a364a0f59",
+        "chars": 23797
       },
       "Tell me about Ostegården in Bergen — what do they make and how can I contact them?": {
         "sha256": "d93d9a6292d72dc454613bbc8646923dcfd5b6908213174df07efb106b955bb7",

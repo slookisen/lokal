@@ -193,6 +193,34 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     "ground truth: inbound email is received via Resend and forwarded to the admin mailbox"
   );
 
+  // 2026-12-23: what the page says about searches, positions and Kartverket.
+  const seoSrc = fs.readFileSync(path.join(__dirname, "seo.ts"), "utf8");
+  const conversationUiSrc = fs.readFileSync(path.join(__dirname, "conversation-ui.ts"), "utf8");
+  assertTrue(
+    /query: q\.trim\(\) \|\| "\[nær meg\]"/.test(seoSrc) && /if \(results\.length > 0 && !searcherIsBot && !hasBrowserCoords\) \{/.test(seoSrc),
+    "ground truth: a search with the visitor's position is counted as words, and is no open conversation"
+  );
+  {
+    const { filterQueryText } = require("../services/search-tracking") as typeof import("../services/search-tracking");
+    const stored = filterQueryText({ lat: 60.123, lng: 10.456, location: { lat: 60.123, lng: 10.456 }, radius: 30 });
+    assertTrue(!/60\.|10\.4/.test(stored), `ground truth: an API search by position stores no position (${stored})`);
+  }
+  assertTrue(
+    /escapeHtml\(publicText\(group\.queryText\)\)/.test(conversationUiSrc),
+    "ground truth: /samtaler shows the search text, with e-mail addresses and phone numbers hidden"
+  );
+  {
+    const app = fs.readFileSync(path.join(__dirname, "..", "public", "app.html"), "utf8");
+    assertTrue(app.includes("'&lat=' + userLat.toFixed(3) + '&lng=' + userLng.toFixed(3)") && !/\+ user(?:Lat|Lng)(?!\.toFixed\(3\))/.test(app), "ground truth: /app sends the position to about a hundred metres, no closer");
+    // Every place that writes the log goes through one function, which stores no position (src/utils/public-record.test.ts, p2 and p3).
+    const loggerSrc = fs.readFileSync(path.join(__dirname, "..", "services", "interaction-logger.ts"), "utf8");
+    assertTrue(/const \{ query, metadata, matchedAgentIds \} = withoutAskersPlace\(/.test(loggerSrc) && /hashIP\(opts\.ipAddress\)/.test(loggerSrc) && (loggerSrc.match(/INSERT INTO interactions/g) ?? []).length === 1, "ground truth: the interaction log stores no position, and the address only as the salted hash");
+  }
+  for (const file of ["seo.ts", "rfb-forside-v2.ts"]) {
+    const src = fs.readFileSync(path.join(__dirname, file), "utf8");
+    assertTrue(!/coords\.(latitude|longitude)(?!\.toFixed\(3\))/.test(src), `ground truth: ${file} puts the position in an address to about a hundred metres, no closer`);
+  }
+
   // ── 1. /privacy, /privacy-policy: redirect, no more duplicate content ──
   for (const p of ["/privacy", "/privacy-policy"]) {
     const r = invokeGet(discoveryRouter, p);
@@ -265,7 +293,8 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
       // 2026-10-09: controller changed to AGENTPLATFORM.NO AS (dev-request 2026-10-08-juridisk-info-nettsteder-agentplatform-as).
       // 2026-10-11: legal basis, sources, recipients, AI, backups and the right to object (Daniel live «fiks personvernsiden»).
       // 2026-11-08: AI-answer marker and contact clicks (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6).
-      lang === "no" ? /Sist oppdatert: 8\. november 2026/.test(body) : /Last updated: 8 November 2026/.test(body),
+      // 2026-12-23: open searches, place names, position and what the browser remembers (dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter).
+      lang === "no" ? /Sist oppdatert: 23\. desember 2026/.test(body) : /Last updated: 23 December 2026/.test(body),
       `/personvern (${lang}): "last updated" date reflects this change`
     );
 
@@ -309,6 +338,21 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
         : /A classification of the client \(human, AI assistant, search engine or other bot\)/.test(text),
       `/personvern (${lang}): NO and EN both list the client classification`
     );
+
+    // ── 10. Searches shown openly, place names, position, what the browser remembers ──
+    for (const said of lang === "no"
+      ? ["Søk fra søkesiden og fra AI-assistenter kan vises åpent på nettsiden, for eksempel på siden «Samtaler». Der står søketeksten, tidspunktet, en produsent som passet og hvilken AI-assistent som spurte når vi kjenner den igjen, men ikke hvem du er.",
+        "kan serveren vår slå opp ord fra søket hos Kartverket for å finne ut om de er et sted. Kartverket får ikke vite hvem som søkte.",
+        "Nettsiden bruker posisjonen din bare hvis du sier ja når nettleseren spør.", "Vi lagrer ikke posisjonen. På søkesiden står den i adressen til siden", "er det assistenten som avgjør om den sender oss et sted eller en posisjon.",
+        "Søk som kan vises åpent Søketeksten, tidspunktet og produsentene som passet, i «Samtaler» og i loggen bak. Vi lagrer også en pseudonymisert IP-hash og hele nettleser-strengen, som viser nettleser og type enhet, men viser dem ikke. Slettes ikke automatisk i dag.",
+        "språket, handlelista di og om du har stanset bevegelsen på siden", "Kartverket får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet lokal_geocode brukes."]
+      : ["Searches from the search page and from AI assistants can be shown openly on the website, for example on the “Samtaler” (conversations) page. It shows the search text, the time, a producer that matched and which AI assistant asked when we recognise it, but not who you are.",
+        "to find out whether they are a place. The authority is not told who searched.",
+        "The website uses your location only if you say yes when your browser asks.", "We do not store the location. On the search page it is part of the page address", "the assistant decides whether it sends us a place or a location.",
+        "Searches that can be shown openly The search text, the time and the producers that matched, in “Samtaler” (conversations) and in the log behind it. We also store a pseudonymised IP hash and the full browser string, which shows the browser and the type of device, but do not show them. Not deleted automatically today.",
+        "the language, your shopping list and whether you have stopped the motion on the page", "receives words from the search when we look for a place, and the search text when the lokal_geocode tool is used."]) {
+      assertTrue(text.replace(/\s+([.,])/g, "$1").includes(said), `/personvern (${lang}): says «${said.slice(0, 60)}…»`);
+    }
 
     // ── 8. Producer profiles: real legal basis, sources, recipients, AI, backups, objection ──
     assertTrue(
@@ -463,6 +507,17 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     const trackSrc = fs.readFileSync(path.join(root, "routes", "contact-tracking.ts"), "utf8");
     assertTrue(/INSERT INTO contact_clicks \(agent_id, kind, session_id, is_bot, utm_source, ai_source\)/.test(trackSrc),
       "code: a contact click stores producer, button, visit ID and source (as the page says)");
+  }
+
+  // ── Contact-form forwarding paragraph (Daniel-approved wording 2026-12-14), Norwegian page only ──
+  {
+    const r = invokeGet(seoRouter, "/personvern", "no");
+    const plainNo = r.body.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+    assertTrue(plainNo.includes('Meldinger via kontaktskjema på en profil: Når du sender en melding via skjemaet på en produsents profil, videresender vi navnet ditt, e-postadressen din og meldingen til produsentens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.'),
+      "/personvern (no): carries the approved contact-form forwarding paragraph (produsent)");
+    assertTrue(/<strong>Meldinger via kontaktskjema på en profil:<\/strong>/.test(r.body), "/personvern (no): the paragraph lead-in is bold");
+    const en = invokeGet(seoRouter, "/personvern", "en");
+    assertTrue(!en.body.includes("Meldinger via kontaktskjema"), "/personvern (en): unchanged, no Norwegian paragraph");
   }
 
   return { passed, failed, failures };

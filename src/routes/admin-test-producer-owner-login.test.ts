@@ -284,8 +284,10 @@ export async function runAdminTestProducerOwnerLoginTests(opts: { log?: boolean 
     assertEq(login(FIX), l1, "no owner_email: owner login left as is");
 
     // ── AC21 end to end: magic link → session → «Mine valg» ──────────────────
+    // Punkt 5 A: an empty per-IP attempt limit; another address gets the same 200 as a match, no mail.
+    (require("../services/owner-login-attempts") as typeof import("../services/owner-login-attempts")).__resetOwnerLoginAttemptsForTesting();
     const wrong = await invoke(H.requestLink, makeReq({ params: { id: FIX }, body: { email: "annen@example.no" } }));
-    assertEq(wrong.status, 404, "e2e: another address is not associated → 404");
+    assertEq([wrong.status, wrong.body?.success, sent.length], [200, true, 0], "e2e: another address → the same 200, no mail");
     const reqLink = await invoke(H.requestLink, makeReq({ params: { id: FIX }, body: { email: OWNER_EMAIL } }));
     assertEq([reqLink.status, reqLink.body?.success], [200, true], "e2e: request-magic-link with owner_email succeeds");
     assertEq(sent.map((s) => s.to), [OWNER_EMAIL], "e2e: the (stubbed) link goes to owner_email");

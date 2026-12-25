@@ -47,6 +47,7 @@
  */
 
 import { mcpPackageVersion } from "../config/mcp-versions";
+import { withProducerInstructions } from "../services/produsent-ai-flater";
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
 import { fylkeEquivalents, normaliseFylke } from "../services/norway-fylke";
 import { outsideNorwayPlace } from "../services/outside-norway";
@@ -76,6 +77,7 @@ import {
   searchGardssalgProviders,
   countGardssalgProviders,
   getProviderById,
+  bookingHoursOf,
   unfilterableDiscoverFields,
   type DiscoverFilter,
   type GardssalgSearchFilter,
@@ -192,11 +194,12 @@ import { companyFooterLineHtml } from "../services/company-legal";
 import { recordMcpDelivery } from "../services/profile-ai-deliveries";
 import { tagMcpToolResults } from "../middleware/ai-profile-links";
 import { aiClientFromHeaders, sourceClientLabel } from "../utils/url-utm";
+import { setMcpSessionAssistant } from "../services/mcp-usage-logger";
 import { classifyBookGardssalgResult, recordGardssalgFunnelEvent, type GardssalgFunnelOutcome } from "../services/gardssalg-mcp-funnel";
 import { isAsPublicView } from "../services/agent-visibility";
 import { capName } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
-import { MCP_MAX_TOOL_INPUT_ELEMENTS } from "../services/mcp-input-limits";
+import { MCP_MAX_TOOL_INPUT_ELEMENTS, parseMcpAddedSince, mcpInvalidAddedSinceResult } from "../services/mcp-input-limits";
 import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
 // dev-request 2026-10-16-opplevagent-mcp-fritekst-query: the category aliases
 // (S1, moved from this file) and the free-text `query` interpreter (S2).
@@ -427,6 +430,12 @@ export const DiscoverExperiencesInputSchema = {
   limit: z.number().min(1).max(50).default(20).describe(
     "Max results (default 20, max 50)"
   ),
+  // dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-
+  // filter, S2 (Opplevagent): optional; a call without it answers exactly as before.
+  added_since: z.string().optional().describe(
+    "Only experiences published on Opplevagent on or after this ISO date (YYYY-MM-DD) or date-time " +
+    "(UTC unless an offset is given), newest first. Leave out for the normal ranking."
+  ),
 };
 
 // CATEGORY_ALIASES / normalizeExperienceCategory() / listCategorySlugs() live in
@@ -461,6 +470,16 @@ export const OPPLEVAGENT_MCP_INSTRUCTIONS =
   "Opplevagent never takes payment: experiences are booked and paid with the provider, and a gårdssalg visit is " +
   "paid on arrival. It cannot confirm a booking: book_gardssalg sends a visit request that stays pending until " +
   "the producer answers by e-mail.";
+
+/**
+ * The instructions for a new MCP server. «Produsentløftet» P5-2: with
+ * PRODUSENT_INSTRUKS_ENABLED on, the answer to a provider who asks how to be
+ * found (T14) follows after them; off (default) => OPPLEVAGENT_MCP_INSTRUCTIONS
+ * itself (services/produsent-ai-flater.ts).
+ */
+export function opplevagentMcpInstructions(): string {
+  return withProducerInstructions(OPPLEVAGENT_MCP_INSTRUCTIONS, "opplevagent");
+}
 
 /** "kenya" -> "Kenya", "south africa" -> "South Africa"; coordinates pass through. */
 function displayPlace(place: string): string {
@@ -1360,7 +1379,7 @@ export async function runBookGardssalg(
     // confirm_outside_hours:true if it still wants that time) when the
     // slot falls outside the provider's stated opening_hours_text.
     const slotCheck = checkBookingSlotAllowed(
-      { opening_hours_text: provider?.opening_hours_text ?? null },
+      bookingHoursOf(parsed.data.provider_id),
       { slot_at: normaliseBookingSlotInput(parsed.data.slot_at), confirm_outside_hours: parsed.data.confirm_outside_hours },
     );
     if (!slotCheck.ok) {
@@ -1695,7 +1714,15 @@ export function registerExperienceTools(
         "openai/toolInvocation/invoked": "Found experiences",
       },
     },
-    async ({ query, fylke: fylkeAsSent, kommune: kommuneAsSent, category, weather, season, indoor_outdoor, group_size, age, max_price, duration_max, language, lat, lng, radius_km, sort, limit }, extra) => {
+    async ({ query, fylke: fylkeAsSent, kommune: kommuneAsSent, category, weather, season, indoor_outdoor, group_size, age, max_price, duration_max, language, lat, lng, radius_km, sort, limit, added_since }, extra) => {
+      // S2 (2026-12-05): `added_since` is refused, like lokal_discover's,
+      // before anything is read (services/mcp-input-limits.ts).
+      let addedSinceIso: string | undefined;
+      if (added_since !== undefined) {
+        const parsed = parseMcpAddedSince(added_since);
+        if (parsed === null) return mcpInvalidAddedSinceResult();
+        addedSinceIso = new Date(parsed).toISOString();
+      }
       // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-Y2 (FUNN
       // strukturerte-stedsfelt-uten-lengdetak): `fylke` and `kommune` are place
       // names, cut to MAX_NAME_CHARS at a word boundary (utils/free-text.ts)
@@ -1827,6 +1854,10 @@ export function registerExperienceTools(
         // kommune without hits is widened once to its fylke, then it is zero.
         // Search words are relaxed gradually before they are dropped
         // (discoverExperiencesRelaxed), so this zero means no row has any of them.
+        // S2: `added_since` only narrows the search. It is set here, after the
+        // explicit-key count and the query reading, so it never counts as a
+        // search criterion of its own and is never relaxed away.
+        if (addedSinceIso) filter.added_since = addedSinceIso;
         let zeroHitReason: "unrecognized_query" | "place_no_match" | "relaxation_exhausted" | undefined =
           queryHasContent && fromQuery.length === 0 && explicitKeyCount === 0 ? "unrecognized_query" : undefined;
         let termsMatchedNothing = false;
@@ -1838,7 +1869,7 @@ export function registerExperienceTools(
         const relaxedKeys = relaxed?.relaxedKeys ?? [];
         if (relaxed && results.length === 0 && placeKeys.length > 0) {
           zeroHitReason = "place_no_match";
-        } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.values(relaxed.appliedFilter).every((v) => v === undefined)) {
+        } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.entries(relaxed.appliedFilter).every(([k, v]) => k === "added_since" || v === undefined)) {
           termsMatchedNothing = fromQuery.every((k) => k === "text_terms") && explicitKeyCount === 0;
           zeroHitReason = termsMatchedNothing ? "unrecognized_query" : "relaxation_exhausted";
         }
@@ -1896,6 +1927,9 @@ export function registerExperienceTools(
             ? "Ingen opplevelser funnet med de angitte filtrene. / No experiences found matching the given filters."
             : `Fant ${results.length} opplevelse(r). / Found ${results.length} experience(s).`;
         if (relaxationNote) summary += ` ${relaxationNote}`;
+        if (addedSinceIso && results.length > 0) {
+          summary += ` Nye siden ${added_since}, nyeste først. / Published since ${added_since}, newest first.`;
+        }
         if (relaxed?.textTermsMatched !== undefined) {
           const termCount = filter.text_terms?.length ?? 0;
           summary +=
@@ -2554,7 +2588,7 @@ function buildOpplevagentMcpServer(): McpServer {
       "AI-discoverable marketplace of Norwegian experiences — curated, Brreg-verified activities " +
       "searchable by county, category, weather, season, and group size. / " +
       "Kuratert markedsplass for norske opplevelser, sokbar for AI-agenter.",
-  }, { instructions: OPPLEVAGENT_MCP_INSTRUCTIONS, maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
+  }, { instructions: opplevagentMcpInstructions(), maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
 }
 
 async function getOrCreateExperiencesSession(
@@ -2645,6 +2679,12 @@ router.post(["/", "/mcp"], async (req: Request, res: Response) => {
       sendMcpSessionNotFound(res);
       return;
     }
+    // Usage log (dev-request 2026-12-06-brukslogg-chatgpt-kall-uten-klientnavn):
+    // the session's assistant by the same rule as sessionSourceClient in
+    // registerExperienceTools (session identity, else headers + initialize name).
+    const { session } = result;
+    setMcpSessionAssistant(res, () => session.clientIdentity
+      ?? aiClientFromHeaders(req.headers, session.server.server?.getClientVersion?.()?.name ?? null));
     await result.session.transport.handleRequest(req, res, req.body);
   } catch (err: any) {
     console.error("[experiences-mcp] POST error:", err.message);

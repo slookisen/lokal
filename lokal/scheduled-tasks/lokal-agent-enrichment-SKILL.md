@@ -242,11 +242,13 @@ This two-step approach ensures you always enrich the agents that need it most, r
 
 For each agent, systematically search these sources. Each source is best for specific fields — follow this guide:
 
-### SOURCE 1: Brønnøysundregistrene (brreg.no) — Address & Org Info
-The official Norwegian business registry. **Best for:** legal address, org number, business type, whether the business is active.
+### SOURCE 1: Brønnøysundregistrene (brreg.no) — Org Info
+The official Norwegian business registry. **Best for:** org number, business type, whether the business is active.
+
+**⚠️ A name search never supplies an address, a phone number or an org number.** The search is fuzzy: it returns up to 20 companies that share a word with the name, and the first one is often an unrelated company or a private home somewhere else in the country. Use a hit only when its org number is the one the producer shows on its own website. Otherwise leave the field empty.
 
 ```bash
-# Search by name — returns forretningsadresse (business address) and organisasjonsform
+# Search by name — a list of CANDIDATES, never an answer
 curl -s "https://data.brreg.no/enhetsregisteret/api/enheter?navn=AGENT_NAME" | python3 -m json.tool
 ```
 
@@ -352,7 +354,7 @@ Strategy that WORKS:
 |---|---|
 | **Phone** | 1881.no → Gulesider → Google Maps → Facebook → Producer website |
 | **Email** | Producer website (kontakt/footer) → Facebook "About" → Proff.no |
-| **Address** | brreg.no API → Gulesider → Google Maps → Producer website |
+| **Address** | Producer website → brreg.no only by the org number the producer shows itself. No match = leave it empty |
 | **Website** | Google Maps → Gulesider → Facebook → Web search |
 | **Facebook** | Search `"name" site:facebook.com` → Google `name facebook` |
 | **Opening hours** | Google Maps → Producer website → Gulesider |

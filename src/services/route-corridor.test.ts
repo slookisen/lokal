@@ -22,7 +22,9 @@
  *   a1-a9    THE ALLOW-LIST — the assertions that matter most
  *   g1-g5    approximate grouping: no numbers, ordered by the place
  *   r1-r7    routing providers: mapbox/osrm shape, no-token degradation
- *   k1-k4    polyline cache: hit, TTL expiry, key normalisation
+ *   k1-k5    polyline cache: hit, TTL expiry, key normalisation
+ *   k6-k9    only a provider that says so is cached: OSRM yes, Mapbox and
+ *            unknown providers no
  *   d1-d18   drink taxonomy — d1-d8 the flat `beverages` category (Fase 5a/
  *            5b original slice); d9-d18 the six-value SUBCATEGORY taxonomy
  *            (drink-taxonomy.ts) reaching parseNaturalQuery, discover() and
@@ -154,6 +156,7 @@ function stubProvider(polyline: Polyline, kind: "road" | "straight_line" = "road
   const provider: RouteProvider = {
     id: "stub",
     kind,
+    mayCacheRoutes: true,
     async fetchRoute() {
       calls += 1;
       return {
@@ -656,6 +659,36 @@ export async function runRouteCorridorTests(opts: { log?: boolean } = {}): Promi
 
       const d = await getPreparedRoute(provider, from, to, undefined, 1_000_000 + 25 * 3600 * 1000);
       eq(d.cached, false, "k5: past the 24 h TTL it re-fetches");
+
+      // Who may be cached is an allow-list on the provider seam.
+      const countingFetch = () => {
+        let n = 0;
+        const f = (async () => {
+          n++;
+          return { ok: true, status: 200, json: async () => ({
+            routes: [{ distance: 1000, duration: 60, geometry: { coordinates: [[10, 59], [10, 60]] } }],
+          }) } as unknown as Response;
+        }) as unknown as typeof fetch;
+        return { f, n: () => n };
+      };
+      const twice = async (p: RouteProvider) => {
+        __clearRouteCacheForTesting();
+        await getPreparedRoute(p, from, to, undefined, 1_000_000);
+        const second = await getPreparedRoute(p, from, to, undefined, 1_000_000);
+        return [second.cached, __peekRouteCacheForTesting().length];
+      };
+      const os = countingFetch();
+      eq(await twice(osrmProvider("https://osrm.internal.example", os.f)), [true, 1],
+        "k6: a route from our own OSRM is still cached");
+      eq(os.n(), 1, "k6b: …so the second search does not call OSRM");
+      const mb = countingFetch();
+      eq(await twice(mapboxProvider("TEST-TOKEN-NOT-REAL", mb.f)), [false, 0],
+        "k7: a Mapbox route is not kept (Product Terms 2.10.1)");
+      eq(mb.n(), 2, "k7b: …so the second search is a second call");
+      const { mayCacheRoutes: _unset, ...unknown } = stubProvider(straightNorthRoute()).provider;
+      eq(await twice(unknown), [false, 0], "k8: a provider that says nothing is not cached — the default is no");
+      eq(await twice(straightLineProvider()), [true, 1], "k9: the plain straight line is cached as before");
+      __clearRouteCacheForTesting();
     }
 
     // ══ d: drink taxonomy (Fase 5) ════════════════════════════════════
@@ -712,6 +745,12 @@ export async function runRouteCorridorTests(opts: { log?: boolean } = {}): Promi
       });
       eq(r.stops.map((s) => s.id).sort(), ["p-beer", "p-wine"],
         "d8: drinkOnly narrows the corridor to drink producers (both, no subcategory filter)");
+      seedAgents(db, [{ id: "p-mikro", name: "Rutemikro", city: "Hamar", lat: 59.5, lng: 10.03, precision: "address", categories: ["Mikrobryggeri"] }]);
+      __clearRouteCacheForTesting();
+      const written = await corridorSearch({ from: "Oslo", to: "Trondheim", provider, rfbDb: db, maxDetourKm: 20, minSeparationKm: 0, drinkOnly: true, sources: ["rfb"] });
+      eq(written.stops.some((s) => s.id === "p-mikro"), true, "d8b: a producer whose category is «Mikrobryggeri» is a drink producer");
+      db.prepare("DELETE FROM agents WHERE id = 'p-mikro'").run();
+      __clearRouteCacheForTesting();
 
       // ── Fase 5a/5b: the six-value SUBCATEGORY taxonomy ─────────────────
       //

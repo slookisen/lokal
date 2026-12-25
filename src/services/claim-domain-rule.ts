@@ -44,7 +44,12 @@ export type ClaimRecommendation =
   | "needs_review"
   /** Slice 1b: the address the code would go to is the known e-mail of more
    *  than one RFB profile (KnowledgeService.isSharedKnownEmail) → no code. */
-  | "shared_address";
+  | "shared_address"
+  /** Slice 6 (punkt 4 A, dev-request 2026-11-06-rfb-krav-for-portal-og-okter-
+   *  ved-eierskifte): a rule-1 code went to the profile's known farm address,
+   *  and that address is on a free-mail domain → ownership with the code, but
+   *  no «Verifisert» badge until an admin has confirmed the farm. */
+  | "farm_email_free_mail";
 
 /** Norwegian text for the admin notice and the queue: the rule, and what
  *  Daniel can do about it. */
@@ -61,7 +66,30 @@ export const CLAIM_RECOMMENDATION_LABELS: Record<ClaimRecommendation, string> = 
     "Ingen regel slo til. Vurder manuelt mot uavhengige kilder (nettside, Brreg, Bondens marked, telefon).",
   shared_address:
     "Delt adresse: e-postadressen koden ville gått til, er kjent e-post på flere RFB-profiler. Ingen kode er sendt. Bekreft hvilken gård kravet gjelder (telefon, egen nettside, Brreg) før du godkjenner.",
+  farm_email_free_mail:
+    "Regel 1 med gratis e-post: koden gikk til gårdens kjente adresse, men den er en gratis e-postadresse. Eierskapet gis med koden; merket «Verifisert» holdes tilbake til gården er bekreftet (telefon, egen nettside, Brreg eller Bondens marked).",
 };
+
+/** Claim recommendations whose code-verified owner gets no badge
+ *  (grantClaimOwnership): P2 and, slice 6 (punkt 4 A), a rule-1 code to a
+ *  free-mail farm address. Such an owner waits in the admin queue for a
+ *  manual review of the badge (listClaimReviewQueue, approveClaimReview). */
+export const BADGE_WITHHELD_RECOMMENDATIONS = ["domain_code_sent", "farm_email_free_mail"] as const;
+
+/** Queue entry reason for an owner whose badge is withheld (slice 6). It is a
+ *  queue-listing reason only, never stored on agent_claims.review_reason. */
+export const BADGE_REVIEW_REASON = "badge_withheld" as const;
+export const BADGE_REVIEW_LABEL = "Manuell vurdering av merket";
+
+/** SQL: the claim `c` is the current owner's claim (the latest verified claim
+ *  on its profile) and it came in by a route that withholds the badge, and
+ *  the profile `a` has no badge. */
+export function badgeWithheldClaimSql(c: string, a: string): string {
+  return `${c}.status = 'verified' AND ${c}.recommendation IN (${BADGE_WITHHELD_RECOMMENDATIONS.map((r) => `'${r}'`).join(", ")})
+     AND COALESCE(${a}.is_verified, 0) <> 1
+     AND ${c}.id = (SELECT l.id FROM agent_claims l WHERE l.agent_id = ${c}.agent_id AND l.status = 'verified'
+                     ORDER BY l.verified_at DESC, l.id DESC LIMIT 1)`;
+}
 
 /**
  * Free-mail / ISP mail domains: an address here proves nothing about which

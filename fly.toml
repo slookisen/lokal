@@ -301,6 +301,39 @@ primary_region = 'arn'
   # ('1' or 'true'). A Fly secret with the same name overrides this line.
   # Rollback: set it to 'false' or remove the line.
   OPPLEVAGENT_SENDER_DOMAIN_ENABLED = 'true'
+  # The new front page of Opplevagent («Produsentløftet» P2, A2A dev-request
+  # 2026-12-15-produsentloftet-p2-forsidene-ryddes, slices P2-3 and P2-4).
+  # Turns on, on opplevagent.no:
+  #   - on the front page (/ and /en), a band for providers under the row of
+  #     numbers: «Driver du bryggeri, sideri eller gårdsutsalg?» with the
+  #     button «Finn bedriften din» (/for-tilbydere/finn);
+  #   - the part for AI assistants at the bottom of the front page without
+  #     code: one sentence and the links to ChatGPT and to the guide. The two
+  #     calls that stood there, and the part's five links to the
+  #     machine-readable files (Agent Card, MCP, OpenAPI, llms.txt and
+  #     agents.txt), are shown on the guide instead (/guide-opplevelser-mcp,
+  #     also under /en, «Direkte kall» / «Direct calls»). The footer keeps its
+  #     own links to four of them; agents.txt is then linked from the guide
+  #     only. On the English page the part's heading becomes «Ask your AI
+  #     assistant about farm sales and tastings»;
+  #   - the row of numbers on one line on a wide screen. Its explanations (the
+  #     text under the row, and the text shown when the pointer rests on
+  #     «AI-søk», «AI-crawlere» and «Med i AI-søk») no longer name «MCP» and
+  #     «A2A»; Daniel approved the three new wordings 2026-12-20;
+  #   - in the boxes for categories and counties on the front page, «1
+  #     opplevelse» in place of «1 opplevelser», and no box for a category
+  #     that is several categories joined («mat drikke,kultur historie») or
+  #     for a county that no longer exists («Viken», «Vestfold og Telemark»).
+  # Not changed by this switch: the texts with «Håndplukket» (they have their
+  # own switch, OPPLEVAGENT_APENT_FOR_ALLE_TEKST_ENABLED, which is not set
+  # here), the line «En del av A2A-nettverket …» under the numbers, and the
+  # footer.
+  # Texts and markup only: no database change. The tool definitions and the
+  # server instructions are not changed.
+  # On for '1' or 'true' (routes/opplevagent-forside-v2.ts). A Fly secret with
+  # the same name overrides this line. Rollback: set it to 'false' or remove
+  # the line; the front page and the guide are as before on the next deploy.
+  OPPLEVAGENT_FORSIDE_V2_ENABLED = '1'
   # «Kjøp i nettbutikken» (A2A dev-request 2026-11-21-rfb-kjop-i-nettbutikken-
   # for-produsenter-med-egen-butikk, T8, slices 2+3). Turned on for AK5 (the
   # test in prod). The switch «Send kunden til nettbutikken min» then applies
@@ -329,6 +362,234 @@ primary_region = 'arn'
   EXPERIENCE_ORGNR_JOB_ENABLED = 'true'
   GARDSSALG_WEBSITE_VERIFICATION_JOB_ENABLED = 'true'
   GARDSSALG_WEBSITE_REVIEW_QUEUE_PARK_JOB_ENABLED = 'true'
+  # /mat/<kategori>/<sted> landing pages for Rett fra Bonden (A2A dev-request
+  # 2026-09-24-ai-sok-bli-svaret-rfb, slice B6, lokal#1355; Daniel live
+  # 2026-12-14, register item 74: turn it on). Pure page render, no network,
+  # LLM or timer: on, the route serves combinations with at least
+  # MAT_LANDING_MIN_PRODUCERS visible producers and the sitemap lists them.
+  # Read per call in services/rfb-mat-landing.ts ('1' or 'true'). A Fly secret
+  # with the same name overrides this line. Rollback: set it to '0' or remove
+  # the line (the route falls back to 404, the sitemap drops /mat/).
+  RFB_MAT_LANDING_ENABLED = '1'
+  # Opplevagent catalogue facts proposals job (A2A dev-request
+  # 2026-10-16-opplevagent-katalogfakta-alder-og-title-no, slice S3b,
+  # lokal#1453; Daniel GO 2026-10-17, decision 8=A). Hourly, in-process, no
+  # LLM: reads experiences-facts-proposals/ files in slookisen/A2A and stores
+  # them through applyExperienceFactsProposals() (S3a gates: in-scope published
+  # rows, owner locks, fill-only, verbatim excerpt on a page the server fetches
+  # itself). Until a routine writes such files (S3c-ii), a tick lists nothing.
+  # Skips while the experiences write-pause is set or A2A_READ_PAT is missing.
+  # On only for the exact string 'true' (services/experience-facts-proposals-
+  # job.ts). A Fly secret with the same name overrides this line. Rollback: set
+  # it to 'false' or remove the line; facts already written stay.
+  EXPERIENCE_FACTS_PROPOSALS_JOB_ENABLED = 'true'
+  # «Vi lager profilen for deg» and «Tips oss om en produsent» on Rett fra
+  # Bonden (A2A dev-requests 2026-12-15-produsentloftet-p4-sjekk-og-lavere-
+  # terskel-inn and 2026-12-18-cs-profilforesporsler-rutinen-lager-profilen).
+  # Turns on the two forms (/lag-profilen, /tips-oss, /en/tips-oss), the links
+  # into them (footer, search without hits, «La oss lage profilen for deg» on
+  # /selger) and with them the queue the customer-service routine works: it
+  # makes the public profile itself when the business is an active food
+  # producer in Enhetsregisteret (Daniel 2026-12-18, «Rutinen lager selv»);
+  # everything else goes to Daniel. The Opplevagent forms have their own
+  # switch (OPPLEVAGENT_PROFILE_REQUESTS_ENABLED), which stays off.
+  # The morning report then always carries a line for this queue («… 0 åpne»
+  # when it is empty) and a finding when a row is overdue.
+  # On for '1' or 'true' (services/veier-inn-flags.ts). A Fly secret with the
+  # same name overrides this line. Rollback: set it to 'false' or remove the
+  # line; the forms and links are gone on the next deploy, open rows stay in
+  # the queue and profiles already made stay (tag source:cs-profilforesporsel).
+  RFB_PROFILE_REQUESTS_ENABLED = '1'
+  # «Se hva AI-assistenter får vite om gården din» on /selger (A2A dev-request
+  # 2026-12-15-produsentloftet-p4-sjekk-og-lavere-terskel-inn). Turns on the
+  # check in step 1 of /selger and GET /api/marketplace/agents/:id/ai-sjekk,
+  # which shows the card lokal_info answers with and what it lacks. With it,
+  # that card (lokal_info, and the detail view in lokal_search) also lists the
+  # goods an owner has entered in the owner portal (products rows with source
+  # 'owner' or 'admin'), so ChatGPT and Claude are told about them too. The
+  # tool definitions and the server instructions are not changed. Each check
+  # adds one to that day's count (table ai_sjekk_daily); nothing about who
+  # checked is stored.
+  # On for '1' or 'true' (services/veier-inn-flags.ts). A Fly secret with the
+  # same name overrides this line. Rollback: set it to 'false' or remove the
+  # line; the check is gone and the card is as before on the next deploy. The
+  # daily counts stay.
+  RFB_AI_SJEKK_ENABLED = '1'
+  # What an AI assistant can read when a producer asks how to be found (A2A
+  # dev-request 2026-12-15-produsentloftet-p5-ai-flatene-svarer-produsenter).
+  # Two of the three switches in services/produsent-ai-flater.ts. The first:
+  # the section for producers in /llms.txt on both sites, and the plain-language
+  # description of the agent card's register-food-agent skill (also in the
+  # skills table of the Markdown front page).
+  PRODUSENT_AI_SVAR_ENABLED = '1'
+  # The second: the guide pages (routes/produsentguider.ts). They are
+  # /guide-bli-funnet-av-ai, /guide-sju-opplysninger and
+  # /guide-reko-uten-nettside on Rett fra Bonden and /guide-bli-funnet-av-ai on
+  # Opplevagent, with the «Guider» section on «For produsenter» and «For
+  # tilbydere» and the guides in the sitemaps. From the sitemaps the IndexNow
+  # sync (INDEXNOW_SYNC_ENABLED) sends the new addresses to IndexNow, and the
+  # Search Console fetch asks for each guide by its address (rows «page:<path>»).
+  # PRODUSENTGUIDER_OPPDATERT is the day the guides show as «Sist oppdatert»:
+  # the day this switch is turned on (Daniel 2026-12-18). Change it to the
+  # merge day if this is merged on another day.
+  PRODUSENTGUIDER_ENABLED = '1'
+  PRODUSENTGUIDER_OPPDATERT = '2026-12-19'
+  # The third switch (PRODUSENT_INSTRUKS_ENABLED, the addition to the server
+  # instructions an assistant gets from `initialize`) is not set here: it stays
+  # off until the ChatGPT portal and the Claude directory have been checked
+  # (AK5 in the dev-request).
+  # Both switches above: on for '1' or 'true'. A Fly secret with the same name
+  # overrides the line. Rollback: set the line to 'false' or remove it; the
+  # section and the description, or the guide pages, are gone on the next
+  # deploy. The IndexNow sync then reports the guide addresses as removed, and
+  # rows already stored (IndexNow submissions, Search Console) stay.
+  # «Produsentløftet» (A2A dev-request 2026-12-15-produsentloftet-p1-loftet-og-
+  # tekstene): being found is free, and nobody can pay to come first. Turns on:
+  #   - the page «Slik rangerer vi» (/slik-rangerer-vi and /en/slik-rangerer-vi
+  #     on Rett fra Bonden, /slik-rangerer-vi on Opplevagent), the footer link to
+  #     it, and on Rett fra Bonden the link to it from the terms of purchase
+  #     (/kjopsvilkar). The page is in the sitemaps, so the IndexNow sync
+  #     (INDEXNOW_SYNC_ENABLED) sends the new addresses to IndexNow;
+  #   - the banner «Ta over profilen» on a profile nobody has taken over
+  #     (/produsent/<slug> on Rett fra Bonden, the gårdssalg profiles on
+  #     Opplevagent). The headline has the profile's own number where it has
+  #     one. A profile without a number gets the headline «Kunder og
+  #     AI-assistenter finner <navn> her.», on both sites. The banner's button
+  #     carries ref=profilbanner: a click from an ordinary browser adds one to
+  #     that day's count for the profile (table claim_banner_clicks: day, site,
+  #     profile and count, nothing about who clicked). On Rett fra Bonden an
+  #     ownership claim started from the banner is stored with source
+  #     'profilbanner', as for every ref. On Opplevagent the page the button
+  #     opens (/kategori/gardssalg/eier/<slug>) keeps its own heading «Er dette
+  #     din bedrift?»;
+  #   - on Rett fra Bonden, «For produsenter» (Norwegian and English): the new
+  #     top, the greeting «Hvorfor er dette gratis?», a new answer to «Hva
+  #     koster det?», the answer to «Hvordan finner AI-assistenter meg?»
+  #     without «(MCP, A2A og et API)», a sentence with a link to «Slik
+  #     rangerer vi» in the section «Slik finner kundene deg», and a link to
+  #     it under the answer to «Kan jeg betale for å komme høyere opp?». The
+  #     two changed answers change in the page's FAQPage data as well;
+  #   - on Rett fra Bonden, /om and /en/om: the greeting, «Gratis å stå
+  #     oppført» in place of «Gratis å være med i dag», and under «Hva vi gjør»
+  #     «i et format AI-systemer forstår» in place of «via standardprotokoller
+  #     som AI-systemer forstår» (the English sentence also gets «food
+  #     producers» where it had the Norwegian word);
+  #   - on Opplevagent, «For tilbydere»: the new top (the page's old heading
+  #     becomes an <h2> under it) and the greeting at the bottom. The price
+  #     answer there is not changed by this switch alone: it is in a section
+  #     that also needs FOR_TILBYDERE_FAQ_ENABLED, which is not set here;
+  #   - on Opplevagent the texts that name the button on a profile («For
+  #     tilbydere», /for-tilbydere/finn and the guide) say «Ta over profilen»
+  #     instead of «Er dette din bedrift?».
+  # The tool definitions and the server instructions are not changed.
+  # SLIK_RANGERER_VI_OPPDATERT is the day «Slik rangerer vi» shows as «Sist
+  # oppdatert»: the day this switch was turned on (Daniel 2026-12-18), in
+  # Norwegian time. The switch was merged 2026-12-19T23:52Z, which is
+  # 20 December 00:52 in Norway. No other file names the day.
+  # On for '1' or 'true' (services/produsentloftet.ts). A Fly secret with the
+  # same name overrides the line. Rollback: set it to 'false' or remove the
+  # line; every page is as before on the next deploy. The IndexNow sync then
+  # reports the «Slik rangerer vi» addresses as removed, and the click counts
+  # stay.
+  PRODUSENTLOFTET_ENABLED = '1'
+  SLIK_RANGERER_VI_OPPDATERT = '2026-12-20'
+  # The new front page of Rett fra Bonden («Produsentløftet» P2, A2A
+  # dev-request 2026-12-15-produsentloftet-p2-forsidene-ryddes, slices P2-1,
+  # P2-2 and P2-4). Turns on, on rettfrabonden.com:
+  #   - the front page (/ and /en) in five parts: search with the category
+  #     buttons and one line of numbers; «Et ekte spørsmål»; six producers
+  #     verified by their owner, a new six every day; the producer band
+  #     «Selger du lokal mat?»; questions and answers. «Et ekte spørsmål» is
+  #     shown only for a question on the reviewed list in
+  #     src/config/forside-ekte-sporsmal.ts (seven questions from 2026-12-21).
+  #     While none of them is among the newest conversations the part is
+  #     hidden and the top stands in one centred column. The lines with
+  #     «MCP» and «A2A» are gone from the front page, and so is every question
+  #     under «Spørsmål og svar» whose question or answer uses «MCP», «A2A»,
+  #     «protokoll», «protocol», «agent-kort» or «agent card»
+  #     (V2_TRADE_WORDS in routes/rfb-forside-v2.ts). Today that is all three
+  #     questions for buyers, so the column «For kjøpere» and its link «Flere
+  #     spørsmål for kjøpere» leave the front page, and the questions for
+  #     producers stand alone. The link to that guide (/guide-mat-ai) stands
+  #     on /hvordan-det-fungerer;
+  #   - three new pages, each also under /en: /slik-teller-vi (what the
+  #     numbers mean), /hvordan-det-fungerer (three steps for buyers) and
+  #     /markedsnettverk;
+  #   - the menu on every page, /samtaler included: «Hvordan det fungerer»
+  #     goes to the new page for buyers instead of /teknologi, and on a wide
+  #     screen the menu stands in the same 1100 px column as the page;
+  #   - the footer on every page: a new first sentence, the link
+  #     «Markedsnettverk», «Hvordan det fungerer» to the new page, and under
+  #     «For utviklere» the link «Teknologi», and «Kobling for AI-assistenter»
+  #     in place of «MCP Server»;
+  #   - the search page: /sok without a search is a page of its own with the
+  #     sales channels and the market networks, and one search engines may
+  #     index (today it sends the visitor to the front page). A search shows
+  #     the same two sections under the hits,
+  #     the hits stand in the page's column, and on a phone the search field
+  #     has its own row;
+  #   - on cards and category marks: bread, bakery, drinks and preserves get
+  #     their own signs, a card on a Norwegian page shows the profile's
+  #     Norwegian text where it has one, and a sales channel with one producer
+  #     says «1 produsent»;
+  #   - in /llms.txt, the line about questions and answers on the front page.
+  # Texts, markup and the daily selection only: no database change. The tool
+  # definitions and the server instructions are not changed.
+  # On for '1' or 'true' (routes/rfb-forside-v2.ts). A Fly secret with the same
+  # name overrides this line. Rollback: set it to 'false' or remove the line;
+  # every page is as before on the next deploy, and the three new pages
+  # answer 404 again.
+  RFB_FORSIDE_V2_ENABLED = '1'
+  # The two new pages of Rett fra Bonden, Norwegian only, open to everybody
+  # (A2A dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter;
+  # Daniel 2026-12-22: tried in production first, then on for everyone, with
+  # no share of the visitors in between).
+  #   RFB_FORSIDE_V3_ENABLED          «/»: the search on a map of Norway in
+  #     3D over a still picture, the promise, a conversation with an assistant
+  #     (a new one every day), the goods, the film, six producers, the band
+  #     for producers, questions and answers. Replaces the front page of
+  #     RFB_FORSIDE_V2_ENABLED on «/»; that switch must stay on: /en, the
+  #     menu, the footer and the three pages it brought are still its.
+  #   RFB_FOR_PRODUSENTER_V2_ENABLED  /for-produsenter: a new top, where a
+  #     producer looks up the farm and sees what an AI assistant is told about
+  #     it. The menu and the sections below are as before, and so is
+  #     /en/for-produsenter.
+  #   RFB_FORKLARINGSFILM_ENABLED     a film of 40 seconds on each of the two,
+  #     fetched only when somebody presses it.
+  # With either page on, /api/kart/rfb, /api/kart/rfb/sok and /kart3d/<file>
+  # answer (404 before). A producer whose owner shows only the place has no
+  # point on the map. Address, canonical, hreflang and the structured data of
+  # the pages, the tool definitions and the server instructions are unchanged.
+  # RFB_SIDEMAALING_ENABLED (the pages' anonymous report) is not set: off.
+  # On for '1' or 'true' (services/rfb-nye-forsider-flags.ts). A Fly secret
+  # with the same name overrides the line. Rollback: set a line to 'false' or
+  # remove it; that page is as before on the next deploy. No database change.
+  RFB_FORSIDE_V3_ENABLED = '1'
+  RFB_FOR_PRODUSENTER_V2_ENABLED = '1'
+  RFB_FORKLARINGSFILM_ENABLED = '1'
+  # The map and the subpages in the look of the two front pages (A2A
+  # dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler). The 27 new
+  # texts were approved word for word on 24 December 2026
+  # (routes/rfb-undersider-tekster.test.ts holds them). The pages in English and
+  # Swedish are as before; /en/samtaler and /en/selger, which show the Norwegian
+  # page, follow it. Everything the AI assistants read is as before.
+  #   RFB_KARTKORT_ENABLED   the lights on the front page's map open the
+  #     producer's card, and «Utforsk kartet» the map over the whole window
+  #     (S1). Off: /api/kart/rfb/kort/<id> is a 404.
+  #   RFB_PROFIL_V2_ENABLED  the producers' profiles, in the land around the
+  #     farm (S2 + S3). The same facts, in the HTML without script.
+  #   RFB_LISTER_V2_ENABLED  the pages with a list of producers: /sok,
+  #     /<sted>, /kategori, /mat and /verifisert-av-eier (S4).
+  #   RFB_SIDER_V2_ENABLED   the pages one reads, the forms, /reise,
+  #     /markedsnettverk and the networks, /samtaler, /selger and the pages for
+  #     what is not there (S5).
+  # Each stands alone. Rollback of one: set it to 'false' or remove the line;
+  # those pages are byte for byte as before on the next deploy. No database
+  # change.
+  RFB_KARTKORT_ENABLED = '1'
+  RFB_PROFIL_V2_ENABLED = '1'
+  RFB_LISTER_V2_ENABLED = '1'
+  RFB_SIDER_V2_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'

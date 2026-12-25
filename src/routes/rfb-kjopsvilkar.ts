@@ -36,6 +36,7 @@ import { getConfig } from "../config/vertical-config";
 import { localizedPath, Lang } from "../i18n/t";
 import { companyOperatorSentence } from "../services/company-legal";
 import { orderAutocancelHours } from "../services/order-followups";
+import { isProdusentloftetEnabled, SLIK_RANGERER_VI_PATH } from "../services/produsentloftet";
 
 export const KJOPSVILKAR_PATH = "/kjopsvilkar";
 export const KJOPSVILKAR_LAST_UPDATED = { no: "10. oktober 2026", en: "10 October 2026" } as const;
@@ -71,6 +72,15 @@ function angreskjemaHtml(lang: Lang, mail: string): string {
     </div>`;
 }
 
+/** « Les mer i «Slik rangerer vi».» after the sorting paragraph (Produsentløftet P1-2); "" while the flag is off. */
+function rankingLink(lang: Lang): string {
+  if (!isProdusentloftetEnabled()) return "";
+  const href = localizedPath(SLIK_RANGERER_VI_PATH, lang);
+  return lang === "en"
+    ? ` Read more in <a href="${href}">How we rank</a>.`
+    : ` Les mer i <a href="${href}">Slik rangerer vi</a>.`;
+}
+
 export function renderKjopsvilkarContent(lang: Lang): string {
   const cfg = getConfig();
   const brand = `<span translate="no">${cfg.display_name}</span>`;
@@ -94,7 +104,7 @@ export function renderKjopsvilkarContent(lang: Lang): string {
     <p>${brand} is run by ${companyOperatorSentence("en").replace(/^Operator: /, "")} We forward your order to the producer. We are not the seller, and we do not own or handle the goods.</p>
     <p>The producer is responsible for the goods, prices, labelling and food safety, and for meeting your rights under the Norwegian Consumer Purchases Act and the Cancellation Act.</p>
     <p><strong>About the producers.</strong> Most producers are farms and other businesses selling their own goods. We have not collected a declaration from each producer that they are a trader. If a producer is not a trader, the Consumer Purchases Act and the Cancellation Act do not apply to the purchase; the Sale of Goods Act does. Ask the producer if you are unsure.</p>
-    <p><strong>How offers are sorted.</strong> In the shopping list and the offers search, offers are sorted by distance from the place you enter. No producer pays for placement.</p>
+    <p><strong>How offers are sorted.</strong> In the shopping list and the offers search, offers are sorted by distance from the place you enter. No producer pays for placement.${rankingLink(lang)}</p>
 
     <h2 id="ordering">2. How ordering works</h2>
     <p>You choose goods in the cart or shopping list and send the order. Some producers do not take orders through us. For those you instead get the producer's contact details and a ready-made message, and any agreement is made directly with the producer, outside the platform. Consumer law still applies, but the sections below about ordering, payment and refunds through the platform do not.</p>
@@ -179,7 +189,7 @@ ${angreskjemaHtml("en", mail)}
     <p>${brand} drives av ${companyOperatorSentence("nb").replace(/^Operatør: /, "")} Vi formidler bestillingen til produsenten. Vi er ikke selger, og vi eier eller håndterer ikke varene.</p>
     <p>Produsenten er ansvarlig for varene, prisene, merking og mattrygghet, og for å oppfylle rettighetene dine etter forbrukerkjøpsloven og angrerettloven.</p>
     <p><strong>Om produsentene.</strong> De fleste produsentene er gårder og andre virksomheter som selger egne varer. Vi har ikke innhentet en erklæring fra hver produsent om at de er næringsdrivende. Er en produsent ikke næringsdrivende, gjelder ikke forbrukerkjøpsloven og angrerettloven for kjøpet, men kjøpsloven. Spør produsenten hvis du er usikker.</p>
-    <p><strong>Slik sorteres tilbudene.</strong> I handlelisten og tilbudssøket sorteres tilbudene etter avstand fra stedet du oppgir. Ingen produsent betaler for plassering.</p>
+    <p><strong>Slik sorteres tilbudene.</strong> I handlelisten og tilbudssøket sorteres tilbudene etter avstand fra stedet du oppgir. Ingen produsent betaler for plassering.${rankingLink(lang)}</p>
 
     <h2 id="bestilling">2. Slik bestiller du</h2>
     <p>Du velger varer i handlekurven eller handlelisten og sender bestillingen. Noen produsenter tar ikke imot bestillinger gjennom oss, eller har fått mange bestillinger samme dag. Da får du i stedet produsentens kontaktinformasjon og en ferdig melding, og eventuell avtale gjør du direkte med produsenten, utenfor plattformen. Forbrukerlovgivningen gjelder også da, men punktene under om bestilling, betaling og refusjon gjennom plattformen gjør det ikke.</p>

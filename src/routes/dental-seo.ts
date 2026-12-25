@@ -3007,7 +3007,9 @@ Filterparametre (query string):
 
 Feltene helfo_agreement og acute_vakt i svaret påstår Helfo-avtale og akuttvakt
 bare med kilde, som klinikkortet: "true" uten kilde gis som "unknown", og 1 uten
-kilde som null. Filtrene gir bare klinikker der feltet i svaret har verdien.
+kilde som null. verification_status følger samme regel som «Verifisert»-merket:
+"verified" bare når regelen er oppfylt, ellers "pending_verify". Filtrene gir
+bare klinikker der feltet i svaret har verdien.
 - enrichment_state  "raw" | "enriched"
 - limit         maks antall resultater (standard 50, maks 500)
 - offset        sidebladering
@@ -3589,6 +3591,8 @@ router.get("/personvern", (_req: Request, res: Response) => {
       <li><strong>Henvendelser via kontaktskjemaet</strong> &mdash; navn, e-postadresse, emne og melding du selv sender oss. Meldingen lagres for å behandle forespørselen din.</li>
     </ul>
     <p>Vi behandler <strong>ingen pasientdata</strong> og <strong>ingen helseopplysninger om enkeltpersoner</strong>. Opplysningene om helsepersonell gjelder utelukkende deres yrkesutøvelse og autorisasjon. Utover henvendelser du selv sender oss, lagrer vi om deg som besøker siden bare besøks- og søkestatistikken beskrevet under.</p>
+
+    <p><strong>Meldinger via kontaktskjema på en profil:</strong> Når du sender en melding via skjemaet på en klinikks profil, videresender vi navnet ditt, e-postadressen din og meldingen til klinikkens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.</p>
 
     <h2>Besøks- og søkestatistikk</h2>
     <p>For å forstå hvordan tjenesten brukes, registrerer serveren &mdash; uten cookies &mdash; for hvert sidebesøk hvilken side som ble vist, hvor du kom fra (referanse-URL), tidspunktet, en saltet og forkortet hash av IP-adressen (vi lagrer aldri hele IP-adressen) og en grov klassifisering av nettleseren (for eksempel mobil, PC eller søkemotor). Når du søker på nettsiden eller via API-et, lagrer vi i tillegg søketeksten og filtrene du valgte (for eksempel fylke, spesialitet eller akutt), antall treff og den samme IP-hashen. Når en AI-assistent bruker våre MCP- eller A2A-verktøy, logger vi verktøyet, AI-klientens nettleser-/klientstreng og en saltet IP-hash.</p>

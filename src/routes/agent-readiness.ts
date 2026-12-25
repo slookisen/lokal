@@ -17,6 +17,7 @@
  */
 
 import { mcpPackageVersion } from "../config/mcp-versions";
+import { registerSkillDescription } from "../services/produsent-ai-flater";
 import { Router, Request, Response } from "express";
 import { marketplaceRegistry } from "../services/marketplace-registry";
 import { mcpProtocolDeclaration } from "../services/mcp-protocol-version";
@@ -183,8 +184,12 @@ function agentSkillsIndex() {
       {
         id: "register-food-agent",
         name: "Register Food Producer Agent",
-        description:
+        // «Produsentløftet» P5-3: plain language while PRODUSENT_AI_SVAR_ENABLED
+        // is on; today's text while it is off (services/produsent-ai-flater.ts).
+        description: registerSkillDescription(
           "Onboard a new farm, shop, or cooperative. Once registered, the producer gets an A2A Agent Card and becomes discoverable.",
+          BASE_URL,
+        ),
         url: `${BASE_URL}/.well-known/agent-skills/register-food-agent`,
         tags: ["registration", "onboarding", "producer"],
         inputModes: ["application/json"],

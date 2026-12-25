@@ -272,7 +272,7 @@ export async function runMarketplaceCatalogAcpFeedTests(opts: { log?: boolean } 
         target_countries, product_category,
       ] = valid;
       assertEq(item_id, "prod-valid", "acp-feed: item_id = p.id");
-      assertEq(title, "Økologiske Poteter", "acp-feed: title = p.name");
+      assertEq(title, "Poteter", "acp-feed: title = p.name, without the organic word for a producer without Debio status");
       assertEq(description, "Ferske poteter fra åsen", "acp-feed: description = p.description");
       assertEq(brand, "Åsen Gård", "acp-feed: brand = a.name");
       assertEq(url, "https://rettfrabonden.com/produsent/asen-gard", "acp-feed: url reuses BASE_URL + slugify(a.name), same pattern as /feed's profile_url");

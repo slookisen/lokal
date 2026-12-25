@@ -131,6 +131,20 @@ export const OWNER_ITEMS_INVENTED_TEXT_NB = {
   addedNotInStock: "Varen er lagt til. Den er ikke på lager, så kundene kan ikke bestille den ennå.",
   /** «Merk som utsolgt» on a row that cannot be marked (category name, alcohol, service, scraped). */
   cannotMarkSoldOut: "Denne varen kan ikke merkes som utsolgt her.",
+  // ── T19a (change price and unit; the field labels are fieldPrice / fieldUnit) ──
+  /** The closed form's heading: under «Mer», and directly on a row without a price. */
+  editPrice: "Endre pris",
+  enterPrice: "Legg inn pris",
+  savePrice: "Lagre pris",
+  priceSaved: "Prisen er lagret. Lagerstatusen er ikke endret.",
+  /** Followed by the field's own error text. */
+  priceNotSaved: "Prisen ble ikke lagret.",
+  cannotSetPrice: "Denne varen kan ikke prises her.",
+  // ── T19b (remove a product; under «Mer», closed until the owner opens it) ──
+  removeItem: "Fjern vare",
+  removeExplain: "Varen fjernes fra profilen din, og kundene kan ikke bestille den lenger. Bestillinger du allerede har fått, endres ikke. Vil du ha den tilbake, må du legge den til på nytt.",
+  removeConfirm: "Ja, fjern varen",
+  removed: "Varen er fjernet.",
   /** Field errors the B1 texts (OWNER_PRODUCT_FIELD_TEXT_NB) do not cover. */
   fieldErrors: {
     category: "Kategori er for lang (maks 40 tegn).",

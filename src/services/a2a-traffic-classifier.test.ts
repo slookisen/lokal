@@ -14,6 +14,7 @@ import {
   classifyA2aTrafficDetailed,
   hasDiscoveryIntent,
   isPublicQueryTerm,
+  isPublicQuestion,
   countableConvSql,
   COUNTABLE_CONV_SQL,
   toStoredTrafficClass,
@@ -85,6 +86,13 @@ export const SPAM_SAMPLES: Array<{ label: string; text: string; ua?: string; exp
   },
   { label: "a2a-probe UA", text: "honning i Oslo", ua: "a2a-probe/1.0 (research)", expect: "probe" },
   { label: "AgenstryBot ping", text: "ping", ua: "AgenstryBot/0.3.0 (+https://agenstry.com/bot)", expect: "probe" },
+  {
+    label: "a directory of AI agents introducing itself (2026-12-24)",
+    text: "Hello from Example. We list and rate company AI agents at https://example.com/agents/directory, and yours is listed there. This is our one short test message: in one or two sentences, what can you help with?",
+    expect: "spam",
+  },
+  { label: "the term alone, with an address", text: "Join the leading AI agent directory: www.example.com", expect: "spam" },
+  { label: "agents ranked", text: "We rank MCP agents. Claim yours: https://example.com/x", expect: "spam" },
   { label: "unknown JSON object as text", text: '{"hello":"world","agent":"x"}', expect: "probe" },
 ];
 
@@ -99,6 +107,25 @@ export const NORMAL_QUERIES = [
   "Har du økologiske gulrøtter til levering i Oslo?",
   "cheese near Bergen",
   "fersk fisk i Tromsø",
+  "Which local food agents or farms near Bergen sell cheese? I rate freshness highly.", // no web address
+  // Buyers with an address, and the words an advertiser also uses (review of lokal#1896, B2).
+  "Vi er en restaurant (https://example.no) og ser etter 20 kg lam",
+  "We are the buying agents for https://restaurantx.example. What is your rate for honey in Oslo?",
+  "I represent https://hotell.example. We work with several sourcing agents. Please send your price listing for cheese.",
+  "We found you listed on www.example.no. Do your agents take orders for organic eggs?",
+  "Find farms listed at https://example.no/ that sell honey, using multiple agents",
+  "List organic farms near Oslo for our AI agents at https://acme.example",
+  "What rate do your agents offer restaurants? See https://acme.example",
+  "I found you in the A2A agent registry at https://a2a-registry.example. Do you have honey in Oslo?",
+  "We found your card in the AI agent directory (https://agents.example). We need 20 kg lamb near Bergen.",
+  "Vi fant dere i agent registry (https://registry.example). Har dere honning i Oslo?",
+  "Our buyer found you in an agent directory (https://agents.example). Honey in Oslo?",
+  "On behalf of our restaurant: found via agent registry https://r.example, need eggs",
+  "We would like your price list for honey sent to our AI agents at https://acme.example",
+  "We need a list of honey producers near Oslo for our AI agents, see https://acme.example",
+  "We want to review honey producers with our AI agents (https://acme.example)",
+  "We list and rank AI agents, and one of them needs honey in Oslo", // no address: nothing to advertise
+  "We list several sourcing agents at https://acme.example, and need eggs", // not AI agents
 ];
 
 export function runA2aTrafficClassifierTests(opts: { log?: boolean } = {}): TestSummary {
@@ -193,6 +220,23 @@ export function runA2aTrafficClassifierTests(opts: { log?: boolean } = {}): Test
     "allow-list: a full buyer question passes the looser «siste samtaler» limits");
   assertTrue(isPublicQueryTerm("Ring meg på 91234567 om egg", { maxLen: 500, maxWords: 80, allowPii: true }),
     "allow-list: allowPii lets the caller redact instead of drop");
+
+  // ── (f2) the public list of conversations ─────────────────────────────
+  const address = /https?:|www\./;
+  for (const s of SPAM_SAMPLES) if (classifyA2aTraffic({ text: s.text, hasStructuredData: true }) !== "external") assertTrue(!isPublicQuestion(s.text), `public list: not ${s.label}`);
+  for (const t of ["Se www.example.com for tilbud", "Har gulrot.no gulrøtter?", "ost http://a@example.com/x", "youtube.com/@gard egg", "@reklame.com honning", "www.example.com/@x ost", '{"categories":["honey"],"mail":"a@b.no","site":"www.ad.com"}', `honning ${"i Oslo ".repeat(400)}`, ...NORMAL_QUERIES.filter((q) => address.test(q))]) assertTrue(!isPublicQuestion(t), `public list: not a question with a web address (${t.slice(0, 20)})`);
+  for (const t of [...NORMAL_QUERIES.filter((q) => !address.test(q)), "", null, undefined, "egg til 91234567", "ping", "honning til ola@example.no", "Any lamb.No pork, please. Also egg.Me and my wife",
+    '{"categories":["honey"]}', '{"categories":["honey"],"maxPrice":100,"buyer":"Restaurant X"}']) assertTrue(isPublicQuestion(t), `public list: ${JSON.stringify(t)} stands`);
+  // Read for every row each time the list is, and nobody is asked who they are first: long nonsense must cost nothing.
+  for (const piece of ["a", "a-", "a.", "aa.", "w", "www", "@", "a@", "we list ", "we list ai agent", "agent-", "we ", "://", " "]) {
+    const long = piece.repeat(Math.ceil(100_000 / piece.length));
+    const from = process.hrtime.bigint();
+    isPublicQuestion(long);
+    classifyA2aTraffic({ text: `https://x.example ${long}`, hasStructuredData: true }); // each message is judged once, at any length
+    classifyA2aTraffic({ text: `${long} https://example.com` });
+    const ms = Number(process.hrtime.bigint() - from) / 1e6;
+    assertTrue(ms < 400, `public list: 100 000 characters of ${JSON.stringify(piece)} are read at once (${Math.round(ms)} ms)`);
+  }
 
   // ── (g) countable predicate ───────────────────────────────────────────
   assertEq(COUNTABLE_CONV_SQL, "COALESCE(is_internal,0)=0 AND COALESCE(traffic_class,'external')='external'",

@@ -28,9 +28,10 @@
  * pins this module to them, so the surfaces cannot drift apart.
  */
 
-import { marketplaceRegistry } from "./marketplace-registry";
-import { geocodingService, type GeoResult } from "./geocoding-service";
+import { foldProducerName, marketplaceRegistry, type DiscoverMeta, type NamedProducers } from "./marketplace-registry";
+import { geocodingService, isHamletType, type GeoResult } from "./geocoding-service";
 import { foreignPlaceIn } from "./outside-norway";
+import { searchRadiusKm } from "./rfb-search-area";
 import { DiscoveryQuerySchema, type DiscoveryQuery } from "../models/marketplace";
 
 /** parseNaturalQuery's reading of a search. */
@@ -56,6 +57,19 @@ export function readSearchText(text: string): SearchText {
 }
 
 /**
+ * The place the text names. A word that is a producer's name in the search
+ * («brakstad kjøtt») gives way as a place when it is only a farm or a hamlet:
+ * the place is then looked up without the name. A town or a part of one stays
+ * a place («brød torshov»), whoever has it in the name.
+ */
+export async function placeInSearch(parsed: ParsedSearch, text: string): Promise<GeoResult | null> {
+  const place = await geocodingService.extractAndGeocode(text);
+  const names = ((parsed as Record<string, unknown>)._named as NamedProducers | undefined)?.words ?? [];
+  if (names.length === 0 || !isHamletType(place?.placeType)) return place;
+  return geocodingService.extractAndGeocode(text.split(/\s+/).filter((w) => !names.includes(w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ""))).join(" "));
+}
+
+/**
  * lokal_search's next step (enrichParsedWithGeo in routes/mcp.ts): the place
  * the text names, geocoded into `parsed.location` and `parsed.maxDistanceKm`
  * (geocodingService.extractAndGeocode), unless `parsed` has a location
@@ -66,13 +80,14 @@ export async function geocodeSearchPlace(parsed: ParsedSearch, text: string): Pr
   if (parsed.location) return null;
   let place: GeoResult | null = null;
   try {
-    place = await geocodingService.extractAndGeocode(text);
+    place = await placeInSearch(parsed, text);
   } catch {
     place = null;
   }
   if (place) {
     parsed.location = { lat: place.lat, lng: place.lng };
-    parsed.maxDistanceKm = place.radiusKm;
+    parsed.maxDistanceKm = searchRadiusKm(place, (parsed as Record<string, unknown>)._nameQuery);
+    if (place.fylker) (parsed as Record<string, unknown>)._fylker = place.fylker;
   }
   return place;
 }
@@ -80,16 +95,18 @@ export async function geocodeSearchPlace(parsed: ParsedSearch, text: string): Pr
 /**
  * The words of parseNaturalQuery's reading that discover() reads and
  * DiscoveryQuerySchema does not know, so its parse drops them: product terms
- * (step 6b), the name query (step 0) and the unknown words (step 3c, slice I-W).
+ * (step 6b), the name query (step 0), the unknown words (step 3c, slice I-W)
+ * and the producers it names beside goods (step 7).
  */
-export const PARSED_SEARCH_TERMS = ["_productTerms", "_nameQuery", "_unknownTerms"] as const;
+export const PARSED_SEARCH_TERMS = ["_productTerms", "_nameQuery", "_unknownTerms", "_named"] as const;
 export type ParsedSearchTerm = (typeof PARSED_SEARCH_TERMS)[number];
 
 /**
  * DiscoveryQuerySchema.parse({...parsed, ...fields}), with the words `terms`
  * of `parsed` put back, so discover() reads the search as it reads
  * lokal_search's (which hands it the parsed query unparsed). A word the parser
- * did not set stays unset.
+ * did not set stays unset. The fylker of the place (geocodeSearchPlace) follow
+ * the location: a query without one is for all of Norway.
  */
 export function discoveryQueryOf(
   parsed: ParsedSearch,
@@ -101,7 +118,19 @@ export function discoveryQueryOf(
     const value = (parsed as Record<string, unknown>)[term];
     if (value) (query as Record<string, unknown>)[term] = value;
   }
+  const area = (parsed as Record<string, unknown>)._fylker;
+  if (area && query.location) (query as Record<string, unknown>)._fylker = area;
   return query;
+}
+
+/**
+ * Did a name search leave the place it names, so the answer must say so? Not
+ * when the place is a word of every name found: «Finnes» asks for Finnes Gård,
+ * not for a producer near Finnes.
+ */
+export function placeGivenUp(meta: DiscoverMeta, found: ReadonlyArray<{ agent: { name: string } }>, place?: string): boolean {
+  if (!meta.geoRelaxed) return false;
+  return !place || !found.every((r) => foldProducerName(r.agent.name).includes(foldProducerName(place)));
 }
 
 type Lang = "no" | "en";

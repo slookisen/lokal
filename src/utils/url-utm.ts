@@ -176,6 +176,11 @@ export function detectAiClient(userAgent?: string | null, origin?: string | null
 // Only for telemetry and UTM: never access control, never a person.
 const GENERIC_SDK_CLIENTS: ReadonlySet<string> = new Set(["Python SDK", "Node SDK"]);
 
+/** Whether `name` is only a generic SDK (Python SDK / Node SDK), not an assistant. */
+export function isGenericSdkClient(name?: string | null): boolean {
+  return !!name && GENERIC_SDK_CLIENTS.has(name);
+}
+
 /** The AI client an MCP `initialize` client name names, or undefined. */
 export function aiClientFromClientName(clientName?: string | null): string | undefined {
   const name = String(clientName || "").trim();

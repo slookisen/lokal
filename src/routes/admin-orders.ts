@@ -28,7 +28,7 @@ import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
 import { isEligibleForRealOrder, orderCapNewPerBuyerPerDay, orderCapNewPerDay, orderCapOpenPerBuyer, orderCapProducerCeilingPerDay } from "../services/cart-service";
 import { orderReminderHours, listAutoCompleteDue } from "../services/order-followups";
-import { isOrderCapNoticeEnabled, isOrderCapV2Enabled, listOrderCapStats, ORDER_CAP_CEILING_PREWARN_AT } from "../services/order-cap-notice";
+import { isOrderCapNoticeEnabled, isOrderCapV2Enabled, isOwnerDailyCapEnabled, listOrderCapStats, ORDER_CAP_CEILING_PREWARN_AT } from "../services/order-cap-notice";
 import { isOrderAutocompleteEnabled, orderAutocompleteSinceMs } from "../services/order-lifecycle";
 import { getCartContactSweepStatus } from "../services/cart-contact-sweep";
 import { countRfbOrdersByStatus, combineRfbStatusCounts, sqliteDaysAgo } from "../services/admin-order-stats";
@@ -255,7 +255,9 @@ router.get("/cap-stats", (req: Request, res: Response) => {
     // T11: with ORDER_CAP_V2_ENABLED on, the rows also carry the reason_detail
     // counts and the internal admin alerts; off, the answer is unchanged.
     const v2 = isOrderCapV2Enabled();
-    const rows = listOrderCapStats({ days, db, detail: v2 });
+    // T17: the owner's own cap, only with its flag on too.
+    const ownerCap = isOwnerDailyCapEnabled();
+    const rows = listOrderCapStats({ days, db, detail: v2, ...(ownerCap ? { ownerCap: true } : {}) });
     res.json({
       success: true,
       notice_enabled: isOrderCapNoticeEnabled(),
@@ -264,6 +266,7 @@ router.get("/cap-stats", (req: Request, res: Response) => {
           new_per_producer_per_day: orderCapNewPerDay(), open_pending_per_buyer: orderCapOpenPerBuyer(),
           v2_enabled: true, new_per_buyer_per_day: orderCapNewPerBuyerPerDay(),
           producer_ceiling_per_day: orderCapProducerCeilingPerDay(), ceiling_prewarn_at: ORDER_CAP_CEILING_PREWARN_AT,
+          ...(ownerCap ? { owner_daily_cap_enabled: true } : {}),
         }
         : { new_per_producer_per_day: orderCapNewPerDay(), open_pending_per_buyer: orderCapOpenPerBuyer() },
       window_days: Math.min(Math.max(Math.floor(days), 1), 365),
@@ -273,6 +276,7 @@ router.get("/cap-stats", (req: Request, res: Response) => {
         ? {
           total_platform_ceiling: rows.reduce((n, r) => n + (r.platform_ceiling ?? 0), 0),
           total_buyer_daily_cap: rows.reduce((n, r) => n + (r.buyer_daily_cap ?? 0), 0),
+          ...(ownerCap ? { total_owner_daily_cap: rows.reduce((n, r) => n + (r.owner_daily_cap ?? 0), 0) } : {}),
         }
         : {}),
       days: rows,

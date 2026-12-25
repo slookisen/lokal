@@ -329,6 +329,9 @@ export async function runOwnerFeaturesS2c2Tests(opts: { log?: boolean } = {}): P
     // Per key: its declared surfaces, probed with the key's own meaning where
     // it differs from "present" (search engines: indexable; english: the EN page).
     const SPECIAL: Record<string, Record<string, Record<string, EndpointCase>>> = {
+      // dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren: the AI switch hides
+      // the data card only; /info is the /selger lookup (people) and stays.
+      "visibility.ai_assistants": { rest_card: { card: PRESENCE.rest_card.card } },
       "visibility.search_engines": {
         profile_html: {
           produsent: {
@@ -539,15 +542,18 @@ export async function runOwnerFeaturesS2c2Tests(opts: { log?: boolean } = {}): P
         }
         av.publicListableSql("a");
         av.withoutOwnerHidden([{ id: ENF_ID }], "ai_assistants");
-        av.isAgentIdPubliclyVisible(db as any, ENF_ID, { surface: "ungated", audience: "ai" });
         av.isProfileOwnerHidden(db as any, ENF_ID);
-        assertEq(queries, 0, "gate-9: flag off → no lookup query (list fragments, by-id, profile page)");
+        assertEq(queries, 0, "gate-9: flag off → no lookup query (list fragments, profile page)");
+        // By id: only the agents row (the merged-duplicate rule), no owner-choice lookup.
+        av.isAgentIdPubliclyVisible(db as any, ENF_ID, { surface: "ungated", audience: "ai" });
+        assertEq(queries, 1, "gate-9b: flag off, by-id → the agents row only");
         setEnv(ENFORCE_ENV, "1");
         setEnv(ALLOW_ENV, null);
         queries = 0;
         for (const c of av.OWNER_VISIBILITY_CHOICES) { av.ownerHiddenAgentIds(c); av.ownerHidesAgent(ENF_ID, c); }
-        av.isAgentIdPubliclyVisible(db as any, ENF_ID, { surface: "ungated", audience: "ai" });
         assertEq(queries, 0, "gate-10: allowlist empty → no lookup query");
+        av.isAgentIdPubliclyVisible(db as any, ENF_ID, { surface: "ungated", audience: "ai" });
+        assertEq(queries, 1, "gate-10b: allowlist empty, by-id → the agents row only");
         setEnv(ALLOW_ENV, `rfb:${ENF_ID}`);
         queries = 0;
         av.ownerHidesAgent(TWIN_ID, "profile");

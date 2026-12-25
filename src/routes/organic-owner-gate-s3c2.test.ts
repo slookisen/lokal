@@ -8,7 +8,9 @@
  *         producer with an owner-written «Vi selger økologisk lammekjøtt.
  *         Gården ligger i Hurdal.», both flags on → «Gården ligger i Hurdal.»;
  *         ownerView → unchanged; either flag off → unchanged; verified (Debio)
- *         → unchanged; non-owner about → unchanged; every sentence organic → "".
+ *         → unchanged; every sentence organic → "". Since Daniel 2026-12-22 the
+ *         read filter needs no flag and covers non-owner text too
+ *         (organic-read-guarantee.test.ts), so those cases expect filtering.
  *   AC2   GET /api/marketplace/agents/:id/info (marketplace router) and MCP
  *         lokal_info: filtered with flags on, unchanged with flags off.
  *   more  the public surfaces that do not read getAgentInfo: A2A
@@ -182,12 +184,12 @@ export async function runOrganicOwnerGateS3c2Tests(opts: { log?: boolean } = {})
     assertEq([ks.aboutIsOwnerWritten(null), ks.aboutIsOwnerWritten([]), ks.aboutIsOwnerWritten({ about: null }), ks.aboutIsOwnerWritten({ about: { by: "admin" } }), ks.aboutIsOwnerWritten({ about: { by: "owner" } })],
       [false, false, false, false, true], "helper-3: aboutIsOwnerWritten");
     flags(false, false);
-    assertTrue(ks.publicOwnerAboutText(U, OWNER_TEXT) === OWNER_TEXT, "helper-4: flags off → publicOwnerAboutText unchanged");
+    assertEq(ks.publicOwnerAboutText(U, OWNER_TEXT), KEPT, "helper-4: flags off → filtered all the same");
     assertEq([ks.publicOwnerAboutText(U, null), ks.publicOwnerAboutText(U, undefined), ks.publicOwnerAboutText(U, "")], [null, undefined, ""], "helper-5: empty values pass through");
     flags(true, true);
-    assertEq([ks.publicOwnerAboutText(U, OWNER_TEXT), ks.publicOwnerAboutText(V, OWNER_TEXT), ks.publicOwnerAboutText(N, OWNER_TEXT)], [KEPT, OWNER_TEXT, OWNER_TEXT],
-      "helper-6: flags on → only the unverified owner text is filtered");
-    assertEq(ks.publicOwnerAboutText("finnes-ikke", OWNER_TEXT), OWNER_TEXT, "helper-7: no knowledge row → not owner-written → unchanged");
+    assertEq([ks.publicOwnerAboutText(U, OWNER_TEXT), ks.publicOwnerAboutText(V, OWNER_TEXT), ks.publicOwnerAboutText(N, OWNER_TEXT)], [KEPT, OWNER_TEXT, KEPT],
+      "helper-6: every unverified text is filtered, verified is not");
+    assertEq(ks.publicOwnerAboutText("finnes-ikke", OWNER_TEXT), KEPT, "helper-7: unknown producer → not verified → filtered");
 
     // ═══ AC1: getAgentInfo ═════════════════════════════════════════════════
     const infoAbout = (id: string, o: { ownerView?: boolean } = {}) => knowledgeService.getAgentInfo(id, o)?.knowledge.about;
@@ -195,17 +197,17 @@ export async function runOrganicOwnerGateS3c2Tests(opts: { log?: boolean } = {})
     assertEq(infoAbout(U), KEPT, "ac1-1: both flags on, unverified owner text → «Gården ligger i Hurdal.»");
     assertEq(infoAbout(U, { ownerView: true }), OWNER_TEXT, "ac1-2: ownerView → unchanged");
     assertEq(infoAbout(V), OWNER_TEXT, "ac1-3: verified (Debio) → unchanged");
-    assertEq(infoAbout(N), OWNER_TEXT, "ac1-4: non-owner about → unchanged");
+    assertEq(infoAbout(N), KEPT, "ac1-4: non-owner about → filtered too");
     assertEq(knowledgeService.getAgentInfo(V, { debioSwitchOff: true })?.knowledge.about, KEPT, "ac1-5: debioSwitchOff (no valid status shown) → filtered as unverified");
     for (const [c, o] of [[false, false], [true, false], [false, true]] as const) {
       flags(c, o);
-      assertEq(infoAbout(U), OWNER_TEXT, `ac1-off: claim=${c} owner=${o} → unchanged`);
+      assertEq(infoAbout(U), KEPT, `ac1-off: claim=${c} owner=${o} → filtered all the same`);
     }
     flags(false, false);
     const offInfo = JSON.stringify(knowledgeService.getAgentInfo(U));
     flags(true, true);
     const onInfo = knowledgeService.getAgentInfo(U)!;
-    assertEq(JSON.stringify({ ...onInfo, knowledge: { ...onInfo.knowledge, about: OWNER_TEXT } }), offInfo, "ac1-6: only knowledge.about differs between flags on and off");
+    assertEq(JSON.stringify(onInfo), offInfo, "ac1-6: the flags make no difference to the public read");
     assertEq(aboutOf(U), OWNER_TEXT, "ac1-7: stored text unchanged");
     seed(U, { verified: false, about: ALL_ORGANIC, ownerAbout: true });
     assertEq(infoAbout(U), "", "ac1-8: every sentence organic → \"\"");
@@ -234,17 +236,17 @@ export async function runOrganicOwnerGateS3c2Tests(opts: { log?: boolean } = {})
     };
 
     flags(false, false);
-    assertEq(await restAbout(U), { status: 200, about: OWNER_TEXT }, "ac2-rest-off: flags off → GET /agents/:id/info about unchanged");
+    assertEq(await restAbout(U), { status: 200, about: KEPT }, "ac2-rest-off: flags off → GET /agents/:id/info about filtered all the same");
     let mcpText = await lokalInfo(U);
-    assertTrue(mcpText.includes(OWNER_TEXT), "ac2-mcp-off: flags off → lokal_info shows the full owner text", mcpText.slice(0, 300));
+    assertTrue(mcpText.includes(KEPT) && !mcpText.includes("økologisk lammekjøtt"), "ac2-mcp-off: flags off → lokal_info filtered all the same", mcpText.slice(0, 300));
     flags(true, true);
     assertEq(await restAbout(U), { status: 200, about: KEPT }, "ac2-rest-on: flags on → GET /agents/:id/info about filtered");
     mcpText = await lokalInfo(U);
     assertTrue(mcpText.includes(KEPT) && !mcpText.includes("økologisk lammekjøtt"), "ac2-mcp-on: flags on → lokal_info without the organic sentence", mcpText.slice(0, 300));
     assertEq(await restAbout(V), { status: 200, about: OWNER_TEXT }, "ac2-rest-ver: verified → unchanged");
     assertTrue((await lokalInfo(V)).includes(OWNER_TEXT), "ac2-mcp-ver: verified → lokal_info unchanged");
-    assertEq(await restAbout(N), { status: 200, about: OWNER_TEXT }, "ac2-rest-non: non-owner about → unchanged");
-    assertTrue((await lokalInfo(N)).includes(OWNER_TEXT), "ac2-mcp-non: non-owner about → lokal_info unchanged");
+    assertEq(await restAbout(N), { status: 200, about: KEPT }, "ac2-rest-non: non-owner about → filtered too");
+    assertTrue(!(await lokalInfo(N)).includes("økologisk lammekjøtt"), "ac2-mcp-non: non-owner about → lokal_info filtered too");
 
     // ═══ A2A /agents/:id/agent.json (x-knowledge.about, reads getKnowledge) ═
     // The route reads the legacy seed store (services/store.ts) for the card
@@ -267,11 +269,11 @@ export async function runOrganicOwnerGateS3c2Tests(opts: { log?: boolean } = {})
       return { status: r.status, about: r.body?.["x-knowledge"]?.about };
     };
     flags(false, false);
-    assertEq(await xAbout(U), { status: 200, about: OWNER_TEXT }, "a2a-off: flags off → x-knowledge.about unchanged");
+    assertEq(await xAbout(U), { status: 200, about: KEPT }, "a2a-off: flags off → x-knowledge.about filtered all the same");
     flags(true, true);
     assertEq(await xAbout(U), { status: 200, about: KEPT }, "a2a-on: flags on → x-knowledge.about filtered");
     assertEq(await xAbout(V), { status: 200, about: OWNER_TEXT }, "a2a-ver: verified → unchanged");
-    assertEq(await xAbout(N), { status: 200, about: OWNER_TEXT }, "a2a-non: non-owner → unchanged");
+    assertEq(await xAbout(N), { status: 200, about: KEPT }, "a2a-non: non-owner → filtered too");
 
     // ═══ /llms-full.txt (reads getKnowledge) ═══════════════════════════════
     const discoveryRouter = (require("./discovery") as any).default;
@@ -283,11 +285,11 @@ export async function runOrganicOwnerGateS3c2Tests(opts: { log?: boolean } = {})
     };
     flags(false, false);
     const offLine = await llmsLine(U);
-    assertTrue(offLine.endsWith(` | ${OWNER_TEXT}`), "llms-off: flags off → full owner text", offLine);
+    assertTrue(offLine.endsWith(` | ${KEPT}`), "llms-off: flags off → filtered all the same", offLine);
     flags(true, true);
     const onLine = await llmsLine(U);
-    assertEq(onLine, offLine.replace(OWNER_TEXT, KEPT), "llms-on: flags on → only the organic sentence gone");
-    assertTrue((await llmsLine(V)).endsWith(` | ${OWNER_TEXT}`) && (await llmsLine(N)).endsWith(` | ${OWNER_TEXT}`), "llms-ver-non: verified / non-owner → unchanged");
+    assertEq(onLine, offLine, "llms-on: the flags make no difference");
+    assertTrue((await llmsLine(V)).endsWith(` | ${OWNER_TEXT}`) && (await llmsLine(N)).endsWith(` | ${KEPT}`), "llms-ver-non: verified unchanged, non-owner filtered");
     seed(U, { verified: false, about: ALL_ORGANIC, ownerAbout: true });
     const emptyLine = await llmsLine(U);
     assertTrue(!emptyLine.endsWith(" | ") && !emptyLine.includes("økologisk") && emptyLine.startsWith(`- **${NAMES[U]}**`), "llms-empty: every sentence dropped → no about part, no trailing separator", emptyLine);
@@ -312,22 +314,22 @@ export async function runOrganicOwnerGateS3c2Tests(opts: { log?: boolean } = {})
       return [rows[0].about, k.get(id)!.about];
     };
     flags(false, false);
-    assertEq(translated(U, OWNER_TEXT), [EN_TEXT, EN_TEXT], "seo-tr-off: flags off → translation applied unchanged");
+    assertEq(translated(U, KEPT), [EN_KEPT, EN_KEPT], "seo-tr-off: flags off → translation filtered all the same");
     flags(true, true);
     assertEq(translated(U, KEPT), [EN_KEPT, EN_KEPT], "seo-tr-on: flags on → translated owner about filtered (featured cards)");
     assertEq(translated(V, OWNER_TEXT), [EN_TEXT, EN_TEXT], "seo-tr-ver: verified → unchanged");
-    assertEq(translated(N, OWNER_TEXT), [EN_TEXT, EN_TEXT], "seo-tr-non: non-owner → unchanged");
+    assertEq(translated(N, KEPT), [EN_KEPT, EN_KEPT], "seo-tr-non: non-owner → filtered too");
     addTranslation(U, "We sell organic lamb only.");
     assertEq(translated(U, KEPT), [KEPT, KEPT], "seo-tr-empty: translation fully dropped → the (filtered) Norwegian text stays");
 
     const relatedRow = (id: string, about: string) => ({ id, name: NAMES[id], city: "Hurdal", description: "", about } as any);
     flags(false, false);
     const relOff = seo.renderRelatedSection([relatedRow(U, OWNER_TEXT)], "Andre i Hurdal");
-    assertTrue(relOff.includes("økologisk lammekjøtt"), "seo-rel-off: flags off → preview unchanged", relOff);
+    assertTrue(!relOff.includes("økologisk") && relOff.includes("Gården ligger i Hurdal"), "seo-rel-off: flags off → preview filtered all the same", relOff);
     flags(true, true);
     const relOn = seo.renderRelatedSection([relatedRow(U, OWNER_TEXT)], "Andre i Hurdal");
     assertTrue(!relOn.includes("økologisk") && relOn.includes("Gården ligger i Hurdal"), "seo-rel-on: flags on → preview without the organic sentence", relOn);
-    assertEq(relOn.replace("Gården ligger i Hurdal.", "X"), relOff.replace("Vi selger økologisk lammekjøtt. Gården ligger i Hurdal.", "X"), "seo-rel-on-2: only the preview text differs");
+    assertEq(relOn, relOff, "seo-rel-on-2: the flags make no difference");
     assertTrue(seo.renderRelatedSection([relatedRow(V, OWNER_TEXT)], "Andre").includes("økologisk lammekjøtt"), "seo-rel-ver: verified → unchanged");
 
     assertEq([aboutOf(U), aboutOf(V), aboutOf(N)], [OWNER_TEXT, OWNER_TEXT, OWNER_TEXT], "stored-1: no read wrote anything");

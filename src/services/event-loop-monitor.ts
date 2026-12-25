@@ -87,6 +87,7 @@ function detach(s: string): string {
  */
 export function redactPath(path: string): string {
   return path
+    .replace(/(\/forh(?:a|å|%c3%a5)ndsvisning).+/i, "$1/:tok") // the preview's key, also when it is written wrong
     .split("/")
     .map((seg) => (/^[A-Za-z0-9_-]{20,}$/.test(seg) && /[0-9]/.test(seg) && /[A-Za-z]/.test(seg) ? ":tok" : seg))
     .join("/");

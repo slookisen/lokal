@@ -1,11 +1,13 @@
 /**
  * owner-today-field.test.ts — slice T14b: the optional «I dag» (`today`) field on
- * planned owner-feature entries. Infrastructure only: no real entry has `today` yet.
+ * planned owner-feature entries. Since T14c the 19 approved RFB entries carry `today`
+ * (exact texts: owner-today-t14c.test.ts); here the infrastructure is tested against a
+ * baseline registry with every `today` stripped.
  *
- *   a  real registry: «Mine valg» HTML and owner-API JSON carry no `today` output and
- *      are identical to the render with the `today` path stripped.
- *   b  a test entry (cloned coming_soon + `today`): «I dag:» line with escaped text;
- *      the API carries `today` {no,en}; other rows are unchanged.
+ *   a  baseline (today stripped): «Mine valg» HTML and owner-API JSON carry no `today`
+ *      output; the real registry renders exactly one «I dag:» line per entry with `today`.
+ *   b  a test entry (cloned coming_soon + `today`) on the baseline: «I dag:» line with
+ *      escaped text; the API carries `today` {no,en}; other rows are unchanged.
  *   c  governance (checkTodayGovernance): real registry passes; the rule is proven to
  *      bite on synthetic entries (today on a live entry, 241-char text, bad text).
  *   d  T14b-h: governance also covers the gårdssalg registry (+ a gårdssalg-shaped live
@@ -17,7 +19,7 @@
  */
 
 import Database from "better-sqlite3";
-import { OWNER_FEATURE_REGISTRY, GARDSSALG_OWNER_FEATURE_REGISTRY, type OwnerFeatureEntry } from "./registry";
+import { OWNER_FEATURE_REGISTRY, GARDSSALG_OWNER_FEATURE_REGISTRY, ownerFeatureEntryForEnv, ownerFeatureStatus, type OwnerFeatureEntry } from "./registry";
 import type { ForProdusenterFacts } from "./today-facts";
 
 export interface TestSummary { passed: number; failed: number; failures: string[] }
@@ -30,12 +32,17 @@ export function todayFactVariants(base: ForProdusenterFacts): ForProdusenterFact
     Object.fromEntries(Object.keys(p).map((k) => [k, s])) as ForProdusenterFacts["pilot"];
   return [
     base,
-    { ...base, orderCapV2On: !base.orderCapV2On, autocompleteOn: !base.autocompleteOn, buyerReceiptsOn: !base.buyerReceiptsOn, ownerPauseOn: !base.ownerPauseOn, autoUpdatesOn: !base.autoUpdatesOn },
+    { ...base, orderCapV2On: !base.orderCapV2On, autocompleteOn: !base.autocompleteOn, buyerReceiptsOn: !base.buyerReceiptsOn, ownerPauseOn: !base.ownerPauseOn, autoUpdatesOn: !base.autoUpdatesOn, agentActionsOn: !base.agentActionsOn, messagesOn: !base.messagesOn },
+    // T14c: every buyerReceiptsOn × agentActionsOn × messagesOn combination (orders.buyer_ai / orders.messages variants).
+    ...[0, 1, 2, 3, 4, 5, 6, 7].map((m) => ({ ...base, buyerReceiptsOn: !!(m & 1), agentActionsOn: !!(m & 2), messagesOn: !!(m & 4), autocompleteOn: !!(m & 1), orderCapV2On: !!(m & 2) })),
     { ...base, pilot: flip(base.pilot, "for_alle") },
     { ...base, pilot: flip(base.pilot, "i_pilot") },
     { ...base, pilot: flip(base.pilot, "planlagt") },
-    { ...base, reminderHours: 1, autocancelHours: 2, dailyCap: 1, publicStatsMinViews: 1, stockValidDays: 1, stockHardDays: 1 },
-    { ...base, reminderHours: 999, autocancelHours: 9999, dailyCap: 9999, publicStatsMinViews: 99999, stockValidDays: 365, stockHardDays: 730 },
+    { ...base, reminderHours: 1, autocancelHours: 2, dailyCap: 1, publicStatsMinViews: 1, stockValidDays: 1, stockHardDays: 1, autocompleteGraceHours: 1, autocompleteDefaultDays: 1, orderLimits: { ...base.orderLimits, producerCeilingPerDay: 1 } },
+    { ...base, reminderHours: 999, autocancelHours: 9999, dailyCap: 9999, publicStatsMinViews: 99999, stockValidDays: 365, stockHardDays: 730, autocompleteGraceHours: 9999, autocompleteDefaultDays: 9999, orderLimits: { ...base.orderLimits, producerCeilingPerDay: 9999 } },
+    // Worst case for the number texts: 4-digit numbers with the variant flags on and off.
+    { ...base, autocompleteOn: true, orderCapV2On: true, reminderHours: 9999, autocancelHours: 9999, dailyCap: 9999, autocompleteGraceHours: 9999, autocompleteDefaultDays: 9999, orderLimits: { ...base.orderLimits, producerCeilingPerDay: 9999 } },
+    { ...base, autocompleteOn: false, orderCapV2On: false, reminderHours: 9999, autocancelHours: 9999, dailyCap: 9999 },
   ];
 }
 
@@ -93,23 +100,35 @@ export async function runOwnerTodayFieldTests(opts: { log?: boolean } = {}): Pro
     const apiJson = (reg: readonly OwnerFeatureEntry[]) =>
       JSON.stringify(reg.map((e) => routes.featureJson(e, resolved.byKey[e.key], resolved.subject)));
 
-    // ── a: real registry unchanged ──────────────────────────────────────────
-    ok(OWNER_FEATURE_REGISTRY.every((e) => !e.today), "a-01: no real registry entry has `today` yet");
-    const realHtml = pg.renderOwnerFeaturesPageBody(model());
-    const stripped = OWNER_FEATURE_REGISTRY.map((e) => ({ ...e, today: undefined }) as OwnerFeatureEntry);
+    // ── a: baseline (today stripped) vs the real registry ───────────────────
+    // T14c filled `today` on 19 real entries; the infrastructure checks below run
+    // against a baseline with every `today` stripped.
+    // T17: the entries as they apply with every flag off (orders.daily_cap is `live`
+    // behind two flags and keeps its `today` in whileFlagOff).
+    const flagsOff = OWNER_FEATURE_REGISTRY.map((e) => ({ ...ownerFeatureEntryForEnv(e, {}), status: ownerFeatureStatus(e, {}) }) as OwnerFeatureEntry);
+    const stripped = OWNER_FEATURE_REGISTRY.map((e) => ({
+      ...e, today: undefined, ...(e.whileFlagOff ? { whileFlagOff: { ...e.whileFlagOff, today: undefined } } : {}),
+    }) as OwnerFeatureEntry);
+    const realWithToday = flagsOff.filter((e) => e.today);
+    ok(realWithToday.length > 0 && realWithToday.every((e) => e.status === "coming_soon"), "a-01: real entries with `today` are all coming_soon (T14c)");
+    const realHtml = pg.renderOwnerFeaturesPageBody(model(stripped));
     ok(realHtml.includes("mv-item-planned"), "a-02: the fixture renders planned rows");
-    ok(!realHtml.includes("mv-today") && !realHtml.includes("I dag:"), "a-03: real «Mine valg» has no mv-today / «I dag:»");
-    ok(realHtml === pg.renderOwnerFeaturesPageBody(model(stripped)), "a-04: «Mine valg» HTML is byte-identical to the render with `today` stripped");
-    const realApi = apiJson(OWNER_FEATURE_REGISTRY);
-    ok(!realApi.includes('"today"'), "a-05: real owner API JSON has no `today` key");
-    ok(realApi === apiJson(stripped), "a-06: owner API JSON is byte-identical to the stripped registry");
+    ok(!realHtml.includes("mv-today") && !realHtml.includes("I dag:"), "a-03: baseline «Mine valg» has no mv-today / «I dag:»");
+    const liveHtml = pg.renderOwnerFeaturesPageBody(model());
+    const shownWithToday = realWithToday.filter((e) => liveHtml.includes(`data-planned-key="${e.key}"`));
+    ok(shownWithToday.length > 0 && (liveHtml.match(/class="mv-today"/g) || []).length === shownWithToday.length, "a-04: real «Mine valg» has one «I dag:» line per shown planned entry with `today`");
+    ok(liveHtml.replace(/<p class="mv-today">.*?<\/p>/g, "") === realHtml, "a-04b: apart from the «I dag:» lines the real page equals the baseline");
+    const realApi = apiJson(stripped);
+    ok(!realApi.includes('"today"'), "a-05: baseline owner API JSON has no `today` key");
+    const liveApi = JSON.parse(apiJson(OWNER_FEATURE_REGISTRY)) as any[];
+    ok(liveApi.filter((r) => "today" in r).length === realWithToday.length, "a-06: the real owner API carries `today` exactly for the entries that have it");
 
     // ── b: a test entry with `today` ────────────────────────────────────────
     const planned = OWNER_FEATURE_REGISTRY.find((e) => e.status === "coming_soon" && resolved.byKey[e.key] && !pg.isOwnerFeatureBuilt(e))!;
     ok(!!planned, "b-00: a planned entry exists to clone");
     const todayText = { no: `Vi gjør <b>X</b> & Y nå (${"{"}ikke${"}"})`.replace(/[{}]/g, ""), en: "We do X now" };
     const withToday: OwnerFeatureEntry = { ...planned, today: () => todayText };
-    const reg = OWNER_FEATURE_REGISTRY.map((e) => (e.key === planned.key ? withToday : e));
+    const reg = stripped.map((e) => (e.key === planned.key ? withToday : e));
     const html = pg.renderOwnerFeaturesPageBody(model(reg));
     ok(html.includes(`<p class="mv-today"><strong>I dag:</strong> Vi gjør &lt;b&gt;X&lt;/b&gt; &amp; Y nå (ikke)</p>`), "b-01: the «I dag:» line renders with escaped text");
     const descIdx = html.indexOf(`data-planned-key="${planned.key}"`);
@@ -124,7 +143,7 @@ export async function runOwnerTodayFieldTests(opts: { log?: boolean } = {}): Pro
 
     // ── c: governance ───────────────────────────────────────────────────────
     const facts = tf.currentForProdusenterFacts({} as NodeJS.ProcessEnv);
-    const realProblems = checkTodayGovernance(OWNER_FEATURE_REGISTRY, facts);
+    const realProblems = [...checkTodayGovernance(OWNER_FEATURE_REGISTRY, facts), ...checkTodayGovernance(flagsOff, facts)];
     ok(realProblems.length === 0, `c-01: real registry obeys the today rules ${realProblems.join("; ")}`);
     ok(todayFactVariants(facts).length >= 5, "c-02: several fact combinations are exercised");
     const good = { ...planned, key: "fx.good", today: () => ({ no: "Vi sender en påminnelse etter 24 timer.", en: "We send a reminder after 24 hours." }) } as OwnerFeatureEntry;
@@ -160,7 +179,7 @@ export async function runOwnerTodayFieldTests(opts: { log?: boolean } = {}): Pro
     console.warn = (...a: any[]) => { warns.push(a.map(String).join(" ")); };
     try {
       tf.__resetTodayWarningsForTesting();
-      const plainReg = OWNER_FEATURE_REGISTRY.map((e) => (e.key === planned.key ? ({ ...planned, today: undefined } as OwnerFeatureEntry) : e));
+      const plainReg = stripped.map((e) => (e.key === planned.key ? ({ ...planned, today: undefined } as OwnerFeatureEntry) : e));
       const plainHtml = pg.renderOwnerFeaturesPageBody(model(plainReg));
       const plainApi = apiJson(plainReg);
       const variants: Array<[string, any]> = [
@@ -171,7 +190,7 @@ export async function runOwnerTodayFieldTests(opts: { log?: boolean } = {}): Pro
         ["returns non-string no", () => ({ no: 5, en: "x" })],
       ];
       for (const [i, [label, fn]] of variants.entries()) {
-        const broken = OWNER_FEATURE_REGISTRY.map((e) => (e.key === planned.key ? ({ ...planned, today: fn } as OwnerFeatureEntry) : e));
+        const broken = stripped.map((e) => (e.key === planned.key ? ({ ...planned, today: fn } as OwnerFeatureEntry) : e));
         let h = "", a = "", threw = false;
         try { h = pg.renderOwnerFeaturesPageBody(model(broken)); a = apiJson(broken); } catch { threw = true; }
         ok(!threw, `e-0${i + 1}a: today ${label}: no throw`);

@@ -81,14 +81,15 @@
  *   (seen) emailSeenOnPage unit cases.
  *
  * globalThis.fetch is mocked directly, keyed on exact URL (same convention
- * as admin-rfb-website-discovery.test.ts). This file is intentionally NOT
- * wired into tests/test.ts (outside this slice's touched-files list — see
- * the dev-request) — same standalone-suite convention as its closest
- * sibling, admin-rfb-website-discovery.test.ts.
+ * as admin-rfb-website-discovery.test.ts). This suite IS wired into
+ * tests/test.ts (dev-request 2026-12-04-rfb-epostkilde-porttester-i-ci-og-
+ * foreldet-1b-tekst, S1) as a runSerial block, so `npm test` runs it. It
+ * swaps in its own in-memory DB and mocks fetch/env, and restores all of
+ * them in its finally block.
  *
  * Two ways to run:
  *   1. Standalone: npx tsx src/routes/admin-rfb-contact-extraction.test.ts
- *   2. Not wired into `npm test` (tests/test.ts) — see note above.
+ *   2. As part of `npm test` (tests/test.ts).
  */
 
 import Database from "better-sqlite3";

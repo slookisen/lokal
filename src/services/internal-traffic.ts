@@ -6,8 +6,9 @@
  * can apply the same rules to page views and searches: conversation-service
  * imports the registry graph, which imports analytics-service back.
  * conversation-service.ts re-exports everything here, so its importers are
- * unchanged. Import-free.
+ * unchanged. Imports nothing that imports back.
  */
+import { RFB_PREVIEW_COOKIE } from "./rfb-nye-forsider-flags";
 
 // ─── Internal-traffic classification (rfb-samtaler item 3) ───────────────────
 // Public /samtaler counters must report EXTERNAL traffic only. A conversation
@@ -24,6 +25,9 @@
 //      secret, so a match is definitively our own CI / admin / fleet tooling.
 //   2. ownerCookie — the `_rfb_owner=1` cookie our own owner/dev browser sets
 //      (the same marker analytics-service uses to strip owner traffic).
+//      previewCookie — the cookie of our testers while they look at the two new
+//      pages (middleware/rfb-forhandsvisning.ts). It opens nothing: the admin
+//      view of /samtaler asks for ownerCookie or the key.
 //   3. Own-only User-Agent markers — UA substrings only OUR scheduled probes
 //      emit: RFB-* (e.g. RFB-ContactVerifier, RFB-HealthCheck), Lokal-* tools,
 //      and explicit verifier / loop-dispatcher / fleet / health-check tokens.
@@ -56,6 +60,7 @@ export interface RequestMeta {
   userAgent?: string;
   hasValidAdminKey?: boolean;
   ownerCookie?: boolean;
+  previewCookie?: boolean;
 }
 
 function expectedAdminKey(): string {
@@ -77,7 +82,8 @@ export function buildRequestMeta(
   const hasValidAdminKey = !!expected && provided === expected;
   const cookie = typeof headers["cookie"] === "string" ? headers["cookie"] : "";
   const ownerCookie = cookie.split(";").some((c: string) => c.trim() === "_rfb_owner=1");
-  return { userAgent, hasValidAdminKey, ownerCookie };
+  const previewCookie = cookie.split(";").some((c: string) => c.trim().startsWith(`${RFB_PREVIEW_COOKIE}=`));
+  return { userAgent, hasValidAdminKey, ownerCookie, ...(previewCookie ? { previewCookie } : {}) };
 }
 
 // Conservative internal-traffic classifier. Returns true ONLY when confident.
@@ -85,6 +91,7 @@ export function isInternalTraffic(meta?: RequestMeta | null): boolean {
   if (!meta) return false;
   if (meta.hasValidAdminKey) return true;   // secret key matched → definitely us
   if (meta.ownerCookie) return true;        // owner / dev browser
+  if (meta.previewCookie) return true;      // our testers, while they look at the two new pages
   const ua = (meta.userAgent || "").toLowerCase();
   if (ua && INTERNAL_UA_MARKERS_LC.some(m => ua.includes(m))) return true;
   return false;

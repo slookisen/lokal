@@ -357,6 +357,55 @@ export const gardssalgSelfRegisterLimiter = rateLimit({
   message: { success: false, error: "For mange registreringer fra denne adressen. Prøv igjen om en time." },
 });
 
+// «Produsentløftet» P4 (A2A dev-request 2026-12-15-produsentloftet-p4-sjekk-
+// og-lavere-terskel-inn). Two public surfaces for people, each with its own
+// counter:
+//  - aiSjekkLimiter: GET /api/marketplace/agents/:id/ai-sjekk, the card shown
+//    by the check on /selger. A person checks a handful of names. The route is
+//    under /api, so generalLimiter counts it too.
+//  - profileRequestLimiter: the POST of «Vi lager profilen for deg» and «Tips
+//    oss om en produsent» (both sites). Same ceiling as the gårdssalg
+//    self-registration form above. The only limiter on those routes.
+export const aiSjekkLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: sharedValidate,
+  message: { success: false, error: "For mange oppslag fra denne adressen. Prøv igjen om en time." },
+});
+
+export const profileRequestLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: sharedValidate,
+  message: { success: false, error: "For mange innsendinger fra denne adressen. Prøv igjen om en time." },
+  // The forms are sent by people: the route sets res.locals.profileRequestLimitPage
+  // so the refusal is a page in the form's language with a way back. Anything
+  // else that meets the limit gets the JSON message as before.
+  handler: (_req, res, _next, options) => {
+    const page = (res.locals as { profileRequestLimitPage?: unknown }).profileRequestLimitPage;
+    if (typeof page === "function") { (page as (status: number) => void)(options.statusCode); return; }
+    res.status(options.statusCode).json(options.message);
+  },
+});
+
+// «Veien dit» (A2A dev-request 2026-12-25-veien-dit-kart-paa-profilene, S2):
+// the two POST …/veien-dit addresses share this counter (routes/veien-dit-api.ts),
+// after generalLimiter. Each accepted request can be one Mapbox call, and the
+// month has 80 000 (mapbox-budget.ts): at 30 an hour one address can use
+// 22 320 in a month, never all of it. A code, not a text.
+export const veienDitLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: sharedValidate,
+  message: { feil: "for_mange" },
+});
+
 // Consumer API-key issuance limiter — dev-request
 // 2026-07-13-agent-identity-usage-ledger, slice 1. Same generous shape as
 // registrationLimiter above (anti-spam on a free, self-service, unauthenticated

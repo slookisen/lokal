@@ -2,6 +2,7 @@
 // nightly wal_checkpoint(TRUNCATE) for every open DB + cheap WAL-file sizes.
 import * as fs from "fs";
 import { getOpenDbHandles } from "../database/db-factory";
+import { truncateWal } from "./db-read-lock";
 
 type Handle = { vertical: string; db: any };
 
@@ -67,7 +68,7 @@ export function runWalCheckpoints(
     try { name = h.db.name; } catch { /* ignore */ }
     const before = walFileSizeBytes(name);
     try {
-      h.db.pragma("wal_checkpoint(TRUNCATE)");
+      truncateWal(h.db); // PASSIVE while the offsite backup reads this file
       results.push({ vertical: h.vertical, ok: true, walBytesBefore: before, walBytesAfter: walFileSizeBytes(name) });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

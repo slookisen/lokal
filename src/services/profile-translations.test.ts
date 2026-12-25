@@ -278,6 +278,20 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
     ok(svc.isJunkSource("AS hjem Historie Festkaker Bryllup Dåp Konfirmasjon Kontakt Welcome UTLEIE Nettbutikk hjem Historie Festkaker Bryllup Dåp"), "A42 scraped navigation menu is junk");
     ok(!svc.isJunkSource("Økologisk fjellgård i Fjellgardane, 15 km vest for Fyresdal sentrum. Elin og Tor brakte liv tilbake til gården."), "A43 a real profile text is not junk");
     ok(!svc.isJunkSource("Hardanger Cideri — Ullensvang"), "A44 a short title is not junk");
+    // junkSourceReason names the rule; isJunkSource is exactly "reason !== null"
+    eq(svc.junkSourceReason(""), "empty", "A45 empty source → empty");
+    eq(svc.junkSourceReason("   \n "), "empty", "A45b whitespace-only source → empty");
+    eq(svc.junkSourceReason("Oppdaget via brreg-nace-discovery"), "pipeline_metadata", "A46 pipeline metadata reason");
+    eq(svc.junkSourceReason("Saltfjell Rein | lokale råvarer function setREVStartSize(e){ window.requestAnimationFrame }"), "scraped_code", "A47 scraped code reason");
+    eq(svc.junkSourceReason("<div>Velkommen til gården vår</div>"), "scraped_code", "A47b html tag → scraped_code");
+    eq(svc.junkSourceReason("AS hjem Historie Festkaker Bryllup Dåp Konfirmasjon Kontakt Welcome UTLEIE Nettbutikk hjem Historie Festkaker Bryllup Dåp"), "scraped_navigation", "A48 scraped navigation reason");
+    eq(svc.junkSourceReason("velkommen til vår nettbutikk her finner du alt fra gården"), "shop_chrome", "A49 shop chrome reason");
+    eq(svc.junkSourceReason("Økologisk fjellgård i Fjellgardane, 15 km vest for Fyresdal sentrum. Elin og Tor brakte liv tilbake til gården."), null, "A50 real profile text → null");
+    eq(svc.junkSourceReason("Hardanger Cideri — Ullensvang"), null, "A50b short title → null");
+    for (const t of ["Oppdaget via brreg-nace-discovery", "Hardanger Cideri — Ullensvang", "velkommen til vår nettbutikk her finner du alt fra gården", "Vi selger honning. Åpent lørdager.", ""]) {
+      eq(svc.isJunkSource(t), svc.junkSourceReason(t) !== null, `A51 isJunkSource agrees with junkSourceReason for ${JSON.stringify(t.slice(0, 30))}`);
+    }
+    eq(svc.SOURCE_JUNK_ITEMS_MAX, 200, "A52 SOURCE_JUNK_ITEMS_MAX is 200");
     const v3 = svc.verifyTranslationDeterministic(src, good.replace("https://example.no/gard", "https://example.com/farm"), "en");
     ok(!v3.ok && v3.failed.includes("urls_preserved"), "A23 changed URL fails", v3.failed);
     const v4 = svc.verifyTranslationDeterministic(src, good.replace("Saturdays", "lørdager"), "en");
@@ -351,6 +365,8 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
       insAgent.run("a1", "Solgården", "Vi selger økologiske grønnsaker og honning fra egen gård i Bø. Åpent lørdager 10–15.", "test", "a1@x.no", "https://a1.no", "producer", "k1", 1);
       insAgent.run("a2", "Inaktiv gård", "Skal ikke oversettes.", "test", "a2@x.no", "https://a2.no", "producer", "k2", 0);
       insAgent.run("a3", "Logistikk AS", "Ikke en produsent.", "test", "a3@x.no", "https://a3.no", "logistics", "k3", 1);
+      // With a valid Debio status: served translations of an unverified producer lose their organic sentences.
+      rfbDb.prepare("UPDATE agents SET debio_verified = 1 WHERE id = 'a1'").run();
       rfbDb.prepare(`INSERT INTO agent_knowledge (agent_id, about) VALUES (?, ?)`).run("a1", "Solgården har vært i familiens eie siden 1952. Vi dyrker gulrøtter, poteter og bær, og har bikuber på tunet.");
 
       const items = svc.collectSourceItems(rfbDb as any, "rfb");
@@ -361,6 +377,40 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
       eq(plan.total_pairs, 4, "B4 total pairs 4");
       const planLimited = svc.planTranslationBatch(rfbDb as any, "rfb", ["en"], 1);
       eq([planLimited.actionable.length, planLimited.remaining_actionable], [1, 1], "B5 limit caps actionable and reports remaining");
+      eq([plan.source_junk_items, plan.source_junk_items_total], [[], 0], "B5a no junk rows → empty source_junk_items");
+
+      // B5b-B5f: source_junk rows are listed once per row (not per lang), capped at 200.
+      {
+        const navMenu = "AS hjem Historie   Festkaker\nBryllup Dåp Konfirmasjon Kontakt Welcome UTLEIE Nettbutikk hjem Historie Festkaker Bryllup Dåp Kontakt Welcome UTLEIE";
+        insAgent.run("j1", "Junkgården", navMenu, "test", "j1@x.no", "https://j1.no", "producer", "kj1", 1);
+        const jPlan = svc.planTranslationBatch(rfbDb as any, "rfb", ["en", "sv"], 10, { entityIds: ["j1"] });
+        eq(jPlan.skipped.source_junk, 2, "B5b skipped.source_junk still counts row × lang (2)");
+        eq(jPlan.source_junk_items_total, 1, "B5c one source_junk item per row, not per lang");
+        eq(jPlan.source_junk_items.map((i: any) => [i.entity_type, i.entity_id, i.entity_name, i.field, i.reason]), [["agent", "j1", "Junkgården", "description", "scraped_navigation"]], "B5d junk item carries agent id, field and reason", jPlan.source_junk_items);
+        const ex = jPlan.source_junk_items[0].excerpt;
+        ok(ex.length <= 80 && ex === navMenu.replace(/\s+/g, " ").trim().slice(0, 80), "B5e excerpt is whitespace-collapsed and ≤ 80 chars", ex);
+        rfbDb.prepare("DELETE FROM agents WHERE id = 'j1'").run();
+
+        const bulkIds: string[] = [];
+        const tx = rfbDb.transaction(() => {
+          for (let i = 0; i < 205; i++) {
+            const id = `jb${String(i).padStart(3, "0")}`;
+            bulkIds.push(id);
+            insAgent.run(id, `Junk ${String(204 - i).padStart(3, "0")}`, `${navMenu} ${i}`, "test", `${id}@x.no`, `https://${id}.no`, "producer", `k${id}`, 1);
+          }
+        });
+        tx();
+        const bPlan = svc.planTranslationBatch(rfbDb as any, "rfb", ["en"], 10, { entityIds: bulkIds });
+        eq([bPlan.source_junk_items.length, bPlan.source_junk_items_total, bPlan.skipped.source_junk], [200, 205, 205], "B5f source_junk_items capped at 200, total 205");
+        eq([bPlan.source_junk_items[0].entity_name, bPlan.source_junk_items[199].entity_name, bPlan.source_junk_items[0].reason], ["Junk 000", "Junk 199", "scraped_navigation"], "B5g sorted by entity_name before capping");
+        ok(bPlan.source_junk_items.every((i: any) => i.excerpt.length <= 80), "B5h every excerpt ≤ 80 chars");
+        rfbDb.prepare(`DELETE FROM agents WHERE id IN (${bulkIds.map(() => "?").join(",")})`).run(...bulkIds);
+        // Our own note about where a producer was found is no text at all, like the other internal notes.
+        insAgent.run("jn", "Notatgården", "Oppdaget via brreg-nace-discovery", "test", "jn@x.no", "https://jn.no", "producer", "kjn", 1);
+        const nPlan = svc.planTranslationBatch(rfbDb as any, "rfb", ["en"], 10, { entityIds: ["jn"] });
+        eq([nPlan.actionable.filter((p: any) => p.item.field === "description").length, nPlan.source_junk_items_total], [0, 0], "B5i a profile with only such a note has nothing to translate");
+        rfbDb.prepare("DELETE FROM agents WHERE id = 'jn'").run();
+      }
 
       // B6: missing API key → translate_failed, stays draft, attempts 1, no fetch
       delete process.env.ANTHROPIC_API_KEY;
@@ -509,6 +559,7 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
       process.env.PROFILE_TRANSLATIONS_ENABLED = "true";
       const c8 = await callRoute(router, { url: "/run", method: "POST", headers: H, body: { platform: "rfb", langs: ["sv"] }, app });
       eq([c8.status, c8.body.dry_run, offLog.calls.length], [200, true, 0], "C8 dry_run default → plan only");
+      eq([Array.isArray(c8.body.source_junk_items), typeof c8.body.source_junk_items_total], [true, "number"], "C8b dry-run response lists source_junk_items + total", c8.body);
       eq(c8.body.planned_count, 1, "C9 one sv item plannable (the requeued draft)");
       const c8b = await callRoute(router, { url: "/run", method: "POST", headers: H, body: { platform: "rfb", dry_run: "false" }, app });
       eq(c8b.body.dry_run, true, "C10 dry_run:\"false\" (string) is still a dry run (STRICT-FALSE)");
@@ -527,6 +578,7 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
       };
       const c12 = await callRoute(router, { url: "/run", method: "POST", headers: H, body: { platform: "rfb", langs: ["sv"], dry_run: false, limit: 5 }, app: appRun });
       eq([c12.status, c12.body.dry_run, c12.body.processed, c12.body.outcomes.verified, runLog.calls.length], [200, false, 1, 1, 2], "C12 real run: 1 item verified via app fetch seam", c12.body);
+      eq([Array.isArray(c12.body.source_junk_items), typeof c12.body.source_junk_items_total], [true, "number"], "C12b real run response lists source_junk_items + total");
       ok(typeof c12.body.batch_id === "string" && c12.body.usage.calls === 2, "C13 batch id + usage reported");
 
       const c14 = await callRoute(router, { url: "/queue?platform=rfb&lang=sv&status=verified", headers: H });
@@ -555,6 +607,7 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
       if (svAboutRow.status !== "draft") svc.requeueTranslation(rfbDb as any, svAboutRow.id, "test");
       const e1 = await callRoute(router, { url: "/collect?platform=rfb&langs=sv&limit=10", headers: H });
       eq(e1.status, 200, "E1 collect 200 with pipeline flag off");
+      eq([Array.isArray(e1.body.source_junk_items), typeof e1.body.source_junk_items_total], [true, "number"], "E1b /collect lists source_junk_items + total", e1.body.source_junk_items);
       ok(e1.body.items_count === 2 && e1.body.items.every((i: any) => i.id > 0 && i.source_hash && i.lang === "sv" && i.source_text && i.kind === "prose"), "E2 two sv drafts collected with ids/hashes", e1.body.items);
       ok(String(e1.body.instructions.sv.translator_system).includes("Swedish") && String(e1.body.instructions.sv.reviewer_system).length > 100, "E3 instructions carry translator + reviewer system prompts");
       const eDesc = e1.body.items.find((i: any) => i.field === "description");
@@ -631,7 +684,7 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
       const f11r = svc.summarizeOrphanDrafts(rfbDb as any, "rfb");
       ok(!f11r.ids.includes(eDesc.id), "F11e back in public: the draft is no longer an orphan", f11r);
       // a draft whose live source is planner junk is an orphan too (source_junk)
-      rfbDb.prepare("UPDATE agents SET description = ? WHERE id = ?").run("Oppdaget via brreg-nace-discovery", "a1");
+      rfbDb.prepare("UPDATE agents SET description = ? WHERE id = ?").run("AS hjem Historie Festkaker Bryllup Dåp Konfirmasjon Kontakt Welcome UTLEIE Nettbutikk hjem Historie Festkaker Bryllup Dåp Kontakt Welcome UTLEIE", "a1");
       const f11j = svc.summarizeOrphanDrafts(rfbDb as any, "rfb");
       ok(f11j.ids.includes(eDesc.id) && f11j.source_junk >= 1, "F11f a junk live source counts as source_junk", f11j);
       rfbDb.prepare("UPDATE agents SET description = ? WHERE id = ?").run("Vi selger nå også epler og plommer fra egen hage i Bø.", "a1");

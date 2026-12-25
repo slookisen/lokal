@@ -12,7 +12,8 @@
 //   price / unit changed   → applied: the product gets source
 //                            'owner_auto_sync', the new price text, sourceUrl
 //                            and a new fetchedAt (confirmedAt kept). Its stock
-//                            status is not changed.
+//                            status is not changed. Not for a price the owner
+//                            set in «Varer» (ownerPriceAt, T19a): it stays.
 //   new on the website     → NEVER published: staged as 'pending' candidates
 //                            of the run (product_import_runs mode
 //                            'auto_sync') for a later owner approval.
@@ -261,9 +262,12 @@ export function variantListsDiffer(a: unknown, b: unknown): boolean {
   return x.length !== y.length || x.some((n, i) => n !== y[i]);
 }
 
-/** Is a stored product owner-confirmed (owner_manual / owner_import / owner_auto_sync)? */
+/**
+ * Is a stored product owner-confirmed (owner_manual / owner_import /
+ * owner_auto_sync)? Not when the owner has only set its price (T19b).
+ */
 export function isOwnerConfirmed(p: CurrentProduct): boolean {
-  return p.source !== null && (OWNER_PRODUCT_SOURCES as readonly string[]).includes(p.source);
+  return !p.ownerPriceOnly && p.source !== null && (OWNER_PRODUCT_SOURCES as readonly string[]).includes(p.source);
 }
 
 /**
@@ -305,7 +309,8 @@ export function planAutoSync(
     }
     if (k.current) matched.push({ current: k.current, candidate: c });
     if (opts.stockRead === true && c.stock_status === "out_of_stock" && k.current) soldOut.push(k.current);
-    if (k.kind !== "changed") return;
+    // T19a: a price the owner set in «Varer» is never replaced from the website.
+    if (k.kind !== "changed" || k.current?.ownerPrice) return;
     const cur = k.current!;
     const newPrice = c.price_nok !== null ? c.price_nok : cur.price_nok;
     if (c.price_nok !== null && cur.price_nok !== null && cur.price_nok > 0) {

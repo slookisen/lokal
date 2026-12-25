@@ -8,6 +8,10 @@ node_modules
 
 # Build output (compiled from src/)
 dist/
+# The packed files of the 3D map (npm run build:kart3d)
+src/kart3d/ut/
+# The ground close to the farms (scripts/kart3d/hent-terreng.js)
+src/kart3d/terreng.pak
 
 # SQLite databases — production data lives in Fly volume,
 # never in the repo. (Historical leak: data/lokal.db was tracked

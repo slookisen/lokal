@@ -285,6 +285,13 @@ function isEmailForceDryRun(): boolean {
   return process.env.NODE_ENV === 'test' && process.env.EMAIL_FORCE_DRY_RUN === 'true';
 }
 
+
+/** Slice 6 (punkt 4 A, dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-
+ *  eierskifte): the line in «Ny verifisert produsent» when the owner's badge was
+ *  withheld (P2 / rule-1 code to a free-mail address). */
+export const ADMIN_CLAIM_BADGE_WITHHELD_LINE =
+  "Merket «Verifisert» er holdt tilbake og venter på manuell vurdering (claim-review-queue, «Manuell vurdering av merket»).";
+
 export class EmailService {
   private transporter!: Transporter;
   private isConfigured: boolean;
@@ -1622,7 +1629,8 @@ ${this.brand} | ${getConfig().domain}`;
     agentId: string,
     claimantName: string,
     claimantEmail: string,
-    source: string
+    source: string,
+    badgeWithheld = false,
   ): Promise<{ success: boolean; messageId?: string; error?: string }> {
     const adminEmail = process.env.ADMIN_NOTIFICATION_EMAIL;
     if (!adminEmail) {
@@ -1646,12 +1654,13 @@ ${this.brand} | ${getConfig().domain}`;
             <tr><td style="padding: 8px; border-bottom: 1px solid #eee; font-weight: bold;">E-post:</td><td style="padding: 8px; border-bottom: 1px solid #eee;">${this.escapeHtml(claimantEmail)}</td></tr>
             <tr><td style="padding: 8px; border-bottom: 1px solid #eee; font-weight: bold;">Kilde:</td><td style="padding: 8px; border-bottom: 1px solid #eee;">${this.escapeHtml(source || 'organic')}</td></tr>
             <tr><td style="padding: 8px; font-weight: bold;">Tidspunkt:</td><td style="padding: 8px;">${new Date().toLocaleString('nb-NO', { timeZone: 'Europe/Oslo' })}</td></tr>
-          </table>
+          </table>${badgeWithheld ? `
+          <p><strong>${ADMIN_CLAIM_BADGE_WITHHELD_LINE}</strong></p>` : ''}
           <p><a href="${profileUrl}" style="color: #2d5016;">Se produsentprofil →</a></p>
           <p style="color: #888; font-size: 12px;">Automatisk varsling fra ${this.brand}</p>
         </div>`;
 
-      const textContent = `Ny verifisert produsent på ${this.brand}\n\nProdusent: ${agentName}\nEier: ${claimantName}\nE-post: ${claimantEmail}\nKilde: ${source || 'organic'}\nTidspunkt: ${new Date().toISOString()}\n\nProfil: ${profileUrl}`;
+      const textContent = `Ny verifisert produsent på ${this.brand}\n\nProdusent: ${agentName}\nEier: ${claimantName}\nE-post: ${claimantEmail}\nKilde: ${source || 'organic'}\nTidspunkt: ${new Date().toISOString()}\n${badgeWithheld ? `${ADMIN_CLAIM_BADGE_WITHHELD_LINE}\n` : ''}\nProfil: ${profileUrl}`;
 
       return await this.sendEmail({
         to: adminEmail,
@@ -2469,8 +2478,13 @@ export type GardssalgOutreachTemplate =
   // dev-request 2026-11-15-opplevagent-fem-henvendelser (A2): round 2 and round 3.
   | "personal-v5-round2"
   | "personal-v5-round3"
+  // dev-request 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-opplevagent-runde-2-3 (S2): rounds 2 and 3 for new sends.
+  | "personal-v8-round2"
+  | "personal-v8-round3"
   // dev-request 2026-11-15-opplevagent-fem-henvendelser (A3): round 4.
-  | "personal-v6-round4";
+  | "personal-v6-round4"
+  // dev-request 2026-12-08-opplevagent-ny-forste-henvendelse-synlighet: round 1 (replaces E for new sends).
+  | "personal-v7-synlighet";
 
 export function renderGardssalgOutreachPersonal(
   providerName: string,
@@ -2572,8 +2586,15 @@ export interface GardssalgOutreachRenderCtx {
   monthPhrase?: string;
   /** Subject of the first mail, when it exists in the CRM: F becomes `Re: <it>`. */
   firstSubject?: string | null;
-  /** The provider's `producer_type`, for `{type_flertall}` in round 4 (A3). Missing -> fallback. */
+  /** The provider's `producer_type`, for `{type_flertall}` in round 4 (A3) and in personal-v7-synlighet. Missing -> fallback. */
   producerType?: string | null;
+  /**
+   * Template of the producer's first real send (rounds 2-4 only). Picks the subject a
+   * follow-up falls back to when there is no usable first mail to thread on: the
+   * personal-v7-synlighet subject A for a producer whose first mail was that text,
+   * else the E subject A, exactly as before.
+   */
+  firstTemplate?: string | null;
 }
 
 const NORWEGIAN_MONTHS = [
@@ -2610,6 +2631,11 @@ export function gardssalgOutreachSubjectA(providerName: string): string {
 
 export function gardssalgOutreachSubjectB(providerName: string): string {
   return `Spørsmål om besøk hos ${cleanOutreachProviderName(providerName)}`;
+}
+
+/** Subject arm A of personal-v7-synlighet (arm B is gardssalgOutreachSubjectB, unchanged). */
+export function gardssalgOutreachSubjectASynlighet(providerName: string): string {
+  return `Jeg vil gjøre ${cleanOutreachProviderName(providerName)} lettere å finne`;
 }
 
 /** Text E — first contact. */
@@ -2670,12 +2696,19 @@ export const GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES: ReadonlySet<string> = new Se
   "personal-v4-followup",
   "personal-v5-round2",
   "personal-v5-round3",
+  "personal-v8-round2",
+  "personal-v8-round3",
   "personal-v6-round4",
 ]);
 
 function gardssalgOutreachFollowupSubject(providerName: string, ctx: GardssalgOutreachRenderCtx): string {
   const first = ctx.firstSubject?.trim();
-  return first ? (/^Re: /i.test(first) ? first : `Re: ${first}`) : gardssalgOutreachSubjectA(providerName);
+  if (first) return /^Re: /i.test(first) ? first : `Re: ${first}`;
+  // No usable first mail: a new mail with subject A of the text the producer got first
+  // (dev-request 2026-12-08-…-synlighet). E threads and unknown first templates: E's subject A.
+  return ctx.firstTemplate === "personal-v7-synlighet"
+    ? gardssalgOutreachSubjectASynlighet(providerName)
+    : gardssalgOutreachSubjectA(providerName);
 }
 
 /** Round 2 — text F without the promise sentence. */
@@ -2715,6 +2748,85 @@ export function renderGardssalgOutreachRound3(
     `Slik behandler jeg opplysningene: https://opplevagent.no/personvern`,
   ];
   return { subject: gardssalgOutreachFollowupSubject(providerName, ctx), text: paragraphs.join("\n\n") };
+}
+
+// ─── Gårdssalg outreach rounds 2 and 3 without the promise (dev-request
+// 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-opplevagent-runde-2-3, S2) ──
+//
+// Texts «Opplevagent, runde 2» and «Opplevagent, runde 3» from marketing-drafts/
+// 2026-12-13-oppfolgingstekster-rfb-andre-henvendelse-og-opplevagent-runde-2-3.md, approved by
+// Daniel 2026-12-13 and used VERBATIM: only {måned}, {navn}, {profileUrl} and {eier_url}
+// are substituted. They replace personal-v5-round2/-round3 for new sends (those stay in the
+// types and the measurement for history). Sent like every follow-up: plain text,
+// `Re: <first subject>` in the first mail's thread when it exists. Neither text contains a
+// promise sentence, so neither is in GARDSSALG_OUTREACH_PROMISE_TEMPLATES.
+
+/** Approved round-2 text with its placeholders, character for character as in the markdown fence. */
+export const GARDSSALG_OUTREACH_V8_ROUND2_TEXT = `Hei igjen,
+
+Jeg skrev til dere {måned} om {navn} på Opplevagent. Siden er gratis markedsføring for dere. Jeg har bygget Opplevagent som en kunnskapsbase, så folk som leter etter et sted å besøke, kan finne dere når de søker på Google eller spør ChatGPT og lignende tjenester. Siden deres ligger her:
+
+{profileUrl}
+
+Gi gjerne en tilbakemelding om dere ønsker noe endret, eller om det ser bra ut slik det står nå. Skriv også gjerne om dere tar imot besøk, så fører jeg det inn.
+
+Det koster ingenting å stå der. Vil dere ikke være med, svarer dere «fjern», så tar jeg siden ned innen et døgn.
+
+Vennlig hilsen
+Daniel Fredriksen
+Opplevagent
+
+Slik behandler jeg opplysningene: https://opplevagent.no/personvern`;
+
+/** Approved round-3 text with its placeholders, character for character as in the markdown fence. */
+export const GARDSSALG_OUTREACH_V8_ROUND3_TEXT = `Hei igjen,
+
+Jeg har skrevet til dere før om {navn} på Opplevagent. Siden er gratis markedsføring for dere. Jeg har bygget Opplevagent som en kunnskapsbase, så folk som leter etter et sted å besøke, kan finne dere når de søker på Google eller spør ChatGPT og lignende tjenester. Siden deres ligger her:
+
+{profileUrl}
+
+Gi gjerne en tilbakemelding om dere ønsker noe endret, eller om det ser bra ut slik det står nå. Et kort svar på denne e-posten er nok. Dere kan også rette alt selv, uten passord: {eier_url}
+
+Det koster ingenting å stå der. Vil dere ikke være med, svarer dere «fjern», så tar jeg siden ned innen et døgn.
+
+Vennlig hilsen
+Daniel Fredriksen
+Opplevagent
+
+Slik behandler jeg opplysningene: https://opplevagent.no/personvern`;
+
+function fillGardssalgOutreachV8(text: string, fields: Record<string, string>): string {
+  // One pass: a substituted value is never scanned for placeholders again.
+  return text.replace(/\{(måned|navn|profileUrl|eier_url)\}/g, (m, k: string) => (k in fields ? fields[k] : m));
+}
+
+/** personal-v8-round2 — second contact without the promise; no owner link. */
+export function renderGardssalgOutreachV8Round2(
+  providerName: string,
+  profileUrl: string,
+  ctx: GardssalgOutreachRenderCtx = {},
+): { subject: string; text: string; html?: string } {
+  if (!ctx.monthPhrase) throw new Error("renderGardssalgOutreachV8Round2: monthPhrase is required");
+  const text = fillGardssalgOutreachV8(GARDSSALG_OUTREACH_V8_ROUND2_TEXT, {
+    "måned": ctx.monthPhrase,
+    navn: cleanOutreachProviderName(providerName),
+    profileUrl,
+  });
+  return { subject: gardssalgOutreachFollowupSubject(providerName, ctx), text };
+}
+
+/** personal-v8-round3 — third contact without the promise; with the owner link. */
+export function renderGardssalgOutreachV8Round3(
+  providerName: string,
+  profileUrl: string,
+  ctx: GardssalgOutreachRenderCtx = {},
+): { subject: string; text: string; html?: string } {
+  const text = fillGardssalgOutreachV8(GARDSSALG_OUTREACH_V8_ROUND3_TEXT, {
+    navn: cleanOutreachProviderName(providerName),
+    profileUrl,
+    eier_url: ctx.eierUrl ?? profileUrl.replace("/kategori/gardssalg/produsent/", "/kategori/gardssalg/eier/"),
+  });
+  return { subject: gardssalgOutreachFollowupSubject(providerName, ctx), text };
 }
 
 // ─── Gårdssalg outreach round 4 (dev-request 2026-11-15-opplevagent-fem-henvendelser, A3) ──
@@ -2776,6 +2888,70 @@ export function renderGardssalgOutreachRound4(
   return { subject: gardssalgOutreachFollowupSubject(providerName, ctx), text: paragraphs.join("\n\n") };
 }
 
+// ─── Gårdssalg outreach first contact, synlighet (dev-request 2026-12-08-opplevagent-ny-forste-henvendelse-synlighet) ──
+//
+// Text «Første henvendelse, versjon 3 (godkjent 2026-12-08)» from marketing-drafts/
+// 2026-12-04-utkast-opplevagent-synlighet-forste-henvendelse-og-runde-4.md, approved by
+// Daniel 2026-12-08 and used VERBATIM (the fence content, 1 176 chars, sha256
+// 7a0c476d2f766c86f3b9ab2ba1bd29938fa7495265fb37b2c0395207c7f5f899): only {type_flertall},
+// {navn}, {url}, {eier_url} and {mobil} are substituted. Round 1 for producers who never got
+// a mail; producers who got E (personal-v4) are past round 1 and never get it. Plain text,
+// subject arm A «Jeg vil gjøre {navn} lettere å finne», arm B unchanged.
+
+/** The approved text with its placeholders, character for character as in the markdown fence. */
+export const GARDSSALG_OUTREACH_SYNLIGHET_FIRST_TEXT = `Hei,
+
+Jeg heter Daniel Fredriksen og driver Opplevagent, som har en egen del for norske {type_flertall} som tar imot besøk. Jeg vil gjøre {navn} lettere å finne for folk som leter etter et sted å besøke.
+
+Mange spør nå ChatGPT og lignende tjenester om hvor de kan dra på smaking. Små produsenter kommer sjelden med i svarene, fordi informasjonen om dem er spredt eller gammel. {navn} har allerede en gratis side hos oss:
+
+{url}
+
+Dette får dere ut av den:
+
+– Dere kan bli funnet når folk spør Google, ChatGPT og lignende tjenester om {type_flertall} de kan besøke.
+– Dere styrer teksten, åpningstidene og varene selv, uten passord.
+– Dere ser hvor mange som har vært inne på siden.
+– Dere kan selv slå på besøksforespørsler, og svare ja eller nei på e-post.
+
+Ett spørsmål avgjør om siden er til nytte: tar dere imot besøk? Det holder med ja eller nei.
+
+Det koster ingenting, og dere binder dere ikke til noe. Vil dere styre siden selv, kan dere ta den over her: {eier_url}
+
+Vil dere ikke være med, svarer dere «fjern», så tar jeg siden ned innen et døgn.
+
+Vennlig hilsen
+Daniel Fredriksen
+Opplevagent
+{mobil}
+
+Slik behandler jeg opplysningene: https://opplevagent.no/personvern`;
+
+/** First-contact templates (round 1): E and its successor. Arm alternation and the measurement read these. */
+export const GARDSSALG_OUTREACH_FIRST_TEMPLATES: ReadonlySet<string> = new Set<GardssalgOutreachTemplate>([
+  "personal-v4",
+  "personal-v7-synlighet",
+]);
+
+/** personal-v7-synlighet — first contact with visibility as the main message. */
+export function renderGardssalgOutreachSynlighetFirst(
+  providerName: string,
+  profileUrl: string,
+  ctx: GardssalgOutreachRenderCtx = {},
+): { subject: string; text: string; html?: string } {
+  const fields: Record<string, string> = {
+    navn: cleanOutreachProviderName(providerName),
+    url: profileUrl,
+    eier_url: ctx.eierUrl ?? profileUrl.replace("/kategori/gardssalg/produsent/", "/kategori/gardssalg/eier/"),
+    type_flertall: gardssalgOutreachTypeFlertall(ctx.producerType),
+    mobil: GARDSSALG_OUTREACH_SIGNATURE_PHONE,
+  };
+  // One pass: a substituted value is never scanned for placeholders again.
+  const text = GARDSSALG_OUTREACH_SYNLIGHET_FIRST_TEXT.replace(/\{(navn|url|eier_url|type_flertall|mobil)\}/g, (_m, k: string) => fields[k]);
+  const subject = ctx.arm === "B" ? gardssalgOutreachSubjectB(providerName) : gardssalgOutreachSubjectASynlighet(providerName);
+  return { subject, text };
+}
+
 /**
  * The one variant dispatcher both the send path and the CRM-filing path go
  * through (same single-source rule as renderGardssalgOutreach itself, per
@@ -2792,7 +2968,10 @@ export function renderGardssalgOutreachVariant(
   if (template === "personal-v4-followup") return renderGardssalgOutreachV4Followup(providerName, profileUrl, ctx);
   if (template === "personal-v5-round2") return renderGardssalgOutreachRound2(providerName, profileUrl, ctx);
   if (template === "personal-v5-round3") return renderGardssalgOutreachRound3(providerName, profileUrl, ctx);
+  if (template === "personal-v8-round2") return renderGardssalgOutreachV8Round2(providerName, profileUrl, ctx);
+  if (template === "personal-v8-round3") return renderGardssalgOutreachV8Round3(providerName, profileUrl, ctx);
   if (template === "personal-v6-round4") return renderGardssalgOutreachRound4(providerName, profileUrl, ctx);
+  if (template === "personal-v7-synlighet") return renderGardssalgOutreachSynlighetFirst(providerName, profileUrl, ctx);
   if (template === "personal") return renderGardssalgOutreachPersonal(providerName, profileUrl);
   if (template === "standard") return renderGardssalgOutreach(providerName, profileUrl);
   // dev-request 2026-11-15-opplevagent-fem-henvendelser (A1): an unknown name never
@@ -2814,7 +2993,10 @@ const GARDSSALG_OUTREACH_TEMPLATE_NAMES: ReadonlySet<string> = new Set<Gardssalg
   "personal-v4-followup",
   "personal-v5-round2",
   "personal-v5-round3",
+  "personal-v8-round2",
+  "personal-v8-round3",
   "personal-v6-round4",
+  "personal-v7-synlighet",
 ]);
 
 export function isGardssalgOutreachTemplate(name: unknown): name is GardssalgOutreachTemplate {

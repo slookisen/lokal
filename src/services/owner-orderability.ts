@@ -43,6 +43,7 @@ import {
   type OrderabilityRow,
 } from "./cart-service";
 import { setProducerAvailabilityByProductId } from "./supply-graph";
+import { notRemovedSql } from "./removed-products";
 import { validateProducerList } from "../routes/marketplace-catalog";
 import { normalizeName } from "./product-catalog-sync";
 import { ownerFeatureAccess } from "../owner-features/feature-tiers";
@@ -94,7 +95,7 @@ function readRows(db: any, agentId: string): ProductRow[] {
   return db
     .prepare(
       `SELECT id, agent_id, name, description, category, price_nok, unit, availability, availability_updated_at, availability_source
-         FROM products WHERE agent_id = ? ORDER BY name COLLATE NOCASE, id`,
+         FROM products WHERE agent_id = ? AND ${notRemovedSql()} ORDER BY name COLLATE NOCASE, id`,
     )
     .all(agentId) as ProductRow[];
 }
@@ -225,7 +226,7 @@ export type OwnerProductB1Field = "name" | "price" | "unit" | "ingredients" | "a
 export type OwnerProductField = OwnerProductB1Field | "category" | "ingredients_required" | "allergens_required" | "net_weight_required";
 
 /** validateProducerList's messages start with the field name; map them to the form's fields. */
-function invalidFields(errors: string[]): OwnerProductField[] {
+export function invalidFields(errors: string[]): OwnerProductField[] {
   const out = new Set<OwnerProductField>();
   for (const e of errors) {
     const msg = e.replace(/^products\[0\]: /, "");
@@ -247,6 +248,12 @@ function text(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
 }
 
+/** The form's price text («89», «89,50», «1 200») as a number; NaN when it is not one. */
+export function parseOwnerPrice(v: unknown): number {
+  const t = text(v).replace(/\s/g, "").replace(",", ".");
+  return /^\d+(\.\d{1,2})?$/.test(t) ? Number(t) : NaN;
+}
+
 /** T13 V1b: «ingen» in the allergen field = the producer states none ('[]'). */
 const NO_ALLERGENS_RE = /^(ingen|ingen allergener)\.?$/i;
 
@@ -257,8 +264,7 @@ export function addOwnerProduct(
   opts: { db?: any; actorEmail?: string | null } = {},
 ): AddProductResult {
   const db = opts.db ?? getDb();
-  const priceText = text(input.price).replace(/\s/g, "").replace(",", ".");
-  const price = priceText && /^\d+(\.\d{1,2})?$/.test(priceText) ? Number(priceText) : NaN;
+  const price = parseOwnerPrice(input.price);
   const allergensText = text(input.allergens);
   const allergens = !allergensText
     ? undefined

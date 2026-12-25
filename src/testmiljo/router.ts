@@ -2,10 +2,15 @@
  * Testmiljø: the /testmiljo pages.
  *
  *   GET  /testmiljo                 start page: log in as an owner, links, outbound calls
+ *   GET  /testmiljo/foresporsler    the queue of profile requests and tips («Produsentløftet» P4)
+ *   POST /testmiljo/foresporsler/:id/lukk   close one row (with the reply e-mail when asked)
  *   POST /testmiljo/logg-inn        issue a login link for the chosen owner and follow it
  *   GET  /testmiljo/epost           the outbox: e-mail the app would have sent
  *   GET  /testmiljo/epost/:id       one e-mail
  *   POST /testmiljo/epost/tom       empty the outbox
+ *   GET  /testmiljo/rapport         the monthly owner report: who would get it, with numbers
+ *   GET  /testmiljo/rapport/:id     the report e-mail for one producer (nothing is sent)
+ *   POST /testmiljo/rapport/send    run the send job; the e-mails land in the outbox
  *
  * Logging in does not write a session itself. It calls the same exported
  * helpers the app uses to mail a login link (createOwnerLoginLink for Rett fra
@@ -147,6 +152,62 @@ const STYLE = `
   @media (max-width: 640px) { th:nth-child(3), td:nth-child(3) { display: none; } }
 `;
 
+type QueueRow = import("../services/profile-requests").ProfileRequestListEntry;
+
+// The queue's two tables: long addresses wrap, and on a narrow screen each row
+// is a block with all its cells (the shared rule above hides the third column).
+const QUEUE_STYLE = `
+  table.q td { overflow-wrap: anywhere; }
+  table.q select, table.q input[type=text] { font: inherit; min-height: 40px; max-width: 100%; margin: 0 6px 6px 0; }
+  table.q label { display: inline-block; margin: 0 6px 6px 0; }
+  @media (max-width: 640px) {
+    table.q, table.q tbody, table.q tr, table.q td { display: block; width: 100%; }
+    table.q thead { display: none; }
+    table.q td:nth-child(3) { display: block; }
+    table.q td { border-top: 0; padding: 2px 0; }
+    table.q tr { border-top: 1px solid #ece6d9; padding: 10px 0; }
+  }
+`;
+
+/** The queue of «Vi lager profilen for deg» and «Tips oss om en produsent» (both sites). */
+function profileRequestsPage(open: QueueRow[], closed: QueueRow[]): string {
+  const kind = (r: QueueRow) => (r.kind === "tips" ? "Tips" : "Lag profilen");
+  const site = (r: QueueRow) => (r.platform === "rfb" ? "Rett fra Bonden" : "Opplevagent");
+  const openRows = open.map((r) => `<tr>
+<td>${esc(site(r))}<br><span class="muted">${esc(kind(r))}</span></td>
+<td><strong>${esc(r.name)}</strong><br>${esc(r.place)}${r.link_or_phone ? `<br><span class="muted">${esc(r.link_or_phone)}</span>` : ""}${r.reply_email ? `<br><span class="muted">Svar til: ${esc(r.reply_email)}</span>` : ""}</td>
+<td>${esc(String(r.created_at).slice(0, 10))}<br><span class="muted">${r.age_business_days ?? "?"} virkedager${r.overdue ? " · over fristen" : ""}</span></td>
+<td><form method="post" action="/testmiljo/foresporsler/${encodeURIComponent(r.id)}/lukk">
+<select name="outcome" aria-label="Utfall">
+<option value="profile_ready">Profilen er klar</option>
+<option value="already_listed">Står oppført fra før</option>
+<option value="not_eligible">Kan ikke stå her</option>
+<option value="spam">Søppel</option>
+<option value="no_action">Ingen handling</option>
+</select>
+${r.platform === "rfb"
+    ? `<input type="text" name="agentId" placeholder="Profilens id (valgfritt)" aria-label="Profilens id">`
+    : `<input type="text" name="profilePath" placeholder="/sti-til-profilen (valgfritt)" aria-label="Sti til profilen">`}
+${r.kind === "lag_profil" ? `<label><input type="checkbox" name="notify" value="1"> Send svaret på e-post</label>` : ""}
+<button type="submit">Lukk</button>
+</form></td>
+</tr>`).join("\n");
+  const closedRows = closed.map((r) => `<tr><td>${esc(site(r))} · ${esc(kind(r))}</td><td>${esc(r.name)}, ${esc(r.place)}</td><td>${esc(r.outcome || "")}</td><td>${esc(String(r.closed_at || "").slice(0, 10))}</td><td>${r.reply_email ? "e-post lagret" : "ingen e-post lagret"}</td></tr>`).join("\n");
+  return page("Forespørsler", `<style>${QUEUE_STYLE}</style>
+<section>
+<h1>Forespørsler og tips</h1>
+<p>Køen bak «Vi lager profilen for deg» og «Tips oss om en produsent». Ingen profil lages herfra. Et tips har ingen opplysninger om den som sendte det. E-postadressen i en forespørsel slettes når raden lukkes.</p>
+<h2>Åpne (${open.length})</h2>
+${open.length ? `<table class="q"><thead><tr><th>Hvor</th><th>Hva</th><th>Mottatt</th><th>Lukk</th></tr></thead><tbody>
+${openRows}
+</tbody></table>` : `<p class="muted">Køen er tom.</p>`}
+<h2>Sist lukket</h2>
+${closed.length ? `<table class="q"><thead><tr><th>Hvor</th><th>Hva</th><th>Utfall</th><th>Lukket</th><th>Adresse</th></tr></thead><tbody>
+${closedRows}
+</tbody></table>` : `<p class="muted">Ingen lukkede rader.</p>`}
+</section>`);
+}
+
 function page(title: string, body: string): string {
   return `<!doctype html>
 <html lang="nb">
@@ -158,7 +219,7 @@ function page(title: string, body: string): string {
 <style>${STYLE}</style>
 </head>
 <body>
-<header>Testmiljø <a href="/testmiljo">Start</a><a href="/testmiljo/epost">E-post</a><a href="/">Forsiden</a></header>
+<header>Testmiljø <a href="/testmiljo">Start</a><a href="/testmiljo/epost">E-post</a><a href="/testmiljo/foresporsler">Forespørsler</a><a href="/">Forsiden</a></header>
 <main>
 ${body}
 </main>
@@ -236,6 +297,10 @@ ${ownerSection(deps, requestSite(hostname), port)}
 <section>
 <h2>E-post</h2>
 <p><a href="/testmiljo/epost">Se e-postene som ville blitt sendt</a> (${mails.length})</p>
+</section>
+<section>
+<h2>Månedsrapporten til eiere</h2>
+<p><a href="/testmiljo/rapport">Se hvem som får rapporten, og hva som står i den</a></p>
 </section>
 <section>
 <h2>Utgående kall</h2>
@@ -318,6 +383,89 @@ ${mail.text ? `<section><h2>Tekstversjonen</h2><pre>${esc(mail.text)}</pre></sec
   );
 }
 
+// ── The monthly owner report (Produsentløftet P3) ───────────────────────────
+// Admin routes answer «Admin not configured» here (no admin key), so these
+// pages show the same things: the send job's dry run, the e-mail for one
+// producer, and a button that runs the job. Every e-mail lands in the outbox.
+
+const REPORT_OUTCOME: Record<string, string> = {
+  would_send: "Får rapporten",
+  sent: "Sendt",
+  already: "Har fått den for måneden",
+  skipped: "Får den ikke",
+  held: "Holdt tilbake",
+  failed: "Feilet",
+};
+const REPORT_REASON: Record<string, string> = {
+  notify_report_off: "har meldt seg av",
+  quarterly_not_due: "har valgt hvert kvartal",
+  no_activity: "ingen besøk og ingen AI-treff i måneden",
+  no_owner_address: "ingen adresse som hører til eieren",
+  no_signing_secret: "ingen signeringsnøkkel, så avmeldingslenken kan ikke lages",
+  quarantined: "profilen vises ikke offentlig",
+  inactive: "profilen er ikke aktiv",
+  blocklisted: "adressen står på sperrelista",
+  suppressed: "adressen har retur, klage eller avmelding",
+  setting_unreadable: "valget kunne ikke leses",
+  "ledger:sent": "sendt",
+  "ledger:failed": "sendingen feilet",
+  "ledger:reserved": "under sending",
+};
+
+function reportNumber(n: number | null): string {
+  return n === null ? "–" : String(n);
+}
+
+async function reportListPage(): Promise<string> {
+  const job = require("../services/owner-monthly-report-job") as typeof import("../services/owner-monthly-report-job");
+  const flag = require("../services/owner-report-flag") as typeof import("../services/owner-report-flag");
+  const run = await job.runOwnerMonthlyReport({ trigger: "admin", apply: false });
+  const rows = run.rows
+    .map((r) => `<tr>
+  <td>${esc(r.producer_name)}</td>
+  <td>${esc(REPORT_OUTCOME[r.outcome] ?? r.outcome)}${r.reason ? `<br><span class="muted">${esc(REPORT_REASON[r.reason] ?? r.reason)}</span>` : ""}</td>
+  <td>${esc(r.recipient ?? "")}</td>
+  <td>${reportNumber(r.views)}</td>
+  <td>${reportNumber(r.ai_deliveries)}</td>
+  <td>${reportNumber(r.clicks)}</td>
+  <td><a href="/testmiljo/rapport/${esc(encodeURIComponent(r.agent_id))}">Se e-posten</a></td>
+</tr>`)
+    .join("\n");
+  const on = flag.isOwnerMonthlyReportSendEnabled();
+  return page(
+    "Månedsrapporten",
+    `<section>
+<h1>Månedsrapporten til eiere</h1>
+<p>Måned: ${esc(run.month)}. ${run.would_send} får rapporten, ${run.already} har fått den, ${run.held} er holdt tilbake og ${run.skipped} får den ikke.</p>
+<p class="muted">Dette er tørrkjøringen: ingenting er sendt. Flagget <code>${esc(flag.OWNER_MONTHLY_REPORT_SEND_FLAG)}</code> er ${on ? "på" : "av"} her.</p>
+${run.rows.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Produsent</th><th>Utfall</th><th>Mottaker</th><th>Besøk</th><th>Med i AI-søk</th><th>Trykk</th><th></th></tr></thead><tbody>
+${rows}
+</tbody></table></div>` : `<p>Ingen profiler har eier.</p>`}
+<form method="post" action="/testmiljo/rapport/send" style="margin-top:12px"><button type="submit">Send rapportene til e-postkassen</button></form>
+<p class="muted">E-postene havner i <a href="/testmiljo/epost">e-postkassen</a>, sammen med én kontrollkopi første gang. Hver produsent får rapporten for en måned bare én gang. Start på nytt med <code>npm run testmiljo:nullstill</code>.</p>
+</section>`,
+  );
+}
+
+function reportMailPage(agentId: string): string | null {
+  const tpl = require("../services/owner-monthly-report") as typeof import("../services/owner-monthly-report");
+  const { getDb } = require("../database/init") as typeof import("../database/init");
+  const month = tpl.parseReportMonth(tpl.defaultReportMonth());
+  if (!month) return null;
+  const report = tpl.buildOwnerMonthlyReport(getDb(), agentId, month, { extras: true });
+  if (!report) return null;
+  return page(
+    report.subject,
+    `<section>
+<p><a href="/testmiljo/rapport">Tilbake til listen</a></p>
+<h1>${esc(report.subject)}</h1>
+<p class="muted">Slik blir e-posten til ${esc(report.producerName)} for ${esc(report.month.label)}. Ingenting er sendt.</p>
+${mailFrame({ html: report.html, text: report.text } as OutboxMail)}
+</section>
+<section><h2>Tekstversjonen</h2><pre>${esc(report.text)}</pre></section>`,
+  );
+}
+
 export function createTestmiljoRouter(deps: TestmiljoDeps = defaultTestmiljoDeps()): Router {
   const router = Router();
 
@@ -345,6 +493,33 @@ export function createTestmiljoRouter(deps: TestmiljoDeps = defaultTestmiljoDeps
     next();
   });
   router.use(express.urlencoded({ extended: false }));
+
+  // «Produsentløftet» P4: the queue of profile requests and tips, readable and
+  // closable here without the admin key. The same service and the same close
+  // action as /admin/profile-requests (routes/profile-requests.ts), required
+  // lazily like the rest of the app's modules in this file.
+  router.get("/foresporsler", (_req: Request, res: Response) => {
+    const { getDb } = require("../database/init") as typeof import("../database/init");
+    const { listProfileRequests } = require("../services/profile-requests") as typeof import("../services/profile-requests");
+    const db = getDb();
+    res.send(profileRequestsPage(listProfileRequests(db, { status: "open" }), listProfileRequests(db, { status: "closed", limit: 20 })));
+  });
+
+  router.post("/foresporsler/:id/lukk", async (req: Request, res: Response) => {
+    const { closeProfileRequestAction } = require("../routes/profile-requests") as typeof import("../routes/profile-requests");
+    const b = (req.body || {}) as Record<string, string>;
+    const r = await closeProfileRequestAction(String(req.params.id), {
+      outcome: b.outcome,
+      agentId: b.agentId,
+      profilePath: b.profilePath,
+      note: b.note,
+      notify: b.notify === "1",
+    });
+    if (r.status !== 200) {
+      return res.status(r.status).send(page("Forespørsler", `<section><h1>Raden ble ikke lukket</h1><p>Svar fra tjenesten: <code>${esc(JSON.stringify(r.body))}</code></p><p><a href="/testmiljo/foresporsler">Tilbake til køen</a></p></section>`));
+    }
+    res.redirect(303, "/testmiljo/foresporsler");
+  });
 
   router.get("/", (req: Request, res: Response) => {
     const { hostname, port } = splitHostPort(req.headers.host);
@@ -384,6 +559,37 @@ export function createTestmiljoRouter(deps: TestmiljoDeps = defaultTestmiljoDeps
   router.post("/epost/tom", (_req: Request, res: Response) => {
     clearOutbox();
     res.redirect(303, "/testmiljo/epost");
+  });
+
+  router.get("/rapport", async (_req: Request, res: Response) => {
+    try {
+      res.send(await reportListPage());
+    } catch (err) {
+      console.error("[testmiljo] report page failed:", err instanceof Error ? err.message : "error");
+      res.status(500).send(page("Feil", `<section><h1>Kunne ikke lese rapporten</h1><p><a href="/testmiljo">Tilbake</a></p></section>`));
+    }
+  });
+
+  router.post("/rapport/send", async (_req: Request, res: Response) => {
+    const job = require("../services/owner-monthly-report-job") as typeof import("../services/owner-monthly-report-job");
+    const flag = require("../services/owner-report-flag") as typeof import("../services/owner-report-flag");
+    if (!flag.isOwnerMonthlyReportSendEnabled()) {
+      return res.status(409).send(page("Månedsrapporten", `<section><h1>Flagget er av</h1><p>Sett <code>${esc(flag.OWNER_MONTHLY_REPORT_SEND_FLAG)}=1</code> i <code>testmiljo.env</code> og start på nytt.</p><p><a href="/testmiljo/rapport">Tilbake</a></p></section>`));
+    }
+    try {
+      // The control copy goes to an invented address: it lands in the outbox like everything else.
+      await job.runOwnerMonthlyReport({ trigger: "admin", apply: true, controlRecipients: ["kontrollkopi@testmiljo.invalid"] });
+      return res.redirect(303, "/testmiljo/epost");
+    } catch (err) {
+      console.error("[testmiljo] report send failed:", err instanceof Error ? err.message : "error");
+      return res.status(500).send(page("Feil", `<section><h1>Kunne ikke sende rapportene</h1><p><a href="/testmiljo/rapport">Tilbake</a></p></section>`));
+    }
+  });
+
+  router.get("/rapport/:id", (req: Request, res: Response) => {
+    const html = reportMailPage(String(req.params.id));
+    if (!html) return res.status(404).send(page("Månedsrapporten", `<section><h1>Fant ikke produsenten</h1><p><a href="/testmiljo/rapport">Tilbake til listen</a></p></section>`));
+    res.send(html);
   });
 
   router.get("/epost/:id", (req: Request, res: Response) => {

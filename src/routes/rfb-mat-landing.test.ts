@@ -18,6 +18,10 @@
  *       an upper-case variant of a served page → 301 to the canonical URL.
  *   (e) producer names are HTML-escaped; no rating markup.
  *   (f) the sitemap has no duplicate <loc>, and route ⇔ sitemap agree.
+ *   (h) A2A dev-request 2026-12-24-rfb-internlenker-og-landssider-per-vare:
+ *       /mat/<kategori> for the whole country, the links between the place
+ *       pages, the /mat pages and /kategori (every one of them answers 200),
+ *       owner-hidden producers in none of them, and the off switch.
  *   (g) wrong host: the dental and Opplevagent routers, which own their hosts
  *       before seo.ts is reached, answer /mat/… themselves with a 404.
  *
@@ -374,6 +378,139 @@ export async function runRfbMatLandingTests(opts: { log?: boolean } = {}): Promi
     // Bergen producers are also on the Vestland fylke page; the fylke combo follows the same gate.
     check(matLocs.includes("/mat/meieri/vestland") === (await callRoute(router, "/mat/meieri/vestland")).handled,
       "fylke combo: sitemap and route agree");
+
+    // ── (h) national pages and the links between the pages ──
+    {
+      const at = (lat: number, lng: number) => ({ lat, lng });
+      // Voss (Vestland, ~65 km from Bergen) and Askøy (Vestland, ~10 km), so a place page has places around it.
+      // «Osøyro» is in neither lookup table, so its producer is on no fylke page, only on the national one.
+      seed(db, { id: "lnk-a", name: "Vossaost", categories: ["ost"], city: "Voss", coord: at(60.63, 6.42) });
+      seed(db, { id: "lnk-b", name: "Vossabakeren", categories: ["Bakeri", "dairy"], city: "Voss", coord: at(60.63, 6.42) });
+      seed(db, { id: "lnk-c", name: "Askøyost", categories: ["dairy"], city: "Askøy", coord: at(60.41, 5.2) });
+      seed(db, { id: "lnk-d", name: "Askøymeieriet", categories: ["dairy", "seafood"], city: "Askøy", coord: at(60.41, 5.2) });
+      seed(db, { id: "lnk-e", name: "Alene på Os", categories: ["dairy"], city: "Osøyro", coord: at(60.18, 5.47) });
+      // Two producers in Suldal, one with a coordinate in Bergen: its position is unknown, so it is near nothing.
+      seed(db, { id: "lnk-f", name: "Suldal Gard", categories: ["meat"], city: "Suldal", coord: at(59.49, 6.25) });
+      seed(db, { id: "lnk-g", name: "Suldal Kjøtt", categories: ["honey"], city: "Suldal", coord: at(60.39, 5.32) });
+      clearRegistryCaches();
+      seoMod.__resetPlaceLinkIndexForTesting();
+      const get = (u: string, o: { lang?: string } = {}) => callRoute(router, u, o);
+      const blocks = (html: string) => [...html.matchAll(/<section class="rl"><h2>([\s\S]*?)<\/h2><ul>([\s\S]*?)<\/ul><\/section>/g)].map((m) => ({
+        heading: m[1].replace(/<[^>]+>/g, ""),
+        links: [...m[2].matchAll(/<a href="([^"]+)">([^<]*) <small>(\d+)<\/small>/g)].map((l) => `${l[1]} ${l[2]} ${l[3]}`),
+      }));
+      const show = (b: unknown) => JSON.stringify(b);
+
+      const bergen = blocks((await get("/bergen")).body);
+      check(show(bergen) === show([
+        { heading: "Varer i Bergen", links: ["/mat/meieri/bergen Meieriprodukter 2"] },
+        { heading: "Steder i nærheten", links: ["/vestland Vestland 11", "/askoy Askøy 2", "/voss Voss 2"] },
+      ]), `h1: /bergen links to its goods, its fylke and the places around it, not to a place with one producer: ${show(bergen)}`);
+      const vestland = blocks((await get("/vestland")).body);
+      check(vestland[1]?.heading === "Steder i Vestland" && vestland[1].links.join() === "/askoy Askøy 2,/bergen Bergen 7,/voss Voss 2" && vestland[0].links.includes("/mat/meieri/vestland Meieriprodukter 6"),
+        `h2: a fylke page links to the places in it: ${show(vestland)}`);
+      const meieriBergen = blocks((await get("/mat/meieri/bergen")).body);
+      check(show(meieriBergen) === show([{ heading: "Meieriprodukter andre steder", links: ["/mat/meieri Hele Norge 7", "/mat/meieri/vestland Vestland 6", "/mat/meieri/askoy Askøy 2", "/mat/meieri/voss Voss 2"] }]),
+        `h3: a goods page links to the same goods elsewhere, and no block without links: ${show(meieriBergen)}`);
+
+      const national = await get("/mat/meieri");
+      check(national.status === 200 && /<title>Meieriprodukter i Norge — 7 lokale produsenter \| /.test(national.body), "h4: /mat/meieri answers for the whole country");
+      check(national.body.includes(`<link rel="canonical" href="https://rettfrabonden.com/mat/meieri">`) && !national.body.includes(`hreflang="en"`), "h5: self canonical, no EN alternate");
+      check(national.body.indexOf('href="/produsent/fjellost-gard"') > 0 && national.body.indexOf('href="/produsent/fjellost-gard"') < national.body.indexOf('href="/produsent/vossaost"'), "h6: the order of the other lists: the highest trust score first");
+      check(!/Skjult Meieri Test|Inaktiv Meieri Test|Uvettet Meieri Test|Logistikk Meieri Test|Debio Sertifisering/.test(national.body) && !national.body.includes("<script>alert(1)</script>"), "h7: none of the producers that must not count, and the name is escaped");
+      const honey = (await get("/mat/honning")).body;
+      check(/<title>Honning i Norge — 2 lokale produsenter \| /.test(honey) && !honey.includes("Honning Uten Kunnskap"), "h7b: nor a producer without a producer page in the sitemap");
+      check(national.body.includes("Alene på Os"), "h8: a producer alone in its place is on the national page");
+      check(!national.body.includes("Listen viser"), "h9: the whole list is shown when it is short");
+      const nb = blocks(national.body);
+      check(nb[0]?.heading === "Meieriprodukter etter fylke" && nb[0].links.join() === "/mat/meieri/vestland Vestland 6" && nb[1]?.heading === "Andre varer" && nb[1].links.includes("/mat/egg Egg 3"),
+        `h10: the national page links to the fylker and the other goods: ${show(nb)}`);
+      check((await get("/mat/Meieri")).location === "/mat/meieri", "h11: upper case -> 301");
+      check(!(await get("/mat/fisk")).handled && !(await get("/mat/ost")).handled && !(await get("/mat/meieri", { lang: "en" })).handled, "h12: one producer, unknown goods and /en -> 404");
+
+      const index = blocks((await get("/kategori")).body);
+      check(index[0]?.heading === "Varer" && index[0].links.includes("/mat/meieri Meieriprodukter 7") && index[1]?.heading === "Fylker" && index[1].links.join() === "/oslo Oslo 3,/rogaland Rogaland 1,/vestland Vestland 11",
+        `h13: /kategori links to the goods and the fylker, Oslo among them: ${show(index)}`);
+      check(blocks((await get("/kategori", { lang: "en" })).body).length === 0 && blocks((await get("/bergen", { lang: "en" })).body).length === 0, "h14: nothing on the English pages");
+
+      // Every link leads to a page.
+      const seen = new Set<string>();
+      for (const page of ["/kategori", "/bergen", "/vestland", "/oslo", "/voss", "/mat/meieri", "/mat/meieri/bergen", "/mat/egg/oslo"]) {
+        for (const b of blocks((await get(page)).body)) for (const l of b.links) seen.add(l.split(" ")[0]);
+      }
+      const dead: string[] = [];
+      for (const href of seen) { const r = await get(href); if (!r.handled || r.status !== 200) dead.push(href); }
+      check(seen.size >= 12 && dead.length === 0, `h15: all ${seen.size} linked pages answer 200 (${dead.join(", ")})`);
+
+      seoMod.__resetSitemapCacheForTesting();
+      const national2 = locs(seoMod.buildSitemapXml()).map((l) => l.replace("https://rettfrabonden.com", "")).filter((l) => /^\/mat\/[^/]+$/.test(l));
+      check(national2.sort().join() === "/mat/egg,/mat/honning,/mat/kjott,/mat/meieri", `h16: the sitemap lists the national pages that exist: ${national2.join()}`);
+
+      // Words for the goods: «ost» and «Bakeri» count, «seafood» is not fish.
+      check(svc.matCategoriesOf(["OST", "dairy", "kjøtt", "seafood", "constructor", 3]).map((c) => c.slug).join() === "meieri,kjott", "h17: Norwegian words mean the same goods; shellfish is not fish");
+
+      // The place page names kinds of goods, in Norwegian, and counts a producer once per kind.
+      seed(db, { id: "lnk-h", name: "Tynsetmarkedet", categories: ["market", "farm-pickup", "reko", "kjøtt", "meat"], city: "Tynset", coord: at(62.28, 10.77) });
+      seed(db, { id: "lnk-i", name: "Tynsetkorn", categories: ["grain", "market", "dairy", "ost"], city: "Tynset", coord: at(62.28, 10.77) });
+      clearRegistryCaches();
+      const tynset = (await get("/tynset")).body;
+      const popular = /Populære kategorier her er ([^.<]*)/.exec(tynset)?.[1] ?? "";
+      check(popular.split(/, | og /).sort().join() === "kjøtt,korn,meieri", `h21: the popular kinds are goods in Norwegian: ${popular}`);
+      seed(db, { id: "lnk-j", name: "Hesseng Sjø", categories: ["sjømat", "seafood", "syltetøy"], city: "Hesseng", coord: at(69.65, 29.85) });
+      seed(db, { id: "lnk-k", name: "Hesseng Kai", categories: ["seafood", "other"], city: "Hesseng", coord: at(69.65, 29.85) });
+      clearRegistryCaches();
+      const hesseng = /Populære kategorier her er ([^.<]*)/.exec((await get("/hesseng")).body)?.[1] ?? "";
+      check(hesseng === "sjømat og syltetøy", `h21b: a kind stored in Norwegian counts too, and «other» is none: ${hesseng}`);
+      // The labels are for reading. A product named after one of them stays a product, for the cart and the offers.
+      check(["Ost", "Kaffe", "Sopp", "Sjokolade", "Kaker", "Øl", "Korn", "Sjømat"].every((w) => !seoMod.isCategoryWord(w)) && ["Kjøtt", "Bakeri", "Syltetøy"].every((w) => seoMod.isCategoryWord(w)),
+        "h22b: a new label makes no product name a category word");
+      check(seoMod.catLabel("farm-pickup", "no") === "Henting på gården" && seoMod.catLabel("market", "en") === "Market" && seoMod.catLabel("farm-shop", "sv") === "Gårdsbutik", "h22: the ways to sell have labels");
+
+      // A producer hidden from the catalogue is gone from the counts and the list.
+      db.prepare("UPDATE agents SET catalog_hidden = 1 WHERE id IN ('lnk-c', 'lnk-d')").run();
+      clearRegistryCaches();
+      seoMod.__resetPlaceLinkIndexForTesting();
+      const after = await get("/bergen");
+      check(!after.body.includes('href="/askoy"') && !(await get("/mat/meieri")).body.includes("Askøyost"), "h18: hidden producers and their place are gone from the links and the list");
+
+      // A place name from a producer's profile is text, never markup.
+      const evil = `Vik<img src=x>`;
+      seed(db, { id: "lnk-x", name: "Vik En", categories: ["eggs"], city: evil, coord: at(61.08, 6.58) });
+      seed(db, { id: "lnk-y", name: "Vik To", categories: ["eggs"], city: evil, coord: at(61.08, 6.58) });
+      // More producers than one page shows.
+      for (let k = 0; k < svc.MAT_NATIONAL_MAX_ROWS; k++) seed(db, { id: `lnk-egg-${k}`, name: `Eggbua nummer ${k}`, categories: ["eggs"], trust: 0.3 });
+      // The list is newest first: the rows are made in the same second, also when the clock ticks halfway.
+      db.prepare("UPDATE agents SET created_at = '2026-10-20 10:00:00' WHERE id LIKE 'lnk-egg-%'").run();
+      clearRegistryCaches();
+      const cachedCount = blocks((await get("/kategori")).body)[0].links.find((l) => l.startsWith("/mat/egg "));
+      check(cachedCount === "/mat/egg Egg 3", `h23: the links are read from the index kept for ten minutes: ${cachedCount}`);
+      const realNow = Date.now;
+      Date.now = () => realNow() + 11 * 60_000;
+      let fresh: string | undefined;
+      try { fresh = blocks((await get("/kategori")).body)[0].links.find((l) => l.startsWith("/mat/egg ")); } finally { Date.now = realNow; }
+      const eggs = 3 + 2 + svc.MAT_NATIONAL_MAX_ROWS;
+      check(fresh === `/mat/egg Egg ${eggs}`, `h24: and built again after that: ${fresh}`);
+      seoMod.__resetPlaceLinkIndexForTesting();
+      const many = (await get("/mat/egg")).body;
+      check((many.match(/href="\/produsent\//g) ?? []).length >= svc.MAT_NATIONAL_MAX_ROWS && many.includes(`Listen viser ${svc.MAT_NATIONAL_MAX_ROWS} av ${eggs}. Velg fylke for å se flere.`) &&
+        !many.includes("Eggbua nummer 99<"), "h25: a long list is cut, and says so");
+      const voss = (await get("/voss")).body;
+      const vik = /<a href="\/(vik[^"]*)">Vik&lt;img src=x&gt; <small>2<\/small>/.exec(voss)?.[1] ?? "";
+      const pages = [voss, (await get(`/${vik}`)).body, (await get(`/mat/egg/${vik}`)).body, many];
+      check(vik !== "" && pages.every((b) => b.includes("Vik&lt;img src=x&gt;") && !b.includes("<img src=x>")), `h26: a place name is escaped in the links and the headings: ${vik}`);
+
+      process.env.RFB_STEDSLENKER_ENABLED = "0";
+      check((await get("/mat/egg")).body.includes(`Listen viser ${svc.MAT_NATIONAL_MAX_ROWS} av ${eggs}.<`), "h27: without the links the page asks nobody to choose a fylke");
+      const off = await get("/bergen");
+      check(off.status === 200 && !off.body.includes('class="rl"') && !off.body.includes(".rl a"), "h19: RFB_STEDSLENKER_ENABLED=0 takes the links away, the page stays");
+      delete process.env.RFB_STEDSLENKER_ENABLED;
+      delete process.env.RFB_MAT_LANDING_ENABLED;
+      seoMod.__resetPlaceLinkIndexForTesting();
+      const noMat = await get("/bergen");
+      check(!(await get("/mat/meieri")).handled && !noMat.body.includes('href="/mat/') && noMat.body.includes("Steder i nærheten"), "h20: with the /mat pages off, no link to them, and the places stay");
+      process.env.RFB_MAT_LANDING_ENABLED = "1";
+      seoMod.__resetPlaceLinkIndexForTesting();
+    }
 
     // ── (g) wrong host ──
     for (const mod of ["./dental-seo", "./experiences-seo"]) {

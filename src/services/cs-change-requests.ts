@@ -49,7 +49,7 @@ import {
 } from "./knowledge-service";
 import { normalizeName, parsePriceNok } from "./product-catalog-sync";
 import { PLATFORM_CATEGORIES } from "./search-enrich";
-import { gateOrganicProductsForWrite, hasValidDebioStatus, organicClaimGateEnabled } from "./description-quality";
+import { gateOrganicProductsForWrite, hasValidDebioStatus, organicClaimGateEnabled, storableProse } from "./description-quality";
 import { readDebioVerified } from "./debio-approval";
 import {
   applyGardssalgSetAddressUnit,
@@ -1146,7 +1146,15 @@ interface Surfaces {
 async function surfaces(vertical: ChangeVertical, target: Target, deps: ExecDeps): Promise<Surfaces> {
   const fetchPublic = deps.publicFetch ?? defaultPublicFetch;
   if (vertical === "rfb") {
-    const card = await fetchPublic(`/api/marketplace/agents/${encodeURIComponent(target.id)}/card`, "rettfrabonden.com").catch(() => null);
+    const cardPath = `/api/marketplace/agents/${encodeURIComponent(target.id)}/card`;
+    let card = await fetchPublic(cardPath, "rettfrabonden.com").catch(() => null);
+    // dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren: the card
+    // 404s for an owner who switched visibility.ai_assistants off. That is the
+    // owner's choice, not a failed change: read the card with the admin key,
+    // which skips only the AI audience (the same card, every other gate kept).
+    if (card?.status === 404 && hiddenFromAiOnly(target.id)) {
+      card = await (deps.adminCall ?? defaultAdminCall)("GET", cardPath).catch(() => null);
+    }
     const page = await fetchPublic(`/produsent/${encodeURIComponent(slugify(target.name))}`, "rettfrabonden.com").catch(() => null);
     const cs = card?.status ?? 0;
     const ps = page?.status ?? 0;
@@ -1180,8 +1188,45 @@ function dbValue(vertical: ChangeVertical, targetId: string, field: string): str
   }
 }
 
+/** The card is hidden only by the owner's AI choice (visibility.ai_assistants), the profile itself is public. */
+function hiddenFromAiOnly(agentId: string): boolean {
+  return marketplaceRegistry.isQuarantinedFromPublicView(agentId, { audience: "ai" }) && !marketplaceRegistry.isQuarantinedFromPublicView(agentId);
+}
+
 function okStatus(s: number): boolean {
   return s >= 200 && s < 300;
+}
+
+/**
+ * An owner's own value that PUT /agents/:id/knowledge dropped because an admin
+ * had corrected or removed the stored one (services/admin-corrected-address.ts,
+ * admin-corrected-about.ts). That route sees the shared admin key, not the
+ * owner; content-correction is the way in for an owner's new value, and its
+ * audit row takes over the protection. The item names this request, so a lock
+ * this job set for the same owner earlier does not stop it; every other lock
+ * does. Returns "" when the value is stored, else the reason — the caller then
+ * fails the request and locks nothing (dev-request 2026-12-22-rfb-feil-
+ * adresser-fra-navnesok).
+ */
+async function writeOwnerCorrection(call: AdminCall, r: ChangeRequestRow, step: string, label: string, item: Record<string, unknown>, now: Date): Promise<string> {
+  const res = await call("POST", "/admin/agents/content-correction?apply=1", {
+    reason: `cs-change-request ${r.id}: eierens egen endring`,
+    items: [{ agent_id: r.target_id, cs_change_request_id: r.id, ...item }],
+  }).catch(FAILED_CALL);
+  const outcome = res.json?.results?.[0]?.outcome;
+  const stored = okStatus(res.status) && (outcome === "written" || outcome === "skipped_unchanged");
+  addStep(r.id, step, stored, { status: res.status, outcome: outcome ?? null, detail: res.json?.results?.[0]?.detail ?? null }, now);
+  return stored ? "" : ` ${label} avvist (${outcome ?? `HTTP ${res.status}`})`;
+}
+
+/** The owner's own address / postal code, written as one correction. */
+function writeOwnerPlace(call: AdminCall, r: ChangeRequestRow, changes: Record<string, string>, now: Date): Promise<string> {
+  const address = (changes.address ?? dbValue("rfb", r.target_id, "address") ?? "").trim();
+  return writeOwnerCorrection(call, r, "write_owner_place", "adresse", {
+    field: "address",
+    ...(address ? { text: address } : { remove: true }),
+    ...(changes.postalCode !== undefined ? { postal_code: changes.postalCode.trim() } : {}),
+  }, now);
 }
 
 const FAILED_CALL = (e: any): HttpResult => ({ status: 0, body: String(e?.message ?? e), json: null, location: null });
@@ -1324,9 +1369,15 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
       ).catch(FAILED_CALL);
       const skipped = res.json?.skipped;
       const phoneRefused = route === "knowledge" && changes.phone !== undefined && res.json?.phone_write && res.json.phone_write.allowed === false;
-      const ok = okStatus(res.status) && !(Array.isArray(skipped) && skipped.length > 0) && !phoneRefused;
+      let ok = okStatus(res.status) && !(Array.isArray(skipped) && skipped.length > 0) && !phoneRefused;
+      let ownerRefused = "";
+      if (ok && route === "knowledge") {
+        if (res.json?.address_rejected_reason || res.json?.postal_code_rejected_reason) ownerRefused += await writeOwnerPlace(call, r, changes, now);
+        if (res.json?.about_rejected_reason) ownerRefused += await writeOwnerCorrection(call, r, "write_owner_about", "om-tekst", { field: "about", text: changes.about }, now);
+        ok = !ownerRefused;
+      }
       addStep(r.id, `write_${route}`, ok, { status: res.status, fields: Object.keys(body), skipped: skipped ?? null, phone_write: res.json?.phone_write ?? null }, now);
-      if (!ok) failures.push(`${route}: HTTP ${res.status}${skipped ? ` skipped=${JSON.stringify(skipped)}` : ""}${phoneRefused ? " telefon avvist" : ""}`);
+      if (!ok) failures.push(`${route}: HTTP ${res.status}${skipped ? ` skipped=${JSON.stringify(skipped)}` : ""}${phoneRefused ? " telefon avvist" : ""}${ownerRefused}`);
     }
     if (failures.length === 0) {
       for (const f of Object.keys(changes)) {
@@ -1415,9 +1466,13 @@ export async function verifyProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): 
       continue;
     }
     const stored = dbValue(r.vertical, r.target_id, f) ?? "";
+    // The RFB write paths store an about text with its HTML codes decoded, and
+    // content-correction also trims what it stores.
+    const asStored = r.vertical === "rfb" && f === "about" ? storableProse(v.trim()) : v;
     const inDb =
       stored === v ||
-      (f === "openingHours" && stored === v.trim()) ||
+      stored === asStored ||
+      (["openingHours", "address", "postalCode"].includes(f) && stored === v.trim()) ||
       (f === "phone" && digits(v).length >= 8 && digits(stored).endsWith(digits(v).slice(-8)));
     if (!inDb) {
       results[f] = "ikke_lagret";
@@ -1431,7 +1486,7 @@ export async function verifyProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): 
       all = all && gone;
       continue;
     }
-    if (valueShows(f, v, s.text)) {
+    if (valueShows(f, asStored, s.text)) {
       results[f] = "vises_offentlig";
     } else if (NOT_RENDERED[r.vertical].includes(f)) {
       // This field is not rendered publicly (e.g. an e-mail behind «Vis e-post»):
@@ -1745,6 +1800,8 @@ async function removalChecks(r: ChangeRequestRow, deps: ExecDeps): Promise<{ ok:
   const checks: Record<string, unknown> = {};
   let ok = true;
   if (r.vertical === "rfb") {
+    // A removal wants the card gone (404); the AI switch can only add a 404, and
+    // the profile page, search and blocklist checks below still decide alone.
     const card = await fetchPublic(`/api/marketplace/agents/${encodeURIComponent(r.target_id)}/card`, "rettfrabonden.com").catch(() => null);
     const slug = slugify(name);
     const page = await fetchPublic(`/produsent/${encodeURIComponent(slug)}`, "rettfrabonden.com").catch(() => null);

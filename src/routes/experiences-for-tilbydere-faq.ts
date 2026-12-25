@@ -20,6 +20,7 @@
 // «Mine valg» (sellerFaq / faqAnchor) — slice O4b.
 
 import { OPPLEVAGENT_PRICE_MESSAGE } from "../owner-features/price-message";
+import { OPPLEVAGENT_TAKE_OVER_BUTTON_BEFORE, opplevagentTakeOverButtonName } from "../services/produsentloftet";
 import type { FaqPair } from "../services/faq-section";
 
 /** FOR_TILBYDERE_FAQ_ENABLED: "1" or "true" (any case, trimmed) = on; anything else = off. */
@@ -221,8 +222,21 @@ export const FOR_TILBYDERE_FAQ: FaqPair[] = [
   },
 ];
 
+/**
+ * The FAQ as it is shown: the answer that tells the owner which button to
+ * press names the button the profile has today. While «Produsentløftet» is
+ * on, that button reads «Ta over profilen» (opplevagentTakeOverButtonName),
+ * and the answer said «Er dette din bedrift?», a button the owner then
+ * could not find. With the promise off the list is FOR_TILBYDERE_FAQ itself.
+ */
+export function forTilbydereFaq(env: NodeJS.ProcessEnv = process.env): readonly FaqPair[] {
+  const button = opplevagentTakeOverButtonName(env);
+  if (button === OPPLEVAGENT_TAKE_OVER_BUTTON_BEFORE) return FOR_TILBYDERE_FAQ;
+  return FOR_TILBYDERE_FAQ.map((p) => ({ q: p.q, a: p.a.split(`«${OPPLEVAGENT_TAKE_OVER_BUTTON_BEFORE}»`).join(`«${button}»`) }));
+}
+
 /** The one FAQPage node for the page; the visible Q/A is rendered from this same object. */
-export function buildForTilbydereFaqLd(canonicalUrl: string, faq: readonly FaqPair[] = FOR_TILBYDERE_FAQ): object {
+export function buildForTilbydereFaqLd(canonicalUrl: string, faq: readonly FaqPair[] = forTilbydereFaq()): object {
   return {
     "@context": "https://schema.org",
     "@type": "FAQPage",

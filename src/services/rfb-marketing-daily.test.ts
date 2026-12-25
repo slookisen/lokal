@@ -366,6 +366,17 @@ export async function runRfbMarketingDailyTests(opts: { log?: boolean } = {}): P
       "a7: next day, 23h55m later → run",
     );
 
+    // Christmas blackout (services/outreach-blackout.ts): 24–26.12.2026.
+    for (const [iso, expected, label] of [
+      ["2026-12-23T08:15:00Z", true, "a7b: 23.12 sends"],
+      ["2026-12-24T08:15:00Z", false, "a7c: 24.12 held"],
+      ["2026-12-25T08:15:00Z", false, "a7d: 25.12 held"],
+      ["2026-12-26T08:15:00Z", false, "a7e: 26.12 held"],
+      ["2026-12-27T08:15:00Z", true, "a7f: 27.12 sends again"],
+    ] as const) {
+      assertEq(should({ now: new Date(iso), lastRunAt: null }), expected, label);
+    }
+
     setEnv({});
     assertEq(daily.resolveRfbMarketingDailyCap(), 10, "a8: RFB_MARKETING_DAILY_CAP unset → 10");
     setEnv({ RFB_MARKETING_DAILY_CAP: "25" });
@@ -584,18 +595,18 @@ export async function runRfbMarketingDailyTests(opts: { log?: boolean } = {}): P
       assertEq(e0.inReplyToMessageId, undefined, "e26: a first mail carries no threading header");
       assertEq(e2.subject, "Har vi riktig info om Gammel Gård?", "e27: AC4 second touch without a first mail in the CRM → new mail with subject A (arm B agent ends …1)");
       assertEq(e2.inReplyToMessageId, undefined, "e28: AC4 …and no In-Reply-To/References");
-      assertTrue(String(e2.textContent).startsWith("Hei igjen,\n\nJeg skrev til dere "), "e29: the second touch is text I, not the first text again");
+      assertTrue(String(e2.textContent).startsWith("Hei igjen,\n\nJeg skrev til dere "), "e29: the second touch is the v5 second contact, not the first text again");
       assertTrue(!String(e2.textContent).includes("katalog") && !String(e0.textContent).toLowerCase().includes("katalog"), "e30: no «katalog» in any sent text");
       assertTrue(!String(e0.textContent).includes("selger?agent=") && String(e0.textContent).includes("svarer dere bare på denne e-posten, så hjelper jeg dere med å ta den over."), "e31: H asks for a reply instead of carrying {eier_url} (Daniel 2026-11-01)");
       assertEq(
         r_e_rows().map((x) => [x.agent_id, x.template, x.subject_variant]),
-        [["f-0000-000a", "rfb-outreach-v4", "A"], ["f-0000-000b", "rfb-outreach-v4", "B"], ["s-0000-0001", "rfb-outreach-v4-followup", "B"]],
+        [["f-0000-000a", "rfb-outreach-v4", "A"], ["f-0000-000b", "rfb-outreach-v4", "B"], ["s-0000-0001", "rfb-outreach-v5-followup", "B"]],
         "e32: AC6 run result rows carry template and subject arm per send",
       );
       const metaRows = db.prepare(`SELECT raw_metadata FROM crm_messages WHERE direction = 'out' ORDER BY rowid`).all() as Array<{ raw_metadata: string }>;
       assertEq(
         metaRows.map((m) => { const j = JSON.parse(m.raw_metadata); return [j.template, j.subject_arm]; }),
-        [["rfb-outreach-v4", "A"], ["rfb-outreach-v4", "B"], ["rfb-outreach-v4-followup", "B"]],
+        [["rfb-outreach-v4", "A"], ["rfb-outreach-v4", "B"], ["rfb-outreach-v5-followup", "B"]],
         "e33: AC6 the CRM message rows record template and subject arm",
       );
     }
@@ -2022,7 +2033,7 @@ export async function runRfbMarketingDailyTests(opts: { log?: boolean } = {}): P
       assertEq(m.subject, "Re: Spørsmål om varene til Trådgård", "v3: AC4 subject is «Re: <first subject>»");
       assertEq(m.from, "\"Daniel Fredriksen\" <kontakt@rettfrabonden.com>", "v4: AC3 From");
       assertTrue(String(m.textContent).includes("Jeg skrev til dere i august om Trådgård på Rett fra Bonden."), "v5: {måned} from the first send, {navn} washed");
-      assertEq([vr.results[0].template, vr.results[0].threaded], ["rfb-outreach-v4-followup", true], "v6: AC6 result row: template, threaded");
+      assertEq([vr.results[0].template, vr.results[0].threaded], ["rfb-outreach-v5-followup", true], "v6: AC6 result row: template, threaded (v5 second contact since 2026-12-13)");
       const meta = db.prepare(`SELECT raw_metadata FROM crm_messages WHERE direction = 'out' ORDER BY rowid DESC LIMIT 1`).get() as { raw_metadata: string };
       assertEq(JSON.parse(meta.raw_metadata).in_reply_to, "<first-mail-1@mail.rettfrabonden.com>", "v7: the CRM row records in_reply_to");
 

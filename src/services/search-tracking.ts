@@ -9,6 +9,13 @@
 //   web  the search page (/sok) on rettfrabonden.com, finn-tannlege.com and
 //        opplevagent.no — first result page only, so paging is not a search;
 //   api  the public search/discover endpoints (API_SEARCH_ROUTES);
+//   webmcp
+//        a site's WebMCP search tool (an AI assistant in the browser, on the
+//        site's own page; dev-request 2026-12-21-webmcp-forsok-…), its own
+//        channel so it is not mixed with the page, the API or the plugins;
+//   kart the map on Rett fra Bonden's new pages (routes/rfb-kart.ts): a person
+//        searching on the site, stored apart from /sok but counted with it
+//        (search-stats-compute.ts);
 //   mcp / a2a
 //        AI assistants' search tools, counted from analytics_mcp_calls
 //        (MCP_SEARCH_TOOLS, A2A_REQUEST_METHODS), which already logs every
@@ -31,7 +38,7 @@ import { classifyA2aTraffic, type A2aTrafficClass } from "./a2a-traffic-classifi
 import { PROBE_CLIENT_MARKERS } from "./agent-usage-compute";
 import { isInternalTraffic, type RequestMeta } from "./internal-traffic";
 
-export type SearchChannel = "web" | "api" | "mcp" | "a2a";
+export type SearchChannel = "web" | "api" | "mcp" | "a2a" | "webmcp" | "kart";
 
 /**
  * Public search endpoints (full paths, as the app-level middleware sees them).

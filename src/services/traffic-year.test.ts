@@ -232,11 +232,11 @@ export async function runTrafficYearTests(opts: { log?: boolean } = {}): Promise
       const nbAi = year.trafficYearPeriodLabel(lookupFrom, "nb");
       const nbDeliv = year.trafficYearPeriodLabel(addDays(today, -5), "nb");
 
-      function invoke(router: any, url: string, lang = "no"): Promise<{ status: number; body: string }> {
+      function invoke(router: any, url: string, lang = "no", hostname = "example.test"): Promise<{ status: number; body: string }> {
         return new Promise((resolve) => {
           const headers: Record<string, string> = { "user-agent": CHROME };
           const req: any = {
-            method: "GET", url, originalUrl: url, path: url.split("?")[0], hostname: "example.test",
+            method: "GET", url, originalUrl: url, path: url.split("?")[0], hostname,
             query: {}, params: {}, headers, lang, ip: "203.0.113.7",
             get(h: string) { return headers[h.toLowerCase()]; },
           };
@@ -316,6 +316,27 @@ export async function runTrafficYearTests(opts: { log?: boolean } = {}): Promise
       const expStrip = strip(expHome.body, 'class="counters"', 'class="network-strip"');
       checkStrip("experiences", expStrip, /class="counter-lbl">([^<]+)</g, /class="counter-period">([^<]+)</g, /class="counter-val[^"]*">([^<]+)</g,
         rfbNames, [nbTraffic, nbTraffic, nbAi, nbTraffic, nbDeliv]);
+      // dev-request 2026-12-06-api-traffic-stats-ikke-host-isolert: the RFB router's
+      // /api/traffic-stats (the one the finn-tannlege / opplevagent host gates
+      // pass /api/* to) reads the host's own vertical snapshot.
+      {
+        trafficStats.__resetTrafficStatsCacheForTesting();
+        const raw: Record<string, number> = { rfb: 3, dental: 5, experiences: 7 };
+        for (const v of Object.keys(raw)) {
+          for (let i = 0; i < raw[v]; i++) insertPv(mainDb, v, `/host-iso-${v}-${i}`, `host-iso-${v}-${i}`, nowMs - 60_000 - i);
+        }
+        const pv = async (host: string) => JSON.parse((await invoke(seoRouter, "/api/traffic-stats", "no", host)).body);
+        const pvOf = (j: any) => j.pageViews - 0;
+        const rfbPv = pvOf(await pv("rettfrabonden.com"));
+        const dentalPv = pvOf(await pv("finn-tannlege.com"));
+        const expPv = pvOf(await pv("opplevagent.no"));
+        assertEq([rfbPv, dentalPv, expPv], [3, 5, 7], "(host-iso) /api/traffic-stats: rettfrabonden.com / finn-tannlege.com / opplevagent.no read rfb / dental / experiences snapshots");
+        assertEq(pvOf(await pv("www.finn-tannlege.com")), 5, "(host-iso) www.finn-tannlege.com -> dental");
+        assertEq(pvOf(await pv("lokal.fly.dev")), 3, "(host-iso) lokal.fly.dev -> rfb");
+        assertEq(pvOf(await pv("unknown.example")), 3, "(host-iso) unknown host -> rfb");
+        const j = await pv("finn-tannlege.com");
+        assertTrue("aiDeliveries" in j && "year" in j, "(host-iso) the rfb-shaped response keeps aiDeliveries and year on every host");
+      }
       assertTrue(!expStrip.includes("Tall siden"), "(c) experiences: the old raw-window «Tall siden» fragment is gone (each number has its own date)");
     }
   } catch (err: any) {

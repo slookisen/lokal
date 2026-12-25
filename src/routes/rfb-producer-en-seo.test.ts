@@ -27,7 +27,7 @@
  * (pure, sync) and folds its pass/fail counts into the `npm test` summary.
  */
 
-import { buildProducerPageTitle, buildProducerMetaDescription, formatCatEn, safeMetaDescription } from "./seo";
+import { aboutAsMetaDescription, buildProducerPageTitle, buildProducerMetaDescription, formatCatEn, safeMetaDescription } from "./seo";
 import { t } from "../i18n/t";
 
 export interface TestSummary {
@@ -142,12 +142,43 @@ export function runRfbProducerEnSeoTests(opts: { log?: boolean } = {}): TestSumm
     );
   }
 
+  // ── A profile with only the longer text ───────────────────────────────
+  {
+    const s1 = "Familiedrevet gård i Oppdal med lam og storfe på utmarksbeite siden 1952.";
+    const s2 = "Kjøttet selges i gårdsbutikken og på Bondens marked.";
+    const s3 = "Du kan også bestille på forhånd og hente på gården når det passer for begge parter gjennom hele høsten.";
+    assertEq(aboutAsMetaDescription(`${s1}\n\n ${s2}`), `${s1} ${s2}`, "e1: a short text is used whole, on one line");
+    assertEq(aboutAsMetaDescription(`${s1} ${s2} ${s3}`), `${s1} ${s2}`, "e2: whole sentences up to 200 characters");
+    const long = `Gården ${"dyrker poteter, gulrøtter og kål, ".repeat(9)}og selger alt selv.`;
+    const cut = aboutAsMetaDescription(long);
+    assertEq([cut.length <= 201, cut.endsWith("…"), long.startsWith(cut.slice(0, -1)), /[\s,]…$/.test(cut)], [true, true, true, false], "e3: one long sentence is cut at a word");
+    assertEq(aboutAsMetaDescription(`Kort start. ${long}`).startsWith("Kort start. Gården dyrker"), true, "e4: a very short first sentence is not used alone");
+    assertEq(aboutAsMetaDescription(""), "", "e5: no text gives none");
+  }
+
   // ── formatCatEn() sanity — sibling helper used by the EN meta-description
   //    builder above; must capitalize, not translate. ────────────────────
   {
     assertEq(formatCatEn("vegetables"), "Vegetables", "d1: formatCatEn capitalizes a category key");
     assertEq(formatCatEn("dairy"), "Dairy", "d2: formatCatEn capitalizes 'dairy'");
     assertEq(formatCatEn(""), "", "d3: formatCatEn on empty string returns empty string, no throw");
+  }
+
+  // ── (s1) freshness suffix follows page language (dev-request 2026-12-04) ──
+  {
+    const fixedNow = new Date("2026-12-10T12:00:00Z");
+    const fresh = new Date("2026-11-20T00:00:00Z");
+    const stale = new Date("2026-09-01T00:00:00Z");
+    const enFresh = buildProducerPageTitle("Hommelstad Gård", "Hamar", "en", fresh, fixedNow);
+    assertTrue(enFresh.endsWith(" (updated November 2026)"), "s1: AK1 EN title within 30d gets English suffix");
+    assertTrue(!enFresh.includes("oppdatert"), "s2: AK1 EN title does not contain 'oppdatert'");
+    const noFresh = buildProducerPageTitle("Hommelstad Gård", "Hamar", "no", fresh, fixedNow);
+    assertTrue(noFresh.endsWith(" (oppdatert november 2026)"), "s3: AK2 NB title keeps '(oppdatert november 2026)'");
+    assertEq(
+      buildProducerPageTitle("Hommelstad Gård", "Hamar", "en", stale, fixedNow),
+      buildProducerPageTitle("Hommelstad Gård", "Hamar", "en", null, fixedNow),
+      "s4: EN title outside 30d window has no suffix"
+    );
   }
 
   return { passed, failed, failures };

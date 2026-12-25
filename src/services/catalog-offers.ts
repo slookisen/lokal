@@ -62,6 +62,10 @@
 //   (meat), and «ost» «Brunost» (dairy), not «Eplemost» (beverages). A term
 //   the map does not know («is») only starts a word. The SQL LIKE stays as a
 //   pre-filter only.
+//   Dev-request 2026-12-06-rfb-varesok-egg-treffer-egge-gard: a word start
+//   (level 1) in a word that repeats the producer's own name is no match
+//   (offerNameMatch), so «egg» no longer offers «Egge Gård Liersider» from
+//   «Egge Gård — Lier». Levels 2 and 3 count as before.
 // - Limit: `limit` counts producers, as the tool says («up to 5 nearby
 //   producers»): one offer per producer, its best row (best match, then in
 //   stock, then with a price, then by name (nb) and id). Producers are ordered
@@ -74,8 +78,11 @@
 //   km figure. An untagged (null) producer is unchanged and has no label.
 //   Ranking still uses the real haversine, as discover() does.
 
+import { publicAgentProductName } from "./organic-public";
+import { notRemovedSql } from "./removed-products";
 import { getDb } from "../database/init";
 import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, type PublicFieldChoices } from "../owner-features/enforce";
+import { publicRowsInBox } from "../owner-features/hidden-position";
 import { knowledgeService } from "./knowledge-service";
 import { geocodingService } from "./geocoding-service";
 import { isEligibleForRealOrder, isProducerStatedSource, isRowOrderableForRealOrder, foodInfoOf, orderPathStockFreshness, softExpiryFields, type FoodInfo } from "./cart-service";
@@ -314,6 +321,28 @@ function rowInCategories(r: RawOfferRow, categories: readonly string[]): boolean
   return values.some((v) => platformCategoriesOf(v).some((c) => categories.includes(c)));
 }
 
+const NAME_WORD = /[\p{L}\p{N}_]+/gu;
+
+/**
+ * Dev-request 2026-12-06-rfb-varesok-egg-treffer-egge-gard: the match of
+ * `term` in `productName` once the words that repeat the producer's own name
+ * no longer count for a word start. A level-1 match (the term only starts a
+ * word) is kept only when it still starts a word that is not a word of the
+ * producer's name: «egg» in «Egge Gård Liersider» from «Egge Gård — Lier»
+ * gives 0, «Eggekartong» from «Fana Egg Fixture» keeps its 1. Levels 2 and 3
+ * are returned as they are, so «Egge Gård egg» still offers egg.
+ * productNameMatch itself is unchanged (lokal_search shares it).
+ */
+export function offerNameMatch(productName: string, term: string, producerName: string, sameCategory = false): ProductNameMatch {
+  const match = productNameMatch(productName, term, sameCategory);
+  if (match !== 1) return match;
+  const producerWords = new Set((producerName.toLowerCase().match(NAME_WORD) ?? []));
+  if (producerWords.size === 0) return match;
+  // Each word of the producer's name becomes a space, so the other words keep their boundaries.
+  const rest = productName.replace(NAME_WORD, (w) => (producerWords.has(w.toLowerCase()) ? " ".repeat(w.length) : w));
+  return productNameMatch(rest, term, sameCategory) === 1 ? 1 : 0;
+}
+
 /** agents.categories (a JSON array) as strings; none when it is not one. */
 function producerCategories(raw: string | null): string[] {
   try {
@@ -529,7 +558,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   // miss «Øl fra Lindheim» (an all-caps name is a section header and never
   // reaches `products`).
   const termLower = product.toLowerCase();
-  const rows = db.prepare(`
+  const inBox = db.prepare(`
     SELECT
       p.id AS product_id, p.name AS product_name, p.price_nok, p.unit,
       p.availability, p.availability_updated_at, p.availability_source,
@@ -547,13 +576,22 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
       AND k.verification_status = 'verified'
       AND (k.verified_second_line IS NULL OR k.verified_second_line = 0)
       AND ${publicListableSql("a")}${params.audience === "ai" ? notOwnerHiddenSql("ai_assistants", "a") : ""}
+      AND ${notRemovedSql("p")}
       AND a.lat BETWEEN ? AND ? AND a.lng BETWEEN ? AND ?
       AND (LOWER(p.name) LIKE ? ESCAPE '\\' OR LOWER(p.name) LIKE ? ESCAPE '\\')
-  `).all(
-    position.lat - latDeltaDeg, position.lat + latDeltaDeg,
-    position.lng - lngDeltaDeg, position.lng + lngDeltaDeg,
+  `);
+  // A producer that hides its address is measured from a coarse position and gets no km figure
+  // (owner-features/hidden-position.ts).
+  const rows = publicRowsInBox({
+    minLat: position.lat - latDeltaDeg, maxLat: position.lat + latDeltaDeg,
+    minLng: position.lng - lngDeltaDeg, maxLng: position.lng + lngDeltaDeg,
+  }, (b) => inBox.all(
+    b.minLat, b.maxLat, b.minLng, b.maxLng,
     likeContaining(termLower), likeContaining(termLower.charAt(0).toUpperCase() + termLower.slice(1))
-  ) as RawOfferRow[];
+  ) as RawOfferRow[], (r) => r.agent_id, { db });
+  // Matched and shown as the public reads it: without a Debio status a row's
+  // organic word neither shows nor makes it an answer to an organic search.
+  for (const r of rows) r.product_name = publicAgentProductName(r.agent_id, r.product_name);
 
   // I-S: the labels are split off before the limit, so they do not shorten
   // the page. I-V: one row per producer, its best (compareOfferRows).
@@ -569,7 +607,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   const bestOffer = new Map<string, OfferCandidate>();
   const firstLabel = new Map<string, OfferCandidate>();
   for (const r of rows) {
-    const match = productNameMatch(r.product_name, product, termCategories.length > 0 && rowInCategories(r, termCategories));
+    const match = offerNameMatch(r.product_name, product, r.agent_name, termCategories.length > 0 && rowInCategories(r, termCategories));
     if (!match) continue;
     const dist = haversineDistanceKm(position.lat, position.lng, r.lat, r.lng);
     if (dist > radiusKm) continue;
@@ -712,7 +750,7 @@ export function findProducerOrderables(
       const fresh = orderPathStockFreshness(r, now);
       return {
         product_id: r.product_id,
-        product_name: r.product_name,
+        product_name: publicAgentProductName(r.agent_id, r.product_name),
         price_nok: r.price_nok ?? null,
         unit: r.unit ?? null,
         availability: fresh.availability,

@@ -15,8 +15,9 @@ import { aiProfileLinksForAiSearch } from "./middleware/ai-profile-links";
 import { flushAiClicks, startAiClicksFlusher } from "./services/profile-ai-clicks";
 import { runWalCheckpoints, getWalSizes } from "./services/wal-maintenance";
 import { isNameFtsEnabled, syncAgentsNameFts } from "./services/name-search-fts";
-import { createOffsiteBackupTick, getOffsiteBackupHealth, OFFSITE_TICK_MS } from "./services/offsite-backup";
+import { createOffsiteBackupTick, getOffsiteBackupHealth, offsiteBackupStaleWarning, OFFSITE_TICK_MS } from "./services/offsite-backup";
 import { getSearchConsolesHealth, startSearchConsoleScheduler } from "./services/search-console-fetch";
+import { startSearchInsightsScheduler } from "./services/search-insights";
 import { startAiCitationPanelScheduler } from "./services/ai-citation/panel-job";
 import { loadConfigsAtBoot } from "./config/vertical-config";
 import {
@@ -54,13 +55,21 @@ import mcpRoutes from "./routes/mcp";
 import { mcpIpEmergencyBrakeLimiter, mcpPrimaryLimiter, mcpCartToolLimiter } from "./middleware/mcp-rate-limit";
 import { installClientIp, resolveClientIpConfig } from "./middleware/client-ip";
 import { installClientHeaders, resolveClientHeadersConfig } from "./middleware/client-headers";
-import seoRoutes from "./routes/seo";
+import seoRoutes, { rfbProfileRequestPage, siteNotFound } from "./routes/seo";
+import rfbWebMcpRoutes from "./routes/rfb-webmcp";
+import rfbKartRoutes from "./routes/rfb-kart";
+import { mountVeienDit } from "./routes/veien-dit-api";
+import rfbSidemaalingRoutes from "./routes/rfb-sidemaaling";
+import rfbAiSjekkRoutes, { serveSelgerWithFlags } from "./routes/rfb-ai-sjekk";
+import { adminProfileRequestsRouter, createProfileRequestsRouter } from "./routes/profile-requests";
 import discoveryRoutes from "./routes/discovery";
 import conversationUiRoutes from "./routes/conversation-ui";
 import agentReadinessRoutes from "./routes/agent-readiness";
 import { linkHeaders, markdownNegotiation } from "./middleware/agent-discovery";
 import { trackSelgerHtmlOpen } from "./middleware/analytics";
+import { claimBannerClickMiddleware } from "./services/claim-banner-clicks";
 import { langMiddleware } from "./i18n/middleware";
+import { localizedPath } from "./i18n/t";
 import { asPublicViewMiddleware } from "./middleware/as-public-view";
 import { analyticsService, shouldRunAutoPrune } from "./services/analytics-service";
 import { runPrivacyRetentionTick } from "./services/privacy-retention";
@@ -70,6 +79,9 @@ import { startEventLoopMonitor, requestTrackerMiddleware, trackJob, getEventLoop
 import { startEventLoopPersistence, pruneEventLoopEvents } from "./services/event-loop-persist";
 import { ensureNightIndexes } from "./services/night-indexes";
 import { getPageViewHealthCounts } from "./services/health-counts";
+import { getBotRetentionDays, readBotFloor } from "./services/bot-view-retention";
+import { runBotPruneTick } from "./services/bot-view-prune";
+import { pageViewRollupSql } from "./services/retention-service";
 import { computePageViewPruneLag, PRUNE_LAG_GRACE_DAYS } from "./services/health-counts-compute";
 import { getRetentionWindowDays } from "./services/traffic-stats-compute";
 import { getWritePathHealth } from "./services/health-write-probe";
@@ -88,6 +100,7 @@ import adminRunsRoutes from "./routes/admin-runs";
 import adminDbTableSizesRoutes from "./routes/admin-db-table-sizes";
 import adminDbBackupRoutes, { diskUsage, createBackupAgeSweepTick, BACKUP_AGE_SWEEP_TICK_MS } from "./routes/admin-db-backup";
 import adminSearchConsolesRoutes from "./routes/admin-search-consoles";
+import adminSearchInsightsRoutes from "./routes/admin-search-insights";
 import adminAiCitationsRoutes from "./routes/admin-ai-citations";
 import adminConversationsTrafficClassRoutes from "./routes/admin-conversations-traffic-class";
 import adminCrossVerticalContactLookupRoutes from "./routes/admin-cross-vertical-contact-lookup";
@@ -97,6 +110,7 @@ import adminOutreachPoolRoutes from "./routes/admin-outreach-pool";
 import adminOutreachCandidatesRoutes from "./routes/admin-outreach-candidates";
 import adminOutreachMaxTouchVernRoutes from "./routes/admin-outreach-max-touch-vern";
 import { rfbMarketingLaneRouter, rfbMarketingDailyRunRouter } from "./routes/admin-rfb-marketing";
+import adminRfbOutreachMeasurementRoutes from "./routes/admin-rfb-outreach-measurement";
 import { tickRfbMarketingDaily } from "./services/rfb-marketing-daily";
 import { tickCsWatchdog, type CsTickState } from "./services/cs-watchdog";
 import { tickFleetSilenceWatch } from "./services/fleet-silence";
@@ -104,6 +118,7 @@ import { csAutosendEnabled, runCsAutosend } from "./services/cs-reply-proposals"
 import { csChangeRequestsEnabled, runCsChangeRequests } from "./services/cs-change-requests";
 import { rfbEnrichmentNightlyRouter } from "./routes/admin-rfb-enrichment-nightly";
 import { rfbStockFieldCheckRouter } from "./routes/admin-rfb-stock-field-check";
+import { rfbAboutNamesPersonRouter } from "./routes/admin-rfb-about-names-person";
 import {
   isRfbEnrichmentNightlyEnabled,
   tickRfbEnrichmentNightly,
@@ -139,6 +154,8 @@ import stockCheckRoutes from "./routes/stock-check";
 import gardssalgClaimRoutes, { GARDSSALG_CLAIM_PATH_PREFIXES, gardssalgClaimHostGate } from "./routes/gardssalg-claim";
 import resendWebhookRoutes from "./routes/resend-webhook";
 import { createAgentplatformHostGate } from "./routes/agentplatform-site";
+import { paraplyArrival } from "./services/paraply-overgang";
+import { rfbForhandsvisning } from "./middleware/rfb-forhandsvisning";
 import { googleConnectedAppsVerification } from "./routes/google-connected-apps";
 import adminAgentAuditRoutes from "./routes/admin-agent-audit";
 import adminVerifierReviewQueueRoutes from "./routes/admin-verifier-review-queue";
@@ -156,6 +173,7 @@ import adminAgentsContactEmailDnsCheckRoutes from "./routes/admin-agents-contact
 import adminAgentsUrlWriteRoutes from "./routes/admin-agents-url-write";
 import adminAgentsDescriptionCodeArtifactSweepRoutes from "./routes/admin-agents-description-code-artifact-sweep";
 import adminAgentsInternalNoteSweepRoutes from "./routes/admin-agents-internal-note-sweep";
+import adminAgentsHtmlEntitySweepRoutes from "./routes/admin-agents-html-entity-sweep";
 import adminAgentsContentCorrectionRoutes from "./routes/admin-agents-content-correction";
 import adminAgentsThemeSpamSweepRoutes from "./routes/admin-agents-theme-spam-sweep";
 import adminAgentsCategoryDescriptionProvenanceAuditRoutes from "./routes/admin-agents-category-description-provenance-audit";
@@ -172,6 +190,7 @@ import adminAgentsProductsTabCleanupRoutes from "./routes/admin-agents-products-
 import adminAgentsDeactivateRoutes from "./routes/admin-agents-deactivate";
 import ownerPreviewRoutes, { ownerPreviewAdminRouter } from "./routes/owner-preview";
 import adminOwnerReportPreviewRoutes from "./routes/admin-owner-report-preview";
+import adminOwnerMonthlyReportRoutes from "./routes/admin-owner-monthly-report";
 import adminOwnerMilestonePreviewRoutes from "./routes/admin-owner-milestone-preview";
 import adminOwnerChangesPreviewRoutes from "./routes/admin-owner-changes-preview";
 import adminOwnerInterestRoutes, { ownerInterestListRouter as adminOwnerInterestListRoutes } from "./routes/admin-owner-interest";
@@ -402,6 +421,17 @@ app.use(googleConnectedAppsVerification);
 // paths get the site's own 404. Other hosts fall straight through.
 app.use(createAgentplatformHostGate());
 
+// The other half of the way in from agentplatform.no: a visit to one of the three front pages with its utm_source
+// gets a few lines in <head> that start the page under the picture the visitor just left. Every other request passes
+// untouched, and the front pages know nothing about it. See services/paraply-overgang.ts.
+app.use(paraplyArrival);
+
+// The secret preview of Rett fra Bonden's two new pages (A2A dev-request
+// 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S5). Before analytics:
+// the address of the link holds the key. RFB_FORHANDSVISNING_KEY unset
+// (default) → every request passes through untouched.
+app.use(rfbForhandsvisning);
+
 // Analytics middleware (before routes, after security)
 app.use(analyticsService.middleware());
 
@@ -587,6 +617,13 @@ if (process.env.ENABLE_EXPERIENCES === "1") {
   const experiencesSeoRouter = require("./routes/experiences-seo").default;
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const experiencesA2aRouter = require("./routes/experiences-a2a").default;
+  // WebMCP trial, S3 (A2A dev-request 2026-12-21-webmcp-forsok-leseverktoy-
+  // for-sok-paa-nettsidene): GET /api/webmcp/opplevagent/sok and the scripts
+  // /webmcp.js + /opplevagent-webmcp-sok.js. OPPLEVAGENT_WEBMCP_ENABLED off
+  // (default) → each path goes on exactly as before (the /api/ pass-through,
+  // or experiences-seo's 404). See routes/opplevagent-webmcp.ts.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const oaWebMcp = require("./routes/opplevagent-webmcp") as typeof import("./routes/opplevagent-webmcp");
 
   app.use((req: any, res: any, next: any) => {
     const host = req.hostname;
@@ -595,6 +632,13 @@ if (process.env.ENABLE_EXPERIENCES === "1") {
     // www → apex canonical redirect
     if (host === "www.opplevagent.no") {
       return res.redirect(301, `https://opplevagent.no${req.originalUrl}`);
+    }
+
+    if (oaWebMcp.OPPLEVAGENT_WEBMCP_PATHS.includes(req.path)) {
+      return oaWebMcp.default(req, res, (err?: unknown) => {
+        if (err) return next(err);
+        return req.path.startsWith("/api/") ? next() : experiencesSeoRouter(req, res, next);
+      });
     }
 
     // Pass API and health through to existing routes (incl. /api/opplevelser/*).
@@ -700,12 +744,28 @@ app.use("/", claimActionLinkRoutes);
 // trackPageView() rather than a change to it.
 app.get("/selger.html", trackSelgerHtmlOpen);
 
+// «Produsentløftet» (A2A dev-request 2026-12-15-produsentloftet-p1, P1-3): the
+// profile banner's button opens /selger?agent=<id>&ref=profilbanner. The click
+// is counted (day and profile, nothing else) before the static file is served;
+// the middleware always calls next() and does nothing while
+// PRODUSENTLOFTET_ENABLED is off. See services/claim-banner-clicks.ts.
+app.get(["/selger", "/selger.html"], claimBannerClickMiddleware(getDb));
+
 // Serve the marketplace dashboard
 // redirect:false — serve-static's directory redirect builds its Location from
 // originalUrl, so GET /en (which langMiddleware rewrites to "/", i.e. the
 // static root itself) got 301'd to /en/ … which the trailing-slash middleware
 // above bounces straight back: an infinite /en ⇄ /en/ loop. public/ is flat,
 // so directory redirects are never wanted here.
+// «Produsentløftet» P4 (A2A dev-request 2026-12-15-produsentloftet-p4-sjekk-
+// og-lavere-terskel-inn): while RFB_AI_SJEKK_ENABLED or
+// RFB_PROFILE_REQUESTS_ENABLED is on, /selger is the same file with one line
+// in <head> that tells its script which of the two is on. Both off (default):
+// the handler calls next() and express.static below serves the file as before.
+app.get(["/selger", "/selger.html"], serveSelgerWithFlags);
+// The first version of the site (src/public/app.html). It counted «0 agenter», and nothing links to it any more: somebody
+// with an old link was after the search. Before express.static, which would answer with the file.
+app.get(["/app", "/app.html"], (req, res) => { res.redirect(301, localizedPath("/sok", req.lang || "no")); });
 app.use(express.static(path.join(__dirname, "public"), { extensions: ["html"], redirect: false }));
 
 // ─── Rate-limited routes ─────────────────────────────────────
@@ -748,11 +808,10 @@ app.use(["/api/marketplace", "/api/tannlege", "/api/opplevelser"], aiProfileLink
 app.use("/ut", generalLimiter);
 // dev-request 2026-07-25-reisesok…, review B1: the SSR /reise pages (seo.ts and
 // experiences-seo.ts) are the only HTML routes that can trigger two geocodes,
-// an outbound Mapbox call and a route-cache insert — and they live outside
-// /api, so they inherited no limiter at all. A crawler walking distinct
-// ?from=X&to=Y pairs would fill the route cache to its cap and burn free-tier
-// Mapbox quota, in a process that also serves finn-tannlege.com and
-// opplevagent.no. Mounted before the routers below so it actually wraps them.
+// and an outbound Mapbox call — and they live outside /api, so they inherited
+// no limiter at all. Mapbox answers are never cached, so a client repeating
+// ?from=X&to=Y would burn free-tier Mapbox quota on every request, in
+// a process that also serves finn-tannlege.com and opplevagent.no. Mounted before the routers below so it actually wraps them.
 // Same shared instance/quota as the "/api" mount above — from a visitor's
 // perspective this is the same "general API-ish" traffic, and /reise is a query
 // surface, not a document.
@@ -791,11 +850,35 @@ app.use("/api", consumerRoutes);
 // generalLimiter below.
 app.use("/api", consumerKeysRoutes);
 app.use("/api/reservations", reservationRoutes);
+// GET /api/marketplace/admin/rfb-outreach-measurement — READ-ONLY per-send
+// measurement of the RFB daily outreach (RFB utsending v4, AC7): 72 h profile
+// views, claim request, takeover, reply, «fjern», unsubscribe, Resend verdict.
+// Ids and counts only. adminLimiter applies via the /api/marketplace/admin
+// mount above; mounted before the marketplace router.
+app.use("/api/marketplace/admin/rfb-outreach-measurement", adminRfbOutreachMeasurementRoutes);
+// «Veien dit»: POST /api/marketplace/veien-dit and /api/opplevelser/veien-dit.
+// VEIEN_DIT_RFB_ENABLED / VEIEN_DIT_OPPLEVAGENT_ENABLED off (default) → 404 as before. See routes/veien-dit-api.ts.
+mountVeienDit(app);
+// «Produsentløftet» P4-1: GET /api/marketplace/agents/:id/ai-sjekk (the card of
+// the check on /selger). Before marketplaceRoutes; RFB_AI_SJEKK_ENABLED off →
+// the request falls through and is answered as before (404).
+app.use("/api/marketplace", rfbAiSjekkRoutes);
 app.use("/api/marketplace", marketplaceRoutes);
 // Phase 0: product catalog feed + per-agent products (public) + backfill (admin)
 app.use("/api/marketplace/catalog", marketplaceCatalogRouter);
 // Phase 1: cart + order REST routes
 app.use("/api/marketplace", cartRouter);
+// WebMCP trial (A2A dev-request 2026-12-21-webmcp-forsok-leseverktoy-for-sok-
+// paa-nettsidene): GET /api/webmcp/rfb/sok, the JSON of the producer search
+// tool on the front page and /sok. RFB_WEBMCP_ENABLED off (default), or
+// another site's host → falls through to 404. See routes/rfb-webmcp.ts.
+app.use("/", rfbWebMcpRoutes);
+// The map of Norway on the two new pages (A2A dev-request 2026-12-22-rfb-nye-
+// forsider-kjopere-og-produsenter, S1): its points, its search and the packed
+// 3D files. Every page with the map off (isRfbKartEnabled), or another site's host → falls through to 404. See routes/rfb-kart.ts.
+app.use("/", rfbKartRoutes);
+// The two pages' anonymous report (same dev-request, S5 part 3). RFB_SIDEMAALING_ENABLED off (default) → 404.
+app.use("/", rfbSidemaalingRoutes);
 // dev-request 2026-07-13-pilot-ordre-loop: tokenized producer order confirm
 // page (PRG). The confirm_token arrives only in the seller-notification
 // email — GET renders, POST transitions.
@@ -817,11 +900,6 @@ app.use(
 );
 app.use("/a2a", mcpUsageLogger("a2a", "rfb"));
 app.use("/", a2aRoutes);
-
-// ─── SPA dashboard (renamed from index.html to let SEO routes handle /) ──
-app.get("/app", (_req, res) => {
-  res.sendFile(path.join(__dirname, "public", "app.html"));
-});
 
 // ─── Analytics dashboard ────────────────────────────────────
 app.get("/admin/dashboard", (_req, res) => {
@@ -929,6 +1007,11 @@ app.get("/health", (req, res) => {
     const judgeWarning = secondLineJudgeHealthWarning();
     if (judgeWarning) { if (status !== "critical") status = "warning"; warnings.push(judgeWarning); }
 
+    // A skipped or failing nightly offsite backup must not read as a healthy day
+    // (A2A dev-request 2026-12-24-rfb-offsite-backup-low-disk-plasskrav).
+    const backupWarning = offsiteBackupStaleWarning(getOffsiteBackupHealth());
+    if (backupWarning) { if (status !== "critical") status = "warning"; warnings.push(backupWarning); }
+
     const responseMs = Date.now() - startMs;
 
     res.json({
@@ -959,6 +1042,8 @@ app.get("/health", (req, res) => {
         oldestPageViewAt: pruneLag.oldestPageViewAt,
         oldestPageViewAgeDays: pruneLag.oldestPageViewAgeDays,
         retentionDays: pruneLag.retentionDays,
+        botRetentionDays: getBotRetentionDays(),
+        botRowsPrunedBefore: readBotFloor(db),
         walBytes: getWalSizes(),
         offsiteBackup: getOffsiteBackupHealth(),
       },
@@ -1012,6 +1097,9 @@ app.get("/health", (req, res) => {
 // (A2A 2026-10-16-gsc-bing-ai-rapporter, S6c). Own router, mounted before the
 // analytics router below.
 app.use("/admin/analytics/search-consoles", adminLimiter, adminSearchConsolesRoutes);
+// GET /admin/analytics/search-insights — GSC per query and page, and indexing samples
+// (A2A 2026-12-24-sokeinnsikt-per-sok-og-side). Own router, before the analytics router.
+app.use("/admin/analytics/search-insights", adminLimiter, adminSearchInsightsRoutes);
 // GET /admin/analytics/ai-citations[/status] — the weekly AI citation panel
 // (A2A 2026-10-16-siteringspanel, S5a/S5b). Own router, before the analytics router.
 app.use("/admin/analytics/ai-citations", adminLimiter, adminAiCitationsRoutes);
@@ -1054,6 +1142,9 @@ app.use(
 // siblings above — mount BEFORE /admin/agents.
 app.use("/admin/agents/internal-note-sweep", adminLimiter, adminAgentsInternalNoteSweepRoutes);
 app.use("/admin/agents/content-correction", adminLimiter, adminAgentsContentCorrectionRoutes);
+// POST /admin/agents/html-entity-sweep: decodes HTML codes («G&#229;rd») that
+// older scrapes stored in description / about. Mounted BEFORE /admin/agents too.
+app.use("/admin/agents/html-entity-sweep", adminLimiter, adminAgentsHtmlEntitySweepRoutes);
 // POST /admin/agents/theme-spam-sweep (dev-request 2026-09-16-kaprede-
 // produsentdomener-kasino-spam-i-beskrivelser): clears gambling copy scraped
 // off hijacked/lapsed producer domains + the hijacked website itself. Same
@@ -1177,6 +1268,10 @@ app.use("/admin/agents/:id/preview-link", adminLimiter, ownerPreviewAdminRouter)
 // GET /admin/agents/:id/owner-report-preview — S5-3 monthly owner report e-mail
 // template preview (read only, sends nothing). Mount BEFORE /admin/agents.
 app.use("/admin/agents/:id/owner-report-preview", adminLimiter, adminOwnerReportPreviewRoutes);
+// /admin/owner-monthly-report — Produsentløftet P3: the report's send job.
+// GET dry-run and status read only; POST run sends and needs
+// OWNER_MONTHLY_REPORT_SEND_ENABLED (routes/admin-owner-monthly-report.ts).
+app.use("/admin/owner-monthly-report", adminLimiter, adminOwnerMonthlyReportRoutes);
 // GET /admin/agents/:id/owner-milestone-preview — S5-5 milestone e-mail template
 // preview (read only, sends nothing). Mount BEFORE /admin/agents.
 app.use("/admin/agents/:id/owner-milestone-preview", adminLimiter, adminOwnerMilestonePreviewRoutes);
@@ -1184,6 +1279,9 @@ app.use("/admin/agents/:id/owner-milestone-preview", adminLimiter, adminOwnerMil
 // preview (read only, sends nothing). Mount BEFORE /admin/agents.
 app.use("/admin/agents/:id/owner-changes-preview", adminLimiter, adminOwnerChangesPreviewRoutes);
 app.use("/admin/agents", adminLimiter, adminAgentsRoutes);
+// «Produsentløftet» P4: the queue of profile requests and tips (list, close,
+// weekly numbers). X-Admin-Key; see routes/profile-requests.ts.
+app.use("/admin/profile-requests", adminLimiter, adminProfileRequestsRouter);
 app.use("/admin/outreach-ready-pool", adminLimiter, adminOutreachPoolRoutes);
 // orch-pr-20260614-3: suppression-gate candidates endpoint + sent-log backfill import
 app.use("/admin/outreach-candidates", adminLimiter, adminOutreachCandidatesRoutes);
@@ -1216,6 +1314,7 @@ app.use("/admin/rfb-enrichment-nightly", adminLimiter, rfbEnrichmentNightlyRoute
 // 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-repareres, points 1 and 3):
 // GET summary, POST /run (dry run unless apply:true), GET /last.
 app.use("/admin/rfb-stock-field-check", adminLimiter, rfbStockFieldCheckRouter);
+app.use("/admin/rfb-about-names-person", adminLimiter, rfbAboutNamesPersonRouter);
 app.use("/admin/run-verifier", adminLimiter, adminRunVerifierRoutes);
 // dev-request 2026-10-23-rfb-flere-forstehenvendelser-dommer-bevis-og-kontaktuttrekk
 // (skive 1): read-only shadow preview of the second-line judge WITH own-website evidence.
@@ -1670,9 +1769,14 @@ app.use("/", conversationUiRoutes);
 // Public per-agent stats (powers visibility tiles + AI-conversation card on /produsent/<slug>)
 app.use("/", agentStatsRoutes);
 
+// «Produsentløftet» P4-2 / P4-3: GET/POST /lag-profilen and /tips-oss (Rett fra
+// Bonden). RFB_PROFILE_REQUESTS_ENABLED off → both fall through to the routes below.
+app.use("/", createProfileRequestsRouter("rfb", rfbProfileRequestPage));
+
 // SEO pages LAST — /:city is a catch-all wildcard
 app.use("/", discoveryRoutes);  // llms.txt, MCP server-card, agents.txt, openapi.json
 app.use("/", seoRoutes);
+app.use(siteNotFound); // what no route above knows, for whoever reads pages
 
 // ─── Database + Seed (with idempotency guard) ───────────────
 // FIX: Seeds were running on every restart, causing duplicate agents.
@@ -1858,6 +1962,13 @@ app.listen(Number(PORT), HOST, async (listenErr?: Error) => {
   // BING_WEBMASTER_API_KEY is set; SEARCH_CONSOLE_FETCH_ENABLED=0 turns it off.
   // Status in /health (searchConsoles), numbers at /admin/analytics/search-consoles.
   startSearchConsoleScheduler({ getDb: () => getDb() });
+
+  // ─── Search insights (A2A dev-request 2026-12-24-sokeinnsikt-per-sok-og-side)
+  // Same source and key: queries and pages for the last 28 days, and a small
+  // sample of addresses checked for indexing, once per target week. 12 min
+  // after boot, then every 24 h. SEARCH_INSIGHTS_ENABLED=0 (or the switch
+  // above) turns it off. Read at /admin/analytics/search-insights.
+  startSearchInsightsScheduler({ getDb: () => getDb() });
 
   // ─── AI citation panel (A2A dev-request 2026-10-16-siteringspanel, S5b)
   // Weekly: ~50 Norwegian questions to the AI engines whose key is set, cited
@@ -2102,6 +2213,16 @@ if (process.env.RFB_DISABLE_OFFSITE_BACKUP !== "1") {
   setInterval(trackJob("offsite-backup", createOffsiteBackupTick({ getStateDb: () => getDb() })), OFFSITE_TICK_MS);
 }
 
+// ─── Crawler and bot page views: raw for 30 days (2026-12-24) ───────────
+// services/bot-view-prune.ts: 04:00-06:45 UTC, only after tonight's offsite
+// backup of the rfb database. RFB_DISABLE_AUTO_PRUNE=1 turns it off;
+// RFB_BOT_PRUNE_DAYS=60 keeps bot rows as long as people's.
+if (process.env.RFB_DISABLE_AUTO_PRUNE !== "1") {
+  setInterval(trackJob("bot-prune", async () => {
+    await runBotPruneTick({ db: getDb(), rollupSql: pageViewRollupSql, backup: () => getOffsiteBackupHealth() });
+  }), 10 * 60_000);
+}
+
 // ─── Manual DB copies: nightly age sweep (dev-request 2026-10-12-manuelle-db-kopier-aldersgrense) ──
 // Deletes on-volume copies older than 30 days (DB_BACKUP_MAX_AGE_DAYS) even when no new copy is
 // taken. Runs once per UTC day in the 02 UTC hour (outside 00-01Z and 06:30-09:30Z); async unlink.
@@ -2316,7 +2437,8 @@ if (process.env.VERIFIER_SCHEDULER_ENABLED === "1") {
       } else {
         console.log(
           `[verifier-scheduler] run_id=${r.run_id} processed=${r.processed} passed=${r.passed} ` +
-          `pending_verify=${r.pending_verify} review_required=${r.review_required} pool_added=${r.pool_added}`
+          `pending_verify=${r.pending_verify} review_required=${r.review_required} pool_added=${r.pool_added} ` +
+          `phasesMs=${JSON.stringify(r.phasesMs ?? null)} syncMaxMs=${r.syncMaxMs ?? 0} syncMaxAgentId=${r.syncMaxAgentId ?? "null"}`
         );
       }
     } catch (err) {
@@ -3391,6 +3513,25 @@ if (process.env.RFB_DISABLE_ORDER_FOLLOWUPS !== "1") {
   });
   setTimeout(() => { void stockCheckTick(); }, 7 * 60_000);
   setInterval(stockCheckTick, 60 * 60_000);
+}
+
+// ─── Produsentløftet P3: the monthly owner report ───────────────────────────
+// A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut. Hourly
+// tick, registered only while OWNER_MONTHLY_REPORT_SEND_ENABLED is on (default
+// off: no timer, nothing sent). The tick itself sends only on days 2–10 of
+// the month, 08–18 Oslo time, the previous month's report, to owners not yet
+// in the ledger for that month (services/owner-monthly-report-job.ts).
+if (process.env.OWNER_MONTHLY_REPORT_SEND_ENABLED === "1" || process.env.OWNER_MONTHLY_REPORT_SEND_ENABLED === "true") {
+  const ownerReportTick = trackJob("owner-monthly-report", async () => {
+    try {
+      const { tickOwnerMonthlyReport } = await import("./services/owner-monthly-report-job");
+      await tickOwnerMonthlyReport();
+    } catch (err) {
+      console.error("[owner-report] tick failed:", err instanceof Error ? err.message : "error");
+    }
+  });
+  setTimeout(() => { void ownerReportTick(); }, 9 * 60_000);
+  setInterval(ownerReportTick, 60 * 60_000);
 }
 
 // ─── dev-request 2026-07-09-loop-dispatch-self-tick: dispatcher self-tick ───

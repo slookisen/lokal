@@ -8,6 +8,7 @@
  *       rfbAboutRepairReason names it as about_names_person.
  *   AK2 the producer's own name, compounds and a plain third-person text pass
  *       and are written as before.
+ *   S4  «familien <surname>» is stopped unless the surname is the producer's own.
  *   Guard unit tests: ambiguous words at sentence start, case, first person wins.
  *
  * Standalone: npx tsx src/routes/homepage-content-refresh-names-person.test.ts
@@ -15,7 +16,7 @@
 
 import Database from "better-sqlite3";
 import * as initMod from "../database/init";
-import { aboutTextGuard, findPersonName, ABOUT_NAMES_PERSON } from "../services/about-text-guard";
+import { aboutTextGuard, findPersonName, findPersonNames, ABOUT_NAMES_PERSON } from "../services/about-text-guard";
 
 export interface TestSummary {
   passed: number;
@@ -95,6 +96,39 @@ export async function runHomepageContentRefreshNamesPersonTests(opts: { log?: bo
     "Gården ble ryddet av Ola Haugen i 1820.",
   ]) {
     assertEq(aboutTextGuard(t), stopped, `guard: «${t}» is stopped`);
+  }
+  // ── S4: the surname in «familien <surname>» ───────────────────────────
+  for (const t of [
+    "Gården leverer lam fra familien Rettedal på Jæren.",
+    "Familien Rettedal har drevet gården siden 1920.",
+    "Gården eies av familie Rettedal.",
+    "Garden er driven av familia Rettedal.",
+    "Barnefamilien Rettedal driver gården.",
+    "Gården eies av familien Berg-Rettedal.",
+    "Gården eies av familien van Rettedal.",
+    "Gården eies av familien\u00a0Rettedal.",
+  ]) {
+    assertEq(aboutTextGuard(t), stopped, `S4: «${t}» is stopped`);
+  }
+  assertEq(findPersonNames("Gården drives av familiene Rettedal, Sømme og Aarrestad."), ["Rettedal", "Sømme", "Aarrestad"], "S4: every surname after «familiene»");
+  assertEq(findPersonNames("Familien Rettedal og Kari driver gården."), ["Rettedal", "Kari"], "S4: surname and given name, in order");
+  assertEq(
+    findPersonNames("Gården drives av familiene Rettedal og Sømme.", "Rettedal Gård"),
+    ["Sømme"],
+    "S4: the other family still counts when the first is the producer's own name",
+  );
+  for (const [t, producerName] of [
+    ["Familien Rettedal har drevet gården siden 1920.", "Rettedal Gård"],
+    ["Besøk familien Rettedals gårdsbutikk.", "Rettedal Gård"],
+    ["Gården er et familiebruk på Jæren.", null],
+    ["Familien på Jæren leverer lam.", null],
+    ["Familiens Angus-kyr beiter ute.", null],
+    ["Et tilbud for hele familien. Åpent hver lørdag.", null],
+    ["Et tilbud for hele familien\nÅpent hver lørdag.", null],
+    ["Familien Rettedal og Jæren Kjøtt leverer lam.", "Rettedal Gård"],
+    ["Lam fra Rettedal på Jæren.", null],
+  ] as const) {
+    assertEq(aboutTextGuard(t, { producerName }), { ok: true }, `S4: «${t}» passes (producer ${producerName})`);
   }
   assertEq(aboutTextGuard("Vi driver gården sammen med Kari."), { ok: false, reason: "about_first_person" }, "first person wins over a name");
 

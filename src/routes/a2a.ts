@@ -1,8 +1,9 @@
 import { safeHonestCatalogCount } from "../services/honest-count";
+import { debioStatusShown } from "../services/debio-approval";
 import { Router, Request, Response } from "express";
 import { agentCardService, store } from "../services";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
-import { buildSearchNote } from "../utils/geo-query";
+import { buildSearchNote, formatPlaceLabel } from "../utils/geo-query";
 import { DiscoveryQuerySchema, type DiscoveryQuery } from "../models/marketplace";
 import { interactionLogger, InteractionEvent } from "../services/interaction-logger";
 import { conversationService, buildRequestMeta, isInternalTraffic, type MessageType } from "../services/conversation-service";
@@ -14,13 +15,13 @@ import {
 } from "../services/a2a-traffic-classifier";
 import { hashIP } from "../services/analytics-service";
 import { discoveryService } from "../services/discovery-service";
-import { knowledgeService, relabelCertifications, productEntries, parseProductPrice, publicOwnerAboutText } from "../services/knowledge-service";
+import { knowledgeService, relabelCertifications, productEntries, parseProductPrice, publicOwnerAboutText, publicSeason } from "../services/knowledge-service";
 import { catalogNameNorm, softStockByNameNorm, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
-import { stripOrganicEntries } from "../services/organic-claims";
+import { stripOrganicEntries, publicOrganicProducts } from "../services/organic-claims";
 import { textEntries } from "../utils/text-entries";
-import { redactPII } from "../utils/pii-redact";
+import { answerWithoutPlace, publicConversation, publicMessage, publicTask, withoutPosition } from "../utils/public-record";
 import { getDb } from "../database/init";
-import { isAgentIdPubliclyVisible, isDelistedAgentId, ownerHidesAgent, isContactHiddenAgentId, withoutContactFields } from "../services/agent-visibility";
+import { isAgentIdPubliclyVisible, isDelistedAgentId, isMergedDuplicateId, ownerHidesAgent, isContactHiddenAgentId, withoutContactFields } from "../services/agent-visibility";
 import { isDisplayablePhone } from "../services/contact-normalizer";
 import { isJunkDescription } from "../services/description-quality";
 import { signAgentCard, getJWKS } from "../services/agent-card-signing";
@@ -39,7 +40,10 @@ import { emailRevealGuardEnabled, withKnowledgeEmailNull } from "../services/ema
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
 import { guardConversationEmails, messageForStream, conversationListLimit, liveStreamCacheControl } from "../services/conversation-email-guard";
-import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
+import type { GeoResult } from "../services/geocoding-service";
+import { marketDayText, marketsAskedFor, producersBesideMarkets } from "../services/rfb-market-search";
+import { readSearchText, geocodeSearchPlace, discoveryQueryOf, placeGivenUp, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
+import { isNameMatch, widenedNote, widenSearch } from "../services/rfb-search-widening";
 import { A2A_PROTOCOL_VERSION } from "../services/a2a-protocol-version";
 import {
   isOrderAgentActionsEnabled,
@@ -184,6 +188,8 @@ router.get("/a2a", (_req: Request, res: Response) => {
       defaultInputModes: ["text/plain", "application/json"],
       defaultOutputModes: ["application/json"],
       capabilities: { streaming: false, pushNotifications: false, stateTransitionHistory: true },
+      // dev-request 2026-12-07-a2a-registry-metodekonformans-feiler: agent/getAuthenticatedExtendedCard answers -32601 here.
+      supportsAuthenticatedExtendedCard: false,
       authentication: { schemes: ["apiKey"], credentials: null },
       securitySchemes: {
         apiKey: {
@@ -486,10 +492,11 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
   // as a place («hei»), stays no search, as before, so it starts no
   // conversations.
   const readAsSearch = trafficClass === "external" || trafficClass === "internal";
-  if (messageText && readAsSearch && !outsideNorway && hasDiscoveryIntent(discoveryQuery)) {
-    await geocodeSearchPlace(discoveryQuery, messageText);
+  let place: GeoResult | null = null;
+  if (messageText && readAsSearch && !outsideNorway && hasDiscoveryIntent(discoveryQuery, { text: messageText })) {
+    place = await geocodeSearchPlace(discoveryQuery, messageText);
   }
-  const hasIntent = hasDiscoveryIntent(discoveryQuery, { structured: !messageText, unknownTerms: readAsSearch });
+  const hasIntent = hasDiscoveryIntent(discoveryQuery, { structured: !messageText, unknownTerms: readAsSearch, text: messageText ?? undefined });
   const capKey = req.ip ? hashIP(req.ip) : "unknown";
   const rateCapped = trafficClass === "external" && hasIntent && a2aConversationCap.isOver(capKey);
   const countable = trafficClass === "external" && hasIntent && !rateCapped;
@@ -528,24 +535,36 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // (discover() step 3c, meta.unmatchedTerms), the answer has no
     // producers either: nationwide discover() gives none, and near a place
     // the producers there are no matches, nor counted as discovered.
-    const discoverMeta: DiscoverMeta = {};
-    const found = hasIntent && !outsideNorway
-      ? marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable, countUnmatched: false, audience: "ai" })
+    let discoverMeta: DiscoverMeta = {};
+    // The markets the text asks for («bondens marked oslo»), before the producers.
+    const markets = messageText && readAsSearch && !outsideNorway ? marketsAskedFor(messageText, null, "ai") : [];
+    const marketData = markets.length > 0 ? {
+      markets: markets.map((m) => ({ name: m.name, city: m.city || undefined, nextMarketDay: marketDayText(m.next) || null, profileUrl: `${BASE_URL}/produsent/${m.slug}` })),
+    } : {};
+    let found = hasIntent && !outsideNorway
+      ? marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: false, audience: "ai" })
       : [];
-    const unmatchedTerms = discoverMeta.unmatchedTerms;
-    const results = unmatchedTerms ? [] : found;
+    // Few near the place the text names: further out, as lokal_search does.
+    const widened = place && markets.length === 0 ? widenSearch(discoveryQuery, found, discoverMeta, page.limit) : null;
+    if (widened) ({ results: found, meta: discoverMeta } = widened);
+    const unmatchedTerms = markets.length > 0 ? undefined : discoverMeta.unmatchedTerms;
+    const results = markets.length > 0 ? producersBesideMarkets(found, query, discoverMeta) : unmatchedTerms ? [] : found;
+    if (countable && markets.length === 0) marketplaceRegistry.incrementDiscovery(results.map((r) => r.agent.id));
+    // The answer's copy of the rows: page code and scraped menus in a stored
+    // description are left out, as /search and /discover do. A copy, because
+    // the rows are shared with other requests.
+    const answerAgents = results.map((r) =>
+      isJunkDescription(r.agent.description) ? { ...r, agent: { ...r.agent, description: "" } } : r);
     const tagsRelaxed = !unmatchedTerms && !!discoverMeta.tagsRelaxed;
-    res.locals.a2aCountable = countable && results.length > 0;
+    res.locals.a2aCountable = countable && results.length + markets.length > 0;
     // «Med i AI-svar»: the producers in a countable answer, once per profile.
     recordA2aDelivery(req, res, results.map((r) => r.agent.id), queryText);
     const durationMs = Date.now() - startTime;
 
     // Complete the task with results
-    const completedTask = marketplaceRegistry.updateTask(task.id, "completed", {
-      type: "discovery",
-      count: results.length,
-      agents: results,
-    });
+    const answer = { type: "discovery", count: results.length, agents: answerAgents, ...marketData };
+    const nearPosition = withoutPosition(params) !== params;
+    marketplaceRegistry.updateTask(task.id, "completed", nearPosition ? answerWithoutPlace(answer) : answer);
 
     // Log the interaction (this powers the live dashboard) — countable only.
     if (countable) {
@@ -569,8 +588,9 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // the best matches so seller agents can auto-respond.
     // This makes the system "alive" — every real search creates dialog.
     const conversations: any[] = [];
-    const topResults = countable ? results.slice(0, 3) : []; // Top 3 matches get conversations
-    if (topResults.length > 0) a2aConversationCap.record(capKey);
+    // Not those a wider circle added: the buyer asked for producers near the place.
+    const topResults = countable ? (widened ? widened.near : results).slice(0, 3) : []; // Top 3 matches get conversations
+    if (countable && results.length > 0) a2aConversationCap.record(capKey);
     for (const r of topResults) {
       try {
         const conv = conversationService.startConversation({
@@ -604,7 +624,13 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // honest signal /search, /discover and the MCP tools already surface —
     // present only when the tag filter was actually dropped, so a
     // tagsRelaxed:false result is byte-identical to before this change.
-    const relaxedFilters = tagsRelaxed ? ["tags"] : undefined;
+    // A name with nobody near the place, answered from all of Norway, is
+    // reported the same way.
+    const placeLabel = place ? formatPlaceLabel(place.name) : undefined;
+    const geoRelaxed = widened ? widened.radiusKm === undefined : placeGivenUp(discoverMeta, results, placeLabel);
+    const relaxedFilters = geoRelaxed || tagsRelaxed
+      ? [...(geoRelaxed ? ["geo"] : []), ...(tagsRelaxed ? ["tags"] : [])]
+      : undefined;
     // The skill the caller named, its old id read as the current one
     // (RFB_SKILL_ALIASES); absent when none was named, so such an answer is
     // as before.
@@ -613,7 +639,14 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // words that match no product nationwide (services/rfb-search-reading.ts).
     const note = outsideNorway ? outsideNorwayText(outsideNorway)
       : unmatchedTerms ? (query.location ? areaNoProductMatchNote(unmatchedTerms) : noProductMatchText(unmatchedTerms))
-      : hasIntent ? buildSearchNote({ tagsDropped: tagsRelaxed }) : NO_INTENT_NOTE;
+      : hasIntent ? [
+          widened?.radiusKm !== undefined && placeLabel ? widenedNote(widened, { no: placeLabel, en: placeLabel }, query.maxDistanceKm) : undefined,
+          buildSearchNote({
+            geoDropped: geoRelaxed, geoPlaceLabel: placeLabel,
+            nameQuery: isNameMatch(results[0]) ? (query as any)._nameQuery : undefined, tagsDropped: tagsRelaxed,
+          }),
+        ].filter(Boolean).join(" ") || undefined
+      : NO_INTENT_NOTE;
 
     // A2A response format — now includes conversation links
     res.json({
@@ -629,7 +662,8 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
             name: "search-results",
             data: {
               count: results.length,
-              agents: results,
+              agents: answerAgents,
+              ...marketData,
               conversations,
               parsedQuery: loggedQuery,
               relaxed_filters: relaxedFilters,
@@ -714,7 +748,7 @@ function handleTasksGet(params: any, id: any, res: Response) {
 
   res.json({
     jsonrpc: "2.0",
-    result: { task: toA2ATask(task) },
+    result: { task: toA2ATask(publicTask(task)) }, // its id is in the open lists
     id,
   });
 }
@@ -822,7 +856,9 @@ function handleAgentInfo(params: any, id: any, req: Request, res: Response) {
   // owner hid it (visibility.profile) or hid it from AI assistants
   // (visibility.ai_assistants) reads like an unknown id. No query unless
   // OWNER_FEATURES_ENFORCE is on and the id is allowlisted.
-  if (!info || ownerHidesAgent(String(agentId), "ai_assistants") || isDelistedAgentId(String(agentId))) {
+  // A merged-away duplicate reads like an unknown id too (isMergedDuplicate).
+  if (!info || ownerHidesAgent(String(agentId), "ai_assistants") || isDelistedAgentId(String(agentId)) ||
+    isMergedDuplicateId(getDb(), String(agentId))) {
     res.json({
       jsonrpc: "2.0",
       error: { code: -32602, message: `Agent not found: ${agentId}` },
@@ -965,7 +1001,7 @@ router.get("/agents/:id/agent.json", (req: Request, res: Response) => {
     const debioRow = getDb()
       .prepare("SELECT debio_verified FROM agents WHERE id = ?")
       .get(req.params.id as string) as { debio_verified?: number } | undefined;
-    const isDebioVerified = debioRow?.debio_verified === 1;
+    const isDebioVerified = debioStatusShown({ id: req.params.id, debio_verified: debioRow?.debio_verified }, getDb());
     // dev-request 2026-07-04-rfb-datakvalitet item 1 (description sanitizer,
     // render-guard-only slice): x-knowledge.about is public, unauthenticated
     // A2A/MCP JSON output — never return scraped nav/boilerplate junk here.
@@ -1001,7 +1037,7 @@ router.get("/agents/:id/agent.json", (req: Request, res: Response) => {
       // it is read in getAgentInfo's fixed shape (productEntries).
       // Økologi S0: no organic claim without a valid Debio status
       // (organic-claims.ts) — organic:false, organic words out of specialties.
-      products: productEntries(knowledge.products).map((p: any) => ({
+      products: (isDebioVerified ? productEntries(knowledge.products) : publicOrganicProducts(productEntries(knowledge.products), [card.name])).map((p: any) => ({
         name: p.name, category: p.category, seasonal: p.seasonal, months: p.months,
         organic: isDebioVerified ? p.organic : (p.organic === undefined ? undefined : false),
         price: p.price, priceUnit: p.priceUnit,
@@ -1015,7 +1051,9 @@ router.get("/agents/:id/agent.json", (req: Request, res: Response) => {
       // "reshare" under its Places terms (dev-request 2026-10-16-rfb-
       // strukturerte-data-tredjepartsrating-og-places-treffvakt, S4-A1a).
       externalLinks: knowledge.externalLinks,
-      seasonality: knowledge.seasonality,
+      seasonality: isDebioVerified || !Array.isArray(knowledge.seasonality)
+        ? knowledge.seasonality
+        : knowledge.seasonality.map((s) => publicSeason(s, String(card.name))),
       about: safeAbout,
       dataSource: knowledge.dataSource,
       lastEnrichedAt: knowledge.lastEnrichedAt,
@@ -1146,13 +1184,10 @@ interactionLogger.on("interaction", (event: InteractionEvent) => {
 });
 
 interactionLogger.on("message", (msg: any) => {
-  // Redact PII from buyer/system content before broadcasting live.
-  // Seller content is producer-controlled and passes through unchanged.
-  const safe = { ...msg };
-  if (msg && typeof msg.content === "string" &&
-      (msg.senderRole === "buyer" || msg.senderRole === "system")) {
-    safe.content = redactPII(msg.content);
-  }
+  // What the asker wrote without PII, position and browser string before it is
+  // broadcast live. Seller content is producer-controlled and passes through
+  // unchanged.
+  const safe = { ...publicMessage(msg) };
   const data = JSON.stringify({ type: "conversation_message", ...safe });
   // S-A6c: with the switch on a seller message's ✉️ line is always left out
   // on the stream (no per-IP counter); the same for every listener, so it is
@@ -1175,13 +1210,8 @@ interactionLogger.on("message", (msg: any) => {
 // GET /api/interactions — Recent interactions
 router.get("/api/interactions", (req: Request, res: Response) => {
   const limit = parseInt(req.query.limit as string) || 50;
-  const interactions = interactionLogger.getRecent(limit);
-  // Redact PII from user-typed query strings before public response
-  const safe = interactions.map((it: any) => (
-    it && typeof it.query === "string"
-      ? { ...it, query: redactPII(it.query) }
-      : it
-  ));
+  // Without PII and positions already (publicInteraction, in the logger).
+  const safe = interactionLogger.getRecent(limit);
   res.json({ success: true, data: safe, count: safe.length });
 });
 
@@ -1193,7 +1223,8 @@ router.get("/api/interactions/stats", (_req: Request, res: Response) => {
 
 // POST /api/conversations — Start a new conversation
 router.post("/api/conversations", (req: Request, res: Response) => {
-  const { buyerAgentId, sellerAgentId, queryText } = req.body;
+  const { buyerAgentId, sellerAgentId } = req.body;
+  const queryText = typeof req.body.queryText === "string" ? capFreeText(req.body.queryText) : undefined;
   if (!sellerAgentId) {
     res.status(400).json({ success: false, error: "sellerAgentId required" });
     return;
@@ -1203,12 +1234,18 @@ router.post("/api/conversations", (req: Request, res: Response) => {
   // broadcast on the public /api/live feed), like /:id/messages below.
   const requestMeta = buildRequestMeta(req);
   const trafficClass = classifyA2aTraffic({
-    text: typeof queryText === "string" ? queryText : undefined,
+    text: queryText,
     ua: requestMeta.userAgent,
     isInternal: isInternalTraffic(requestMeta),
   });
   if (trafficClass === "spam" || trafficClass === "probe") {
     res.status(400).json({ success: false, error: "Forespørselen ble avvist." });
+    return;
+  }
+  // A merged-away duplicate never answers: the seller's auto-reply carries the
+  // profile's content (agent-visibility.ts, isMergedDuplicate).
+  if (isMergedDuplicateId(getDb(), String(sellerAgentId))) {
+    res.status(404).json({ success: false, error: "Agent ikke funnet" });
     return;
   }
   const conversation = conversationService.startConversation({
@@ -1221,24 +1258,6 @@ router.post("/api/conversations", (req: Request, res: Response) => {
   res.json({ success: true, data: guardConversationEmails(req, res, [conversation])[0] });
 });
 
-// Redact PII from a conversation's public-facing fields without touching
-// seller-role messages (producer-controlled content).
-function redactConversationForPublic(conv: any): any {
-  if (!conv || typeof conv !== "object") return conv;
-  const safe: any = { ...conv };
-  if (typeof conv.queryText === "string") safe.queryText = redactPII(conv.queryText);
-  if (Array.isArray(conv.messages)) {
-    safe.messages = conv.messages.map((m: any) => {
-      if (!m || typeof m.content !== "string") return m;
-      if (m.senderRole === "buyer" || m.senderRole === "system") {
-        return { ...m, content: redactPII(m.content) };
-      }
-      return m;
-    });
-  }
-  return safe;
-}
-
 // GET /api/conversations — List conversations
 router.get("/api/conversations", (req: Request, res: Response) => {
   const conversations = conversationService.listConversations({
@@ -1249,7 +1268,7 @@ router.get("/api/conversations", (req: Request, res: Response) => {
   });
   // S-A5: each seller whose reply carries an e-mail counts on the rfb per-IP
   // limit once, in list order (services/conversation-email-guard.ts).
-  const safe = guardConversationEmails(req, res, conversations).map(redactConversationForPublic);
+  const safe = guardConversationEmails(req, res, conversations).map(publicConversation);
   res.json({ success: true, data: safe, count: safe.length });
 });
 
@@ -1261,7 +1280,7 @@ router.get("/api/conversations/:id", (req: Request, res: Response) => {
     return;
   }
   // S-A5: the seller's ✉️ line follows the rfb per-IP limit (see the list above).
-  res.json({ success: true, data: redactConversationForPublic(guardConversationEmails(req, res, [conversation])[0]) });
+  res.json({ success: true, data: publicConversation(guardConversationEmails(req, res, [conversation])[0]) });
 });
 
 // POST /api/conversations/:id/messages — Add message to conversation

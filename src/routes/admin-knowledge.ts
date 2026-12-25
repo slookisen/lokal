@@ -93,6 +93,7 @@
 //   - scheduled-agents/lokal-agent-enrichment-field-provenance-addendum.md
 //     (A2A repo) — SKILL update that makes use of this endpoint.
 
+import { withheldTextBlocksWrite } from "../services/organic-public";
 import { Router, Request, Response } from "express";
 import { getDb, isOwnPlatformHomepage } from "../database/init";
 // dev-request 2026-08-20-enrichment-write-pause-mekanisk-gjerde — the
@@ -174,7 +175,7 @@ import { judgeAboutBetterThanStored, type AboutComparisonVerdict } from "../serv
 // same rejection message shape as marketplace.ts's three gates; see the
 // write site below (agentColumnUpdates) for the call.
 import {
-  looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam,
+  looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam, storableProse,
   organicClaimGateEnabled, organicClaimGateApplies, hasUnverifiedOrganicClaim, hasValidDebioStatus, gateOrganicProductsForWrite,
   stripOrganicCategoriesForWrite, stripOrganicListForWrite, logOrganicClaimGate,
   REFUSED_ORGANIC_CLAIM_UNVERIFIED, STRIPPED_ORGANIC_CLAIM_UNVERIFIED,
@@ -183,7 +184,7 @@ import { readDebioVerified } from "../services/debio-approval";
 // W40 RFB spot-check write guards: road-designation precedence for address
 // corrections + the phone-must-be-on-its-source-page gate for the PUT below.
 import { parseStoredStreetAddress, streetAddressBeatsRoadDesignation } from "../services/street-address-parse";
-import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
+import { ADMIN_CORRECTED, adminCorrectedAddressBlocks, adminCorrectedFieldBlocks } from "../services/admin-corrected-address";
 import { adminCorrectedAboutBlocks } from "../services/admin-corrected-about";
 import { stockValueHash } from "../services/rfb-stock-about-repair";
 import { ABOUT_FIRST_PERSON, ABOUT_NAMES_PERSON, aboutTextGuard } from "../services/about-text-guard";
@@ -1038,6 +1039,13 @@ router.put("/", async (req: Request, res: Response) => {
     return;
   }
 
+  // HTML codes from the producer's page («G&#229;rd», «&lt;p&gt;») are decoded
+  // before anything below reads the texts, so the gates judge what will be
+  // shown and the column never gets the codes.
+  for (const f of ["about", "description"] as const) {
+    if (typeof body[f] === "string") body[f] = storableProse(body[f]);
+  }
+
   // ── Økologi S3b: organic-claim write gate (RFB_ORGANIC_CLAIM_GATE) ───────
   // A2A dev-request 2026-10-28-rfb-okologisk-merking-debio-register-og-
   // tekstrevisjon, S3 punkt 1. This is the enrichment door, so for a producer
@@ -1154,6 +1162,9 @@ router.put("/", async (req: Request, res: Response) => {
     if (adminCorrectedAboutBlocks(db, agentId, body.about)) {
       aboutRejectedReason = ADMIN_CORRECTED;
       console.log(`[admin-knowledge] about write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+    } else if (withheldTextBlocksWrite(db, agentId, "about", body.about)) {
+      aboutRejectedReason = "stored_organic_text_withheld";
+      console.log(`[admin-knowledge] about write REFUSED for agent ${agentId} — ${aboutRejectedReason}; not written`);
     } else {
       columnUpdates.push({ col: "about", val: body.about });
     }
@@ -1240,8 +1251,17 @@ router.put("/", async (req: Request, res: Response) => {
     }
   }
   if (typeof body.email === "string") columnUpdates.push({ col: "email", val: body.email });
-  if (typeof body.postalCode === "string")
-    columnUpdates.push({ col: "postal_code", val: body.postalCode });
+  // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: a postal code that
+  // was corrected together with the address is protected like the address.
+  let postalCodeRejectedReason: string | undefined;
+  if (typeof body.postalCode === "string") {
+    if (adminCorrectedFieldBlocks(db, agentId, "postal_code", body.postalCode)) {
+      postalCodeRejectedReason = ADMIN_CORRECTED;
+      console.log(`[admin-knowledge] postal code write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+    } else {
+      columnUpdates.push({ col: "postal_code", val: body.postalCode });
+    }
+  }
   // dev-request 2026-08-22-rfbweb-about-guard: `website` had NO extraction
   // guard at all — every other factual column above at least goes through
   // this route's own orch-pr-17 correct-not-just-add gate downstream (for
@@ -1330,6 +1350,10 @@ router.put("/", async (req: Request, res: Response) => {
       res.status(400).json({ error: "description looks like gambling/theme spam (hijacked domain) — rejected" });
       return;
     }
+    if (withheldTextBlocksWrite(db, agentId, "description", body.description)) {
+      res.status(409).json({ error: "the stored description has an organic sentence that public reads leave out — use POST /admin/agents/content-correction", outcome: "stored_organic_text_withheld" });
+      return;
+    }
     agentColumnUpdates.push({ col: "description", val: body.description });
   }
   if (body.categories !== undefined) {
@@ -1412,7 +1436,13 @@ router.put("/", async (req: Request, res: Response) => {
       | undefined;
     const oldCity = existingCityRow?.city ?? null;
     const oldPopulated = typeof oldCity === "string" && oldCity.trim() !== "";
-    if (!oldPopulated || oldCity === newCity) {
+    if (adminCorrectedFieldBlocks(db, agentId, "city", newCity)) {
+      // Corrected with content-correction: refused with or without
+      // allow_correct, like the address.
+      cityRejectedReason = ADMIN_CORRECTED;
+      if (allowCorrect) corrections.push({ field: "city", action: "refused", reason: ADMIN_CORRECTED });
+      console.log(`[admin-knowledge] city write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+    } else if (!oldPopulated || oldCity === newCity) {
       // Pure ADD, or the incoming value matches what's already there —
       // nothing is being overwritten, so no gate applies.
       cityColumnUpdates.push({ col: "city", val: newCity });
@@ -1771,6 +1801,7 @@ router.put("/", async (req: Request, res: Response) => {
     ...(cityRejectedReason ? { city_rejected_reason: cityRejectedReason } : {}),
     // Present only when an admin-corrected address was left alone ("admin_corrected").
     ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
+    ...(postalCodeRejectedReason ? { postal_code_rejected_reason: postalCodeRejectedReason } : {}),
     // Present only when an admin-corrected about was left alone ("admin_corrected").
     ...(aboutRejectedReason ? { about_rejected_reason: aboutRejectedReason } : {}),
     // W40 write guards: present only when the call carried a `phone` — the
@@ -3664,7 +3695,7 @@ export async function refreshHomepageContent(
             // organic words for a producer without a valid Debio status (a
             // name left empty is dropped) — the deterministic list rule.
             if (kept.length > 0 && organicClaimGateEnabled() && !hasValidDebioStatus(readDebioVerified(db, agentId))) {
-              const sg = stripOrganicListForWrite(kept);
+              const sg = stripOrganicListForWrite(kept, "name");
               if (sg.changed) {
                 kept = sg.list;
                 logOrganicClaimGate("homepage-content-refresh", STRIPPED_ORGANIC_CLAIM_UNVERIFIED, agentId, "products");

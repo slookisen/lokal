@@ -60,6 +60,8 @@
  * byte-equal to experience-store.ts's exported PUBLISH_GATE_SQL (drift guard).
  */
 
+import { publicAgentText } from "./organic-public";
+import { publicExperienceTranslation } from "./experience-organic-public";
 import { createHash } from "crypto";
 import type Database from "better-sqlite3";
 import { isJunkDescription, looksTruncatedMidWord } from "./description-quality";
@@ -507,19 +509,43 @@ export interface PlannedItem {
  * two LLM calls and the reviewer rejects it anyway; the planner skips it as
  * `source_junk` so the routine can report the count as a data-quality finding.
  */
-export function isJunkSource(text: string): boolean {
+export type SourceJunkReason = "empty" | "pipeline_metadata" | "scraped_code" | "scraped_navigation" | "shop_chrome";
+
+/**
+ * Why a source text is junk (see isJunkSource), or null when it is a real
+ * profile text. Same rules, same order as before — only the reason is named.
+ */
+export function junkSourceReason(text: string): SourceJunkReason | null {
   const t = String(text || "").trim();
-  if (!t) return true;
-  if (/^oppdaget via\b/i.test(t)) return true;
-  if (/\bfunction\s*\(|window\.|document\.|\{[^}]*\}\s*;?|<\/?[a-z][^>]*>/i.test(t)) return true;
+  if (!t) return "empty";
+  if (/^oppdaget via\b/i.test(t)) return "pipeline_metadata";
+  if (/\bfunction\s*\(|window\.|document\.|\{[^}]*\}\s*;?|<\/?[a-z][^>]*>/i.test(t)) return "scraped_code";
   const tokens = t.split(/\s+/).filter(Boolean);
   if (tokens.length >= 12 && !/[.!?…]/.test(t)) {
     const capitalised = tokens.filter((w) => /^[A-ZÆØÅ]/.test(w)).length;
-    if (capitalised / tokens.length >= 0.5) return true;
+    if (capitalised / tokens.length >= 0.5) return "scraped_navigation";
   }
-  if (/\b(handlekurv|nettbutikk|logg inn|min side)\b/i.test(t) && tokens.length >= 8 && !/[.!?]/.test(t)) return true;
-  return false;
+  if (/\b(handlekurv|nettbutikk|logg inn|min side)\b/i.test(t) && tokens.length >= 8 && !/[.!?]/.test(t)) return "shop_chrome";
+  return null;
 }
+
+export function isJunkSource(text: string): boolean {
+  return junkSourceReason(text) !== null;
+}
+
+/** One planner-skipped junk source row (per row, not per language). */
+export interface SourceJunkItem {
+  entity_type: string;
+  entity_id: string;
+  entity_name: string;
+  field: string;
+  reason: SourceJunkReason;
+  excerpt: string;
+}
+
+/** Max source_junk_items returned in a plan; source_junk_items_total is uncapped. */
+export const SOURCE_JUNK_ITEMS_MAX = 200;
+const SOURCE_JUNK_EXCERPT_CHARS = 80;
 
 export function planTranslationBatch(
   db: Database.Database,
@@ -527,14 +553,26 @@ export function planTranslationBatch(
   langs: TranslationTargetLang[],
   limit: number,
   opts: { entityIds?: string[] } = {},
-): { actionable: PlannedItem[]; skipped: Record<string, number>; total_pairs: number; remaining_actionable: number } {
+): { actionable: PlannedItem[]; skipped: Record<string, number>; total_pairs: number; remaining_actionable: number; source_junk_items: SourceJunkItem[]; source_junk_items_total: number } {
   const items = collectSourceItems(db, platform, opts);
   const actionable: PlannedItem[] = [];
   const skipped: Record<string, number> = {};
+  const junkItems: SourceJunkItem[] = [];
   let totalPairs = 0;
   let remaining = 0;
   for (const item of items) {
-    const junk = isJunkSource(item.text);
+    const junkReason = junkSourceReason(item.text);
+    const junk = junkReason !== null;
+    if (junkReason !== null) {
+      junkItems.push({
+        entity_type: item.entity_type,
+        entity_id: item.entity_id,
+        entity_name: item.entity_name,
+        field: item.field,
+        reason: junkReason,
+        excerpt: String(item.text || "").replace(/\s+/g, " ").trim().slice(0, SOURCE_JUNK_EXCERPT_CHARS),
+      });
+    }
     for (const lang of langs) {
       totalPairs++;
       if (junk) {
@@ -552,7 +590,16 @@ export function planTranslationBatch(
       else remaining++;
     }
   }
-  return { actionable, skipped, total_pairs: totalPairs, remaining_actionable: remaining };
+  const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  junkItems.sort((a, b) => cmp(a.entity_name, b.entity_name) || cmp(a.field, b.field) || cmp(a.entity_id, b.entity_id));
+  return {
+    actionable,
+    skipped,
+    total_pairs: totalPairs,
+    remaining_actionable: remaining,
+    source_junk_items: junkItems.slice(0, SOURCE_JUNK_ITEMS_MAX),
+    source_junk_items_total: junkItems.length,
+  };
 }
 
 /** Upsert the draft row for a planned item (records a superseded source). */
@@ -1714,7 +1761,7 @@ export function collectForSession(
   langs: TranslationTargetLang[],
   limit: number,
   opts: { entityIds?: string[]; batchId: string; actor: string },
-): { items: CollectedItem[]; skipped: Record<string, number>; remaining_actionable: number; total_pairs: number; instructions: Record<string, { translator_system: string; reviewer_system: string }> } {
+): { items: CollectedItem[]; skipped: Record<string, number>; source_junk_items: SourceJunkItem[]; source_junk_items_total: number; remaining_actionable: number; total_pairs: number; instructions: Record<string, { translator_system: string; reviewer_system: string }> } {
   const plan = planTranslationBatch(db, platform, langs, limit, { entityIds: opts.entityIds });
   const items: CollectedItem[] = [];
   const tx = db.transaction(() => {
@@ -1747,7 +1794,7 @@ export function collectForSession(
   tx();
   const instructions: Record<string, { translator_system: string; reviewer_system: string }> = {};
   for (const lang of langs) instructions[lang] = { translator_system: buildTranslatorSystemPrompt(lang), reviewer_system: buildReviewerSystemPrompt(lang) };
-  return { items, skipped: plan.skipped, remaining_actionable: plan.remaining_actionable, total_pairs: plan.total_pairs, instructions };
+  return { items, skipped: plan.skipped, source_junk_items: plan.source_junk_items, source_junk_items_total: plan.source_junk_items_total, remaining_actionable: plan.remaining_actionable, total_pairs: plan.total_pairs, instructions };
 }
 
 export interface SessionSubmission {
@@ -1960,6 +2007,17 @@ export function getPublishedProfileTranslations(
       .all(platform, entityType, String(entityId), lang) as Array<{ field: string; text: string }>;
     const out: Record<string, string> = {};
     for (const r of rows) if (r.text) out[r.field] = r.text;
+    // Serving reads of a producer's translation: no organic claim without a
+    // valid Debio status. The admin reads (ignoreServeFlag) see it as stored.
+    if (platform === "rfb" && entityType === "agent" && !opts.ignoreServeFlag) {
+      for (const field of Object.keys(out)) out[field] = publicAgentText(String(entityId), out[field]);
+    }
+    if (platform === "opplevagent" && !opts.ignoreServeFlag) {
+      for (const field of Object.keys(out)) {
+        const text = publicExperienceTranslation(entityType, String(entityId), field, out[field]!, db);
+        if (text) out[field] = text; else delete out[field];
+      }
+    }
     return out;
   } catch {
     return {};
@@ -1993,7 +2051,10 @@ export function getPublishedProfileTranslationsBulk(
       for (const r of rows) {
         if (!r.text) continue;
         const m = out.get(r.entity_id) || {};
-        m[r.field] = r.text;
+        const text = platform === "rfb" && entityType === "agent" ? publicAgentText(r.entity_id, r.text)
+          : platform === "opplevagent" ? publicExperienceTranslation(entityType, r.entity_id, r.field, r.text, db) : r.text;
+        if (!text && platform === "opplevagent") continue;
+        m[r.field] = text;
         out.set(r.entity_id, m);
       }
     }

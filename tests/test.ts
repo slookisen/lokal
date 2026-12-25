@@ -1788,8 +1788,12 @@ const _brregVerifySlice1Promise: Promise<void> = (async () => {
 // accepted when the company is demonstrably the producer's own.
 console.log("── brreg-address-guard: checkBrregNameHitAddress unit tests ──");
 {
-  const { checkBrregNameHitAddress } = require("../src/services/brreg-address-guard") as
+  const guardMod = require("../src/services/brreg-address-guard") as
     typeof import("../src/services/brreg-address-guard");
+  // The place rules are tested on a hit with the producer's exact, unique name;
+  // the name rules have their own cases below.
+  const checkBrregNameHitAddress = (i: import("../src/services/brreg-address-guard").BrregAddressGuardInput) =>
+    guardMod.checkBrregNameHitAddress({ hitNameConfidence: 1, hitExactTies: 1, ...i });
   const snill = checkBrregNameHitAddress({
     producerOrgNr: null, producerPostal: "5430", producerCity: "Bergen",
     hitOrgNr: "920331076", hitPostal: "2609", hitPoststed: "Lillehammer",
@@ -1806,14 +1810,88 @@ console.log("── brreg-address-guard: checkBrregNameHitAddress unit tests ─
     producerPostal: "5430", producerCity: "Bergen", hitPostal: "5003", hitPoststed: "Bergen",
   }).accept, true, "brreg-guard: same fylke (different postal) is accepted");
   assertEq(checkBrregNameHitAddress({
+    producerPostal: "9999", producerCity: "Xyzzyville", hitPostal: "2635", hitPoststed: "Tretten",
+  }).reason, "unverifiable", "brreg-guard: unknown producer place and unknown postal is rejected as unverifiable");
+  // postnr→fylke fallback: when cityToFylke() does not know the place, the
+  // fylke of the postal code is used (5430/5420 Bømlo + 5414 Stord = Vestland,
+  // 2625 Fåberg + 2635 Tretten = Innlandet).
+  const postalSame = checkBrregNameHitAddress({
+    producerPostal: "5420", producerCity: null, hitPostal: "5414", hitPoststed: "Stord",
+  });
+  assertEq(postalSame.accept, true, "brreg-guard: postal-only producer in same fylke as hit is accepted");
+  assertEq(postalSame.reason, "same_fylke", "brreg-guard: postal-only same fylke reason is same_fylke");
+  const postalOther = checkBrregNameHitAddress({
     producerPostal: "5430", producerCity: null, hitPostal: "2635", hitPoststed: "Tretten",
-  }).reason, "unverifiable", "brreg-guard: unknown producer place is rejected as unverifiable");
+  });
+  assertEq(postalOther.accept, false, "brreg-guard: postal-only producer in other fylke is rejected");
+  assertEq(postalOther.reason, "fylke_mismatch", "brreg-guard: postal-only other fylke reason is fylke_mismatch");
+  const snillPostal = checkBrregNameHitAddress({
+    producerOrgNr: null, producerPostal: "5430", producerCity: "Bremnes",
+    hitOrgNr: "920331076", hitPostal: "2625", hitPoststed: "Fåberg",
+  });
+  assertEq(snillPostal.accept, false, "brreg-guard: Snill Bie (5430 Bømlo vs SNILLE AATEIGEN 2625 Fåberg) still rejected");
+  assertEq(snillPostal.reason, "fylke_mismatch", "brreg-guard: Snill Bie postal case reason is fylke_mismatch");
+  assertEq(checkBrregNameHitAddress({
+    producerPostal: "54x0", producerCity: "Xyzzyville", hitPostal: "2625", hitPoststed: "Fåberg",
+  }).reason, "unverifiable", "brreg-guard: invalid producer postal gives no fylke -> unverifiable");
+  assertEq(checkBrregNameHitAddress({
+    producerPostal: "5430", producerCity: null, hitPostal: "9999", hitPoststed: "Xyzzyville",
+  }).reason, "unverifiable", "brreg-guard: unknown hit postal (needs_review) gives no fylke -> unverifiable");
   assertEq(checkBrregNameHitAddress({
     producerOrgNr: "123", hitOrgNr: "123", producerCity: "Bergen", hitPostal: "2609", hitPoststed: "Lillehammer",
   }).accept, false, "brreg-guard: a short/invalid org.nr never counts as a link");
+  // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: a name is not enough
+  // on its own, and only the exact, unique name counts at all.
+  const noPlace = checkBrregNameHitAddress({ hitOrgNr: "920331076", hitPostal: "2609", hitPoststed: "Lillehammer" });
+  assertEq(noPlace.accept, false, "brreg-guard: producer with no place on record -> nothing to check against -> rejected");
+  assertEq(noPlace.reason, "no_producer_location", "brreg-guard: no place on record reason is no_producer_location");
+  const samePlace = { producerPostal: "5430", producerCity: "Bremnes", hitPostal: "5430", hitPoststed: "Bremnes" };
+  for (const [extra, reason, label] of [
+    [{ hitNameConfidence: 0.95 }, "name_not_exact", "same first word + same postal code is another company"],
+    [{ hitNameConfidence: undefined }, "name_not_exact", "a caller that does not say how well the name matched"],
+    [{ hitExactTies: 2 }, "name_ambiguous", "two companies with the exact name"],
+    [{ hitExactTies: undefined }, "name_ambiguous", "a caller that does not say whether the name is unique"],
+  ] as const) {
+    const v = checkBrregNameHitAddress({ ...samePlace, ...extra });
+    assertEq(v.accept, false, `brreg-guard: rejected — ${label}`);
+    assertEq(v.reason, reason, `brreg-guard: rejection reason is ${reason} — ${label}`);
+  }
+  assertEq(checkBrregNameHitAddress(samePlace).accept, true, "brreg-guard: control — exact, unique name and same postal code is accepted");
   assertEq(checkBrregNameHitAddress({
-    hitOrgNr: "920331076", hitPostal: "2609", hitPoststed: "Lillehammer",
-  }).reason, "no_producer_location", "brreg-guard: producer with no place on record has nothing to contradict");
+    producerOrgNr: "920331076", hitOrgNr: "920331076", hitNameConfidence: 0.95, hitExactTies: 3,
+  }).reason, "org_nr_linked", "brreg-guard: linked org.nr is accepted whatever the name score");
+  {
+    const { fylkerStrictlyEqual } = require("../src/services/norway-fylke") as
+      typeof import("../src/services/norway-fylke");
+    assertEq(fylkerStrictlyEqual("Vestland", "Hordaland"), true, "fylkerStrictlyEqual: 1:1 alias equals canonical");
+    assertEq(fylkerStrictlyEqual("Buskerud", "Østfold"), false, "fylkerStrictlyEqual: Viken siblings differ");
+    assertEq(fylkerStrictlyEqual("Akershus", "Viken"), false, "fylkerStrictlyEqual: legacy merged name is not a 2024 fylke");
+    assertEq(fylkerStrictlyEqual("Viken", "Viken"), false, "fylkerStrictlyEqual: legacy merged name never proves same fylke");
+    assertEq(fylkerStrictlyEqual("Troms", null), false, "fylkerStrictlyEqual: null side -> false");
+  }
+  // Strict fylke comparison: sibling fylker of the 2020-2023 merged fylker
+  // (Viken, Vestfold og Telemark, Troms og Finnmark) are different fylker.
+  for (const [pp, hp, label] of [
+    ["3015", "1706", "3015 Drammen (Buskerud) vs 1706 Sarpsborg (Østfold)"],
+    ["3110", "3800", "3110 Tønsberg (Vestfold) vs 3800 Midt-Telemark (Telemark)"],
+    ["9008", "9600", "9008 Tromsø (Troms) vs 9600 Hammerfest (Finnmark)"],
+  ] as const) {
+    const v = checkBrregNameHitAddress({ producerPostal: pp, producerCity: null, hitPostal: hp, hitPoststed: null });
+    assertEq(v.accept, false, `brreg-guard: sibling fylker are not the same fylke (${label})`);
+    assertEq(v.reason, "fylke_mismatch", `brreg-guard: sibling fylker reason is fylke_mismatch (${label})`);
+  }
+  const strictSame = checkBrregNameHitAddress({ producerPostal: "3015", producerCity: null, hitPostal: "3300", hitPoststed: null });
+  assertEq(strictSame.accept, true,
+    "brreg-guard: postal-only same fylke (3015 Drammen vs 3300 Hokksund, both Buskerud) still accepted");
+  assertEq(strictSame.reason, "same_fylke", "brreg-guard: strict same fylke reason is same_fylke");
+  // Producer's own city and postal code point to different fylker: the
+  // producer location contradicts itself -> unverifiable (city does not win).
+  const selfContra = checkBrregNameHitAddress({
+    producerPostal: "2625", producerCity: "Bergen", hitPostal: "5003", hitPoststed: "Bergen",
+  });
+  assertEq(selfContra.accept, false,
+    "brreg-guard: producer city (Bergen) vs own postal (2625 Fåberg) contradict -> rejected");
+  assertEq(selfContra.reason, "unverifiable", "brreg-guard: self-contradicting producer location reason is unverifiable");
 }
 
 // ── dev-request 2026-07-06-rfb-salgskanal-kategorier (datamodel + ────────
@@ -6641,6 +6719,9 @@ const _m2Promise = (async function runOwnerPortalTests() {
       (emailSvcMod2.emailService as any).sendEmail = async () => ({ success: true, messageId: "mock-rl" });
       try {
         const rlHeaders = { "Content-Type": "application/json" };
+        // Punkt 5 A: start from an empty attempt limit (10 per IP an hour) so
+        // these requests test the issued-link limit only.
+        (require("../src/services/owner-login-attempts") as typeof import("../src/services/owner-login-attempts")).__resetOwnerLoginAttemptsForTesting();
 
         // m2-rl-1/2/3 (AC1 + AC2): three real requests, each should succeed
         // because the only existing rows are 2 hours old and must not count.
@@ -6759,6 +6840,7 @@ const _m2Promise = (async function runOwnerPortalTests() {
       let emailLogs = "";
       try {
         const hdrs = { "Content-Type": "application/json" };
+        (require("../src/services/owner-login-attempts") as typeof import("../src/services/owner-login-attempts")).__resetOwnerLoginAttemptsForTesting();
         emailLogs = await captureLogs(async () => {
           statuses.push((await req("POST", `/api/agents/${T1_AGENT_ID}/request-magic-link`, { headers: hdrs, body: JSON.stringify({ email: T1_EMAIL }), expectOk: true })).status);
           statuses.push((await req("POST", `/api/agents/${T1_AGENT_ID}/request-magic-link`, { headers: hdrs, body: JSON.stringify({ email: wrongEmail }) })).status);
@@ -6768,7 +6850,8 @@ const _m2Promise = (async function runOwnerPortalTests() {
       } finally {
         (emailSvcT1.emailService as any).sendEmail = origSendT1;
       }
-      assertEq(statuses.join(","), "200,404,500", "m2-t1-4: request-magic-link success/mismatch/send-fail statuses unchanged");
+      // Punkt 5 A: a mismatch and a failed send answer like a match.
+      assertEq(statuses.join(","), "200,200,200", "m2-t1-4: request-magic-link success/mismatch/send-fail all answer 200 (punkt 5 A)");
       const lowerLogs = emailLogs.toLowerCase();
       assertTrue(
         !lowerLogs.includes(T1_EMAIL.toLowerCase()) && !lowerLogs.includes(wrongEmail.toLowerCase()),
@@ -9260,8 +9343,8 @@ console.log("\n── PR-30: source-presence checks on seo.ts ──");
     "pr30: <time class=\"updated-at\"> rendered for the freshness badge"
   );
   assertTrue(
-    seoSrc.includes('titleFreshnessSuffix(updatedAtDate)'),
-    "pr30: <title> appends titleFreshnessSuffix(updatedAtDate)"
+    seoSrc.includes('titleFreshnessSuffix(updatedAtDate, now, 30, lang)'),
+    "pr30: <title> appends titleFreshnessSuffix(updatedAtDate, now, 30, lang)"
   );
   assertTrue(
     seoSrc.includes('SELECT updated_at, created_at FROM agent_knowledge'),
@@ -9626,7 +9709,7 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     // NOTE property is emitted — which is what these assertions catch.
     const vcIdBoth = vcRegister("Bjørnstad Gård", "Ås");
     vcKnowledge.upsertKnowledge(vcIdBoth, {
-      about: "Vi driver økologisk gård på Ås siden 1890.",
+      about: "Vi driver gård på Ås siden 1890.",
       email: "post@bjornstad.test.invalid",
       website: "https://bjornstad.test.invalid",
       address: "Gårdsveien 1",
@@ -9649,7 +9732,7 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
       `vcard: the NOTE property carries CHARSET=UTF-8 (got ${JSON.stringify(noteLines(bodyBoth))})`,
     );
     assertTrue(
-      noteLines(bodyBoth)[0].includes("Vi driver økologisk gård på Ås siden 1890.") &&
+      noteLines(bodyBoth)[0].includes("Vi driver gård på Ås siden 1890.") &&
         noteLines(bodyBoth)[0].includes("Produkter: Brunost (89 kr)"),
       `vcard: the single NOTE carries BOTH the about text and the products appendix (got ${JSON.stringify(noteLines(bodyBoth)[0])})`,
     );
@@ -10541,7 +10624,7 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
 
   // Test 4.10: agent-card includes umbrella metadata block when role is umbrella
   assertTrue(
-    /card\.umbrella = \{[\s\S]{0,200}type: a\.umbrella_type/.test(cardBody),
+    /card\.umbrella = \{[\s\S]{0,200}type: shownUmbrellaType\(a\.umbrella_type\)/.test(cardBody),
     "phase5.11-a2.5: agent-card adds top-level umbrella metadata block for umbrellas"
   );
 
@@ -11655,8 +11738,8 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     "phase5.11-a6: query filters parent_umbrella_id IS NULL (national-level only)"
   );
   assertTrue(
-    /umbrella_type != 'venue'/.test(seoSrc),
-    "phase5.11-a6: query excludes venue-type umbrellas"
+    /umbrella_type NOT IN \('venue', 'bm_venue'\)/.test(seoSrc),
+    "phase5.11-a6: query excludes market places, also those the event scraper found"
   );
   assertTrue(
     /umbRows\.length > 0/.test(seoSrc),
@@ -16386,13 +16469,16 @@ const _pr78Promise: Promise<void> = new Promise<void>(r => { _pr78Resolve = r; }
   // ── Sanity: MAJOR_CITIES has expanded substantially and the Oppsal
   //    entry is present and Oslo-side (not Lier-side). ──
   {
+    // The parts of a town stand in config/rfb-search-districts.ts, which the table reads.
     const fs78 = require("fs") as typeof import("fs");
     const geoSrc78 = fs78.readFileSync("src/services/geocoding-service.ts", "utf8");
-    const entryCount78 = (geoSrc78.match(/^\s+"[a-zæøå][^"]*":\s+\{ lat:/gm) || []).length;
-    assertTrue(entryCount78 >= 160,
-      `pr78: MAJOR_CITIES has ≥160 entries after PR-78 expansion (got ${entryCount78})`);
-    assertTrue(
-      /"oppsal":\s+\{ lat: 59\.886, lng: 10\.879/.test(geoSrc78),
+    const { RFB_TOWN_PARTS } = require("../src/config/rfb-search-districts") as typeof import("../src/config/rfb-search-districts");
+    const entryCount78 = (geoSrc78.match(/^\s+"[a-zæøå][^"]*":\s+\{ lat:/gm) || []).length
+      + RFB_TOWN_PARTS.reduce((n, d) => n + 1 + (d.aliases?.length ?? 0), 0);
+    assertTrue(entryCount78 >= 220,
+      `pr78: MAJOR_CITIES has ≥220 entries, the parts of a town with them (got ${entryCount78})`);
+    const oppsal = RFB_TOWN_PARTS.find((d) => d.name === "Oppsal");
+    assertEq(`${oppsal?.lat}, ${oppsal?.lng}`, "59.886, 10.879",
       "pr78: source contains oppsal entry with lat=59.886, lng=10.879 (Oslo, not Lier)"
     );
   }
@@ -17797,7 +17883,7 @@ console.log("\n── PR-99: openai-apps-challenge + read-only MCP annotations �
   // grep can't accidentally match the outer tool-config `title:` line.
   assertTrue(
     mcpSrcPr99.includes(
-      'annotations: {\n        title: "Search local food producers",\n        readOnlyHint: true,'
+      'annotations: {\n        title: "Find local food and farm shops in Norway",\n        readOnlyHint: true,'
     ),
     "pr99-B: lokal_search tool annotations declare readOnlyHint: true"
   );
@@ -23863,6 +23949,27 @@ withFreshModules([
     dbFactory109.getDb("dental").prepare("DELETE FROM dental_agents WHERE id = ?").run(flagOnly);
   }
 
+  // ── pr109-09i: specialist_clinic_count counts clinics that SHOW a specialty
+  // (clinicSpecialties), same rule as computeDentalAreaFacts' specialist_clinics.
+  {
+    const dbSp = dbFactory109.getDb("dental");
+    const before = getDentalStats().specialist_clinic_count;
+    const onlyTannlege = createDentalAgent({ navn: "Spes Kun Tannlege", poststed: "Oslo", fylke: "Oslo", org_nr: "100000021" });
+    store109.updateDentalAgent(onlyTannlege, { specialists: [{ name: "Ola Nordmann", title: "Tannlege" }] });
+    const withAvail = createDentalAgent({ navn: "Spes Tilgjengelig", poststed: "Oslo", fylke: "Oslo", org_nr: "100000022",
+      available_specialties: ["oral kirurgi og oral medisin"] });
+    const withTitle = createDentalAgent({ navn: "Spes Tittel", poststed: "Oslo", fylke: "Oslo", org_nr: "100000023" });
+    store109.updateDentalAgent(withTitle, { specialists: [{ name: "Kari Kirurg", title: "Kjeveortoped" }] });
+    const after = getDentalStats().specialist_clinic_count;
+    assertEq(after - before, 2, "pr109-09i: staff list with only «Tannlege» not counted; available_specialties and specialist title counted");
+    const areaFacts = (require("../src/services/dental-area-facts") as typeof import("../src/services/dental-area-facts"))
+      .computeDentalAreaFacts(dbSp as never);
+    let sum = 0;
+    for (const c of areaFacts.byFylke.values()) sum += c.specialist_clinics;
+    assertEq(after, sum, "pr109-09j: specialist_clinic_count equals sum of area-facts specialist_clinics over fylker");
+    for (const id of [onlyTannlege, withAvail, withTitle]) dbSp.prepare("DELETE FROM dental_agents WHERE id = ?").run(id);
+  }
+
   // ── pr109-10: slugifyClinic / parseClinicSlug roundtrip incl. æøå
   {
     // dental-seo is a fresh require here (no HTTP setup needed — we only use its exports)
@@ -26386,6 +26493,7 @@ const _orchPr20260614_5Promise: Promise<void> = new Promise<void>(r => { _orchPr
       is_active INTEGER DEFAULT 1,
       city TEXT,
       umbrella_type TEXT,
+      merged_into TEXT,
       -- + shared public-listability columns (dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt)
       catalog_hidden INTEGER NOT NULL DEFAULT 0,
       vertical_id TEXT NOT NULL DEFAULT 'rfb'
@@ -27405,7 +27513,11 @@ console.log("\n── orch-pr-14: MCP discovery product_id surfacing ──");
     const fs = require("fs");
     const mcpSrc = fs.readFileSync("src/routes/mcp.ts", "utf8");
     // S2c-1 (owner choices) adds an optional trailing { hidePrices } argument.
-    const wiredCalls = (mcpSrc.match(/formatProductsForMcp\(k\.products, getCatalogProductIdMap\(agent\.id\), getCatalogAvailabilityMap\(agent\.id\)(,\s*\{ hidePrices: [^}]+\})?\)/g) || []).length;
+    // «Produsentløftet» P4 (2026-12-18): the list handed in is productsForCard(agent.id, k.products),
+    // which is k.products itself unless RFB_AI_SJEKK_ENABLED is on; the two maps are wired as before.
+    const cardLists = (mcpSrc.match(/const cardProducts = productsForCard\(agent\.id, k\.products\);/g) || []).length;
+    assertEq(cardLists, 2, `pid-17: both call sites build the list from k.products (got ${cardLists})`);
+    const wiredCalls = (mcpSrc.match(/formatProductsForMcp\(cardProducts, getCatalogProductIdMap\(agent\.id\), getCatalogAvailabilityMap\(agent\.id\)(,\s*\{ hidePrices: [^}]+\})?\)/g) || []).length;
     assertEq(wiredCalls, 2, `pid-17: both MCP product call sites (lokal_info + lokal_search) wire the catalog id map AND the supply-graph availability map (got ${wiredCalls})`);
   } catch (err) {
     failed++;
@@ -32323,6 +32435,17 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     for (const f of gora2.failures) failures.push("opplevelser-gardssalg-outreach-rounds-a2: " + f);
     console.log(`  opplevelser-gardssalg-outreach-rounds-a2: ${gora2.passed} passed, ${gora2.failed} failed`);
 
+    // dev-request 2026-12-13-oppfolgingstekster-uten-loftet..., S2: Opplevagent round 2/3
+    // texts without the promise (golden), job picks only the new templates.
+    console.log("\n── opplevelser-gardssalg-outreach-s2-v8: round 2/3 texts without the promise ──");
+    const { runOpplevelserGardssalgOutreachS2V8Tests } = require("../src/routes/opplevelser-gardssalg-outreach-s2-v8.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-s2-v8.test");
+    const gos2v8 = await runOpplevelserGardssalgOutreachS2V8Tests({ log: false });
+    passed += gos2v8.passed;
+    failed += gos2v8.failed;
+    for (const f of gos2v8.failures) failures.push("opplevelser-gardssalg-outreach-s2-v8: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-s2-v8: ${gos2v8.passed} passed, ${gos2v8.failed} failed`);
+
     // dev-request 2026-11-15-opplevagent-fem-henvendelser, A3: round-4 text (golden),
     // {type_flertall} from producer_type, round 4 is the last (cap 4).
     console.log("\n── opplevelser-gardssalg-outreach-round4-a3: round-4 text + {type_flertall} ──");
@@ -32333,6 +32456,18 @@ Promise.allSettled(_oaHomeCountersDeps).then(async () => {
     failed += gora3.failed;
     for (const f of gora3.failures) failures.push("opplevelser-gardssalg-outreach-round4-a3: " + f);
     console.log(`  opplevelser-gardssalg-outreach-round4-a3: ${gora3.passed} passed, ${gora3.failed} failed`);
+
+    // dev-request 2026-12-08-opplevagent-ny-forste-henvendelse-synlighet: round 1 is the
+    // approved «Første henvendelse, versjon 3» (golden), new arm-A subject, rounds 2–4 and
+    // their threading unchanged, measured apart from personal-v4.
+    console.log("\n── opplevelser-gardssalg-outreach-synlighet-first: new first contact (personal-v7-synlighet) ──");
+    const { runOpplevelserGardssalgOutreachSynlighetFirstTests } = require("../src/routes/opplevelser-gardssalg-outreach-synlighet-first.test") as
+      typeof import("../src/routes/opplevelser-gardssalg-outreach-synlighet-first.test");
+    const gosyn = await runOpplevelserGardssalgOutreachSynlighetFirstTests({ log: false });
+    passed += gosyn.passed;
+    failed += gosyn.failed;
+    for (const f of gosyn.failures) failures.push("opplevelser-gardssalg-outreach-synlighet-first: " + f);
+    console.log(`  opplevelser-gardssalg-outreach-synlighet-first: ${gosyn.passed} passed, ${gosyn.failed} failed`);
 
     // dev-request 2026-08-09-daglig-outreach-klargjoering-og-stoerrelsesgate,
     // Skive 1: antall_ansatte size signal + hard exclusion gate layered onto
@@ -38132,6 +38267,19 @@ const _orderActionsA1Promise: Promise<void> = new Promise<void>(r => {
     failed++;
     failures.push("order-cap-v2: unexpected error: " + String(err?.message || err));
   }
+  // T17 (eierens egen dagsgrense, ORDER_OWNER_DAILY_CAP_ENABLED, same dev-request) — own in-memory DB.
+  try {
+    const { runOrderOwnerDailyCapTests } = require("../src/services/order-owner-daily-cap.test") as
+      typeof import("../src/services/order-owner-daily-cap.test");
+    const t17 = await runOrderOwnerDailyCapTests({ log: false });
+    passed += t17.passed;
+    failed += t17.failed;
+    for (const f of t17.failures) failures.push("order-owner-daily-cap: " + f);
+    console.log(`  order-owner-daily-cap: ${t17.passed} passed, ${t17.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("order-owner-daily-cap: unexpected error: " + String(err?.message || err));
+  }
   // T12 (kansellering og oversikt, dev-request 2026-10-30-rfb-eierportal-testrunde-1 punkt 6) — own in-memory DB.
   try {
     const { runOwnerOrdersT12Tests } = require("../src/routes/owner-orders-t12-kansellering.test") as
@@ -38170,6 +38318,19 @@ const _orderActionsA1Promise: Promise<void> = new Promise<void>(r => {
   } catch (err: any) {
     failed++;
     failures.push("owner-items-t13-v1b: unexpected error: " + String(err?.message || err));
+  }
+  // T19a (Varer-kortet: «Endre pris» / «Legg inn pris», same dev-request) — own in-memory DB.
+  try {
+    const { runOwnerItemsT19aTests } = require("../src/routes/owner-items-t19a-pris.test") as
+      typeof import("../src/routes/owner-items-t19a-pris.test");
+    const t19a = await runOwnerItemsT19aTests({ log: false });
+    passed += t19a.passed;
+    failed += t19a.failed;
+    for (const f of t19a.failures) failures.push("owner-items-t19a-pris: " + f);
+    console.log(`  owner-items-t19a-pris: ${t19a.passed} passed, ${t19a.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-items-t19a-pris: unexpected error: " + String(err?.message || err));
   }
   // Tekstpakke A (approved owner texts 2026-11-09: Mine valg, Varer, Mine ordrer; F-b) — pure renders, no DB.
   try {
@@ -38235,6 +38396,19 @@ const _orderActionsA1Promise: Promise<void> = new Promise<void>(r => {
   } catch (err: any) {
     failed++;
     failures.push("owner-today-field: unexpected error: " + String(err?.message || err));
+  }
+  // Slice T14c: the approved «I dag» texts on the 19 RFB owner-feature entries (exact NO/EN per variant).
+  try {
+    const { runOwnerTodayT14cTests } = require("../src/owner-features/owner-today-t14c.test") as
+      typeof import("../src/owner-features/owner-today-t14c.test");
+    const t14c = await runOwnerTodayT14cTests({ log: false });
+    passed += t14c.passed;
+    failed += t14c.failed;
+    for (const f of t14c.failures) failures.push("owner-today-t14c: " + f);
+    console.log(`  owner-today-t14c: ${t14c.passed} passed, ${t14c.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-today-t14c: unexpected error: " + String(err?.message || err));
   }
   // Owner pages style fixes F-a, F-c, F-d, F-e, F-f (375 px browser test, CSS only) — pure renders.
   try {
@@ -43598,6 +43772,24 @@ runSerial(async () => {
   }
 });
 
+// ── dev-request 2026-09-19-prod-event-loop-stall-mcp-unhealthy, slice F4:
+// verifier tick yields between agents + per-phase timings. Own in-memory DB.
+runSerial(async () => {
+  console.log("\n── F4: verifier tick yield + phase timings ──");
+  try {
+    const { runLokalAgentVerifierTickYieldTests } = require("../src/agents/lokal-agent-verifier-tick-yield.test") as
+      typeof import("../src/agents/lokal-agent-verifier-tick-yield.test");
+    const ty = await runLokalAgentVerifierTickYieldTests({ log: false });
+    passed += ty.passed;
+    failed += ty.failed;
+    for (const f of ty.failures) failures.push("verifier-tick-yield: " + f);
+    console.log(`  verifier-tick-yield: ${ty.passed} passed, ${ty.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("verifier-tick-yield: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // ── dev-request 2026-09-16-run-verifier-agentids-og-pool-blocker-explain-
 // gate-felt, punkt 1: optional `agentIds` filter on POST /admin/run-verifier
 // and POST /admin/run-verifier/sweep. Own in-memory DB (swaps the shared
@@ -43698,6 +43890,26 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("mcp-usage-logger: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-06-brukslogg-chatgpt-kall-uten-klientnavn S1 (AK2): a
+// tools/call is named by the session's recognised assistant (ChatGPT) over the
+// real rfb / experiences / dental MCP routers; unknown and generic-SDK
+// sessions stay unnamed. Swaps getDb() (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-06-brukslogg-chatgpt-kall-uten-klientnavn: S1 (klientnavn fra sesjonen) ──");
+  try {
+    const { runMcpUsageSessionClientTests } = require("../src/services/mcp-usage-session-client.test") as
+      typeof import("../src/services/mcp-usage-session-client.test");
+    const r = await runMcpUsageSessionClientTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("mcp-usage-session-client: " + f);
+    console.log(`  mcp-usage-session-client: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("mcp-usage-session-client: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -45026,6 +45238,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-06-rfb-varesok-egg-treffer-egge-gard: «egg» offered
+// «Egge Gård Liersider» from «Egge Gård — Lier». findOffers drops a word-start
+// match in a word that repeats the producer's own name (offerNameMatch).
+// Own in-memory DB (restored in finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-06-rfb-varesok-egg-treffer-egge-gard (no offer from the producer's own name) ──");
+  try {
+    const { runRfbVaresokProdusentnavnTests } = require("../src/routes/rfb-varesok-produsentnavn.test") as
+      typeof import("../src/routes/rfb-varesok-produsentnavn.test");
+    const r = await runRfbVaresokProdusentnavnTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-varesok-produsentnavn: " + f);
+    console.log(`  rfb-varesok-produsentnavn: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-varesok-produsentnavn: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-W (found live
 // 2026-10-17): a word outside the category map («kransekake») is looked up in
 // the product names (the offers' catalog and word rule), and lokal_search says
@@ -45260,6 +45492,143 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-sok-fyllord-ikke-sted: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted:
+// «gårdsbutikk Hamar», «lokalmat Bergen» and «lokal mat i Hamar» give the
+// producers there, not the producers with the word in their name. «gårdsbutikk»
+// is a keyword over the sales-channel marking. Own in-memory DB (restored in
+// finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted (RFB search: farm shops and local food near a place) ──");
+  try {
+    const { runRfbSokGardsbutikkLokalmatTests } = require("../src/routes/rfb-sok-gardsbutikk-lokalmat.test") as
+      typeof import("../src/routes/rfb-sok-gardsbutikk-lokalmat.test");
+    const r = await runRfbSokGardsbutikkLokalmatTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-gardsbutikk-lokalmat: " + f);
+    console.log(`  rfb-sok-gardsbutikk-lokalmat: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-gardsbutikk-lokalmat: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok, parts 2-3:
+// a search for a fylke, a part of the country or a district gives the
+// producers there on every surface. Own in-memory DB (restored in finally),
+// runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok (RFB search: fylke, part of the country, district) ──");
+  try {
+    const { runRfbSokFylkeLandsdelTests } = require("../src/routes/rfb-sok-fylke-landsdel.test") as
+      typeof import("../src/routes/rfb-sok-fylke-landsdel.test");
+    const r = await runRfbSokFylkeLandsdelTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-fylke-landsdel: " + f);
+    console.log(`  rfb-sok-fylke-landsdel: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-fylke-landsdel: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-25-rfb-sok-bydeler-og-bakeri-med-sted: a part of a town
+// («Grønland», «Godvik») is a place in the search, and «bakeri Voss» is a
+// search for a bakery at Voss, on every surface. Own in-memory DB (restored in
+// finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-bydeler-og-bakeri-med-sted (RFB search: parts of a town, goods next to a town) ──");
+  try {
+    const { runRfbSokBydelerTests } = require("../src/routes/rfb-sok-bydeler.test") as
+      typeof import("../src/routes/rfb-sok-bydeler.test");
+    const r = await runRfbSokBydelerTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-bydeler: " + f);
+    console.log(`  rfb-sok-bydeler: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-bydeler: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-25-rfb-ai-sok-utvider-omraadet: with fewer than three
+// near the place, lokal_search and A2A look further out and say so. Own
+// in-memory DB (restored in finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-ai-sok-utvider-omraadet (RFB: the assistants' search looks further out) ──");
+  try {
+    const { runRfbAiSokUtviderTests } = require("../src/routes/rfb-ai-sok-utvider.test") as
+      typeof import("../src/routes/rfb-ai-sok-utvider.test");
+    const r = await runRfbAiSokUtviderTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-ai-sok-utvider: " + f);
+    console.log(`  rfb-ai-sok-utvider: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-ai-sok-utvider: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-25-rfb-sok-finner-markedene: a search for a market by
+// name gives that market on every surface. Own in-memory DB (restored in
+// finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-finner-markedene (RFB search: a market by its name) ──");
+  try {
+    const { runRfbSokMarkederTests } = require("../src/routes/rfb-sok-markeder.test") as
+      typeof import("../src/routes/rfb-sok-markeder.test");
+    const r = await runRfbSokMarkederTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-markeder: " + f);
+    console.log(`  rfb-sok-markeder: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-markeder: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-25-rfb-sok-butikkord-og-sammenskrevne-navn: «fiskebutikk
+// Hamar» gives who sells fish there, «ttmeat» gives «TT Meat». Own in-memory DB
+// (restored in finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-butikkord-og-sammenskrevne-navn (RFB search: shop words, joined names) ──");
+  try {
+    const { runRfbSokButikkordTests } = require("../src/routes/rfb-sok-butikkord.test") as
+      typeof import("../src/routes/rfb-sok-butikkord.test");
+    const r = await runRfbSokButikkordTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-butikkord: " + f);
+    console.log(`  rfb-sok-butikkord: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-butikkord: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-25-rfb-sok-navn-ved-siden-av-vare: «brakstad
+// kjøtt» gives H. Brakstad Eftf. first. Own in-memory DB (restored in finally),
+// runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-navn-ved-siden-av-vare (RFB search: a name next to a kind of goods) ──");
+  try {
+    const { runRfbSokNavnOgVareTests } = require("../src/routes/rfb-sok-navn-og-vare.test") as
+      typeof import("../src/routes/rfb-sok-navn-og-vare.test");
+    const r = await runRfbSokNavnOgVareTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-navn-og-vare: " + f);
+    console.log(`  rfb-sok-navn-og-vare: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-navn-og-vare: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -46598,6 +46967,24 @@ runSerial(async () => {
     failed += scf.failed;
     for (const f of scf.failures) failures.push("search-console-fetch: " + f);
     console.log(`  search-console-fetch: ${scf.passed} passed, ${scf.failed} failed`);
+
+    // A2A dev-request 2026-12-24-sokeinnsikt-per-sok-og-side: the same source per query and page.
+    const { runSearchInsightsTests } = require("../src/services/search-insights.test") as
+      typeof import("../src/services/search-insights.test");
+    const si = await runSearchInsightsTests({ log: false });
+    passed += si.passed;
+    failed += si.failed;
+    for (const f of si.failures) failures.push("search-insights: " + f);
+    console.log(`  search-insights: ${si.passed} passed, ${si.failed} failed`);
+
+    // A2A dev-request 2026-12-25-rfb-berikelse-etter-sok-og-feil: what is visibly wrong on a profile.
+    const { runRfbProfileFaultsTests } = require("../src/services/rfb-profile-faults.test") as
+      typeof import("../src/services/rfb-profile-faults.test");
+    const pf = runRfbProfileFaultsTests();
+    passed += pf.passed;
+    failed += pf.failed;
+    for (const f of pf.failures) failures.push("rfb-profile-faults: " + f);
+    console.log(`  rfb-profile-faults: ${pf.passed} passed, ${pf.failed} failed`);
   } catch (err: any) {
     failed++;
     failures.push("search-consoles: unexpected error: " + String(err?.message || err));
@@ -46943,6 +47330,42 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("reise-page: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// «Veien dit», S2 (A2A dev-request 2026-12-25-veien-dit-kart-paa-profilene):
+// the two POST …/veien-dit addresses. First the routes on their own :memory:
+// databases with stubbed fetches, then the running app on the test data, whose
+// output and files are searched for the visitor's position.
+runSerial(async () => {
+  console.log("\n── «Veien dit»: a line, an area or nothing, and the position kept nowhere ──");
+  try {
+    const { runVeienDitApiTests } = require("../src/routes/veien-dit-api.test") as
+      typeof import("../src/routes/veien-dit-api.test");
+    const r = await runVeienDitApiTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("veien-dit-api: " + f);
+    console.log(`  veien-dit-api: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("veien-dit-api: unexpected error: " + String(err?.message || err));
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── «Veien dit» in the running app ──");
+  try {
+    const { runVeienDitAppTests } = require("./veien-dit-app.test") as
+      typeof import("./veien-dit-app.test");
+    const r = await runVeienDitAppTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("veien-dit-app: " + f);
+    console.log(`  veien-dit-app: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("veien-dit-app: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -48785,6 +49208,25 @@ runSerial(async () => {
   }
 });
 
+// RFB utsending v4, AC7: read-only per-send measurement of the RFB daily
+// outreach (GET /api/marketplace/admin/rfb-outreach-measurement). Swaps the
+// shared DB singleton for its own in-memory DB (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── RFB utsending v4 AC7: måling per RFB-sending ──");
+  try {
+    const { runAdminRfbOutreachMeasurementTests } = require("../src/routes/admin-rfb-outreach-measurement.test") as
+      typeof import("../src/routes/admin-rfb-outreach-measurement.test");
+    const m = await runAdminRfbOutreachMeasurementTests({ log: false });
+    passed += m.passed;
+    failed += m.failed;
+    for (const f of m.failures) failures.push("admin-rfb-outreach-measurement: " + f);
+    console.log(`  admin-rfb-outreach-measurement: ${m.passed} passed, ${m.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-rfb-outreach-measurement: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-07-19-opplevagent-forside-seksjoner-design, arbeidspunkt 1
 // (slice 6): the homepage .cat-grid no longer shows a gårdssalg entry from
 // ANY source (synthetic injection removed + a defensive filter on a genuine
@@ -50102,6 +50544,15 @@ runSerial(async () => {
     failed += apv.failed;
     for (const f of apv.failures) failures.push("a2a-protocol-version (F1-4): " + f);
     console.log(`  a2a-protocol-version (F1-4): ${apv.passed} passed, ${apv.failed} failed`);
+
+    // dev-request 2026-12-07-a2a-registry-metodekonformans-feiler.
+    const { runA2aKortMetodekonformansTests } = require("../src/routes/a2a-kort-metodekonformans.test") as
+      typeof import("../src/routes/a2a-kort-metodekonformans.test");
+    const akm = await runA2aKortMetodekonformansTests({ log: false });
+    passed += akm.passed;
+    failed += akm.failed;
+    for (const f of akm.failures) failures.push("a2a-kort-metodekonformans: " + f);
+    console.log(`  a2a-kort-metodekonformans: ${akm.passed} passed, ${akm.failed} failed`);
 
     // dev-request 2026-11-06-rfb-svar-til-kjoperagenter-tredje-person.
     const { runRfbTredjepersonSvarTests } = require("../src/routes/rfb-tredjeperson-svar.test") as
@@ -52070,6 +52521,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (point 5, AK4):
+// read-only stock count of stored about texts that name a private person, per source.
+// Own in-memory DB, restored in finally — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (punkt 5): stock count about_names_person ──");
+  try {
+    const { runRfbStockAboutNamesPersonTests } =
+      require("../src/services/rfb-stock-about-names-person.test") as
+        typeof import("../src/services/rfb-stock-about-names-person.test");
+    const r = await runRfbStockAboutNamesPersonTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-stock-about-names-person: " + f);
+    console.log(`  rfb-stock-about-names-person: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-stock-about-names-person: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-10-rfb-homepage-refresh-kategorinavn-som-produkter: the
 // refresh writes categories only, category-name products are known-bad, the
 // auto-select takes uncorroborated rows, the gate names the stopped rows.
@@ -52211,6 +52682,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-13-oppfolgingstekster-uten-loftet-rfb-og-opplevagent-
+// runde-2-3, skive 1: the v5 RFB second contact (no promise), the ledger's
+// template column in the promise rule, and the two-touch limit. Pins the DB
+// singleton on fresh in-memory DBs (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-13-oppfolgingstekster-uten-loftet: RFB v5 second contact ──");
+  try {
+    const { runRfbOutreachV5FollowupTests } = require("../src/services/rfb-outreach-v5-followup.test") as
+      typeof import("../src/services/rfb-outreach-v5-followup.test");
+    const rv5 = await runRfbOutreachV5FollowupTests({ log: false });
+    passed += rv5.passed;
+    failed += rv5.failed;
+    for (const f of rv5.failures) failures.push("rfb-outreach-v5-followup: " + f);
+    console.log(`  rfb-outreach-v5-followup: ${rv5.passed} passed, ${rv5.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-outreach-v5-followup: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Incident 2026-09-28: GET /admin/crm/sent-log filtered contact_email in
 // memory AFTER listSentMessages()'s platform-wide LIMIT (default 500), so
 // `?since_hours=all&contact_email=x` returned count 0 for producers whose
@@ -52320,6 +52811,27 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-claim-domeneregel: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-eierskifte, slice 6
+// (punkt 4 A): a rule-1 code to a free-mail farm address gives ownership but
+// withholds the «Verifisert» badge (like P2); the owner's «Bestillinger» card
+// says why. Pins getDb() to its own in-memory DB and stubs the e-mail
+// transporter (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-11-06 slice 6: rule-1 free-mail claim withholds the badge ──");
+  try {
+    const { runRfbClaimGratisEpostMerkeTests } = require("../src/routes/rfb-claim-gratis-epost-merke.test") as
+      typeof import("../src/routes/rfb-claim-gratis-epost-merke.test");
+    const gm = await runRfbClaimGratisEpostMerkeTests({ log: false });
+    passed += gm.passed;
+    failed += gm.failed;
+    for (const f of gm.failures) failures.push("rfb-claim-gratis-epost-merke: " + f);
+    console.log(`  rfb-claim-gratis-epost-merke: ${gm.passed} passed, ${gm.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-claim-gratis-epost-merke: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -52908,6 +53420,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-22-rfb-sammenslatt-dublett-svarer-paa-info-og-card: a
+// merged-away duplicate is 404 on every public by-id surface. Swaps the getDb()
+// singleton and OWNER_VISIBILITY_ENFORCE_BY_ID (restored in finally) —
+// runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-22-rfb-sammenslatt-dublett: merged duplicate not public by id ──");
+  try {
+    const { runMergedDuplicateVisibilityTests } = require("../src/routes/merged-duplicate-visibility.test") as
+      typeof import("../src/routes/merged-duplicate-visibility.test");
+    const md = await runMergedDuplicateVisibilityTests({ log: false });
+    passed += md.passed;
+    failed += md.failed;
+    for (const f of md.failures) failures.push("merged-duplicate-visibility: " + f);
+    console.log(`  merged-duplicate-visibility: ${md.passed} passed, ${md.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("merged-duplicate-visibility: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S1a points 3+4: working
 // unsubscribe (/avmeld/:token, suppression, List-Unsubscribe headers; flag
 // OUTREACH_UNSUBSCRIBE_ENABLED) and the customer-service lock visible to the
@@ -53376,6 +53908,27 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-14-rfb-nattjobb-ny-nettside-kjede: a profile whose
+// website was applied from the review queue goes through the rest of the
+// nightly chain (ranked first in steps 1/3/4/5, homepage_provenance between
+// 3 and 4, report + stamp) — AK-C2-1..3. Pins a fresh in-memory DB per block
+// (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-14-rfb-nattjobb-ny-nettside-kjede: rfb-enrichment-new-website-chain ──");
+  try {
+    const { runRfbEnrichmentNewWebsiteChainTests } = require("../src/services/rfb-enrichment-new-website-chain.test") as
+      typeof import("../src/services/rfb-enrichment-new-website-chain.test");
+    const rnw = await runRfbEnrichmentNewWebsiteChainTests({ log: false });
+    passed += rnw.passed;
+    failed += rnw.failed;
+    for (const f of rnw.failures) failures.push("rfb-enrichment-new-website-chain: " + f);
+    console.log(`  rfb-enrichment-new-website-chain: ${rnw.passed} passed, ${rnw.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-enrichment-new-website-chain: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-koer, slice
 // B1 step 1: the nightly enrichment preview's read-only
 // contact_email_not_in_knowledge count (DNS buckets, website split, counts
@@ -53759,6 +54312,20 @@ runSerial(async () => {
     failed++;
     failures.push("rfb-synlig-faq-og-fylkessider: unexpected error: " + String(err?.message || err));
   }
+
+  // Page titles in the words people search for (A2A dev-request 2026-12-25-rfb-titler-etter-sok)
+  try {
+    const { runRfbTitlerEtterSokTests } = require("../src/routes/rfb-titler-etter-sok.test") as
+      typeof import("../src/routes/rfb-titler-etter-sok.test");
+    const tes = await runRfbTitlerEtterSokTests({ log: false });
+    passed += tes.passed;
+    failed += tes.failed;
+    for (const f of tes.failures) failures.push("rfb-titler-etter-sok: " + f);
+    console.log(`  rfb-titler-etter-sok: ${tes.passed} passed, ${tes.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-titler-etter-sok: unexpected error: " + String(err?.message || err));
+  }
 });
 
 // dev-request 2026-10-16-berikelse-ruting-og-beskrivelseskø-innsyn (S1):
@@ -54046,6 +54613,27 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("gardssalg-owner-address: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-11-01-opplevagent-drikkeprodusent-selvregistrering, skive 5:
+// a self-registered sole proprietorship (ENK) shows no street address,
+// postnummer or map point on any public surface until the owner confirms the
+// visiting address (draft page / owner portal / owner address save).
+// Swaps getDb() + env — runSerial.
+runSerial(async () => {
+  console.log("\n── selvregistrering skive 5: ENK-adressen vises først når eieren har bekreftet den ──");
+  try {
+    const { runGardssalgEnkAddressTests } = require("../src/routes/gardssalg-enk-address.test") as
+      typeof import("../src/routes/gardssalg-enk-address.test");
+    const r = await runGardssalgEnkAddressTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("gardssalg-enk-address: " + f);
+    console.log(`  gardssalg-enk-address: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("gardssalg-enk-address: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -54422,6 +55010,26 @@ runSerial(async () => {
   }
 });
 
+// Punkt 5 A: the /eier login form gives the same answer for every address,
+// limits attempts per IP and per profile, and the no-JS route makes no HTTP
+// call to itself. Swaps the getDb() singleton, the email transporter and
+// global fetch (restored in finally) — runSerial.
+runSerial(async () => {
+  console.log("\n── punkt 5 A: /eier login — same answer for every address, attempt limits ──");
+  try {
+    const { runOwnerLoginLiktSvarTests } = require("../src/routes/owner-login-likt-svar.test") as
+      typeof import("../src/routes/owner-login-likt-svar.test");
+    const r = await runOwnerLoginLiktSvarTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-login-likt-svar: " + f);
+    console.log(`  owner-login-likt-svar: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-login-likt-svar: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S1b punkt 5: one owner
 // login (OWNER_UNIFIED_SESSION_ENABLED), isVerifiedOwner gate on every owner
 // endpoint (OWNER_VERIFIED_OWNER_GATE_ENABLED), logout revocation, ISO
@@ -54690,6 +55298,26 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("owner-features-s2c2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren S1: the per-producer
+// card (/agents/:id/card) follows visibility.ai_assistants (audience "ai"); the
+// customer-service confirmation still verifies for an owner with AI off.
+// Swaps getDb() and env — runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren S1: kortet følger KI-bryteren ──");
+  try {
+    const { runCardAiSwitchTests } = require("../src/routes/card-ai-switch.test") as
+      typeof import("../src/routes/card-ai-switch.test");
+    const r = await runCardAiSwitchTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("card-ai-switch: " + f);
+    console.log(`  card-ai-switch: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("card-ai-switch: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -55255,6 +55883,24 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("organic-owner-gate-s3c2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Daniel 2026-12-22: no unverified «økologisk» on any public read (no flag).
+// Swaps the getDb() singleton, env vars and console.log — runSerial.
+runSerial(async () => {
+  console.log("\n── økologi: lesegaranti (ingen uverifisert «økologisk» offentlig) ──");
+  try {
+    const { runOrganicReadGuaranteeTests } = require("../src/services/organic-read-guarantee.test") as
+      typeof import("../src/services/organic-read-guarantee.test");
+    const r = await runOrganicReadGuaranteeTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("organic-read-guarantee: " + f);
+    console.log(`  organic-read-guarantee: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("organic-read-guarantee: unexpected error: " + String(err?.message || err));
   }
 });
 
@@ -57317,6 +57963,29 @@ runSerial(async () => {
   }
 });
 
+// «Produsentløftet» P5 (dev-request 2026-12-15-produsentloftet-p5-ai-flatene-svarer-produsenter):
+// the section for producers in /llms.txt on both sites (AK1), the addition to
+// the server instructions over a real MCP session and against the stored
+// contract (AK2), the agent card's register skill, the four guides (AK4) and
+// the weekly search report's row per guide. Swaps the shared DB singleton and
+// the experiences modules for its own, sets its flags, and restores all of
+// them in its finally.
+runSerial(async () => {
+  console.log("\n── produsentloftet-p5 (AI-flatene svarer produsenter) ──");
+  try {
+    const { runProdusentloftetP5Tests } = require("../src/routes/produsentloftet-p5.test") as
+      typeof import("../src/routes/produsentloftet-p5.test");
+    const r = await runProdusentloftetP5Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("produsentloftet-p5: " + f);
+    console.log(`  produsentloftet-p5: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("produsentloftet-p5: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-12-04-kryssplattform-lik-epost-sperrer-begge-veier, S2
 // (AK3): GET /admin/cross-platform-overlap — READ-ONLY pairing of RFB and
 // Opplevagent cold sends to the same producer (ids, match kind, dates only).
@@ -57337,6 +58006,96 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-filter,
+// S2 (RFB): lokal_discover's optional `added_since` — only profiles listed at or
+// after it, newest first, behind the same visibility gates; without it the
+// answer is as before; malformed dates are refused. Own in-memory DB (restored
+// in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── lokal_discover added_since (nye siden-filter) ──");
+  try {
+    const { runRfbDiscoverAddedSinceTests } = require("../src/routes/rfb-discover-added-since.test") as
+      typeof import("../src/routes/rfb-discover-added-since.test");
+    const r = await runRfbDiscoverAddedSinceTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-discover-added-since: " + f);
+    console.log(`  rfb-discover-added-since: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-discover-added-since: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-12-15-produsentloftet-p2-forsidene-ryddes («Produsentløftet»
+// P2): the front pages tidied behind RFB_FORSIDE_V2_ENABLED,
+// OPPLEVAGENT_FORSIDE_V2_ENABLED and OPPLEVAGENT_APENT_FOR_ALLE_TEKST_ENABLED.
+// Five parts in order and no trade words (AK1), the pages for sales channels
+// and market networks linked from the search page and the footer (AK3), the
+// daily six with a fixed clock (AK4), Opplevagent's band, no code block and no
+// box for a merged category or a dissolved county (AK5), flags off = as before
+// (AK6). Swaps the shared DB singleton and Date.now for its own and restores
+// them in its finally — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── Produsentløftet P2: forsidene ryddet ──");
+  try {
+    const { runProdusentloftetP2Tests } = require("../src/routes/produsentloftet-p2.test") as
+      typeof import("../src/routes/produsentloftet-p2.test");
+    const r = await runProdusentloftetP2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("produsentloftet-p2: " + f);
+    console.log(`  produsentloftet-p2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("produsentloftet-p2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-filter,
+// S2 (Opplevagent): discover_experiences' optional `added_since` — only
+// experiences published at or after it, newest first, behind the same publish
+// gate; without it the answer is as before; malformed dates are refused.
+// discover_gardssalg gets no field (no visible-since column). Own in-memory
+// experiences DB (module cache restored in finally) — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── discover_experiences added_since (nye siden-filter) ──");
+  try {
+    const { runOpplevagentDiscoverAddedSinceTests } = require("../src/routes/opplevagent-discover-added-since.test") as
+      typeof import("../src/routes/opplevagent-discover-added-since.test");
+    const r = await runOpplevagentDiscoverAddedSinceTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevagent-discover-added-since: " + f);
+    console.log(`  opplevagent-discover-added-since: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevagent-discover-added-since: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// «Produsentløftet» P4 (dev-request 2026-12-15-produsentloftet-p4-sjekk-og-lavere-terskel-inn):
+// the check on /selger (the card is lokal_info's answer, AK1/AK2), the two
+// forms on both sites over real HTTP, the queue and its age in the morning
+// report (AK3–AK6), and selger.html's script against a fake page. Swaps the
+// shared DB singleton for its own in-memory DB, sets its flags, ADMIN_KEY and
+// the e-mail service's sendRaw, and restores all of them in its finally.
+runSerial(async () => {
+  console.log("\n── produsentloftet-p4 (sjekken og veiene inn) ──");
+  try {
+    const { runProdusentloftetP4Tests } = require("../src/routes/produsentloftet-p4.test") as
+      typeof import("../src/routes/produsentloftet-p4.test");
+    const r = await runProdusentloftetP4Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("produsentloftet-p4: " + f);
+    console.log(`  produsentloftet-p4: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("produsentloftet-p4: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // POST /admin/runs (2026-12-13): validateEnvelope() rejects an empty or
 // prefix-only run_id ("experiences-harvest-") and a present-but-empty
 // started_at; a missing started_at stays accepted. Pure, no DB.
@@ -57353,5 +58112,465 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("admin-runs-validate-envelope: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut: the
+// monthly owner report's send job (dry run, guards, ledger, control copy,
+// one-click unsubscribe, the two additions in the template). Own in-memory
+// DB behind the routes' seams, injected sender and MX lookup, env restored in
+// its finally — runSerial.
+runSerial(async () => {
+  console.log("\n── owner-monthly-report-job (Produsentløftet P3) ──");
+  try {
+    const { runOwnerMonthlyReportJobTests } = require("../src/services/owner-monthly-report-job.test") as
+      typeof import("../src/services/owner-monthly-report-job.test");
+    const r = await runOwnerMonthlyReportJobTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("owner-monthly-report-job: " + f);
+    console.log(`  owner-monthly-report-job: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("owner-monthly-report-job: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A2A dev-request 2026-12-04-rfb-epostkilde-porttester-i-ci-og-foreldet-1b-tekst,
+// S1: the e-mail source-gate suite for POST /admin/rfb-contact-extraction
+// (rejected_not_on_site, source_url provenance, backfill_from_contact_email,
+// fill-only, locks) now runs in CI. Swaps the shared DB singleton for its own
+// in-memory DB, mocks globalThis.fetch and ADMIN_KEY/ANTHROPIC_API_KEY, and
+// restores all of them in its finally — runSerial, tail position.
+runSerial(async () => {
+  console.log("\n── admin-rfb-contact-extraction (e-postkilde-port) ──");
+  try {
+    const { runAdminRfbContactExtractionTests } = require("../src/routes/admin-rfb-contact-extraction.test") as
+      typeof import("../src/routes/admin-rfb-contact-extraction.test");
+    const r = await runAdminRfbContactExtractionTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("admin-rfb-contact-extraction: " + f);
+    console.log(`  admin-rfb-contact-extraction: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-rfb-contact-extraction: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// «Produsentløftet» P1 (A2A dev-request 2026-12-15-produsentloftet-p1-loftet-
+// og-tekstene), behind PRODUSENTLOFTET_ENABLED. The page «Slik rangerer vi»:
+// the ordering code is read from the source and compared with the snapshot
+// the page is written from (a new factor fails here), and none of that code
+// names anything that is paid for. Routes, footer, terms of purchase and
+// sitemap follow the flag. The route blocks set process.env and restore it;
+// «For tilbydere» runs with its own :memory: experiences database.
+runSerial(async () => {
+  console.log("\n── Slik rangerer vi: the page matches the ordering code, no payment in any sort ──");
+  try {
+    const { runSlikRangererViTests } = require("../src/routes/slik-rangerer-vi.test") as
+      typeof import("../src/routes/slik-rangerer-vi.test");
+    const r = await runSlikRangererViTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("slik-rangerer-vi: " + f);
+    console.log(`  slik-rangerer-vi: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("slik-rangerer-vi: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-17-rfb-sok-stikkord-proves-innenfor-avstanden: discover()
+// tries the soft tag filter among the producers inside the exact radius, not
+// among the bounding box's rows. Own in-memory DB.
+runSerial(async () => {
+  console.log("\n── discover(): the keyword is tried within the distance ──");
+  try {
+    const { runTagsWithinDistanceTests } = require("../src/services/marketplace-tags-within-distance.test") as
+      typeof import("../src/services/marketplace-tags-within-distance.test");
+    const r = await runTagsWithinDistanceTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("tags-within-distance: " + f);
+    console.log(`  tags-within-distance: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("tags-within-distance: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The promise and its texts, the profile banner with the profile's own
+// number, the click counter (its own :memory: database), the top of «For
+// produsenter» and «For tilbydere», the greeting, and flag off = as before.
+runSerial(async () => {
+  console.log("\n── Produsentløftet P1: texts, profile banner, click counter, For produsenter / For tilbydere ──");
+  try {
+    const { runProdusentloftetTests } = require("../src/services/produsentloftet.test") as
+      typeof import("../src/services/produsentloftet.test");
+    const r = await runProdusentloftetTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("produsentloftet: " + f);
+    console.log(`  produsentloftet: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("produsentloftet: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// WebMCP trial, Rett fra Bonden (A2A dev-request 2026-12-21-webmcp-forsok-
+// leseverktoy-for-sok-paa-nettsidene, S1 + S2 + S4), behind RFB_WEBMCP_ENABLED:
+// the shared module's two shapes, the pages with the switch off and on, the
+// endpoint against /sok for «honning», no conversation, the 'webmcp' channel.
+// Own :memory: database and loopback server; sets and restores the switch.
+runSerial(async () => {
+  console.log("\n── WebMCP (Rett fra Bonden): one read-only search tool, same producers as /sok ──");
+  try {
+    const { runRfbWebMcpTests } = require("../src/routes/rfb-webmcp.test") as
+      typeof import("../src/routes/rfb-webmcp.test");
+    const r = await runRfbWebMcpTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-webmcp: " + f);
+    console.log(`  rfb-webmcp: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-webmcp: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The map of Norway for Rett fra Bonden's new pages (A2A dev-request
+// 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S1), behind
+// RFB_FORSIDE_V3_ENABLED and RFB_FOR_PRODUSENTER_V2_ENABLED: the points and the
+// search against /sok, no conversation, the 'kart' channel, the packed files;
+// and the 3D map's own arithmetic and build step. Own :memory: database,
+// loopback server and temp folder; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The map of Norway (Rett fra Bonden): points, search and packed files ──");
+  try {
+    const { runRfbKartTests } = require("../src/routes/rfb-kart.test") as typeof import("../src/routes/rfb-kart.test");
+    const { runKart3dTests } = require("../src/kart3d/kart3d.test") as typeof import("../src/kart3d/kart3d.test");
+    for (const [name, run] of [["rfb-kart", runRfbKartTests], ["kart3d", runKart3dTests]] as const) {
+      const r = await run({ log: false });
+      passed += r.passed;
+      failed += r.failed;
+      for (const f of r.failures) failures.push(`${name}: ${f}`);
+      console.log(`  ${name}: ${r.passed} passed, ${r.failed} failed`);
+    }
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-kart: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A producer that shows only the place cannot be located through the search (A2A dev-request
+// 2026-12-22-rfb-sok-avstand-for-skjult-adresse): no distance on /sok, REST, MCP, A2A, the offers and /reise, and no
+// score, radius or order that depends on the exact position. Own :memory: database and loopback server.
+runSerial(async () => {
+  console.log("\n── A hidden address is not given away by a distance (Rett fra Bonden) ──");
+  try {
+    const { runRfbSkjultAdresseAvstandTests } = require("../src/routes/rfb-skjult-adresse-avstand.test") as typeof import("../src/routes/rfb-skjult-adresse-avstand.test");
+    const r = await runRfbSkjultAdresseAvstandTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-skjult-adresse-avstand: " + f);
+    console.log(`  rfb-skjult-adresse-avstand: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-skjult-adresse-avstand: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The new front page for buyers (same A2A dev-request, S2), behind RFB_FORSIDE_V3_ENABLED: today's page and head with
+// the switch off, everything in the HTML without script, the daily conversation, the words over the hits, where every
+// text comes from. Own :memory: database and loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The new front page for buyers (Rett fra Bonden) ──");
+  try {
+    const { runRfbForsideV3Tests } = require("../src/routes/rfb-forside-v3.test") as typeof import("../src/routes/rfb-forside-v3.test");
+    const r = await runRfbForsideV3Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-forside-v3: " + f);
+    console.log(`  rfb-forside-v3: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-forside-v3: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The new top of «For produsenter» (same A2A dev-request, S3), behind RFB_FOR_PRODUSENTER_V2_ENABLED: the page with the
+// switch off, the head, menu, anchors and questions unchanged with it on, the check with the real name search, and where
+// every text comes from. Own :memory: database and loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The new top of «For produsenter» (Rett fra Bonden) ──");
+  try {
+    const { runRfbForProdusenterV2Tests } = require("../src/routes/rfb-for-produsenter-v2.test") as typeof import("../src/routes/rfb-for-produsenter-v2.test");
+    const r = await runRfbForProdusenterV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-for-produsenter-v2: " + f);
+    console.log(`  rfb-for-produsenter-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-for-produsenter-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The two new pages open to a share of the visitors, and their anonymous report (same A2A dev-request, S5 parts 2 and
+// 3): who gets which page, robots get today's, the comparison from stored visits, what the report stores. Own :memory:
+// database and loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── A share of the visitors, and the pages' report (Rett fra Bonden) ──");
+  try {
+    const { runRfbAndelOgMaalingTests } = require("../src/routes/rfb-andel-og-maaling.test") as typeof import("../src/routes/rfb-andel-og-maaling.test");
+    const r = await runRfbAndelOgMaalingTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-andel-og-maaling: " + f);
+    console.log(`  rfb-andel-og-maaling: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-andel-og-maaling: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The words on the two new pages (same A2A dev-request, AK12) are the approved ones, letter for letter. No database.
+runSerial(async () => {
+  console.log("\n── The approved words on the two new pages (Rett fra Bonden) ──");
+  try {
+    const { runRfbNyeForsiderTeksterTests } = require("../src/routes/rfb-nye-forsider-tekster.test") as typeof import("../src/routes/rfb-nye-forsider-tekster.test");
+    const r = await runRfbNyeForsiderTeksterTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-nye-forsider-tekster: " + f);
+    console.log(`  rfb-nye-forsider-tekster: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-nye-forsider-tekster: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The words on the map and the subpages (A2A dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, AK8): the
+// approved ones letter for letter, and no switch on in fly.toml while a word it shows waits. No database.
+runSerial(async () => {
+  console.log("\n── The words on the map and the subpages (Rett fra Bonden) ──");
+  try {
+    const { runRfbUndersiderTeksterTests } = require("../src/routes/rfb-undersider-tekster.test") as typeof import("../src/routes/rfb-undersider-tekster.test");
+    const r = runRfbUndersiderTeksterTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-undersider-tekster: " + f);
+    console.log(`  rfb-undersider-tekster: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-undersider-tekster: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The producers' profiles in the new look and the ground close to the farms (A2A dev-request
+// 2026-12-24-rfb-nye-undersider-kart-og-profiler, S2 + S3), behind RFB_PROFIL_V2_ENABLED: off as before, on with every
+// fact in the HTML, the owner's choices kept. Own :memory: database, loopback server and temp folder; sets and restores
+// the switches.
+runSerial(async () => {
+  console.log("\n── The producers' profiles in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbProfilV2Tests } = require("../src/routes/rfb-profil-v2.test") as typeof import("../src/routes/rfb-profil-v2.test");
+    const r = await runRfbProfilV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-profil-v2: " + f);
+    console.log(`  rfb-profil-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-profil-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The pages with a list of producers in the new look (the same A2A dev-request, S4), behind RFB_LISTER_V2_ENABLED: off as
+// before, on with every producer and every fact in the HTML, in the same order. Own :memory: database and loopback
+// server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The lists of producers in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbListerV2Tests } = require("../src/routes/rfb-lister-v2.test") as typeof import("../src/routes/rfb-lister-v2.test");
+    const r = await runRfbListerV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-lister-v2: " + f);
+    console.log(`  rfb-lister-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-lister-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The other pages in the new look (the same A2A dev-request, S5), behind RFB_SIDER_V2_ENABLED: the pages one reads, the
+// forms, «Langs veien», the market networks, the conversations, /selger and the pages for what is not there. Off as
+// before, on with every sentence, link and field. Own :memory: database and loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The other pages in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbSiderV2Tests } = require("../src/routes/rfb-sider-v2.test") as typeof import("../src/routes/rfb-sider-v2.test");
+    const r = await runRfbSiderV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sider-v2: " + f);
+    console.log(`  rfb-sider-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sider-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The short film on each of the two new pages (same A2A dev-request, S4), behind RFB_FORKLARINGSFILM_ENABLED: nothing
+// while off, nothing fetched before it is started, sent in parts, and the four films as they are. Loopback server.
+runSerial(async () => {
+  console.log("\n── The films on the two new pages (Rett fra Bonden) ──");
+  try {
+    const { runRfbForklaringsfilmTests } = require("../src/routes/rfb-forklaringsfilm.test") as typeof import("../src/routes/rfb-forklaringsfilm.test");
+    const r = await runRfbForklaringsfilmTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-forklaringsfilm: " + f);
+    console.log(`  rfb-forklaringsfilm: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-forklaringsfilm: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// What the open pages and streams show of a search or a conversation: no position, no browser string, no e-mail address
+// or phone number the asker wrote (src/utils/public-record.ts). Own :memory: database and loopback server.
+runSerial(async () => {
+  console.log("\n── What is open of a search or a conversation ──");
+  try {
+    const { runPublicRecordTests } = require("../src/utils/public-record.test") as typeof import("../src/utils/public-record.test");
+    const r = await runPublicRecordTests();
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("public-record: " + f);
+    console.log(`  public-record: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("public-record: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The secret preview of the two new pages (same A2A dev-request, S5): no key, the link, the cookie, what the preview
+// shows while others get today's pages, and the end. Own :memory: database and loopback server; restores the switches.
+runSerial(async () => {
+  console.log("\n── The preview of the two new pages (Rett fra Bonden) ──");
+  try {
+    const { runRfbForhandsvisningTests } = require("../src/middleware/rfb-forhandsvisning.test") as typeof import("../src/middleware/rfb-forhandsvisning.test");
+    const r = await runRfbForhandsvisningTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-forhandsvisning: " + f);
+    console.log(`  rfb-forhandsvisning: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-forhandsvisning: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// WebMCP trial, Opplevagent (A2A dev-request 2026-12-21-webmcp-forsok-
+// leseverktoy-for-sok-paa-nettsidene, S3 + S4), behind OPPLEVAGENT_WEBMCP_ENABLED:
+// the shared module with Opplevagent's tool, the pages with the switch off and
+// on, the endpoint against /sok for «fjord», no conversation, the 'webmcp'
+// channel for experiences. Own :memory: databases and loopback server; sets
+// and restores the switch.
+runSerial(async () => {
+  console.log("\n── WebMCP (Opplevagent): one read-only search tool, same experiences as /sok ──");
+  try {
+    const { runOpplevagentWebMcpTests } = require("../src/routes/opplevagent-webmcp.test") as
+      typeof import("../src/routes/opplevagent-webmcp.test");
+    const r = await runOpplevagentWebMcpTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevagent-webmcp: " + f);
+    console.log(`  opplevagent-webmcp: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevagent-webmcp: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// HTML codes («G&#229;rd») in producer descriptions: the shared decoding in
+// description-quality, the write doors, every public reader, and that decoded
+// text never becomes markup on a page. Own :memory: database and loopback
+// server.
+runSerial(async () => {
+  console.log("\n── HTML codes in descriptions: decoded where text is stored and where it is read ──");
+  try {
+    const { runHtmlEntityDescriptionsTests } = require("../src/routes/html-entity-descriptions.test") as
+      typeof import("../src/routes/html-entity-descriptions.test");
+    const r = await runHtmlEntityDescriptionsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("html-entity-descriptions: " + f);
+    console.log(`  html-entity-descriptions: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("html-entity-descriptions: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// POST /admin/agents/html-entity-sweep, the one-off cleanup of the stored
+// codes: dry run, locks, audit rows, write pause, cap. Own :memory: databases.
+runSerial(async () => {
+  console.log("\n── POST /admin/agents/html-entity-sweep ──");
+  try {
+    const { runAdminAgentsHtmlEntitySweepTests } = require("../src/routes/admin-agents-html-entity-sweep.test") as
+      typeof import("../src/routes/admin-agents-html-entity-sweep.test");
+    const r = await runAdminAgentsHtmlEntitySweepTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("html-entity-sweep: " + f);
+    console.log(`  html-entity-sweep: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("html-entity-sweep: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// The new pages of Rett fra Bonden, S0 (A2A dev-request 2026-12-22-rfb-nye-
+// forsider-kjopere-og-produsenter, AK2): what AI assistants get (MCP, A2A, the
+// API, llms.txt, the agent card, the front page's head and Markdown version …)
+// against rfb-ai-surfaces.golden.txt, and the same with the new pages' flags
+// on. Two child processes of the real app on their own copies of the test data.
+runSerial(async () => {
+  console.log("\n── AI surfaces (Rett fra Bonden): the same answers with the new pages off and on ──");
+  try {
+    const { runRfbAiSurfacesContractTests } = require("./rfb-ai-surfaces-contract.test") as
+      typeof import("./rfb-ai-surfaces-contract.test");
+    const r = await runRfbAiSurfacesContractTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-ai-surfaces: " + f);
+    console.log(`  rfb-ai-surfaces: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-ai-surfaces: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// agentplatform.no's front page as a way into the three services (A2A dev-request
+// 2026-12-25-agentplatform-no-renovering): the lights on its map, the veil the
+// services' front pages start under for a visit from there, and the files it
+// serves. Loopback servers and a temp folder; no database.
+runSerial(async () => {
+  console.log("\n── agentplatform.no: the map and the way into the three services ──");
+  try {
+    const { runParaplyTests } = require("../src/services/paraply.test") as typeof import("../src/services/paraply.test");
+    const r = await runParaplyTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("paraply: " + f);
+    console.log(`  paraply: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("paraply: unexpected error: " + String(err?.message || err));
   }
 });

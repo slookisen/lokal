@@ -148,7 +148,15 @@ export async function runRfbOutreachPromiseGivenTests(opts: { log?: boolean } = 
     assertEq(emails.includes("post@followup.pg-test.no"), false, "AK1: latest send rfb-outreach-v4-followup -> not a candidate");
     assertEq(emails.includes("post@first.pg-test.no"), true, "AK2: one older first send, no follow-up -> still a candidate");
     assertEq(emails.includes("post@ledger.pg-test.no"), false, "g1: ledger second touch 'sent' (no CRM template) -> held");
-    assertEq(emails.includes("post@reserved.pg-test.no"), true, "g2: 'reserved' second touch is not counted");
+    // 'reserved' is not promise_given; since dev-request 2026-12-13-
+    // oppfolgingstekster-uten-loftet-rfb-og-opplevagent-runde-2-3 the gate
+    // holds it under the two-touch limit instead (max_two_touches counts
+    // reserved/sent/unknown second touches — services/rfb-outreach-two-touch.ts).
+    assertEq(
+      [promise.hasRfbPromiseGiven(db as any, "post@reserved.pg-test.no"), emails.includes("post@reserved.pg-test.no"), second.body?.suppressed_counts?.max_two_touches],
+      [false, false, 3],
+      "g2: 'reserved' second touch is not promise_given; held as max_two_touches (with the 'sent' ledger row and the two-send follow-up)",
+    );
     assertEq(emails.includes("post@malformed.pg-test.no"), true, "g3: malformed raw_metadata -> no throw, not held");
     assertEq(second.body?.suppressed_counts?.promise_given, 2, "g4: suppressed_counts.promise_given counts both held rows");
     const first = callRouteSync(candidatesRouter, { mode: "first" }, auth);

@@ -1740,7 +1740,7 @@ curl -X POST https://rettfrabonden.com/api/marketplace/register \
       try {
         var searchUrl = '/api/marketplace/search?q=' + encodeURIComponent(query) + '&limit=50';
         if (userLat && userLng && !forceHeleNorge) {
-          searchUrl += '&lat=' + userLat + '&lng=' + userLng + '&radius=30';
+          searchUrl += '&lat=' + userLat.toFixed(3) + '&lng=' + userLng.toFixed(3) + '&radius=30';
         }
         if (forceHeleNorge) {
           searchUrl += '&heleNorge=true';

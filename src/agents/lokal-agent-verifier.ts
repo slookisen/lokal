@@ -3053,6 +3053,11 @@ export async function runVerifierBatch(opts: {
   truncated?: boolean;
   // S5c: candidates never started because of deadlineAt.
   not_processed?: number;
+  // F4 (2026-09-19-prod-event-loop-stall-mcp-unhealthy): longest synchronous
+  // stretch (ms, integer) of any single agent between two awaits, and the
+  // agent it belonged to. 0 / null when no agent ran.
+  syncMaxMs?: number;
+  syncMaxAgentId?: string | null;
 }> {
   const db = opts.db ?? getDb();
   const limit = opts.batchSize ?? 30;
@@ -3098,16 +3103,38 @@ export async function runVerifierBatch(opts: {
   let startedCount = 0;
   let truncated = false;
 
+  // F4: per-agent synchronous-time measurement. A segment runs from the agent's
+  // start (or from an `aw` await resuming) until the next `aw` await or the
+  // agent's end; the longest segment is reported as syncMaxMs.
+  let syncMaxMs = 0;
+  let syncMaxAgentId: string | null = null;
+  let segStartedAt = 0;
+  let segAgentId: string | null = null;
+  const segStart = (): void => { segStartedAt = performance.now(); };
+  const segEnd = (): void => {
+    const ms = performance.now() - segStartedAt;
+    if (ms > syncMaxMs) { syncMaxMs = ms; syncMaxAgentId = segAgentId; }
+  };
+  const aw = async <T>(p: Promise<T> | T): Promise<T> => {
+    segEnd();
+    try { return await p; } finally { segStart(); }
+  };
+
   for (const agent of candidates) {
     if (opts.deadlineAt !== undefined && nowMs() >= opts.deadlineAt) {
       truncated = true;
       break;
     }
+    // F4: hand the thread back between agents so a CPU-heavy agent cannot
+    // run back-to-back with the next one (not before the first agent).
+    if (startedCount > 0) await new Promise<void>((r) => setImmediate(r));
     startedCount++;
+    segAgentId = agent.id;
+    segStart();
     const probe = opts.headProbe ?? headProbe;
-    const httpStatus = agent.website ? await probe(agent.website) : null;
+    const httpStatus = agent.website ? await aw(probe(agent.website)) : null;
     const brreg = opts.brregLookup
-      ? await opts.brregLookup(agent.name, agent.location_city || null).catch(() => null)
+      ? await aw(opts.brregLookup(agent.name, agent.location_city || null).catch(() => null))
       : null;
 
     const products = parseProducts(agent.products);
@@ -3304,7 +3331,7 @@ export async function runVerifierBatch(opts: {
     let probeResult: { status: number; ok: boolean; durationMs: number } | null = null;
     let urlDemoted = false;
     if (agent.website) {
-      probeResult = await probeAgentUrl(agent.website, { fetchImpl: opts.urlProbeFetch });
+      probeResult = await aw(probeAgentUrl(agent.website, { fetchImpl: opts.urlProbeFetch }));
       if (!probeResult.ok) {
         console.log(
           `[enrichment] URL probe failed for agent ${agent.id}: status=${probeResult.status}`
@@ -3581,7 +3608,7 @@ export async function runVerifierBatch(opts: {
         })),
       };
       if (wideAddress.decision === "judge" && newVerification === "verified") {
-        const wideJudge = await computeSecondLineVerification({
+        const wideJudge = await aw(computeSecondLineVerification({
           producer_name: agent.name ?? null,
           city: agent.location_city ?? null,
           about: agent.about,
@@ -3598,7 +3625,7 @@ export async function runVerifierBatch(opts: {
           evidence: wideRuleJudgeEvidence(wideAddress.values),
           judgeFn: opts.secondLineJudgeFn,
           judgeUnavailable: judgeRun.gave_up,
-        });
+        }));
         judgeInfraFailure = wideJudge.judge_infra_failure === true;
         judgeUnavailable = wideJudge.judge_unavailable === true;
         if (judgeInfraFailure) {
@@ -3706,7 +3733,7 @@ export async function runVerifierBatch(opts: {
           : null;
         const listingRef = listingMod && listingRow ? listingMod.listingRefForAgent(agent.agent_url, listingRow.tags) : null;
         let listingEvidence: ListingEvidenceResult | null = null;
-        const secondLine = await computeSecondLineVerification({
+        const secondLine = await aw(computeSecondLineVerification({
           producer_name: agent.name ?? null,
           city: agent.location_city ?? null,
           about: agent.about,
@@ -3742,7 +3769,7 @@ export async function runVerifierBatch(opts: {
                   ),
               }
             : {}),
-        });
+        }));
         const listingResult = listingEvidence as ListingEvidenceResult | null;
         // A listing that could not be read right now (timeout, 5xx, 429, …) is
         // treated like a judge outage: no verdict, a row the second line
@@ -3887,10 +3914,10 @@ export async function runVerifierBatch(opts: {
           const terminalReason: "non_producer_entity" | "brreg_konkurs" | "brreg_inactive" | null =
             nonProducer.match
               ? "non_producer_entity"
-              : await checkFreshBrregDeathEvidence(
+              : await aw(checkFreshBrregDeathEvidence(
                   { producer_name: agent.name ?? null, website: agent.website ?? null, url: agent.agent_url ?? null },
                   opts.terminalDeathCheckFetch ?? fetch,
-                );
+                ));
           if (terminalReason) {
             newVerification = "terminal_unconfirmable";
             (crossSourceResults as Record<string, unknown>).terminal_reason = terminalReason;
@@ -3992,6 +4019,7 @@ export async function runVerifierBatch(opts: {
       prior_verification_status: agent.verification_status,
       ...(agent.pick_slot ? { pick_slot: agent.pick_slot as VerifierPickSlot } : {}),
     });
+    segEnd();
   }
 
   return {
@@ -4002,6 +4030,8 @@ export async function runVerifierBatch(opts: {
     second_line_judge: { ...judgeRun },
     truncated,
     not_processed: candidates.length - startedCount,
+    syncMaxMs: Math.round(syncMaxMs),
+    syncMaxAgentId,
   };
 }
 

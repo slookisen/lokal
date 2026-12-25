@@ -32,7 +32,7 @@ export interface TestSummary {
 
 // sha256 of the tools/list `result` JSON at lokal main bd1c9e3 (before O5-1).
 // A slice that changes tools/list updates this on purpose (contract rule).
-const TOOLS_LIST_GOLDEN_SHA256 = "ca0b5c861ae68df2121db9fa96187301f5c5884546f6db579f0231d97b7544c3";
+const TOOLS_LIST_GOLDEN_SHA256 = "5070fac0c17c55463114078f22d75d5bed1ef1691f2ec486288923faa8be3a38"; // discover_experiences added_since (S2, 2026-12-14)
 
 // OA-2 §C3 `book.ok`, copied verbatim from the approved text package.
 const OA2_BOOK_OK_NB = "Forespørselen er mottatt ({ref}) og venter på svar fra {produsent}. Besøket er ikke bekreftet. Vi sender en kvittering til {e-post} og et varsel til produsenten, som svarer innen {frist}. Status: {status_url}";

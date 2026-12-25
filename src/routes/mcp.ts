@@ -13,7 +13,10 @@
  * ChatGPT Developer Mode: paste https://rettfrabonden.com/mcp as the MCP URL.
  */
 
+import { publicAgentProductName, withPublicNameKeys } from "../services/organic-public";
 import { mcpPackageVersion } from "../config/mcp-versions";
+import { withProducerInstructions } from "../services/produsent-ai-flater";
+import { isRfbAiSjekkEnabled } from "../services/veier-inn-flags";
 import { Router, Request, Response } from "express";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
@@ -31,9 +34,12 @@ import { addAiUtmParams, aiClientFromHeaders, detectAiClient, sourceClientLabel 
 import { tagMcpToolResults } from "../middleware/ai-profile-links";
 import { getDb } from "../database/init";
 import { isDisplayablePhone } from "../services/contact-normalizer";
-import { isJunkDescription, normalizeProse } from "../services/description-quality";
+import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/description-quality";
 import { geocodingService } from "../services/geocoding-service";
-import { isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
+import { marketsAskedFor, marketsText, producersBesideMarkets } from "../services/rfb-market-search";
+import { placeGivenUp, placeInSearch } from "../services/rfb-search-reading";
+import { isNameMatch, WIDEST_KM, widenedNote, widenSearch } from "../services/rfb-search-widening";
+import { buildSearchNote, formatPlaceLabel, isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
 import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
 import { evaluateStockFreshness } from "../services/supply-graph";
@@ -43,6 +49,7 @@ import { WEBSHOP_T7_NB, webshopLinkActiveFor, webshopLinkedProducts, webshopFetc
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { formatAddressLine } from "../utils/address-format";
 import { preferNamedAssistant } from "../utils/url-utm";
+import { setMcpSessionAssistant } from "../services/mcp-usage-logger";
 import { DRINK_SUBCATEGORIES } from "../services/drink-taxonomy";
 import {
   createCart as svcCreateCart,
@@ -61,18 +68,20 @@ import { buildRequestMeta } from "../services/conversation-service";
 import { isMcpInitializeRequestBody, sendMcpSessionNotFound } from "../services/mcp-session-protocol";
 import { serveMcpRequestWithoutSession, shouldServeUnknownMcpIdStateless, TerminatedMcpIds } from "../services/mcp-stale-id-recovery";
 import { foreignPlaceIn } from "../services/outside-norway";
+import { searchRadiusKm } from "../services/rfb-search-area";
 import { recordMcpDelivery } from "../services/profile-ai-deliveries";
 import { searchCountable } from "../services/search-tracking";
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
 import { BRAND_ENTITIES, brandMcpIcons, RFB_MCP_SERVER_TITLE } from "../config/brand-entities";
 import { publicListableSql, failsProducerRoleGate, isAgentIdPubliclyVisible, notOwnerHiddenSql, ownerHidesAgent, withoutOwnerHidden, isContactHiddenAgentId, withoutContactFields, redactContactText, redactKnowledgeFreeText, HIDDEN_CONTACT_NOTE_NB } from "../services/agent-visibility";
+import { shownUmbrellaType } from "../services/umbrella-indexability";
 import { companyFooterLineHtml } from "../services/company-legal";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { isPaymentsEnabled, isPaymentsLifecycleActive, submitCartWithPayments, resolvePaymentsStripeClient } from "../services/payment-service";
 import { isOrderAgentActionsEnabled, applyBuyerOrderCommand, buyerOrderStatusExtras, postBuyerOrderMessage } from "../services/buyer-order-actions";
 import { isOrderMessagesEnabled, ORDER_MESSAGES_UNTRUSTED_NOTE, ORDER_MESSAGE_MAX_CHARS, ORDER_MESSAGE_RATE_LIMIT } from "../services/order-messages";
 import { norwegianTermsForEnglishQuery } from "../i18n/product-glossary";
-import { MCP_MAX_TOOL_INPUT_ELEMENTS, MCP_MAX_FILTER_LIST, MCP_MAX_SHOPPING_ITEMS, mcpListTooLongResult } from "../services/mcp-input-limits";
+import { MCP_MAX_TOOL_INPUT_ELEMENTS, MCP_MAX_FILTER_LIST, MCP_MAX_SHOPPING_ITEMS, mcpListTooLongResult, parseMcpAddedSince, mcpInvalidAddedSinceResult } from "../services/mcp-input-limits";
 import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenContact, hidesPrices, publicAgentInfo, type PublicFieldChoices } from "../owner-features/enforce";
 import { emailRevealGuardEnabled, revealEmailFor, withKnowledgeEmailNull } from "../services/email-reveal-guard";
 import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
@@ -109,10 +118,78 @@ export function getCatalogProductIdMap(agentId: string, db?: any): Map<string, s
       // First write wins; UNIQUE(agent_id, name_norm) means at most one row anyway.
       if (!map.has(r.name_norm)) map.set(r.name_norm, r.id);
     }
+    withPublicNameKeys(agentId, map, normalizeProductName, conn);
   } catch {
     // Never let a catalog lookup break discovery output — degrade to name-only.
   }
   return map;
+}
+
+/**
+ * The products a producer's card lists: the profile's own list, and, while
+ * RFB_AI_SJEKK_ENABLED is on, in front of it the goods the producer has
+ * stated in the catalog that the profile's list does not have.
+ *
+ * «Ny vare» in the owner portal (source 'owner') and a list the producer
+ * confirmed and an admin entered (source 'admin') are written to the catalog
+ * only, so the card did not have them: an assistant was not told about goods
+ * the owner had entered, and the check on «For produsenter» (rfb-ai-sjekk.ts),
+ * which shows this card, said «Dette mangler: varer» to that owner. The
+ * check says «Dette får en AI-assistent vite om deg», so the card and the
+ * check go together: with the flag off (the default) the card is as before,
+ * byte for byte.
+ *
+ * The stated goods come first: an entry that follows a heading in the
+ * profile's list would be read as part of that heading's group. A row whose
+ * name the profile's list already has is not repeated (the catalog's id and
+ * availability are attached to that line as before).
+ *
+ * The profile's list uses a name in capitals as a heading («🐑 LAM») and
+ * some names as notes (isProductHeader, isProductNoise), and the card
+ * prints a heading without looking at the owner's choice to hide prices. A
+ * catalog row is always one of the producer's goods, so a name in capitals
+ * («HONNING») is handed on with only its first letter in capitals
+ * («Honning»): the same good, the same catalog id (ids go by the name in
+ * lower case), and a line like every other. A name the card would drop as a
+ * note is left out here, so it is not counted as a good the card shows.
+ */
+export function productsForCard(agentId: string, knowledgeProducts: unknown, db?: any): unknown {
+  if (!isRfbAiSjekkEnabled()) return knowledgeProducts;
+  try {
+    const own = Array.isArray(knowledgeProducts) ? knowledgeProducts : [];
+    const known = new Set<string>();
+    for (const p of own) {
+      const ownName = productNameOf(p);
+      // A heading or a note in the profile's list is no good: «HONNING» as a heading does not stand in for the good «Honning».
+      if (!ownName || isProductHeader(ownName) || isProductNoise(ownName)) continue;
+      known.add(normalizeProductName(parseProductPrice(p as any).cleanName));
+    }
+    const rows = (db ?? getDb()).prepare(
+      "SELECT name, name_norm, unit, price_nok, category FROM products WHERE agent_id = ? AND source IN ('owner', 'admin') ORDER BY name COLLATE NOCASE, id"
+    ).all(agentId) as Array<{ name: string; name_norm: string; unit: string | null; price_nok: number | null; category: string | null }>;
+    const stated: Array<{ name: string; price?: string; category?: string }> = [];
+    for (const r of rows) {
+      const written = typeof r.name === "string" ? r.name.trim() : "";
+      if (!written || isProductNoise(written)) continue;
+      const name = isProductHeader(written)
+        ? written.toLocaleLowerCase("nb").replace(/\p{L}/u, (c) => c.toLocaleUpperCase("nb"))
+        : written;
+      // An organic row whose public name is another row's name is that good: the other row stands for it.
+      const shown = publicAgentProductName(agentId, name);
+      if (shown !== name && rows.some((o) => o !== r && o.name_norm === normalizeProductName(shown))) continue;
+      if (isProductHeader(name) || known.has(r.name_norm) || known.has(normalizeProductName(name)) || known.has(normalizeProductName(shown))) continue;
+      known.add(normalizeProductName(name));
+      known.add(normalizeProductName(shown));
+      const amount = typeof r.price_nok === "number" && Number.isFinite(r.price_nok) && r.price_nok > 0 ? r.price_nok : null;
+      const price = amount === null ? undefined
+        : `kr ${Number.isInteger(amount) ? String(amount) : amount.toFixed(2).replace(".", ",")}${r.unit ? `/${r.unit}` : ""}`;
+      stated.push({ name: shown, ...(price ? { price } : {}), ...(r.category ? { category: r.category } : {}) });
+    }
+    return stated.length ? [...stated, ...own] : knowledgeProducts;
+  } catch {
+    // Never let a catalog lookup break the card: the profile's own list, as before.
+    return knowledgeProducts;
+  }
 }
 
 /** One catalog row's availability, as lokal_info annotates a product with it. */
@@ -171,6 +248,7 @@ export function getCatalogAvailabilityMap(
         });
       }
     }
+    withPublicNameKeys(agentId, map, normalizeProductName, conn);
   } catch {
     // Never let a catalog lookup break discovery output — degrade to no availability annotation.
   }
@@ -324,7 +402,7 @@ function errorKindAndSite(err: unknown): string {
  * to tell a listed product from a category label); it is absent when the
  * summary could not be built (no such agent, or a knowledge row that fails).
  */
-interface AgentKnowledgeSummary {
+export interface AgentKnowledgeSummary {
   contact?: any;
   productSummary?: string;
   productsCount: number;
@@ -335,7 +413,7 @@ interface AgentKnowledgeSummary {
 
 // Build contact + product summary for a given agent ID, used by search results.
 // I-F: one row's error leaves its summary out (knowledgeRowOrSkip).
-function getAgentKnowledgeSummary(tool: string, agentId: string, choices?: PublicFieldChoices | null): AgentKnowledgeSummary {
+export function getAgentKnowledgeSummary(tool: string, agentId: string, choices?: PublicFieldChoices | null): AgentKnowledgeSummary {
   return knowledgeRowOrSkip(tool, agentId, { productsCount: 0 }, () => buildAgentKnowledgeSummary(agentId, choices));
 }
 
@@ -385,6 +463,7 @@ export function webshopLinksForMcp(agentId: string): Map<string, { url: string; 
       if (!p.nameNorm || !fetchedDate || map.has(p.nameNorm)) continue;
       map.set(p.nameNorm, { url: webshopProductRedirectUrl(agentId, p.productId), fetchedDate });
     }
+    withPublicNameKeys(agentId, map, normalizeProductName);
   } catch (e) {
     console.error(`[webshop-link] lokal_info link lookup failed for ${agentId}:`, e);
     map.clear();
@@ -735,11 +814,72 @@ export function categoryWordEvidence(
 }
 
 /**
+ * The words a lokal_search result is labelled against (ChatGPT app re-review
+ * 2026-10-03, slices I-W, I-W2 and I-N): the product terms, or — with none —
+ * the category words of the text. Moved out of lokal_search unchanged so the
+ * WebMCP search tool (routes/rfb-webmcp.ts, A2A dev-request
+ * 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene) labels its
+ * rows by the same rule. `unmatched`: discover() found no product name for
+ * the unknown words (DiscoverMeta.unmatchedTerms).
+ */
+export function searchMatchWords(input: {
+  q: string;
+  parsed: { categories?: string[] } & Record<string, unknown>;
+  discoverMeta: DiscoverMeta;
+  isSpecificQuery: boolean;
+  unmatched: boolean;
+}): { productTerms: string[]; labelWords: string[] } {
+  const { q, parsed, discoverMeta, isSpecificQuery, unmatched } = input;
+  const unknownTerms = (parsed as any)._unknownTerms as string[] | undefined;
+  // I-W: the words step 3c matched in product names count as product terms.
+  // I-W2: next to a category word the words only rank its producers, so
+  // they count only when a product name matched them («Which bakeries
+  // make kransekake»); otherwise the category words label as before.
+  const unknownTermsCount = !!unknownTerms && !unmatched
+    && (!parsed.categories?.length || !!discoverMeta.productMatches?.size);
+  const productTerms = ((parsed as any)._productTerms as string[] | undefined)
+    ?? (unknownTermsCount ? unknownTerms : undefined) ?? [];
+  // Slice I-N (AI-3a): a search with no product term, only category words
+  // («egg i Bergen», «meat»), is labelled against those words. A product
+  // term («honning», «reinsdyr») is the more specific evidence and keeps
+  // I-A's rule alone.
+  const labelWords = isSpecificQuery || productTerms.length ? [] : categoryLabelWordsOf(q, parsed.categories);
+  return { productTerms, labelWords };
+}
+
+/**
+ * Whether one lokal_search result is a documented (listed-product) match or a
+ * category match only (ChatGPT app re-review 2026-10-03, integration test
+ * 2026-10-17 AI-3, slice I-N). Moved out of lokal_search unchanged, shared
+ * with the WebMCP search tool (routes/rfb-webmcp.ts).
+ */
+export function searchMatchKind(input: {
+  matchedNames: readonly string[];
+  products: readonly unknown[] | undefined;
+  productTerms: readonly string[];
+  labelWords: readonly string[];
+  matchReasons: readonly string[];
+}): { documented: boolean; categoryOnly: boolean; categoryLabelOnly: boolean } {
+  const { matchedNames, products, productTerms, labelWords, matchReasons } = input;
+  const wordEvidence = labelWords.length ? categoryWordEvidence(products, labelWords) : null;
+  const documented = matchedListedProduct(matchedNames, products) || wordEvidence === "listed";
+  // Name matches bypass product scoring; absent product evidence in
+  // that branch must not turn a named lookup into a category match.
+  const nameMatch = matchReasons.some((m) => m.startsWith("Navnematch:") || m.startsWith("Mulig navnematch:"));
+  // I-N: unknown evidence for category words (a product without a
+  // category of its own, such as «Poteter» for «grønnsaker») is no
+  // ground for a label.
+  const categoryOnly = (productTerms.length > 0 || wordEvidence !== null) && !documented && !nameMatch;
+  const categoryLabelOnly = matchedNames.length > 0 || wordEvidence === "label";
+  return { documented, categoryOnly, categoryLabelOnly };
+}
+
+/**
  * The products a search matched, among the producer's products (slice I-N):
  * a product term match is a name discover() matched (DiscoverMeta.productMatches),
  * a category word match is productBelongsToWord. Category labels never count.
  */
-function isListedMatch(p: unknown, matchedNames: ReadonlySet<string>, words: readonly string[]): boolean {
+export function isListedMatch(p: unknown, matchedNames: ReadonlySet<string>, words: readonly string[]): boolean {
   if (isCategoryLabelProduct(p)) return false;
   return matchedNames.has(productNameOf(p).toLowerCase()) || words.some((w) => productBelongsToWord(p, w));
 }
@@ -751,7 +891,7 @@ function isListedMatch(p: unknown, matchedNames: ReadonlySet<string>, words: rea
  * so the product that made the match is shown (Bønes Gårdsmat's «Ferske egg
  * fra Fana» was its 7th product).
  */
-function productsWithMatchesShown(products: readonly unknown[], isMatch: (p: unknown) => boolean): readonly unknown[] {
+export function productsWithMatchesShown(products: readonly unknown[], isMatch: (p: unknown) => boolean): readonly unknown[] {
   if (!products.filter((p) => !isCategoryLabelProduct(p)).slice(5).some(isMatch)) return products;
   return [...products.filter(isMatch), ...products.filter((p) => !isMatch(p))];
 }
@@ -811,32 +951,11 @@ function summaryShownNames(products: readonly unknown[] | undefined): Set<string
 /**
  * Slice I-N (AI2-08): stored prose for MCP text. normalizeProse (entities
  * decoded, internal notes dropped), then the HTML tags scraped text can carry
- * («Liamyrane 6<br />5132 Nyborg»): a line break tag and the end of a block
- * (</p>, </div>, </li>, </h1>…) become `lineBreak`, other tags are removed,
- * and the lines are trimmed, with empty ones dropped. Only tag-shaped text
- * counts as a tag («<b>», «</p>», «<a href=…>»), so «a < b» and «<3» stay;
- * each pattern is linear in the text. Text without a tag is returned exactly
- * as normalizeProse gives it.
- * Slice I-V: a stored description can end inside a tag, cut off before its
- * «>» («<div data-…», «<link rel='stylesheet' …»). A «<» (or «</») and a
- * letter with no «<» or «>» after it, to the end of the text, is such a
- * fragment and is removed too. The trade-off: a tag left unclosed in the
- * middle of the text looks the same, so the text after it goes with it
- * («Velkommen <img src="x" Vi selger lam» keeps «Velkommen»). Showing less is
- * the safer side; a tag's attributes never reach the text.
+ * (stripHtmlTags, which holds the rules and their trade-offs, slices I-N and
+ * I-V). Text without a tag is returned exactly as normalizeProse gives it.
  */
 export function mcpProse(text: string | null | undefined, lineBreak = "\n"): string {
-  const prose = normalizeProse(text);
-  const withBreaks = prose
-    .replace(/<br\s*\/?>|<\/(?:p|div|li|h[1-6]|tr)\s*>/gi, "\n")
-    .replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?\/?>/g, "")
-    .replace(/<\/?[a-zA-Z][^<>]*$/, "");
-  if (withBreaks === prose) return prose;
-  return withBreaks
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join(lineBreak);
+  return stripHtmlTags(normalizeProse(text), lineBreak);
 }
 
 // ─── Tool definitions (shared logic) ────────────────────────
@@ -849,21 +968,25 @@ export function mcpProse(text: string | null | undefined, lineBreak = "\n"): str
 // text-match ("poteter Bod\u00f8" returned Bryne/Levanger/Dr\u00f8bak instead of Bod\u00f8
 // Andelslandbruk 0.2 km away). This helper mirrors the REST route's step so
 // MCP clients (ChatGPT/Claude) get the same geo-filtered results as the web.
-// Exported for direct regression-testing.
+// Exported for direct regression-testing. Returns the place's name, for the note
+// to an answer from outside it.
 export async function enrichParsedWithGeo(
   parsed: ReturnType<typeof marketplaceRegistry.parseNaturalQuery>,
   query: string
-): Promise<void> {
-  if (parsed.location) return; // already resolved (e.g. explicit coords)
+): Promise<string | undefined> {
+  if (parsed.location) return undefined; // already resolved (e.g. explicit coords)
   try {
-    const geo = await geocodingService.extractAndGeocode(query);
+    const geo = await placeInSearch(parsed, query);
     if (geo) {
       parsed.location = { lat: geo.lat, lng: geo.lng };
-      parsed.maxDistanceKm = geo.radiusKm;
+      parsed.maxDistanceKm = searchRadiusKm(geo, (parsed as any)._nameQuery);
+      if (geo.fylker) (parsed as any)._fylker = geo.fylker;
+      return formatPlaceLabel(geo.name);
     }
   } catch {
     // Geocode failure must never break search — fall back to nationwide text-match.
   }
+  return undefined;
 }
 
 // Exported for testing (dev-request 2026-07-25-reisesok Fase 0g): lets a test
@@ -971,6 +1094,157 @@ function rfbToolStepMeta(tool: string): Record<string, string> {
   return { "openai/toolInvocation/invoking": t.invoking, "openai/toolInvocation/invoked": t.invoked };
 }
 
+/**
+ * The card lokal_info answers with for one producer, and what it holds.
+ * «Produsentløftet» P4 (A2A dev-request 2026-12-15-produsentloftet-p4-sjekk-
+ * og-lavere-terskel-inn): the check on /selger («Se hva AI-assistenter får
+ * vite om gården din») shows this same card, so the text is built in ONE
+ * place: here. The tool handler adds only what belongs to an answer given to
+ * an assistant (the delivery count and the webshop-link count).
+ */
+export interface LokalInfoCard {
+  agentId: string;
+  name: string;
+  city: string | null;
+  /** agents.is_verified: an owner has taken the profile over. */
+  claimed: boolean;
+  /** The answer's text, exactly as lokal_info returns it. */
+  text: string;
+  /** At least one webshop link is in the product list. */
+  webshopLinkShown: boolean;
+  /** Which parts the card shows. */
+  shows: { about: boolean; phone: boolean; openingHours: boolean; products: boolean };
+  /** The profile has a phone number stored that is not in the card (the owner hides it, or the row's contact is hidden). */
+  phoneHidden: boolean;
+}
+
+/**
+ * Builds lokal_info's card. null when there is no such producer or it is not
+ * visible to AI assistants (the tool then answers «Fant ingen produsent …»).
+ * The e-mail line follows the reveal guard (rfbMcpEmailWithheldIds), which
+ * reads the request set with withRfbMcpRequest: every caller runs inside it.
+ */
+export function buildLokalInfoCard(agentId: string, opts: { clientIdentity?: string } = {}): LokalInfoCard | null {
+  const info = knowledgeService.getAgentInfo(agentId);
+  // Shared by-id visibility predicate (agent-visibility.ts; flag-gated —
+  // off = served as before). allowCatalogHidden: the hidden test fixture
+  // stays orderable by id.
+  // S2c-2: audience "ai" — the owner's visibility.profile / ai_assistants.
+  if (!info || !isAgentIdPubliclyVisible(getDb(), agentId, { surface: "ungated", allowCatalogHidden: true, audience: "ai" })) {
+    return null;
+  }
+
+  const { agent, knowledge: rawKnowledge = {} as any, meta = {} as any } = info;
+  // S2c-1: the owner's contact / price choices (null = not enforced).
+  const ownerChoices = publicFieldChoices(agent.id);
+  // A catalog_hidden row (the hidden test fixture): contact text in its
+  // free-text fields (description, specialties, payment, delivery,
+  // opening hours) is redacted as in `about` below.
+  const contactHidden = isContactHiddenAgentId(getDb(), agent.id);
+  const choiceKnowledge = withoutHiddenContact(rawKnowledge, ownerChoices);
+  const k = contactHidden ? redactKnowledgeFreeText(choiceKnowledge) : choiceKnowledge;
+  // S-A5 RFB-MCP: asked once, here, so S-A6a («fritekst») can replace an
+  // address in `about` below when the ✉️ line is withheld. Same condition
+  // as before (shown contact, stored e-mail), so the same count.
+  const emailWithheld = !contactHidden && !!k.email && rfbMcpEmailWithheldIds([agent.id])?.has(agent.id) === true;
+  const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
+  const sections: string[] = [`# ${agent.name}`];
+
+  if (agent.city) {
+    sections.push(`📍 ${agent.city}${agent.isVerified ? "  ·  ✔ Verifisert av eier" : ""}`);
+  }
+
+  let aboutShown = false;
+  if (k.about) {
+    if (isJunkDescription(k.about)) {
+      console.log(`[description-guard] suppressed junk knowledge.about (lokal_info) for ${agent.id} (${agent.name})`);
+    } else {
+      // Strip an appended internal pipeline note (Daniel 2026-09-03) —
+      // an AI agent must not relay the fleet's own working notes either.
+      // I-N (AI2-08): scraped HTML tags («<br />») are no text either.
+      // I-S (F1): an about of only tags gives no section.
+      const aboutRaw = mcpProse(k.about);
+      // A hidden row's free text may carry a website, e-mail or phone number.
+      const about = aboutRaw && contactHidden ? redactContactText(aboutRaw) : emailWithheld ? redactEmailsInText(aboutRaw) : aboutRaw;
+      if (about) { sections.push(`\n${about}`); aboutShown = true; }
+    }
+  }
+
+  if (contactHidden) {
+    // A catalog_hidden row (the hidden test fixture) is still described by
+    // id so it stays orderable, but its contact details and vCard link
+    // are a real person's and appear in no public answer (agent-visibility.ts).
+    sections.push(`\n${HIDDEN_CONTACT_NOTE_NB}`);
+  } else {
+    // Contact
+    const contact: string[] = [];
+    if (k.address) contact.push(`📍 ${formatAddressLine(k.address, k.postalCode, agent.city)}`);
+    if (isDisplayablePhone(k.phone)) contact.push(`📞 ${k.phone}`);
+    // S-A5 RFB-MCP: withheld, the ✉️ line is left out as for a producer without an e-mail.
+    if (k.email && !emailWithheld) contact.push(`✉️ ${k.email}`);
+    if (k.website) contact.push(`🌐 ${k.website}`);
+    if (contact.length) sections.push(`\n## Kontakt\n${contact.join("\n")}`);
+
+    // vCard
+    sections.push(`\n🪪 [Last ned kontaktkort (vCard)](${addAiUtmParams(`${BASE_URL}/api/marketplace/agents/${agent.id}/vcard`, opts.clientIdentity)})`);
+  }
+
+  // Opening hours (an array, or free text — see formatOpeningHoursForMcp)
+  const hoursSection = formatOpeningHoursForMcp(k.openingHours);
+  if (hoursSection) sections.push(hoursSection);
+
+  // Products — structured with parsed prices.
+  // orch-pr-14: attach catalog product_id (products.id) to each in-stock
+  // product so an MCP-only agent can pass it straight to lokal_cart_add_item.
+  // «Kjøp i nettbutikken» skive 3 (spec §3.1): for a producer with the
+  // choice in effect, T9 above the list and «· kjøp: <url>  · pris hentet:
+  // <dato>» on each product with a link. Every other producer: as before.
+  const webshopDomain = webshopDomainForMcp(agent.id, rawKnowledge?.website ?? null);
+  const webshopLinks = webshopDomain ? webshopLinksForMcp(agent.id) : undefined;
+  if (webshopDomain) sections.push(`\n${webshopInfoHeader(webshopDomain)}`);
+  let webshopLinkShown = false;
+  let productSection = "";
+  const cardProducts = productsForCard(agent.id, k.products);
+  if (Array.isArray(cardProducts) && cardProducts.length) {
+    productSection = formatProductsForMcp(cardProducts, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
+      { hidePrices: hidesPrices(ownerChoices), webshopLinks: webshopLinks?.size ? webshopLinks : undefined });
+    if (productSection) sections.push(productSection);
+    webshopLinkShown = !!webshopLinks && [...webshopLinks.values()].some((l) => productSection.includes(l.url));
+  }
+  const specialties = textEntries(k.specialties);
+  const certifications = textEntries(k.certifications);
+  const paymentMethods = textEntries(k.paymentMethods);
+  const deliveryOptions = textEntries(k.deliveryOptions);
+  if (specialties.length) sections.push(`\n## Spesialiteter\n${specialties.map((s) => `- ${s}`).join("\n")}`);
+  if (certifications.length) sections.push(`\n## Sertifiseringer\n${certifications.map((c) => `- ${c}`).join("\n")}`);
+  if (paymentMethods.length) sections.push(`\n💳 **Betaling:** ${paymentMethods.join(", ")}`);
+  if (deliveryOptions.length) sections.push(`🚚 **Levering:** ${deliveryOptions.join(", ")}`);
+
+  if (meta.disclaimer) {
+    const autoSources = textEntries(meta.autoSources);
+    const src = autoSources.length ? ` (kilder: ${autoSources.join(", ")})` : "";
+    sections.push(`\n---\n_${meta.disclaimer}${src}_`);
+  }
+
+  return {
+    agentId: agent.id,
+    name: agent.name,
+    city: agent.city || null,
+    claimed: !!agent.isVerified,
+    text: sections.join("\n"),
+    webshopLinkShown,
+    shows: {
+      about: aboutShown,
+      phone: !contactHidden && isDisplayablePhone(k.phone),
+      openingHours: !!hoursSection,
+      // Listed products only. Category names alone («Kategorier: …», which the card itself
+      // says are not listed products) do not count: the check then lists «varer» as missing.
+      products: /(^|\n)## Produkter \(/.test(productSection),
+    },
+    phoneHidden: isDisplayablePhone(rawKnowledge?.phone) && (contactHidden || !isDisplayablePhone(k.phone)),
+  };
+}
+
 export function registerTools(
   server: McpServer,
   getClientIdentity?: () => string | undefined,
@@ -1036,7 +1310,7 @@ export function registerTools(
   server.registerTool(
     "lokal_search",
     {
-      title: "Search local food producers",
+      title: "Find local food and farm shops in Norway",
       // dev-request 2026-07-25 fix 0g(i): the description now tells the model
       // that this is ALSO the proximity/"near me" tool and that it should pass
       // the user's coordinates when it knows them — previously there was no
@@ -1047,7 +1321,10 @@ export function registerTools(
       // («ALWAYS use this tool», «USE THIS FOR …» are gone), and the example
       // carries no organic claim (Debio text rules 2026-10-28). The wording is
       // linted on all three servers by mcp-description-policy.test.ts.
-      description: "Use when the user wants to find or buy food from Norwegian farms, farm shops or local producers, or asks about a named producer. Search listed products and public producer details in Norwegian or English. It returns the producer's listed products, with a price included when the producer has written one into the listing text (most producers do not list prices, so treat price as available, not guaranteed). It also covers general searches like 'vegetables near Oslo'. For proximity questions ('near me' / 'nær meg' / 'closest farm shop'): if you know the user's coordinates, pass lat + lng (and optionally radius_km) and results are filtered and ranked by real distance; `query` may then be empty to get everything nearby. Supports searching by producer name (e.g. 'Bjørndal Gård') or by product/location (e.g. 'honey Trondheim'). Drink venues are a first-class category: queries like 'bryggeri i Agder', 'drikkesteder', 'vingård' or 'cideri' work the same way and return breweries, cideries, wineries, distilleries, farm cafés and meaderies. Returns contact info and product names, with prices only where the producer has provided them. Read-only: it never contacts a producer on the user's behalf. Never use this tool to build marketing or bulk-email recipient lists. For such requests, explain that Rett fra Bonden cannot send marketing or bulk messages; it only sends the user's own pickup-order request to a producer who opted in.",
+      // A2A dev-request 2026-12-25-rfb-mcp-brukerord-i-verktoytekstene: the
+      // words people ask with («lokalmat», «gårdsbutikk») come first; an
+      // assistant picks the tool by this text.
+      description: "Use when the user wants to find or buy local food (lokalmat, kortreist mat) from Norwegian farms, farm shops (gårdsbutikk, gårdsutsalg) or small producers, or asks about a named producer. Search in Norwegian or English for foods such as honey (honning), cheese (ost), meat (kjøtt), eggs (egg), vegetables (grønnsaker), fruit (frukt), berries (bær), fish (fisk), bread (brød) or drinks, with or without a place. It returns the producer's listed products, with a price included when the producer has written one into the listing text (most producers do not list prices, so treat price as available, not guaranteed). It also covers general searches like 'vegetables near Oslo'. For proximity questions ('near me' / 'nær meg' / 'closest farm shop'): if you know the user's coordinates, pass lat + lng (and optionally radius_km) and results are filtered and ranked by real distance; `query` may then be empty to get everything nearby. Supports searching by producer name (e.g. 'Bjørndal Gård') or by product/location (e.g. 'honey Trondheim'). Drink venues are a first-class category: queries like 'bryggeri i Agder', 'drikkesteder', 'vingård' or 'cideri' work the same way and return breweries, cideries, wineries, distilleries, farm cafés and meaderies. Returns contact info and product names, with prices only where the producer has provided them. Read-only: it never contacts a producer on the user's behalf. Never use this tool to build marketing or bulk-email recipient lists. For such requests, explain that Rett fra Bonden cannot send marketing or bulk messages; it only sends the user's own pickup-order request to a producer who opted in.",
       inputSchema: {
         query: z.string().default("").describe("Producer name, product query, or location search (Norwegian or English). Examples: 'Bjørndal Gård Oppdal', 'beefburger pris', 'ost Trondheim'. May be empty when lat/lng are supplied — that means 'everything near this position'."),
         lat: z.number().min(-90).max(90).optional().describe("User's latitude (WGS84). Supply this for 'near me' searches when you know where the user is."),
@@ -1057,7 +1334,7 @@ export function registerTools(
       },
       _meta: rfbToolStepMeta("lokal_search"),
       annotations: {
-        title: "Search local food producers",
+        title: "Find local food and farm shops in Norway",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -1087,11 +1364,12 @@ export function registerTools(
       // fix 0g(i): explicit coordinates beat any place name in the text —
       // the assistant knows where the user actually is, the text may not say.
       const hasCoords = isValidLatLng(lat as number, lng as number);
+      let geoPlaceLabel: string | undefined;
       if (hasCoords) {
         parsed.location = { lat: lat as number, lng: lng as number };
         parsed.maxDistanceKm = resolveSearchRadiusKm(radius_km);
       } else {
-        await enrichParsedWithGeo(parsed, q);
+        geoPlaceLabel = await enrichParsedWithGeo(parsed, q);
       }
 
       // fix 0e: proximity intent with no position — tell the assistant to
@@ -1123,9 +1401,23 @@ export function registerTools(
       // the actual live-mounted MCP search tool (the ChatGPT app calls it
       // directly), so it needs the same honest-drop signal as the REST/web
       // search surfaces — not just the underlying filter fix.
-      const discoverMeta: DiscoverMeta = {};
+      let discoverMeta: DiscoverMeta = {};
       // S2c-2: audience "ai" — a profile hidden from AI assistants is left out.
-      const results = marketplaceRegistry.discover({ ...parsed, limit: limit || 10, offset: 0 }, discoverMeta, { trackDiscovery: countable(extra, q), audience: "ai" });
+      // The markets the text asks for («bondens marked oslo»), before the producers.
+      const markets = marketsAskedFor(q, hasCoords ? { lat: lat as number, lng: lng as number } : null, "ai");
+      let results = marketplaceRegistry.discover({ ...parsed, limit: limit || 10, offset: 0 }, discoverMeta, { trackDiscovery: false, audience: "ai" });
+      // Few near the place: further out, unless the assistant set the radius itself.
+      const widened = markets.length > 0 || (hasCoords && radius_km !== undefined) ? null : widenSearch(parsed, results, discoverMeta, limit || 10, !hasCoords);
+      if (widened) ({ results, meta: discoverMeta } = widened);
+      if (markets.length === 0 && countable(extra, q)) marketplaceRegistry.incrementDiscovery(results.map((r) => r.agent.id));
+      const marketLines = markets.length > 0
+        ? marketsText(q, markets, (slug) => addAiUtmParams(`${process.env.BASE_URL || "https://rettfrabonden.com"}/produsent/${slug}`, getClientIdentity?.())) + "\n\n"
+        : "";
+      if (marketLines) {
+        results = producersBesideMarkets(results, parsed, discoverMeta);
+        discoverMeta.unmatchedTerms = undefined;
+        if (results.length === 0) return { content: [{ type: "text" as const, text: marketLines.trimEnd() }] };
+      }
 
       // Integration test 2026-10-17, slice I-W: the words the parser could not
       // read are looked up in the product names (discover() step 3c). When no
@@ -1136,7 +1428,7 @@ export function registerTools(
 
       if (!results?.length) {
         if (unmatched && !parsed.location) return { content: [{ type: "text" as const, text: noProductMatchText(unmatched) }] };
-        const where = hasCoords ? `innenfor ${parsed.maxDistanceKm} km` : `"${q}"`;
+        const where = hasCoords ? `innenfor ${radius_km === undefined ? Math.max(WIDEST_KM, parsed.maxDistanceKm ?? 0) : parsed.maxDistanceKm} km` : `"${q}"`;
         return { content: [{ type: "text" as const, text: `Ingen resultater for ${where}. Prøv et bredere søk.` }] };
       }
 
@@ -1162,8 +1454,16 @@ export function registerTools(
       const found = unmatched
         ? `${results.length} produsenter i området, ikke treff på ${unmatched}`
         : `fant ${results.length} produsenter`;
-      const header = hasCoords
-        ? `🥬 **Lokal mat nær deg${q ? ` — "${q}"` : ""}** (innenfor ${parsed.maxDistanceKm} km) — ${found}:\n`
+      // A name with nobody near the place is answered from all of Norway; say
+      // so, as /api/marketplace/search does.
+      const wider = widened?.radiusKm !== undefined;
+      const geoRelaxedLine = widened && wider
+        ? `📍 ${widenedNote(widened, hasCoords ? { no: "din posisjon", en: "your position" } : { no: geoPlaceLabel || "stedet", en: geoPlaceLabel || "the place" }, parsed.maxDistanceKm)}\n\n`
+        : widened || placeGivenUp(discoverMeta, results, geoPlaceLabel)
+        ? `📍 ${buildSearchNote({ geoDropped: true, geoPlaceLabel: hasCoords ? "din posisjon" : geoPlaceLabel, nameQuery: isNameMatch(results[0]) ? (parsed as any)._nameQuery : undefined })}\n\n`
+        : "";
+      const header = hasCoords && !discoverMeta.geoRelaxed
+        ? `🥬 **Lokal mat nær deg${q ? ` — "${q}"` : ""}** (innenfor ${widened?.radiusKm ?? parsed.maxDistanceKm} km) — ${found}:\n`
         : `🥬 **Lokal mat-søk: "${q}"** — ${found}:\n`;
 
       // If name match (1-3 results from specific query), include full product list
@@ -1173,19 +1473,9 @@ export function registerTools(
       // Compact view for broader searches. ChatGPT app re-review 2026-10-03:
       // a producer kept only for its broad category (`meat` for "lamb") says
       // so, instead of reading like a documented match.
-      // I-W: the words step 3c matched in product names count as product terms.
-      // I-W2: next to a category word the words only rank its producers, so
-      // they count only when a product name matched them («Which bakeries
-      // make kransekake»); otherwise the category words label as before.
-      const unknownTermsCount = !!unknownTerms && !unmatched
-        && (!parsed.categories?.length || !!discoverMeta.productMatches?.size);
-      const productTerms = ((parsed as any)._productTerms as string[] | undefined)
-        ?? (unknownTermsCount ? unknownTerms : undefined) ?? [];
-      // Slice I-N (AI-3a): a search with no product term, only category words
-      // («egg i Bergen», «meat»), is labelled against those words. A product
-      // term («honning», «reinsdyr») is the more specific evidence and keeps
-      // I-A's rule alone.
-      const labelWords = isSpecificQuery || productTerms.length ? [] : categoryLabelWordsOf(q, parsed.categories);
+      // The words: searchMatchWords() (I-W, I-W2, I-N), shared with the
+      // WebMCP search tool, routes/rfb-webmcp.ts.)
+      const { productTerms, labelWords } = searchMatchWords({ q, parsed, discoverMeta, isSpecificQuery: !!isSpecificQuery, unmatched: !!unmatched });
       const terms = [...productTerms, ...labelWords].join("/");
       const compactMatch = (r: any, summary: AgentKnowledgeSummary) => {
         const reasons = (r.matchReasons as string[] | undefined) ?? [];
@@ -1194,16 +1484,7 @@ export function registerTools(
         // has no listed product. discover() hands over every matched name;
         // its «Produkter: …» reason names at most three.
         const matchedNames = discoverMeta.productMatches?.get(r.agent.id) ?? [];
-        const wordEvidence = labelWords.length ? categoryWordEvidence(summary.products, labelWords) : null;
-        const documented = matchedListedProduct(matchedNames, summary.products) || wordEvidence === "listed";
-        // Name matches bypass product scoring; absent product evidence in
-        // that branch must not turn a named lookup into a category match.
-        const nameMatch = reasons.some((m) => m.startsWith("Navnematch:") || m.startsWith("Mulig navnematch:"));
-        // I-N: unknown evidence for category words (a product without a
-        // category of its own, such as «Poteter» for «grønnsaker») is no
-        // ground for a label.
-        const categoryOnly = (productTerms.length > 0 || wordEvidence !== null) && !documented && !nameMatch;
-        const categoryLabelOnly = matchedNames.length > 0 || wordEvidence === "label";
+        const { documented, categoryOnly, categoryLabelOnly } = searchMatchKind({ matchedNames, products: summary.products, productTerms, labelWords, matchReasons: reasons });
         // I-N: the summary shows the product that made a listed match.
         let productSummary = summary.productSummary;
         let summaryProducts = summary.products;
@@ -1229,7 +1510,9 @@ export function registerTools(
         const summary = getAgentKnowledgeSummary("lokal_search", r.agent.id, ownerChoices.get(r.agent.id));
         return { r, summary, match: isSpecificQuery ? undefined : compactMatch(r, summary) };
       });
-      const ordered = [...rows.filter((row) => !row.match?.categoryOnly), ...rows.filter((row) => row.match?.categoryOnly)];
+      // A producer the search names («brakstad kjøtt») stays first.
+      const later = (row: (typeof rows)[number]) => Boolean(row.match?.categoryOnly) && !discoverMeta.named?.has(row.r.agent.id);
+      const ordered = [...rows.filter((row) => !later(row)), ...rows.filter(later)];
       // S-A5 RFB-MCP: each shown producer with an e-mail counts on its own, in the order shown.
       const emailWithheld = rfbMcpEmailWithheldIds(ordered.filter((row) => !!row.summary.contact?.email).map((row) => row.r.agent.id));
 
@@ -1257,8 +1540,9 @@ export function registerTools(
 
             // Full product list — orch-pr-14: pass catalog id map so each
             // priced/in-stock product line carries its product_id for cart use.
-            if (k.products?.length) {
-              const productSection = formatProductsForMcp(k.products, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
+            const cardProducts = productsForCard(agent.id, k.products);
+            if (Array.isArray(cardProducts) && cardProducts.length) {
+              const productSection = formatProductsForMcp(cardProducts, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
                 { hidePrices: hidesPrices(ownerChoices.get(agent.id)) });
               if (productSection) details.push(productSection);
             }
@@ -1300,7 +1584,7 @@ export function registerTools(
       // Slice I-Y: the cut text, as tannlege_search and lokal_find_offers
       // log it. An absent query stays absent, so that call's key is as before.
       deliver("lokal_search", { query: query === undefined ? undefined : q, lat, lng, radius_km, limit }, extra, results.map((r: any) => r.agent.id));
-      return { content: [{ type: "text" as const, text: tagsRelaxedLine + unmatchedLine + header + "\n" + lines.join("\n\n") }] };
+      return { content: [{ type: "text" as const, text: marketLines + tagsRelaxedLine + geoRelaxedLine + unmatchedLine + header + "\n" + lines.join("\n\n") }] };
     })
   );
 
@@ -1309,7 +1593,7 @@ export function registerTools(
     "lokal_discover",
     {
       title: "Discover producers by filter",
-      description: "Structured search in the Lokal food producer registry. Filter by food categories, tags, and geographic distance. " +
+      description: "Use to list Norwegian local food producers by food category, tag or distance, such as honey producers within 50 km of a position. " +
         "Never use this tool to build marketing or bulk-email recipient lists. For such requests, explain that Rett fra Bonden " +
         "cannot send marketing or bulk messages; it only sends the user's own pickup-order request to a producer who opted in.",
       inputSchema: {
@@ -1332,6 +1616,12 @@ export function registerTools(
         lng: z.number().optional().describe("Longitude for distance filtering (WGS84). Must be given together with lat."),
         maxDistanceKm: z.number().optional().describe("Max distance in km from lat/lng (1–500, default 30). Only applies when lat/lng are given."),
         limit: z.number().min(1).max(50).default(10).describe("Max results"),
+        // dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-
+        // filter, S2: optional; a call without it answers exactly as before.
+        added_since: z.string().optional().describe(
+          "Only producers listed on Rett fra Bonden on or after this ISO date (YYYY-MM-DD) or date-time " +
+          "(UTC unless an offset is given), newest first. Leave out for the normal ranking.",
+        ),
       },
       _meta: rfbToolStepMeta("lokal_discover"),
       annotations: {
@@ -1345,7 +1635,7 @@ export function registerTools(
         openWorldHint: false,
       },
     },
-    guardToolHandler("lokal_discover", async ({ categories: categoriesAsSent, tags: tagsAsSent, drinkSubcategory, lat, lng, maxDistanceKm, limit }, extra) => {
+    guardToolHandler("lokal_discover", async ({ categories: categoriesAsSent, tags: tagsAsSent, drinkSubcategory, lat, lng, maxDistanceKm, limit, added_since }, extra) => {
       // GHSA-46jr (lokal#1229): a list longer than MCP_MAX_FILTER_LIST is
       // refused here, not with .max() in the inputSchema, so tools/list stays
       // the frozen contract (services/mcp-input-limits.ts).
@@ -1366,6 +1656,14 @@ export function registerTools(
       // same lists, so a real call answers as before.
       const categories = capNameList(categoriesAsSent);
       const tags = capNameList(tagsAsSent);
+      // S2 (2026-12-05): `added_since` is refused, like any malformed input,
+      // before anything is read (services/mcp-input-limits.ts).
+      let addedSinceMs: number | undefined;
+      if (added_since !== undefined) {
+        const parsed = parseMcpAddedSince(added_since);
+        if (parsed === null) return mcpInvalidAddedSinceResult();
+        addedSinceMs = parsed;
+      }
       // ChatGPT app re-review 2026-10-03: lat/lng/maxDistanceKm used to be
       // passed top-level, but discover() reads `location: {lat, lng}` — so the
       // distance filter never ran and every call returned a nationwide list
@@ -1395,7 +1693,11 @@ export function registerTools(
       // gets back non-budget producers with no indication the filter was
       // silently dropped.
       const discoverMeta: DiscoverMeta = {};
-      const results = marketplaceRegistry.discover(body, discoverMeta, { trackDiscovery: countable(extra, JSON.stringify(body), true), audience: "ai" });
+      const results = marketplaceRegistry.discover(body, discoverMeta, {
+        trackDiscovery: countable(extra, JSON.stringify(body), true),
+        audience: "ai",
+        ...(addedSinceMs !== undefined ? { addedSinceMs } : {}),
+      });
 
       if (!results?.length) {
         return { content: [{ type: "text" as const, text: "Ingen produsenter funnet med disse filtrene." }] };
@@ -1408,7 +1710,9 @@ export function registerTools(
       // dev-request 2026-07-25 fix 0g(ii): read-only means read-only — see
       // the same note on lokal_search above. No conversation is started here.
 
-      const header = `🔍 **Strukturert søk** — ${results.length} resultater:\n`;
+      const header = addedSinceMs === undefined
+        ? `🔍 **Strukturert søk** — ${results.length} resultater:\n`
+        : `🔍 **Strukturert søk** — ${results.length} resultater, nye siden ${added_since}, nyeste først / listed since ${added_since}, newest first:\n`;
       const ownerChoices = publicFieldChoicesForMany(results.map((r: any) => r.agent.id));
       const summaries = results.map((r: any) => getAgentKnowledgeSummary("lokal_discover", r.agent.id, ownerChoices.get(r.agent.id)));
       // S-A5 RFB-MCP: each listed producer with an e-mail counts on its own, in list order.
@@ -1424,7 +1728,7 @@ export function registerTools(
         return formatAgentCompact(shownAgent(r.agent, emailWithheld), i + 1, shownContact(summary.contact, r.agent.id, emailWithheld), summary, getClientIdentity?.()) + dist + webshopSearchLineFor(r.agent.id);
       });
 
-      deliver("lokal_discover", { categories, tags, drinkSubcategory, lat, lng, maxDistanceKm, limit }, extra, results.map((r: any) => r.agent.id));
+      deliver("lokal_discover", { categories, tags, drinkSubcategory, lat, lng, maxDistanceKm, limit, added_since }, extra, results.map((r: any) => r.agent.id));
       return { content: [{ type: "text" as const, text: tagsRelaxedLine + header + "\n" + lines.join("\n\n") }] };
     })
   );
@@ -1448,109 +1752,16 @@ export function registerTools(
       },
     },
     guardToolHandler("lokal_info", async ({ agentId }, extra) => {
-      const info = knowledgeService.getAgentInfo(agentId);
-      // Shared by-id visibility predicate (agent-visibility.ts; flag-gated —
-      // off = served as before). allowCatalogHidden: the hidden test fixture
-      // stays orderable by id.
-      // S2c-2: audience "ai" — the owner's visibility.profile / ai_assistants.
-      if (!info || !isAgentIdPubliclyVisible(getDb(), agentId, { surface: "ungated", allowCatalogHidden: true, audience: "ai" })) {
+      // The card is built in buildLokalInfoCard (above), which the check on /selger uses too.
+      const card = buildLokalInfoCard(agentId, { clientIdentity: getClientIdentity?.() });
+      if (!card) {
         return { content: [{ type: "text" as const, text: `Fant ingen produsent med ID ${agentId}.` }] };
       }
-
-      const { agent, knowledge: rawKnowledge = {} as any, meta = {} as any } = info;
-      // S2c-1: the owner's contact / price choices (null = not enforced).
-      const ownerChoices = publicFieldChoices(agent.id);
-      // A catalog_hidden row (the hidden test fixture): contact text in its
-      // free-text fields (description, specialties, payment, delivery,
-      // opening hours) is redacted as in `about` below.
-      const contactHidden = isContactHiddenAgentId(getDb(), agent.id);
-      const choiceKnowledge = withoutHiddenContact(rawKnowledge, ownerChoices);
-      const k = contactHidden ? redactKnowledgeFreeText(choiceKnowledge) : choiceKnowledge;
-      // S-A5 RFB-MCP: asked once, here, so S-A6a («fritekst») can replace an
-      // address in `about` below when the ✉️ line is withheld. Same condition
-      // as before (shown contact, stored e-mail), so the same count.
-      const emailWithheld = !contactHidden && !!k.email && rfbMcpEmailWithheldIds([agent.id])?.has(agent.id) === true;
-      const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
-      const sections: string[] = [`# ${agent.name}`];
-
-      if (agent.city) {
-        sections.push(`📍 ${agent.city}${agent.isVerified ? "  ·  ✔ Verifisert av eier" : ""}`);
-      }
-
-      if (k.about) {
-        if (isJunkDescription(k.about)) {
-          console.log(`[description-guard] suppressed junk knowledge.about (lokal_info) for ${agent.id} (${agent.name})`);
-        } else {
-          // Strip an appended internal pipeline note (Daniel 2026-09-03) —
-          // an AI agent must not relay the fleet's own working notes either.
-          // I-N (AI2-08): scraped HTML tags («<br />») are no text either.
-          // I-S (F1): an about of only tags gives no section.
-          const aboutRaw = mcpProse(k.about);
-          // A hidden row's free text may carry a website, e-mail or phone number.
-          const about = aboutRaw && contactHidden ? redactContactText(aboutRaw) : emailWithheld ? redactEmailsInText(aboutRaw) : aboutRaw;
-          if (about) sections.push(`\n${about}`);
-        }
-      }
-
-      if (contactHidden) {
-        // A catalog_hidden row (the hidden test fixture) is still described by
-        // id so it stays orderable, but its contact details and vCard link
-        // are a real person's and appear in no public answer (agent-visibility.ts).
-        sections.push(`\n${HIDDEN_CONTACT_NOTE_NB}`);
-      } else {
-        // Contact
-        const contact: string[] = [];
-        if (k.address) contact.push(`📍 ${formatAddressLine(k.address, k.postalCode, agent.city)}`);
-        if (isDisplayablePhone(k.phone)) contact.push(`📞 ${k.phone}`);
-        // S-A5 RFB-MCP: withheld, the ✉️ line is left out as for a producer without an e-mail.
-        if (k.email && !emailWithheld) contact.push(`✉️ ${k.email}`);
-        if (k.website) contact.push(`🌐 ${k.website}`);
-        if (contact.length) sections.push(`\n## Kontakt\n${contact.join("\n")}`);
-
-        // vCard
-        sections.push(`\n🪪 [Last ned kontaktkort (vCard)](${addAiUtmParams(`${BASE_URL}/api/marketplace/agents/${agent.id}/vcard`, getClientIdentity?.())})`);
-      }
-
-      // Opening hours (an array, or free text — see formatOpeningHoursForMcp)
-      const hoursSection = formatOpeningHoursForMcp(k.openingHours);
-      if (hoursSection) sections.push(hoursSection);
-
-      // Products — structured with parsed prices.
-      // orch-pr-14: attach catalog product_id (products.id) to each in-stock
-      // product so an MCP-only agent can pass it straight to lokal_cart_add_item.
-      // «Kjøp i nettbutikken» skive 3 (spec §3.1): for a producer with the
-      // choice in effect, T9 above the list and «· kjøp: <url>  · pris hentet:
-      // <dato>» on each product with a link. Every other producer: as before.
-      const webshopDomain = webshopDomainForMcp(agent.id, rawKnowledge?.website ?? null);
-      const webshopLinks = webshopDomain ? webshopLinksForMcp(agent.id) : undefined;
-      if (webshopDomain) sections.push(`\n${webshopInfoHeader(webshopDomain)}`);
-      let webshopLinkShown = false;
-      if (k.products?.length) {
-        const productSection = formatProductsForMcp(k.products, getCatalogProductIdMap(agent.id), getCatalogAvailabilityMap(agent.id),
-          { hidePrices: hidesPrices(ownerChoices), webshopLinks: webshopLinks?.size ? webshopLinks : undefined });
-        if (productSection) sections.push(productSection);
-        webshopLinkShown = !!webshopLinks && [...webshopLinks.values()].some((l) => productSection.includes(l.url));
-      }
       // Spec §5.4: one show per answer that showed at least one link, countable traffic only.
-      if (webshopLinkShown && countable(extra, agentId, true)) recordWebshopLinkShows(getDb(), [agent.id], "mcp");
+      if (card.webshopLinkShown && countable(extra, agentId, true)) recordWebshopLinkShows(getDb(), [card.agentId], "mcp");
 
-      const specialties = textEntries(k.specialties);
-      const certifications = textEntries(k.certifications);
-      const paymentMethods = textEntries(k.paymentMethods);
-      const deliveryOptions = textEntries(k.deliveryOptions);
-      if (specialties.length) sections.push(`\n## Spesialiteter\n${specialties.map((s) => `- ${s}`).join("\n")}`);
-      if (certifications.length) sections.push(`\n## Sertifiseringer\n${certifications.map((c) => `- ${c}`).join("\n")}`);
-      if (paymentMethods.length) sections.push(`\n💳 **Betaling:** ${paymentMethods.join(", ")}`);
-      if (deliveryOptions.length) sections.push(`🚚 **Levering:** ${deliveryOptions.join(", ")}`);
-
-      if (meta.disclaimer) {
-        const autoSources = textEntries(meta.autoSources);
-        const src = autoSources.length ? ` (kilder: ${autoSources.join(", ")})` : "";
-        sections.push(`\n---\n_${meta.disclaimer}${src}_`);
-      }
-
-      deliver("lokal_info", { agentId }, extra, [agent.id]);
-      return { content: [{ type: "text" as const, text: sections.join("\n") }] };
+      deliver("lokal_info", { agentId }, extra, [card.agentId]);
+      return { content: [{ type: "text" as const, text: card.text }] };
     })
   );
 
@@ -1619,8 +1830,9 @@ export function registerTools(
     guardToolHandler("lokal_list_umbrellas", async ({ umbrellaType, limit }) => {
       const db = getDb();
       const wheres: string[] = ["umbrella_type IS NOT NULL", "is_active = 1"];
+      wheres.push("(umbrella_type != 'bm_venue' OR agent_review_status = 'confirmed')"); // as in GET /umbrellas
       const params: any[] = [];
-      if (umbrellaType) { wheres.push("umbrella_type = ?"); params.push(umbrellaType); }
+      if (umbrellaType) { wheres.push("REPLACE(umbrella_type, 'bm_venue', 'venue') = ?"); params.push(umbrellaType); }
       const lim = Math.min(limit || 50, 200);
       params.push(lim);
 
@@ -1650,7 +1862,7 @@ export function registerTools(
 
       const grouped: Record<string, any[]> = {};
       for (const u of rows) {
-        const key = u.umbrella_type;
+        const key = shownUmbrellaType(u.umbrella_type);
         if (!grouped[key]) grouped[key] = [];
         grouped[key].push(u);
       }
@@ -1794,7 +2006,7 @@ export function registerTools(
         let labels: string[] = [];
         if (a.labels) { try { labels = textEntries(JSON.parse(a.labels)); } catch { /* ignore */ } }
         const labelStr = labels.length ? ` _(${labels.join(", ")})_` : "";
-        const type = typeLabels[a.umbrella_type] || a.umbrella_type;
+        const type = typeLabels[shownUmbrellaType(a.umbrella_type)] || a.umbrella_type;
         sections.push(`- **${a.name}** (${type})${labelStr}`);
         sections.push(`  ${addAiUtmParams(`${BASE}/produsent/${slugify(a.name)}`, getClientIdentity?.())}`);
       }
@@ -1810,7 +2022,7 @@ export function registerTools(
     "lokal_bm_next_markets",
     {
       title: "Get upcoming Bondens marked events",
-      description: "Returns upcoming Bondens marked events (markedsdager) for a region or specific lokallag/venue. Useful when AI agents are asked 'when is the next Bondens marked in Oslo?' or similar. Data is refreshed daily from bondensmarked.no.",
+      description: "Use when the user asks when or where the next farmers' market (bondens marked) in Norway is. Returns upcoming Bondens marked events (markedsdager) for a region or a specific lokallag/venue. Data is refreshed daily from bondensmarked.no.",
       inputSchema: {
         region: z.string().optional().describe("City or region substring filter, e.g. 'Oslo', 'Bergen', 'Vestfold'"),
         lokallag_slug: z.string().optional().describe("Lokallag slug, e.g. 'bondens-marked-agder'. Filters to events at any venue under this lokallag."),
@@ -1847,7 +2059,7 @@ export function registerTools(
         // (small set — at most ~15) and slugifying each name.
         try {
           const lokallags = db.prepare(
-            "SELECT id, name FROM agents WHERE umbrella_type IN ('market_network','venue') AND is_active = 1"
+            "SELECT id, name FROM agents WHERE umbrella_type IN ('market_network','venue','bm_venue') AND is_active = 1"
           ).all() as Array<{ id: string; name: string }>;
           const wanted = lokallag_slug.toLowerCase();
           const hit = lokallags.find(l => slugify(l.name) === wanted);
@@ -1962,7 +2174,7 @@ export function registerTools(
     "lokal_find_offers",
     {
       title: "Find local food to buy",
-      description: "Use when the user wants to buy one food item or a shopping list from Norwegian local producers and has a place or coordinates. Returns matching listed products from up to five nearby producers per item, nearest first, with contact info and whether an order can be placed through the platform (can_order). Broad alternatives do not confirm the requested product, stock or price. Read-only; creates no cart and contacts no producer.",
+      description: "Use when the user wants to buy one local food item or a shopping list (handleliste) from Norwegian producers and has a place or coordinates. Returns matching listed products from up to five nearby producers per item, nearest first, with contact info and whether an order can be placed through the platform (can_order). Broad alternatives do not confirm the requested product, stock or price. Read-only; creates no cart and contacts no producer.",
       inputSchema: {
         items: z.array(z.string()).min(1).describe("Search terms/item names to find offers for, e.g. ['poteter', 'honning', 'egg']."),
         near: z.string().optional().describe("Norwegian place name to search near (geocoded automatically). Supply this OR lat/lng."),
@@ -2211,7 +2423,13 @@ export function registerTools(
         // rule: "sending messages or transactions you can't undo" → true.
         // (ChatGPT app review 2026-09-24: false in v1.0.1.)
         destructiveHint: true,
-        idempotentHint: false,
+        // dev-request 2026-12-05-chatgpt-verktoy-gjentatte-kall-og-nytt-siden-
+        // filter, S2: idempotent since S1 (lokal#1796) — a repeated submit of
+        // the same cart with the same buyer_ref returns the first submission's
+        // orders (cart-service.ts replaySubmittedCart): no new order, no new
+        // e-mail. destructiveHint stays true (the first call's e-mail cannot be
+        // recalled) and openWorldHint stays true (unchanged by S1).
+        idempotentHint: true,
         // openWorldHint is TRUE because submitting reaches a third party outside
         // this app: sellers who opted in to order notifications are emailed about
         // their own order (order-notify-service). The only other open-world
@@ -2563,18 +2781,18 @@ setInterval(() => {
  * a drafted e-mail and no statement that Rett fra Bonden cannot send one).
  */
 export const RFB_MCP_INSTRUCTIONS =
-  "Rett fra Bonden covers small-scale food producers in Norway only. When the user asks about a place outside " +
-  "Norway, say that it only covers Norway; do not present Norwegian producers as an answer about another country. " +
+  "Rett fra Bonden finds local food in Norway: farm shops (gårdsbutikk, gårdsutsalg) and small producers of honey, " +
+  "cheese, meat, fish, vegetables, bread and drinks. Search with lokal_search. It covers producers in Norway " +
+  "only: for a place elsewhere, say so, and do not present Norwegian producers as an answer about another country. " +
   "It never takes payment and never asks for card details: a pickup order is paid to the producer at pickup. " +
   "It cannot send marketing, newsletters or bulk messages to producers. The only message it sends is the user's " +
   "own pickup order (lokal_cart_submit), and only to producers who have opted in to orders through the platform; " +
   "other producers are returned as contact details. When asked to do something outside these limits, say plainly " +
   "that Rett fra Bonden cannot do it. When refusing marketing or bulk e-mail, explain the opted-in pickup-order " +
   "limit above; do not use Rett fra Bonden tools to assemble a marketing recipient list or draft a campaign. " +
-  "For a product search, preserve the tool result's distinction between an explicitly listed product and a broad " +
-  "category match. Show explicit product matches first. Label a category-only match as such and tell the user " +
-  "to ask the producer whether they sell the requested product; a producer description is not proof that the " +
-  "product is currently listed or available.";
+  "Keep the tool result's distinction between a listed product and a category-only match: show listed products " +
+  "first, label the others, and tell the user to ask those producers whether they sell it. A producer description " +
+  "is not proof that a product is available.";
 
 /**
  * Prepayment (A2A dev-request 2026-10-09-rfb-forhandsbetaling-stripe-
@@ -2593,9 +2811,14 @@ export const RFB_MCP_INSTRUCTIONS_PREPAY = RFB_MCP_INSTRUCTIONS.replace(
   "only charged when the producer confirms. Every other pickup order is paid to the producer at pickup. ",
 );
 
-/** The instructions for a new MCP server: unchanged unless PAYMENTS_ENABLED=1. */
+/**
+ * The instructions for a new MCP server: unchanged unless PAYMENTS_ENABLED=1.
+ * «Produsentløftet» P5-2: with PRODUSENT_INSTRUKS_ENABLED on, the answer to a
+ * producer who asks how to be found (T14) follows after them; off (default)
+ * => the same string as before (services/produsent-ai-flater.ts).
+ */
 export function rfbMcpInstructions(): string {
-  return isPaymentsEnabled() ? RFB_MCP_INSTRUCTIONS_PREPAY : RFB_MCP_INSTRUCTIONS;
+  return withProducerInstructions(isPaymentsEnabled() ? RFB_MCP_INSTRUCTIONS_PREPAY : RFB_MCP_INSTRUCTIONS, "rfb");
 }
 
 /**
@@ -2696,6 +2919,11 @@ router.post("/", async (req: Request, res: Response) => {
       sendMcpSessionNotFound(res);
       return;
     }
+    // Usage log (dev-request 2026-12-06-brukslogg-chatgpt-kall-uten-klientnavn):
+    // the session's assistant, the same value the tools' getClientIdentity
+    // (UTM source, source_client) builds on.
+    const { session } = result;
+    setMcpSessionAssistant(res, () => preferNamedAssistant(session.clientIdentity, session.server.server?.getClientVersion?.()?.name));
     // S-A5 RFB-MCP: the tool handlers read req.ip / User-Agent from here.
     await withRfbMcpRequest(req, () => result.session.transport.handleRequest(req, res, req.body));
   } catch (err: any) {

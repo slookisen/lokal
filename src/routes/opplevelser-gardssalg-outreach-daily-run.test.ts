@@ -339,6 +339,8 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
         "a4: Thursday 08:10Z, ran 47h20m ago -> run",
       );
       assertEq(shouldRunGardssalgOutreachDaily({ now: new Date("2026-09-08T09:00:00Z"), lastRunAt: null }), false, "a5: 09:00Z -> not in window");
+      assertEq(shouldRunGardssalgOutreachDaily({ now: new Date("2026-12-24T08:00:00Z"), lastRunAt: null }), false, "a6: Thursday 24.12 -> christmas blackout");
+      assertEq(shouldRunGardssalgOutreachDaily({ now: new Date("2026-12-29T08:00:00Z"), lastRunAt: null }), true, "a7: Tuesday 29.12 -> sends again");
 
       // ── (b) lane switch ────────────────────────────────────────────────
       const laneDefault = await callRoute(opplevelserRouter, { headers: auth });
@@ -424,8 +426,8 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
       );
       assertEq(
         sent.map((m) => String(m.subject)),
-        ["Har vi riktig info om Alpha Sideri?", "Spørsmål om besøk hos Beta Bryggeri"],
-        "e7: v4 first mails alternate subject arm A then B (dev-request 2026-10-22-opplevagent-utsending-v4)",
+        ["Jeg vil gjøre Alpha Sideri lettere å finne", "Spørsmål om besøk hos Beta Bryggeri"],
+        "e7: first mails alternate subject arm A then B (dev-request 2026-10-22-opplevagent-utsending-v4; arm A text since 2026-12-08-…-synlighet)",
       );
       assertTrue(real.results.every((r) => r.status === "sent" && r.crm_recorded === true), "e8: every row sent + CRM-filed");
       assertTrue(real.run_id.includes("-manual-"), "e9: manual run ids are distinct from the cron id");
@@ -436,19 +438,21 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
       assertEq(claims[0].type, "emails_sent", "e12: first claim is emails_sent");
       assertEq(claims[0].value, 2, "e13: emails_sent = 2");
       // AC7 (dev-request 2026-10-22-opplevagent-utsending-v4): the run-ledger names template and subject arm per send.
-      assertEq(claims[0].meta?.template, "personal-v4", "e13b: emails_sent claim carries template personal-v4");
+      // dev-request 2026-12-08-…-synlighet: round 1 is personal-v7-synlighet (was personal-v4).
+      assertEq(claims[0].meta?.template, "personal-v7-synlighet", "e13b: emails_sent claim carries template personal-v7-synlighet");
       assertEq(
         claims[0].meta?.sends,
         [
-          { provider_id: "prov-alpha", template: "personal-v4", subject_arm: "A" },
-          { provider_id: "prov-beta", template: "personal-v4", subject_arm: "B" },
+          { provider_id: "prov-alpha", template: "personal-v7-synlighet", subject_arm: "A" },
+          { provider_id: "prov-beta", template: "personal-v7-synlighet", subject_arm: "B" },
         ],
         "e13c: emails_sent claim lists template + subject arm for every send",
       );
-      assertTrue(String(runs[1].notes).includes("template=personal-v4"), "e13d: envelope notes name template=personal-v4");
-      assertEq(real.results.map((r) => [r.template, r.subject_arm]), [["personal-v4", "A"], ["personal-v4", "B"]], "e13e: result rows carry template + arm");
+      assertTrue(String(runs[1].notes).includes("template=personal-v7-synlighet"), "e13d: envelope notes name template=personal-v7-synlighet");
+      assertEq(real.results.map((r) => [r.template, r.subject_arm]), [["personal-v7-synlighet", "A"], ["personal-v7-synlighet", "B"]], "e13e: result rows carry template + arm");
       assertEq(claims[1].meta?.kind, "gardssalg_outreach_first_touch_sent", "e14: first-touch claim present");
       assertEq(claims[1].value, 2, "e15: first_touch_sent = 2");
+      assertEq(claims[1].meta?.by_template_arm, { "personal-v7-synlighet": { A: 1, B: 1 } }, "e15b: first-touch claim per template and subject arm");
       // dev-request 2026-11-29-verifier-krav-uten-probe-merkes-metrikk slice 2b: emails_sent keeps its
       // platform-verifier §4.2 probe; the custom gardssalg_outreach_* claims have none and are metrics.
       assertEq(claims[0].meta?.metric, undefined, "e15e: emails_sent is not metric-marked");

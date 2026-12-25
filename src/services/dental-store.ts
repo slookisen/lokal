@@ -40,7 +40,7 @@ import { DENTAL_NOT_SYNTHETIC_PROBE_SQL } from "./dental-contamination";
 // specialty filter also matches the vocabulary's title stems.
 import { normaliseFylke } from "./norway-fylke";
 import { escapeLike } from "./search-intent/norwegian-query";
-import { findSearchSpecialty, specialtyTitleWords } from "../config/dental-search-vocabulary";
+import { clinicSpecialties, findSearchSpecialty, specialtyTitleWords } from "../config/dental-search-vocabulary";
 // dev-request 2026-10-16-tannlege-sok-naturlig-sprak (S2b): on public surfaces
 // the akutt filter is the claim the card shows, not the raw acute_vakt flag.
 import { DENTAL_ACUTE_CLAIM_SQL, DENTAL_ACUTE_VAKT_SQL } from "./dental-acute-claim";
@@ -48,7 +48,7 @@ import { DENTAL_HELFO_CLAIM_SQL, HELFO_CLAIM_REQUIRES_SOURCE, dentalHelfoClaimSq
 // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-
 // treffvakt (A4-D): the sitemap's thin-profile check reads the values the
 // clinic page shows. dental-places-display.ts imports only types from here.
-import { shownDentalAgent } from "./dental-places-display";
+import { isPrivateEnkAddress, shownDentalAgent } from "./dental-places-display";
 // A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon (F2-S8):
 // on public surfaces «verified» (filter, order) is the read-time claim, and
 // hydrateAgent carries what the claim reads. The module imports no store.
@@ -699,8 +699,11 @@ function pushFreeTextClause(
 //                     whose answer has the value asked for
 //                     (dental-rest-claims.ts): acute_vakt 1 is «Akuttvakt»
 //                     (DENTAL_ACUTE_VAKT_SQL, publicAcuteVakt), helfo as for
-//                     publicOnly. Rows are otherwise as without it (no
-//                     rejected/closed/non-clinic exclusion).
+//                     publicOnly; verification_status 'verified' and
+//                     'pending_verify' as for publicOnly (the «Verifisert»
+//                     claim, shownVerificationStatus). Rows are otherwise as
+//                     without it (no rejected/closed/non-clinic exclusion;
+//                     a 'rejected' filter is not ignored).
 //   excludeParked     GET /agents?exclude_parked=1 (enrichment candidates).
 //   excludeNonClinic  GET /discover's opt-in catalog_class filter.
 // The synthetic probe row is skipped for every caller.
@@ -812,11 +815,15 @@ function pushFieldClauses(
     // F2-S8: on a public surface the filter lists the clinics whose answer
     // has the status asked for (shownVerificationStatus): «verified» is the
     // claim, and a stored 'verified' the claim hides answers
-    // 'pending_verify'. GET /agents (admin, enrichment) keeps the column.
+    // 'pending_verify'. GET /agents without the admin key answers the same
+    // status (F2-S7 addendum, sourcedClaims), so its filter follows it too.
+    // GET /agents with the key (admin, enrichment) keeps the column, as does
+    // every other status value.
     const claim = dentalVerifiedClaimSql();
-    if (opts.publicOnly && f.verification_status === "verified") {
+    const shownStatus = opts.publicOnly || opts.sourcedClaims;
+    if (shownStatus && f.verification_status === "verified") {
       where.push(claim);
-    } else if (opts.publicOnly && f.verification_status === "pending_verify") {
+    } else if (shownStatus && f.verification_status === "pending_verify") {
       where.push(`(verification_status = @${p}verification_status OR (verification_status = 'verified' AND NOT ${claim}))`);
       params[`${p}verification_status`] = f.verification_status;
     } else {
@@ -1598,7 +1605,8 @@ export function listDentalAgents(
   // agents, an admin/enrichment listing, not one of slice 1b's named public
   // surfaces) stays byte-identical.
   // F2-S7: sourcedClaims (GET /agents without the admin key) makes the
-  // acute_vakt and helfo_agreement filters follow the answer's values.
+  // acute_vakt, helfo_agreement and verification_status filters follow the
+  // answer's values.
   opts: { excludeParked?: boolean; excludeNonClinic?: boolean; sourcedClaims?: boolean } = {}
 ): DentalAgentRow[] {
   const parsed = ListFilterSchema.parse(filter);
@@ -1789,6 +1797,16 @@ export function countHonestDentalClinics(): number {
   return (db.prepare(`SELECT COUNT(*) AS n ${dentalHonestBaseSql()}`).get() as { n: number }).n;
 }
 
+/**
+ * Where those clinics are, for the lights on agentplatform.no (services/paraply-kart.ts, which rounds them and drops
+ * what is not in Norway). A clinic registered at its owner's home (isPrivateEnkAddress) is not among them.
+ */
+export function listHonestDentalPlaces(): Array<{ lat: number; lng: number }> {
+  const rows = getDb("dental").prepare(`SELECT lat, lng, adresse, organisasjonsform ${dentalHonestBaseSql()} AND lat IS NOT NULL AND lng IS NOT NULL`)
+    .all() as Array<{ lat: number; lng: number; adresse: string | null; organisasjonsform: string | null }>;
+  return rows.filter((row) => !isPrivateEnkAddress(row)).map(({ lat, lng }) => ({ lat, lng }));
+}
+
 export function getDentalStats(): DentalStats {
   const db = getDb("dental");
   // dev-request 2026-07-16-dental-hjemmeside-url-vask, item 2: permanently
@@ -1826,14 +1844,19 @@ export function getDentalStats(): DentalStats {
     `SELECT COUNT(*) AS n ${base} AND ${DENTAL_ACUTE_CLAIM_SQL}`
   ).get() as { n: number }).n;
 
-  // specialist_clinic_count: clinics whose specialists OR available_specialties
-  // is a non-empty JSON array.
+  // specialist_clinic_count: clinics whose card shows at least one specialty,
+  // the cards' own rule clinicSpecialties(row).length > 0 (the same rule as
+  // specialist_clinics in dental-area-facts.ts). A filled column alone is not
+  // enough: the deep scrape lists every staff member in `specialists`
+  // ("Tannlege", "Tannhelsesekretær"), and such a clinic shows no specialty.
+  // SQL only pre-filters the rows that have either column filled.
   const specialist_clinic_count = (db.prepare(
-    `SELECT COUNT(*) AS n ${base} AND (
+    `SELECT available_specialties, specialists ${base} AND (
        (specialists IS NOT NULL AND specialists != '[]' AND specialists != '') OR
        (available_specialties IS NOT NULL AND available_specialties != '[]' AND available_specialties != '')
      )`
-  ).get() as { n: number }).n;
+  ).raw(false).all() as Array<{ available_specialties: unknown; specialists: unknown }>)
+    .filter((r) => clinicSpecialties(hydrateSpecialtySource(r)).length > 0).length;
 
   return { total, per_fylke, helfo_count, chain_count, acute_count, specialist_clinic_count };
 }

@@ -549,29 +549,52 @@ export function runAboutPageCandidateTests(opts: { log?: boolean } = {}): TestSu
       const jsProse = `<main><p>${LONG_PROSE_1} var a = window.x;</p><p>${LONG_PROSE_2}</p></main>`;
       assertEq(pickAboutPageCandidate({ homepageCandidate: HOME_SHORT_META, aboutPages: [{ url, html: page(bigHead(100), jsProse) }], producerName: "Tverås Gårdsmat" }).evaluated[0]?.verdict, "code_artifact", "js-3: a script-shaped candidate is refused as code_artifact");
 
-      // Linear on hostile markup.
-      const t = (html: string): number => {
-        const t0 = performance.now();
+      // Linear on hostile markup. Linear inputs of this size take ~10–200 ms;
+      // the quadratic shape review round 1 found took 4.6 s at 400 kB and 47 s
+      // at 1.2 MB. A fixed limit alone goes red on a slow runner (lokal#1889:
+      // 1568 ms in one of three runs), so past the limit the growth decides:
+      // 4x the text costs about 4x when linear and about 16x when quadratic.
+      // A slowdown that does not depend on the length (the parse after the raw
+      // pass reads a capped window) does not grow, so the ceiling is absolute.
+      const LIMIT_MS = 1500, MAX_GROWTH = 8, ROUNDS = 5, CEILING_MS = 5_000;
+      const cpuMs = (html: string): number => {
+        const t0 = process.cpuUsage();
         aboutPageContentWindow(html);
         pickAboutPageCandidate({ homepageCandidate: HOME_SHORT_META, aboutPages: [{ url, html }], producerName: "Tverås Gårdsmat" });
-        return performance.now() - t0;
+        const d = process.cpuUsage(t0);
+        return (d.user + d.system) / 1000;
       };
-      for (const [label, html] of [
-        ["100k «<head><body>» (unclosed <head> each time)", "<head><body>".repeat(100_000)],
-        ["100k «<head <body »", "<head <body ".repeat(100_000)],
-        ["3k «<head><body>» + 500 kB tail", "<head><body>".repeat(3_000) + "x".repeat(500_000)],
-        ["100k unclosed <fieldset> with prose", `<fieldset><p>${LONG_PROSE_1}</p>`.repeat(12_000)],
-        ["100k unclosed <script", "<script ".repeat(100_000)],
-        ["100k unclosed <!--", `<p>${LONG_PROSE_1}</p>` + "<!-- x ".repeat(100_000)],
-        ["100k closed <script>", "<script>x</script>".repeat(100_000) + `<main><p>${LONG_PROSE_1}</p></main>`],
-        ["100k unclosed <head", "<head ".repeat(100_000)],
-        ["100k unclosed <fieldset", "<fieldset>".repeat(100_000)],
-        ["2.5 MB of prose", `<main>${`<p>${LONG_PROSE_1}</p>`.repeat(17_000)}</main>`],
-      ] as const) {
-        const ms = t(html);
-        // Linear inputs of this size take ~10–200 ms; the quadratic shape
-        // review round 1 found took 4.6 s at 400 kB and 47 s at 1.2 MB.
-        assertTrue(ms < 1500, `win-patho: ${label} (${(html.length / 1000).toFixed(0)} kB) in < 1.5 s (got ${ms.toFixed(0)} ms)`);
+      /** Lowest CPU time of each size over the rounds: other load on the machine only ever adds time. */
+      const linear = (make: (parts: number) => string, parts: number): { ok: boolean; kB: number; text: string } => {
+        const long = make(parts);
+        const kB = long.length / 1000;
+        let tLong = cpuMs(long);
+        if (tLong < LIMIT_MS) return { ok: true, kB, text: `${tLong.toFixed(0)} ms` };
+        const short = make(parts / 4);
+        let tShort = cpuMs(short);
+        let ok = false;
+        for (let round = 1; round <= ROUNDS && !ok; round++) {
+          if (tLong > CEILING_MS && (tShort > CEILING_MS || tLong >= MAX_GROWTH * tShort)) break; // a real regression: do not repeat it
+          tShort = Math.min(tShort, cpuMs(short));
+          tLong = Math.min(tLong, cpuMs(long));
+          ok = tLong < LIMIT_MS || (tLong < CEILING_MS && tLong < MAX_GROWTH * tShort);
+        }
+        return { ok, kB, text: `${tShort.toFixed(0)} → ${tLong.toFixed(0)} ms for 4x the text` };
+      };
+      for (const [label, parts, make] of [
+        ["100k «<head><body>» (unclosed <head> each time)", 100_000, (n) => "<head><body>".repeat(n)],
+        ["100k «<head <body »", 100_000, (n) => "<head <body ".repeat(n)],
+        ["3k «<head><body>» + 500 kB tail", 3_000, (n) => "<head><body>".repeat(n) + "x".repeat((n * 500) / 3)],
+        ["12k unclosed <fieldset> with prose", 12_000, (n) => `<fieldset><p>${LONG_PROSE_1}</p>`.repeat(n)],
+        ["100k unclosed <script", 100_000, (n) => "<script ".repeat(n)],
+        ["100k unclosed <!--", 100_000, (n) => `<p>${LONG_PROSE_1}</p>` + "<!-- x ".repeat(n)],
+        ["100k closed <script>", 100_000, (n) => "<script>x</script>".repeat(n) + `<main><p>${LONG_PROSE_1}</p></main>`],
+        ["100k unclosed <head", 100_000, (n) => "<head ".repeat(n)],
+        ["100k unclosed <fieldset", 100_000, (n) => "<fieldset>".repeat(n)],
+        ["2.5 MB of prose", 17_000, (n) => `<main>${`<p>${LONG_PROSE_1}</p>`.repeat(n)}</main>`],
+      ] as Array<[string, number, (n: number) => string]>) {
+        const r = linear(make, parts);
+        assertTrue(r.ok, `win-patho: ${label} (${r.kB.toFixed(0)} kB) in < 1.5 s, or < 5 s and growing linearly from a quarter of it (${r.text})`);
       }
     }
   } catch (err: unknown) {

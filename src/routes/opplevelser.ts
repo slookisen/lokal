@@ -15,6 +15,7 @@ import { isPlausibleNorwayCoord } from "../services/geo-distance";
 import { capFreeText } from "../utils/free-text";
 import { hasContactRetentionMarkers } from "../services/privacy-retention";
 import { loadCrmRepliedEmailVerticals } from "../services/crm-replied-emails";
+import { isOutreachBlackout } from "../services/outreach-blackout";
 // The gårdssalg product-name extractor (moved to its own service, behaviour
 // unchanged — see the re-export next to gardssalgProductSourceText below).
 import {
@@ -331,6 +332,7 @@ import {
   // dev-request 2026-07-12-gardssalg-dark-launch-stop, slice 0 — need the
   // full provider row (booking_live + epost) to gate/dispatch bookings.
   getProviderById,
+  bookingHoursOf,
   // dev-request 2026-07-04-opplevagent-dedup-og-norske-titler, item 3
   // (detail completeness weave) — the SAME "published" gate the detail
   // page/`/discover` use, reused by the new catalog-wide coverage report
@@ -870,11 +872,11 @@ import {
   GARDSSALG_OUTREACH_REPLY_TO,
   isGardssalgOutreachTemplate,
   GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES,
+  GARDSSALG_OUTREACH_FIRST_TEMPLATES,
   GardssalgOutreachSeedModel,
 } from "../services/email-service";
 import { resolveOutreachSeedRecipients, sendOutreachSeedCopies, type OutreachSeedCopyResult } from "../services/outreach-seed-copies";
 import { crmService } from "../services/crm-service";
-import { replyOwnText } from "../services/cs-inbound";
 import { renderGardssalgClaimMagicLink } from "../services/email-service";
 import { archiveGardssalgClaimMail, isGardssalgClaimWelcomeEmailEnabled, GARDSSALG_CLAIM_CRM_LINK_PLACEHOLDER } from "../services/gardssalg-claim-crm-archive";
 import { crmSenderAddress } from "../services/crm-platform-identity";
@@ -16685,7 +16687,7 @@ router.post("/admin/gardssalg-mojibake-backfill", requireAdmin, async (req: Requ
 
 import { getDb as getRfbDb } from "../database/init";
 import { threadingHeadersFor, type ThreadingHeaders } from "../services/provider-message-id";
-import { storedClientClass } from "../services/traffic-classifier";
+import { countHumanPageViews, makeOutreachReplyClassifier, toSqliteUtc } from "../services/outreach-measurement";
 import { restSourceClient } from "../middleware/ai-profile-links";
 import { getDb as getExpDb } from "../database/db-factory";
 import { GARDSSALG_FUNNEL_OUTCOMES, GARDSSALG_FUNNEL_RETENTION_DAYS, getGardssalgBookingFunnel } from "../services/gardssalg-mcp-funnel";
@@ -20446,12 +20448,17 @@ export const GARDSSALG_OUTREACH_MAX_TOUCHES = 4;
  * `standard`.
  */
 export const GARDSSALG_OUTREACH_TEMPLATE_BY_ROUND: Readonly<Record<number, GardssalgOutreachTemplate>> = {
-  1: "personal-v4",
+  // dev-request 2026-12-08-opplevagent-ny-forste-henvendelse-synlighet: round 1 is the
+  // approved «Første henvendelse, versjon 3» (was E, `personal-v4`). Rollback: back to
+  // "personal-v4". Producers who got E have a real send and are never at round 1.
+  1: "personal-v7-synlighet",
   // A2: round 2 is the new text without the promise sentence (replaces F for new sends);
   // round 3 is its own text. A3: round 4 approved by Daniel 2026-12-05 and is the last
   // round (cap 4); there is no round 5.
-  2: "personal-v5-round2",
-  3: "personal-v5-round3",
+  // 2026-12-13-oppfolgingstekster-uten-loftet (S2): rounds 2 and 3 are the new texts
+  // (personal-v8-*); personal-v5-round2/-round3 are no longer sent. Rollback: back to them.
+  2: "personal-v8-round2",
+  3: "personal-v8-round3",
   4: "personal-v6-round4",
 };
 
@@ -21754,18 +21761,36 @@ export function normaliseGardssalgMessageIdHeader(raw: string | null | undefined
 }
 
 /**
- * Subject arm for the NEXT v4 first mail: A and B alternate, starting at A,
- * counted over the v4 first mails already filed in the CRM (the closing quote
- * keeps `personal-v4-followup` out of the count).
+ * Subject arm for the NEXT first mail: A and B alternate, starting at A,
+ * counted over the first mails already filed in the CRM (E and, since
+ * dev-request 2026-12-08-…-synlighet, personal-v7-synlighet; one sequence, so the
+ * alternation simply continues). The closing quote keeps `personal-v4-followup`
+ * out of the count.
  */
 export function nextGardssalgOutreachSubjectArm(rfbDb: ReturnType<typeof getRfbDb>): GardssalgOutreachSubjectArm {
   const row = rfbDb
     .prepare(
       `SELECT COUNT(*) AS n FROM crm_messages
-        WHERE direction = 'out' AND raw_metadata LIKE '%"template":"personal-v4"%'`,
+        WHERE direction = 'out'
+          AND (raw_metadata LIKE '%"template":"personal-v4"%' OR raw_metadata LIKE '%"template":"personal-v7-synlighet"%')`,
     )
     .get() as { n: number };
   return row.n % 2 === 0 ? "A" : "B";
+}
+
+/** The provider's `producer_type` for `{type_flertall}` (round 4 and personal-v7-synlighet). Read-only. */
+function readGardssalgOutreachProducerType(
+  expDb: ReturnType<typeof getExpDb>,
+  providerId: string,
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  try {
+    const typeRow = expDb
+      .prepare(`SELECT producer_type FROM experience_providers WHERE id = ?`)
+      .get(providerId) as { producer_type: string | null } | undefined;
+    return { ok: true, value: typeRow?.producer_type ?? null };
+  } catch (lookupErr) {
+    return { ok: false, error: lookupErr instanceof Error ? lookupErr.message : String(lookupErr) };
+  }
 }
 
 function parseSentLogTimestamp(raw: string): Date {
@@ -21899,16 +21924,27 @@ export async function sendGardssalgOutreachToEligibleProvider(
   let inReplyToMessageId: string | undefined;
   let threading: ThreadingHeaders | undefined;
   let subjectArm: GardssalgOutreachSubjectArm | undefined;
-  if (template === "personal-v4") {
+  if (GARDSSALG_OUTREACH_FIRST_TEMPLATES.has(template)) {
     subjectArm = nextGardssalgOutreachSubjectArm(getRfbDb());
     renderCtx = {
       arm: subjectArm,
       eierUrl: `https://opplevagent.no/kategori/gardssalg/eier/${elig.slug ?? ""}`,
     };
+    // dev-request 2026-12-08-…-synlighet: {type_flertall} from producer_type, read as for
+    // round 4. Read-only; a failed read is a skip with nothing written.
+    if (template === "personal-v7-synlighet") {
+      const producerType = readGardssalgOutreachProducerType(expDb, providerId);
+      if (!producerType.ok) {
+        console.error(`[${opts.source}] producer_type lookup failed — NOT sending`, { providerId, error: producerType.error });
+        return { provider_id: providerId, status: "skipped", reason: `producer_type_lookup_failed: ${producerType.error}` };
+      }
+      renderCtx.producerType = producerType.value;
+    }
   } else if (GARDSSALG_OUTREACH_FOLLOWUP_TEMPLATES.has(template)) {
     // Every round after the first (F, rounds 2 and 3 — A2, round 4 — A3): reply in the first mail's thread.
     let first: ReturnType<typeof findGardssalgOutreachFirstMessage> = null;
     let firstSentAt: Date | null = null;
+    let firstTemplate: string | null = null;
     try {
       first = findGardssalgOutreachFirstMessage(getRfbDb(), providerId);
       const sentLogRow = expDb
@@ -21916,6 +21952,14 @@ export async function sendGardssalgOutreachToEligibleProvider(
         .get(providerId) as { first_at: string | null } | undefined;
       const raw = first?.sent_at ?? sentLogRow?.first_at ?? null;
       firstSentAt = raw ? parseSentLogTimestamp(raw) : null;
+      // dev-request 2026-12-08-…-synlighet: which text the producer got first, only for the
+      // subject a follow-up falls back to without a usable first mail (E threads: unchanged).
+      const firstTemplateRow = expDb
+        .prepare(
+          `SELECT template FROM experience_outreach_sent_log WHERE provider_id = ? AND is_test = 0 ORDER BY datetime(sent_at) ASC, id ASC LIMIT 1`,
+        )
+        .get(providerId) as { template: string | null } | undefined;
+      firstTemplate = firstTemplateRow?.template ?? null;
     } catch (lookupErr) {
       console.error(`[${opts.source}] first-send lookup failed — NOT sending`, { providerId, error: errMsg(lookupErr) });
       return { provider_id: providerId, status: "skipped", reason: `first_send_lookup_failed: ${errMsg(lookupErr)}` };
@@ -21934,21 +21978,20 @@ export async function sendGardssalgOutreachToEligibleProvider(
     renderCtx = {
       eierUrl: `https://opplevagent.no/kategori/gardssalg/eier/${elig.slug ?? ""}`,
       monthPhrase: gardssalgOutreachMonthPhrase(firstSentAt, new Date()),
-      // No usable first message: a new mail with subject A (spec endring 7).
+      // No usable first message: a new mail with subject A (spec endring 7) — the subject A
+      // of the text the producer got first (personal-v7-synlighet or E).
       firstSubject: inReplyToMessageId ? firstSubject : null,
+      firstTemplate,
     };
     // A3 (dev-request 2026-11-15-opplevagent-fem-henvendelser): round 4's {type_flertall}
     // comes from the provider's producer_type. Read-only; a failed read is a skip.
     if (template === "personal-v6-round4") {
-      try {
-        const typeRow = expDb
-          .prepare(`SELECT producer_type FROM experience_providers WHERE id = ?`)
-          .get(providerId) as { producer_type: string | null } | undefined;
-        renderCtx.producerType = typeRow?.producer_type ?? null;
-      } catch (lookupErr) {
-        console.error(`[${opts.source}] producer_type lookup failed — NOT sending`, { providerId, error: errMsg(lookupErr) });
-        return { provider_id: providerId, status: "skipped", reason: `producer_type_lookup_failed: ${errMsg(lookupErr)}` };
+      const producerType = readGardssalgOutreachProducerType(expDb, providerId);
+      if (!producerType.ok) {
+        console.error(`[${opts.source}] producer_type lookup failed — NOT sending`, { providerId, error: producerType.error });
+        return { provider_id: providerId, status: "skipped", reason: `producer_type_lookup_failed: ${producerType.error}` };
       }
+      renderCtx.producerType = producerType.value;
     }
   }
 
@@ -23202,33 +23245,19 @@ const GARDSSALG_V4_MEASUREMENT_MAX_DAYS = 60;
 const GARDSSALG_V4_LEGACY_ROUND_BY_TEMPLATE: ReadonlyMap<string, number> = new Map([
   ["personal-v4", 1],
   ["personal-v4-followup", 2],
+  // Always filed with touch_round; listed so a row without it still counts as round 1.
+  ["personal-v7-synlighet", 1],
+]);
+/** Templates in `sends`/`summary`: texts E and F, and the first contact personal-v7-synlighet. */
+const GARDSSALG_V4_MEASUREMENT_TEMPLATES: ReadonlySet<string> = new Set([
+  "personal-v4",
+  "personal-v4-followup",
+  "personal-v7-synlighet",
 ]);
 
-/** `YYYY-MM-DD HH:MM:SS` (UTC) — the format SQLite's datetime('now') columns hold. */
-function toSqliteUtc(d: Date): string {
-  return d.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "");
-}
-
-/** Human page views (shared definition, see profile-activity-service getViews30) of one exact path in [from, to). */
-function countGardssalgHumanViews(rfbDb: ReturnType<typeof getRfbDb>, path: string, from: Date, to: Date): number {
-  const sessions = rfbDb
-    .prepare(
-      `SELECT session_id, MAX(client_class) AS client_class, COUNT(*) AS views
-         FROM analytics_page_views
-        WHERE path = ?
-          AND (is_owner IS NULL OR is_owner = 0)
-          AND created_at >= ? AND created_at < ?
-          AND (status_code IS NULL OR (status_code >= 200 AND status_code < 300) OR status_code = 304)
-          AND session_id IS NOT NULL
-        GROUP BY session_id`,
-    )
-    .all(path, toSqliteUtc(from), toSqliteUtc(to)) as Array<{ session_id: string; client_class: string | null; views: number }>;
-  let human = 0;
-  for (const s of sessions) {
-    if (storedClientClass(s.session_id, s.client_class) === "human") human += s.views;
-  }
-  return human;
-}
+// toSqliteUtc and countHumanPageViews (the human page-view count) live in
+// services/outreach-measurement.ts, shared with the RFB per-send measurement
+// (routes/admin-rfb-outreach-measurement.ts).
 
 interface GardssalgV4MeasurementRow {
   slug: string | null;
@@ -23259,34 +23288,14 @@ interface GardssalgV4MeasurementRow {
  * recipient to answer «fjern» and must not count.
  */
 export function makeGardssalgOutreachOptoutClassifier(rfbDb: ReturnType<typeof getRfbDb>) {
-  // Two statements instead of one OR: thread_id is indexed (idx_crm_messages_thread);
-  // from_email has no index on crm_messages, so that lookup is a scan, run once per
-  // send (a handful of v4 sends per week). datetime() normalises ISO ('T…Z') and
-  // space-format timestamps so same-day replies compare correctly.
-  const replyByThreadStmt = rfbDb.prepare(
-    `SELECT id, body_text FROM crm_messages
-      WHERE direction = 'in' AND thread_id = ?
-        AND datetime(COALESCE(sent_at, received_at)) >= datetime(?)`,
-  );
-  const replyByAddressStmt = rfbDb.prepare(
-    `SELECT id, body_text FROM crm_messages
-      WHERE direction = 'in' AND LOWER(from_email) = ?
-        AND datetime(COALESCE(sent_at, received_at)) >= datetime(?)`,
-  );
-  const unsubStmt = rfbDb.prepare(
-    `SELECT COUNT(*) AS n FROM email_bounces WHERE LOWER(TRIM(email)) = ? AND bounce_type = 'unsubscribe' AND datetime(bounced_at) >= datetime(?)`,
-  );
+  // The lookups (thread + address, «fjern» in replyOwnText, email_bounces
+  // 'unsubscribe') are services/outreach-measurement.ts makeOutreachReplyClassifier,
+  // shared with the RFB per-send measurement.
+  const classify = makeOutreachReplyClassifier(rfbDb);
   return (providerId: string, toEmails: string | null, sentAt: string): { replied: boolean; fjern: boolean; unsubscribed: boolean } => {
     let recipient = "";
     try { recipient = String((JSON.parse(toEmails || "[]") as unknown[])[0] ?? "").trim().toLowerCase(); } catch { /* none */ }
-    const replyRows = [
-      ...(replyByThreadStmt.all(gardssalgOutreachThreadId(providerId), sentAt) as Array<{ id: string; body_text: string | null }>),
-      ...(recipient ? (replyByAddressStmt.all(recipient, sentAt) as Array<{ id: string; body_text: string | null }>) : []),
-    ];
-    const replies = replyRows.filter((r, i) => replyRows.findIndex((x) => x.id === r.id) === i);
-    const fjern = replies.some((r) => /\bfjern\b/i.test(replyOwnText(r.body_text)));
-    const unsubscribed = fjern || (recipient !== "" && (unsubStmt.get(recipient, sentAt) as { n: number }).n > 0);
-    return { replied: replies.length > 0, fjern, unsubscribed };
+    return classify(gardssalgOutreachThreadId(providerId), recipient, sentAt);
   };
 }
 
@@ -23301,7 +23310,8 @@ export function computeGardssalgV4Measurement(
   const msgs = rfbDb
     .prepare(
       `SELECT id, sent_at, to_emails, raw_metadata FROM crm_messages
-        WHERE direction = 'out' AND (raw_metadata LIKE '%"template"%personal-v4%' OR raw_metadata LIKE '%"touch_round"%')
+        WHERE direction = 'out'
+          AND (raw_metadata LIKE '%"template"%personal-v4%' OR raw_metadata LIKE '%"template"%personal-v7-synlighet%' OR raw_metadata LIKE '%"touch_round"%')
           AND datetime(sent_at) >= datetime(?)
         ORDER BY sent_at ASC, rowid ASC`,
     )
@@ -23333,7 +23343,7 @@ export function computeGardssalgV4Measurement(
     try { meta = JSON.parse(m.raw_metadata || "{}"); } catch { /* skipped below */ }
     const template = typeof meta.template === "string" ? meta.template : null;
     const providerId = typeof meta.provider_id === "string" ? meta.provider_id : null;
-    const isV4 = template === "personal-v4" || template === "personal-v4-followup";
+    const isV4 = template !== null && GARDSSALG_V4_MEASUREMENT_TEMPLATES.has(template);
     const round =
       typeof meta.touch_round === "number" && Number.isInteger(meta.touch_round) && meta.touch_round > 0
         ? meta.touch_round
@@ -23353,8 +23363,8 @@ export function computeGardssalgV4Measurement(
       arm: typeof meta.subject_arm === "string" ? meta.subject_arm : null,
       template,
       window_complete: windowEnd.getTime() <= now.getTime(),
-      views_profile_72h: slug ? countGardssalgHumanViews(rfbDb, `/kategori/gardssalg/produsent/${slug}`, sentAt, windowEnd) : null,
-      views_eier_72h: slug ? countGardssalgHumanViews(rfbDb, `/kategori/gardssalg/eier/${slug}`, sentAt, windowEnd) : null,
+      views_profile_72h: slug ? countHumanPageViews(rfbDb, `/kategori/gardssalg/produsent/${slug}`, sentAt, windowEnd) : null,
+      views_eier_72h: slug ? countHumanPageViews(rfbDb, `/kategori/gardssalg/eier/${slug}`, sentAt, windowEnd) : null,
       claim_link_requested: (claimStmt.get(providerId, sinceSql) as { n: number }).n > 0,
       claimed: !!provider?.claimed_at,
       replied,
@@ -23397,7 +23407,21 @@ export function computeGardssalgV4Measurement(
     success: true,
     window_hours: GARDSSALG_V4_MEASUREMENT_WINDOW_HOURS,
     days: opts.days,
-    summary: { first: summarise("personal-v4"), followup: summarise("personal-v4-followup"), total_sends: sends.length },
+    summary: {
+      first: summarise("personal-v4"),
+      followup: summarise("personal-v4-followup"),
+      // dev-request 2026-12-08-…-synlighet: the new first contact, apart from E (`first`).
+      first_synlighet: summarise("personal-v7-synlighet"),
+      // Both first-contact texts per subject arm (A/B; `none` for a row without an arm).
+      first_by_arm: Object.fromEntries(
+        Array.from(GARDSSALG_OUTREACH_FIRST_TEMPLATES).map((t) => {
+          const rows = sends.filter((s) => s.template === t);
+          const arms = Array.from(new Set(["A", "B", ...rows.map((s) => s.arm ?? "none")]));
+          return [t, Object.fromEntries(arms.map((a) => [a, summariseRows(rows.filter((s) => (s.arm ?? "none") === a))]))];
+        }),
+      ) as Record<string, Record<string, ReturnType<typeof summariseRows>>>,
+      total_sends: sends.length,
+    },
     sends,
     by_round: byRound,
   };
@@ -23694,6 +23718,7 @@ export function shouldRunGardssalgOutreachDaily(opts: {
   // so the Oslo date equals the UTC date; going through Intl keeps it right
   // across the 25.10.2026 switch to winter time). Manual admin runs bypass this.
   if (!GARDSSALG_OUTREACH_SEND_WEEKDAYS.includes(osloWeekdayShort(opts.now))) return false;
+  if (isOutreachBlackout(opts.now)) return false;
   if (opts.lastRunAt) {
     const deltaMs = opts.now.getTime() - opts.lastRunAt.getTime();
     if (deltaMs < minHoursBetween * 3600_000) return false;
@@ -24032,6 +24057,16 @@ async function runGardssalgOutreachDailyOnce(
       const sentRows = results.filter((r) => r.status === "sent");
       const templatesSent = Array.from(new Set(sentRows.map((r) => r.template).filter((t): t is GardssalgOutreachTemplate => !!t)));
       const templateLabel = templatesSent.length === 0 ? "personal-v4" : templatesSent.length === 1 ? templatesSent[0] : "mixed";
+      // dev-request 2026-12-08-…-synlighet: first contacts sent this run per template and
+      // subject arm, so the new text reads apart from E in the ledger.
+      const firstTouchIds = new Set(report.candidates.filter((c) => c.touch === "first").map((c) => c.provider_id));
+      const firstTouchByTemplateArm: Record<string, Record<string, number>> = {};
+      for (const r of sentRows) {
+        if (!firstTouchIds.has(r.provider_id)) continue;
+        const byArm = (firstTouchByTemplateArm[r.template ?? "unknown"] ??= {});
+        const arm = r.subject_arm ?? "none";
+        byArm[arm] = (byArm[arm] ?? 0) + 1;
+      }
       const sendsMeta = sentRows.map((r) => ({
         provider_id: r.provider_id,
         template: r.template ?? null,
@@ -24082,7 +24117,11 @@ async function runGardssalgOutreachDailyOnce(
                 provider_ids: sentIds,
               },
             },
-            { type: "custom", value: firstTouchSent, meta: { kind: "gardssalg_outreach_first_touch_sent", metric: true } },
+            {
+              type: "custom",
+              value: firstTouchSent,
+              meta: { kind: "gardssalg_outreach_first_touch_sent", metric: true, by_template_arm: firstTouchByTemplateArm },
+            },
             { type: "custom", value: secondTouchSent, meta: { kind: "gardssalg_outreach_second_touch_sent", metric: true } },
             {
               type: "custom",
@@ -35456,7 +35495,7 @@ router.post("/book", async (req: Request, res: Response) => {
   // already set confirm_outside_hours:true. See checkBookingSlotAllowed()'s
   // own doc comment.
   const slotCheck = checkBookingSlotAllowed(
-    { opening_hours_text: providerBook?.opening_hours_text ?? null },
+    bookingHoursOf(parsed.data.provider_id),
     { slot_at: normaliseBookingSlotInput(parsed.data.slot_at), confirm_outside_hours: parsed.data.confirm_outside_hours },
   );
   if (!slotCheck.ok) {

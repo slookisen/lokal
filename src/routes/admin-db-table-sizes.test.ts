@@ -32,10 +32,24 @@
  *       real repeated-polling load.
  *   (f) after the TTL expires, a subsequent call recomputes fresh
  *       (cached:false, new db.prepare calls)
+ *   (g) a file DB: the scan runs in the worker, never on the main thread; same
+ *       answer as the direct computation; 202 while it runs, one scan at a
+ *       time, the file marked as being read; 503 with the kill switch or
+ *       outside WAL mode; 500 when the worker fails
  */
 
 import Database from "better-sqlite3";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import * as initMod from "../database/init";
+import { isDbBeingRead } from "../services/db-read-lock";
+import {
+  __resetOffThreadStatsForTesting,
+  __setWorkerScriptForTesting,
+  getOffThreadStatsState,
+} from "../services/offthread-stats";
+import { computeTableSizes } from "../services/table-sizes-compute";
 
 export interface TestSummary {
   passed: number;
@@ -102,6 +116,139 @@ export function runAdminDbTableSizesTests(opts: { log?: boolean } = {}): Promise
       failed++;
       failures.push(`✗ ${label}`);
       if (log) console.log(`  ✗ ${label}`);
+    }
+  }
+
+  // ── (g) file DB: the scan runs off the main thread ─────────────────
+  async function runFileDbTests(): Promise<void> {
+    const ENV = ["ADMIN_KEY", "OFFTHREAD_STATS_DISABLED", "TABLE_SIZES_MAX_WAIT_MS", "TABLE_SIZES_CACHE_TTL_MS"];
+    const prevEnv = ENV.map((k) => [k, process.env[k]] as const);
+    const prevDb = initMod.getDb();
+    const headers = { "x-admin-key": "table-sizes-file-key" };
+    process.env.ADMIN_KEY = headers["x-admin-key"];
+    delete process.env.OFFTHREAD_STATS_DISABLED;
+    delete process.env.TABLE_SIZES_MAX_WAIT_MS;
+    delete process.env.TABLE_SIZES_CACHE_TTL_MS;
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "table-sizes-"));
+    const db = new Database(path.join(tmp, "sizes.db"));
+    const rollbackDb = new Database(path.join(tmp, "rollback.db"));
+    try {
+      db.pragma("journal_mode = WAL");
+      db.exec("CREATE TABLE big (id INTEGER PRIMARY KEY, v TEXT); CREATE INDEX big_v ON big (v); CREATE TABLE small (id INTEGER)");
+      const ins = db.prepare("INSERT INTO big (v) VALUES (?)");
+      db.transaction(() => { for (let i = 0; i < 5000; i++) ins.run(`row ${i} ${"x".repeat(80)}`); })();
+      const expected = computeTableSizes(db);
+
+      __resetOffThreadStatsForTesting();
+      delete require.cache[require.resolve("./admin-db-table-sizes")];
+      const mod = require("./admin-db-table-sizes");
+      const get = () => callRoute(mod.default, { headers });
+
+      // Every statement the main thread's handle prepares from here on.
+      const mainSql: string[] = [];
+      const spyOn = (handle: any) => {
+        const real = handle.prepare.bind(handle);
+        handle.prepare = (sql: string) => { mainSql.push(sql); return real(sql); };
+      };
+      spyOn(db);
+      spyOn(rollbackDb);
+      initMod.__setDbForTesting(db as any);
+
+      const first = get();
+      assertTrue(isDbBeingRead(db.name), "file-db: the file is marked as being read during the scan");
+      const [a, b] = await Promise.all([first, get()]);
+      const { generated_at: _g1, cached: cachedA, ...bodyA } = a.body;
+      const { generated_at: _g2, ...want } = expected;
+      assertEq([a.status, cachedA], [200, false], "file-db: 200, fresh");
+      assertEq(bodyA, want, "file-db: the worker's answer equals the direct computation");
+      assertEq(b.body?.generated_at, a.body?.generated_at, "file-db: a call during the scan shares it");
+      assertEq(mainSql, [], "file-db: the main thread prepared no statement at all (no dbstat, no COUNT)");
+      assertTrue(!isDbBeingRead(db.name), "file-db: the read mark is released after the scan");
+      const lanes = getOffThreadStatsState().lanes;
+      assertEq(
+        [lanes.diagnostics.workerRunning, lanes.admin.workerRunning, lanes.background.workerRunning, lanes.public.workerRunning],
+        [true, false, false, false], "file-db: the scan has its own lane");
+      assertEq((await get()).body?.cached, true, "file-db: the next call is served from the cache");
+
+      // A scan slower than the wait: 202 now, one scan only, 200 from the cache later.
+      const slow = path.join(tmp, "slow-worker.js");
+      fs.writeFileSync(slow, `
+        const { parentPort } = require("worker_threads");
+        let n = 0;
+        parentPort.on("message", (req) => {
+          n++;
+          setTimeout(() => parentPort.postMessage({ id: req.id, ok: true, result: { success: true, scan: n } }), 400);
+        });
+      `);
+      __setWorkerScriptForTesting(slow, "diagnostics");
+      mod.__resetTableSizesCacheForTesting();
+      process.env.TABLE_SIZES_MAX_WAIT_MS = "20";
+      const early = await get();
+      assertEq([early.status, early.body?.status], [202, "computing"], "slow scan: 202 when it outlasts the wait");
+      assertEq((await get()).status, 202, "slow scan: a second call during the scan also gets 202");
+      delete process.env.TABLE_SIZES_MAX_WAIT_MS;
+      const joined = await get();
+      assertEq([joined.status, joined.body?.scan], [200, 1], "slow scan: a waiting call gets the first scan's result; no second scan ran");
+      assertEq((await get()).body?.cached, true, "slow scan: the result is cached");
+
+      // A failing worker: an error, every time, and never a main-thread scan.
+      const failing = path.join(tmp, "failing-worker.js");
+      fs.writeFileSync(failing, `
+        const { parentPort } = require("worker_threads");
+        parentPort.on("message", (req) => parentPort.postMessage({ id: req.id, ok: false, error: "boom" }));
+      `);
+      __setWorkerScriptForTesting(failing, "diagnostics");
+      mod.__resetTableSizesCacheForTesting();
+      const statuses: number[] = [];
+      for (let i = 0; i < 4; i++) statuses.push((await get()).status);
+      assertEq(statuses, [500, 500, 500, 500], "failing worker: 500 on every call");
+      assertEq(getOffThreadStatsState().broken, false, "failing worker: the task is never marked broken");
+      assertTrue(!isDbBeingRead(db.name), "failing worker: the read mark is released");
+
+      // A scan that settles after the 202: the caller is never answered twice.
+      for (const ok of [true, false]) {
+        const late = path.join(tmp, `late-${ok}-worker.js`);
+        fs.writeFileSync(late, `
+          const { parentPort } = require("worker_threads");
+          parentPort.on("message", (req) => setTimeout(() =>
+            parentPort.postMessage({ id: req.id, ok: ${ok}, result: { success: true }, error: "late boom" }), 300));
+        `);
+        __setWorkerScriptForTesting(late, "diagnostics");
+        mod.__resetTableSizesCacheForTesting();
+        process.env.TABLE_SIZES_MAX_WAIT_MS = "20";
+        const answers: number[] = [];
+        const res: any = {
+          statusCode: 200,
+          status(code: number) { this.statusCode = code; return this; },
+          json() { answers.push(this.statusCode); return this; },
+        };
+        mod.default.handle({ method: "GET", url: "/table-sizes", originalUrl: "/table-sizes", query: {}, headers, ip: "127.0.0.1", get: (n: string) => (headers as any)[n.toLowerCase()] }, res, () => answers.push(404));
+        const deadline = Date.now() + 30_000;
+        while (isDbBeingRead(db.name) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+        await new Promise((r) => setTimeout(r, 50));
+        assertTrue(!isDbBeingRead(db.name), `late scan (ok: ${ok}): the scan settled`);
+        assertEq(answers, [202], `late scan (ok: ${ok}): one answer, the 202`);
+      }
+      delete process.env.TABLE_SIZES_MAX_WAIT_MS;
+      mod.__resetTableSizesCacheForTesting();
+
+      process.env.OFFTHREAD_STATS_DISABLED = "1";
+      assertEq((await get()).status, 503, "kill switch: 503");
+      delete process.env.OFFTHREAD_STATS_DISABLED;
+      initMod.__setDbForTesting(rollbackDb as any);
+      assertEq((await get()).status, 503, "outside WAL mode: 503");
+      assertEq(mainSql, [], "no path scanned a file DB on the main thread");
+    } finally {
+      __resetOffThreadStatsForTesting();
+      initMod.__setDbForTesting(prevDb);
+      for (const [k, v] of prevEnv) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      db.close();
+      rollbackDb.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   }
 
@@ -276,6 +423,7 @@ export function runAdminDbTableSizesTests(opts: { log?: boolean } = {}): Promise
       db.close();
     }
 
+    await runFileDbTests();
     return { passed, failed, failures };
   })();
 }

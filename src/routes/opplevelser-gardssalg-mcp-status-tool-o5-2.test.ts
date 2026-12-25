@@ -28,7 +28,7 @@ export interface TestSummary {
 }
 
 // Same golden as the O5-1 suite: tools/list before O5-1 (unchanged since).
-const TOOLS_LIST_GOLDEN_SHA256 = "ca0b5c861ae68df2121db9fa96187301f5c5884546f6db579f0231d97b7544c3";
+const TOOLS_LIST_GOLDEN_SHA256 = "5070fac0c17c55463114078f22d75d5bed1ef1691f2ec486288923faa8be3a38"; // discover_experiences added_since (S2, 2026-12-14)
 
 // OA-2 §C4, copied verbatim from the approved text package.
 const OA2_DESCRIPTION = "Use this to look up a visit request made with book_gardssalg. It returns the current status (waiting for the producer, confirmed, new time suggested, declined, expired or cancelled), the agreed or suggested time, the reply deadline, the guest's own status page and, when the producer has suggested a new time, the link where the guest replies. It needs the reference and the guest_ref that book_gardssalg returned. It only reads and never changes the request. If the reference and guest_ref do not match a request, it answers that the request was not found.";

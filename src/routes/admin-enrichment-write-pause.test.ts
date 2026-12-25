@@ -670,6 +670,10 @@ export async function runAdminEnrichmentWritePauseTests(
         "routes/admin-agents-content-quality.test.ts",
       "routes/admin-agents-description-code-artifact-sweep.test.ts",
         "routes/admin-agents-description-code-artifact-sweep.ts",
+      // The HTML-code cleanup of description/about, and its test file, which
+      // sets the pause via the service to prove the 423.
+      "routes/admin-agents-html-entity-sweep.test.ts",
+      "routes/admin-agents-html-entity-sweep.ts",
       "routes/admin-agents-internal-note-sweep.ts",
         // dev-request 2026-12-04-rfb-gamle-feil-i-sted-og-avstand S3: the
         // location-coherence fix writes postal_code/city on apply, gated the same way.
@@ -786,6 +790,10 @@ export async function runAdminEnrichmentWritePauseTests(
         // the pause via the service to prove the writing steps stop.
         "services/rfb-enrichment-nightly.test.ts",
         "services/rfb-enrichment-nightly.ts",
+        // dev-request 2026-12-14-rfb-nattjobb-ny-nettside-kjede: the new-
+        // website chain's test file sets the pause via the service to prove
+        // homepage_provenance writes nothing and stamps nothing under it.
+        "services/rfb-enrichment-new-website-chain.test.ts",
         // dev-request 2026-11-01-rfb-hold-profilen-oppdatert: the owner refresh
         // (step 6 of the nightly run, which checks the pause) — its test file
         // sets the pause via the service to prove the owner step stops.

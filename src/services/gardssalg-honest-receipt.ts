@@ -26,6 +26,7 @@
 import { getDb } from "../database/db-factory";
 import type { GardssalgBooking } from "./booking-store";
 import { GARDSSALG_EMAIL_TEXTS, type EmailTextEntry, type GardssalgEmailKey } from "./gardssalg-email-texts";
+import { maskGardssalgEnkAddress } from "./gardssalg-enk-address";
 
 export type ReceiptLang = "nb" | "en";
 
@@ -143,9 +144,14 @@ export function composeSted(row: { adresse?: unknown; postnummer?: unknown; post
 /** Producer name + visit address for the receipt and the calendar file. Synchronous. */
 export function loadReceiptProvider(provider_id: string): ReceiptProvider {
   try {
-    const row = getDb("experiences")
-      .prepare("SELECT navn, adresse, postnummer, poststed FROM experience_providers WHERE id = ?")
-      .get(provider_id) as { navn?: string | null; adresse?: string | null; postnummer?: string | null; poststed?: string | null } | undefined;
+    // SELECT * so the skive 5 rule (gardssalg-enk-address.ts) can read its
+    // columns where they exist: a self-registered ENK whose owner has not
+    // confirmed the visiting address gives the guest the poststed only.
+    const raw = getDb("experiences")
+      .prepare("SELECT * FROM experience_providers WHERE id = ?")
+      .get(provider_id) as Record<string, unknown> | undefined;
+    const row = (raw ? maskGardssalgEnkAddress(raw) : undefined) as
+      { navn?: string | null; adresse?: string | null; postnummer?: string | null; poststed?: string | null } | undefined;
     return { navn: String(row?.navn ?? "").trim(), sted: row ? composeSted(row) : "" };
   } catch {
     return { navn: "", sted: "" };

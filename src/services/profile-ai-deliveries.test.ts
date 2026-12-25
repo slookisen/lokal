@@ -346,7 +346,7 @@ export async function runProfileAiDeliveriesTests(opts: { log?: boolean } = {}):
       const rows = rowsFor("a2a");
       assertEq(rows.map((x) => `${x.profile_id}:${x.ai_vendor}:${x.n}`).join(","), "p-1:unknown:1,p-2:unknown:1", "(f) countable = 1: each profile once, AI unknown");
       const a2aSrc = fs.readFileSync(path.join(__dirname, "../routes/a2a.ts"), "utf8");
-      assertTrue(/res\.locals\.a2aCountable = countable && results\.length > 0;\s*\n\s*\/\/[^\n]*\n\s*recordA2aDelivery\(req, res, results\.map/.test(a2aSrc),
+      assertTrue(/res\.locals\.a2aCountable = countable && results\.length \+ markets\.length > 0;\s*\n\s*\/\/[^\n]*\n\s*recordA2aDelivery\(req, res, results\.map/.test(a2aSrc),
         "(f) a2a.ts records the answer's producers right after the countable verdict");
     }
 

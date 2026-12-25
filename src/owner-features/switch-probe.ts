@@ -31,7 +31,9 @@
 //                                 run inside runAsPublicView() («Vis som
 //                                 offentlig», the same context the as-public
 //                                 middleware opens), as internal admin traffic
-//            order_gate           cart-service isEligibleForRealOrder()
+//            order_gate           cart-service isEligibleForRealOrder(); T17
+//                                 orders.daily_cap: decideOrderCapV2() on made-up
+//                                 orders in memory, nothing is ordered
 //            email:order_*        order-notify resolveOrderNotificationRecipient()
 //                                 — the send decision only, NOTHING is sent
 //            job:order_followups  the same decision the job's reminder step takes
@@ -95,6 +97,7 @@ import {
   type OwnerActor,
 } from "./changes";
 import { isSubjectAllowedForOwnerFeatures } from "./allowlist";
+import { isOwnerDailyCapEnabled, ORDER_OWNER_DAILY_CAP_FLAG } from "../services/order-cap-notice";
 import { ownerPilotFlagModes, type OwnerFlagMode, type OwnerPilotFlag } from "./owner-flag-mode";
 
 const VERTICAL = "rfb" as const;
@@ -153,7 +156,7 @@ export const SWITCH_PROBE_ENV_FLAGS = [
  */
 /** T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): key × surface of the eleven choices. */
 const T14A_PROBE_CASES: readonly string[] = [
-  ...["mcp_search", "mcp_info", "llms", "a2a"].map((s) => `visibility.ai_assistants × ${s}`),
+  ...["mcp_search", "mcp_info", "llms", "a2a", "rest_card"].map((s) => `visibility.ai_assistants × ${s}`),
   ...["profile_html", "sitemap"].map((s) => `visibility.search_engines × ${s}`),
   "visibility.shopping_feeds × acp_feed",
   ...["profile_html", "json_ld", "sitemap"].map((s) => `visibility.english × ${s}`),
@@ -233,7 +236,7 @@ export interface SwitchProbePlanRow {
   key: string;
   surface: string;
   direction: ProbeDirection;
-  kind: "switch" | "locked" | "guarantee" | "confirm_by_email" | "choice";
+  kind: "switch" | "locked" | "guarantee" | "confirm_by_email" | "choice" | "number";
   reader: boolean;
 }
 
@@ -319,6 +322,8 @@ export function selectSwitchProbeFixture(db: any, agentId: string | undefined, e
 function envFlags(env: NodeJS.ProcessEnv): Record<string, string | null> {
   const out: Record<string, string | null> = {};
   for (const k of SWITCH_PROBE_ENV_FLAGS) out[k] = env[k] ?? null;
+  // T17: reported only while the owner's own daily cap is in force (off = the report from before).
+  if (isOwnerDailyCapEnabled(env)) for (const k of ["ORDER_CAP_V2_ENABLED", ORDER_OWNER_DAILY_CAP_FLAG]) out[k] = env[k] ?? null;
   return out;
 }
 
@@ -374,6 +379,7 @@ function entryKind(e: OwnerFeatureEntry): EntryKind | null {
   if (e.type === "locked") return "locked";
   if (e.type === "guarantee") return "guarantee";
   if (e.type === "choice") return "choice";
+  if (e.type === "number") return "number";
   return null;
 }
 
@@ -389,7 +395,29 @@ function choiceDirections(e: OwnerFeatureEntry, baseline: OwnerFeatureValue): Pr
   return [...values.filter((v) => v !== start), start].map((v) => `value:${v}` as ProbeDirection);
 }
 
-function directionsFor(kind: Exclude<EntryKind, "choice">, baseline: OwnerFeatureValue): ProbeDirection[] {
+/** The endpoint / direction name for null in a number entry's rows. */
+export const SWITCH_PROBE_NO_VALUE = "none";
+
+const numberName = (v: OwnerFeatureValue): string => (v === null ? SWITCH_PROBE_NO_VALUE : String(v));
+
+/**
+ * T17: a number's directions — two values the owner is offered (the
+ * suggestions, else min and max) and «none» when the entry is nullable, then
+ * the start again.
+ */
+function numberDirections(e: OwnerFeatureEntry, baseline: OwnerFeatureValue): ProbeDirection[] {
+  const offered = e.suggestions?.length ? e.suggestions.slice(0, 2) : [e.min, e.max].filter((n): n is number => n !== undefined);
+  const start = numberName(baseline);
+  const values = [...offered.map(String), ...(e.nullable ? [SWITCH_PROBE_NO_VALUE] : [])].filter((v) => v !== start);
+  return [...values, start].map((v) => `value:${v}` as ProbeDirection);
+}
+
+/** The directions of the entries whose rows are values: `choice` and `number`. */
+function valueDirections(e: OwnerFeatureEntry, baseline: OwnerFeatureValue): ProbeDirection[] {
+  return e.type === "number" ? numberDirections(e, baseline) : choiceDirections(e, baseline);
+}
+
+function directionsFor(kind: Exclude<EntryKind, "choice" | "number">, baseline: OwnerFeatureValue): ProbeDirection[] {
   switch (kind) {
     case "switch":
       // Away from the starting point first, then back: the run ends where it began.
@@ -824,7 +852,7 @@ const htmlEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 const jsonInner = (s: string) => JSON.stringify(s).slice(1, -1);
 
 /** «Is the fixture there?» per endpoint of one visibility surface, run as-public. */
-function visibilityReader(surface: string): SurfaceReader {
+function visibilityReader(surface: string, onlyEndpoints?: readonly string[]): SurfaceReader {
   return async (ctx) => {
     const { runAsPublicView } = require("../services/agent-visibility") as typeof import("../services/agent-visibility");
     return runAsPublicView(async () => {
@@ -920,7 +948,7 @@ function visibilityReader(surface: string): SurfaceReader {
           throw new Error(`no visibility reader for ${surface}`);
       }
       const endpoints: Record<string, boolean> = {};
-      for (const [name, fn] of Object.entries(eps)) endpoints[name] = await fn();
+      for (const [name, fn] of Object.entries(eps)) if (!onlyEndpoints || onlyEndpoints.includes(name)) endpoints[name] = await fn();
       const hint = Object.values(endpoints).some((v) => v) ? undefined : visibilityUnobservableHint(ctx, surface);
       return { endpoints, requireAll: !LIST_SURFACES.has(surface), ...(hint ? { unobservableHint: hint } : {}) };
     });
@@ -1294,6 +1322,8 @@ function t14aReaders(): Record<string, SurfaceReaderDef> {
   for (const [key, surfaces] of presence) {
     for (const s of surfaces) out[caseId(key, s)] = { read: visibilityReader(s), observe: `${s} som offentlig: testprodusenten vist / borte`, ...heavy(s) };
   }
+  // The AI switch hides only the data card (/card); /info is the /selger lookup and stays.
+  out[caseId("visibility.ai_assistants", "rest_card")] = { read: visibilityReader("rest_card", ["card"]), observe: "/agents/:id/card som offentlig: testprodusenten vist / borte" };
   for (const s of ["profile_html", "sitemap"]) {
     out[caseId("visibility.search_engines", s)] = {
       read: t14aVisibilityReader("visibility.search_engines", s),
@@ -1423,6 +1453,31 @@ const webshopLinkSync = (ctx: ProbeReaderContext): SurfaceObservation => {
   return { endpoints: { webshop_link: on }, detail: `kjøp i nettbutikken ${on ? "gjelder for profilen" : "gjelder ikke for profilen"}` };
 };
 
+// orders.daily_cap (T17): the cap in force for the fixture (ownerDailyCapFor)
+// put to the gate's own decision (cart-service decideOrderCapV2, what
+// submitCart runs) with orders made up in memory. No order is read, created or
+// sent. The endpoint is named after the cap in force and is «ja» only when
+// that decision is right: with a cap, the last place is open (declined and
+// cancelled orders do not count) and the next order is stopped as
+// owner_daily_cap; without one, only the platform ceiling stops an order.
+const ownerDailyCapSync = (ctx: ProbeReaderContext): SurfaceObservation => {
+  const { ownerDailyCapFor } = require("./daily-cap") as typeof import("./daily-cap");
+  const cart = require("../services/cart-service") as typeof import("../services/cart-service");
+  const cap = ownerDailyCapFor(ctx.fixture.id, { db: ctx.db, env: ctx.env });
+  const ceiling = cart.orderCapProducerCeilingPerDay();
+  const day = "2026-01-01 00:00:00";
+  const decide = (active: number, inactive: string[] = []) =>
+    cart.decideOrderCapV2([...Array<string>(active).fill("pending"), ...inactive].map((status) => ({
+      status, buyer_email: null, buyer_phone: null, created_at: day,
+    })), day, cap)?.detail ?? "ordre";
+  const last = cap === null ? decide(ceiling - 1) : decide(cap - 1, ["declined", "cancelled"]);
+  const next = cap === null ? decide(ceiling) : decide(cap);
+  return {
+    endpoints: { [numberName(cap)]: last === "ordre" && next === (cap === null ? "platform_ceiling" : "owner_daily_cap") },
+    detail: `${cap === null ? "ingen egen grense" : `egen grense ${cap}`} (plattformtak ${ceiling}): bestilling nr. ${cap ?? ceiling} → ${last}, neste → ${next}`,
+  };
+};
+
 const outreachSync = (ctx: ProbeReaderContext): SurfaceObservation => {
   const av = require("../services/avmeld-service") as typeof import("../services/avmeld-service");
   const to = ctx.fixture.outreachEmail;
@@ -1488,6 +1543,7 @@ export function defaultSwitchProbeReaders(): Record<string, SurfaceReaderDef> {
     "products.stock_check × job:stock_check": syncReader(stockCheckJobSync, "allowlist + stockCheckOn(): jobben tar med / hopper over produsenten"),
     "products.stock_check × owner_portal": syncReader(stockCheckPortalSync, "allowlist + stockCheckOn(): banneret i eierportalen kan vises / vises ikke"),
     "orders.webshop × webshop_link": syncReader(webshopLinkSync, "webshopLinkActiveFor(): kjøp i nettbutikken gjelder / gjelder ikke for profilen"),
+    "orders.daily_cap × order_gate": syncReader(ownerDailyCapSync, "ownerDailyCapFor() + decideOrderCapV2(): eierens dagsgrense i ordreporten, uten å lage ordre"),
     "products.weekly_sync × job:product_weekly_sync": syncReader(productWeeklySyncJobSync, "product_sync_mode + is_verified (dueAutoSyncProfiles' regel): den ukentlige produktjobben tar med / hopper over profilen"),
   };
   for (const s of VISIBILITY_SURFACES) {
@@ -1530,7 +1586,7 @@ export function planSwitchProbe(db: any, agentId: string, env: NodeJS.ProcessEnv
     if (!kind) continue;
     const base = resolved.byKey[e.key]?.value ?? null;
     for (const s of e.surfaces) {
-      for (const d of kind === "choice" ? choiceDirections(e, base) : directionsFor(kind, base)) {
+      for (const d of kind === "choice" || kind === "number" ? valueDirections(e, base) : directionsFor(kind, base)) {
         rows.push({ key: e.key, surface: s, direction: d, kind, reader: !!readers[caseId(e.key, s)] });
       }
     }
@@ -1819,10 +1875,11 @@ async function awaitChoiceEffect(c: Ctx, def: SurfaceReaderDef, value: string, t
 /**
  * choice (auto.updates): through the owner write path, every offered option
  * and back to the start; each surface must show exactly that option's effect
- * after each write, and each write must be in the change log.
+ * after each write, and each write must be in the change log. T17: a number
+ * (orders.daily_cap) the same way, with «none» for null.
  */
 async function probeChoice(c: Ctx, e: OwnerFeatureEntry, baseline: OwnerFeatureValue): Promise<void> {
-  const dirs = choiceDirections(e, baseline);
+  const dirs = valueDirections(e, baseline);
   const surfaces = e.surfaces.filter((s) => c.readers[caseId(e.key, s)]);
   for (const s of e.surfaces) if (!c.readers[caseId(e.key, s)]) missingReaderRows(c, e, s, dirs);
   // T14a (contact.address): a surface that cannot show the starting option's
@@ -1838,11 +1895,12 @@ async function probeChoice(c: Ctx, e: OwnerFeatureEntry, baseline: OwnerFeatureV
   }
   for (const d of dirs) {
     const value = d.slice("value:".length);
+    const written: OwnerFeatureValue = e.type !== "number" ? value : value === SWITCH_PROBE_NO_VALUE ? null : Number(value);
     const before = maxAuditId(c.db, c.agentId);
-    const w = probeWrite(c, e.key, value);
+    const w = probeWrite(c, e.key, written);
     const t0 = Date.now();
     const status = putStatusFor(w);
-    const logged = w.kind === "ok" && w.changed ? changeLogged(c, e.key, value, before) : w.kind === "ok" ? null : false;
+    const logged = w.kind === "ok" && w.changed ? changeLogged(c, e.key, written, before) : w.kind === "ok" ? null : false;
     c.afterFlip?.(e.key, d);
     for (const s of surfaces) {
       const why = unobservable.get(s);
@@ -2429,7 +2487,7 @@ export async function runSwitchProbe(agentId: string, opts: SwitchProbeOptions =
       else if (kind === "locked") await probeLocked(c, e);
       else if (kind === "guarantee") await probeGuarantee(c, e);
       else if (kind === "confirm_by_email") await probeConfirmByEmail(c, e);
-      else if (kind === "choice") await probeChoice(c, e, b);
+      else if (kind === "choice" || kind === "number") await probeChoice(c, e, b);
       else {
         for (const s of e.surfaces) {
           pushRow(c, { key: e.key, surface: s, direction: "on", pass: false, observed: "—", expected: "—", ms_to_effect: null, write_status: null, change_logged: null, discriminating: false, reason: `typen ${e.type} støttes ikke av proben` });

@@ -487,6 +487,34 @@ export function fylkerMatch(
   return false;
 }
 
+// ─── fylkerStrictlyEqual ───────────────────────────────────────
+// Strict counterpart of fylkerMatch(): true only when BOTH inputs
+// normalise to the same one of the 15 canonical 2024 fylker. No
+// equivalence-class widening — sibling fylker of the 2020-2023 merged
+// fylker (Buskerud/Østfold/Akershus, Vestfold/Telemark, Troms/Finnmark)
+// are different fylker here, and a merged legacy name ("Viken",
+// "Vestfold og Telemark", "Troms og Finnmark") never equals anything,
+// not even itself, because it does not name one 2024 fylke. Use where a
+// fylke match is treated as evidence (brreg-address-guard, the
+// fylke-contradiction audit), not for permissive search filtering.
+//
+//   fylkerStrictlyEqual("Vestland", "Hordaland")   → true   (1:1 alias)
+//   fylkerStrictlyEqual("Buskerud", "Østfold")     → false
+//   fylkerStrictlyEqual("Akershus", "Viken")       → false
+//   fylkerStrictlyEqual("Viken", "Viken")          → false
+//   fylkerStrictlyEqual("Vestland", null)          → false
+export function fylkerStrictlyEqual(
+  a: string | null | undefined,
+  b: string | null | undefined
+): boolean {
+  const na = normaliseFylke(a);
+  const nb = normaliseFylke(b);
+  if (!na || !nb) return false;
+  const ka = key(na);
+  if (!CANONICAL_BY_KEY.has(ka)) return false;
+  return ka === key(nb);
+}
+
 // ─── fylkeEquivalents ──────────────────────────────────────────
 // Display-cased names for the historical alias-map entries that don't
 // have a reverse split in EQUIVALENCE_CLASSES (Vestland / Innlandet /

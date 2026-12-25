@@ -319,7 +319,7 @@ export async function runOwnerVisibilityS1aTests(opts: { log?: boolean } = {}): 
         ["/metrics", "routes/a2a.ts", ['isAgentIdPubliclyVisible(getDb(), req.params.id as string, { surface: "ungated" })']],
         ["ACP feeds", "routes/marketplace-catalog.ts", ['publiclyVisibleSql("a")']],
         // AC6 of 2026-11-01-rfb-kravflyt-tal-eiere-fra-e-post: + the claim-test fixture's /info-only option.
-        ["card/info/vcard/trust/stats (registry)", "services/marketplace-registry.ts", ['isAgentPubliclyVisible(row, { surface: "gated", ...ownerChoice, ...claimFixture })', "activeVettedListableSql()"]],
+        ["card/info/vcard/trust/stats (registry)", "services/marketplace-registry.ts", ['isAgentPubliclyVisible(row, { surface: "gated", ...ownerChoice, ...claimFixture, ...merged })', "activeVettedListableSql()"]],
       ];
       for (const [name, file, snippets] of needs) {
         const src = read(file);
@@ -329,8 +329,11 @@ export async function runOwnerVisibilityS1aTests(opts: { log?: boolean } = {}): 
       const mp = read("routes/marketplace.ts");
       for (const route of ["vcard", "card", "info", "trust"]) {
         const at = mp.indexOf(`router.get("/agents/:id/${route}"`);
-        // /info passes the claim-test fixture's one exception (INFO_VIEW); the others pass nothing.
-        const gate = route === "info" ? "marketplaceRegistry.isQuarantinedFromPublicView(agentId, INFO_VIEW)" : "marketplaceRegistry.isQuarantinedFromPublicView(agentId)";
+        // /info passes the claim-test fixture's one exception (INFO_VIEW); /card the AI audience
+        // (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren); vcard/trust only the admin read.
+        const gate = route === "info" ? "marketplaceRegistry.isQuarantinedFromPublicView(agentId, INFO_VIEW)"
+          : route === "card" ? 'marketplaceRegistry.isQuarantinedFromPublicView(agentId, isAdminRead(req) ? { allowMergedDuplicate: true } : { audience: "ai" })'
+          : "marketplaceRegistry.isQuarantinedFromPublicView(agentId, { allowMergedDuplicate: isAdminRead(req) })";
         assertTrue(at > 0 && mp.slice(at, at + 1800).includes(gate), `src-3: /agents/:id/${route} gates through the registry predicate`);
       }
       const disc = read("routes/discovery.ts");

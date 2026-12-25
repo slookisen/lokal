@@ -437,6 +437,18 @@ export function runOpplevelserGardssalgMcpBookingTests(opts: { log?: boolean } =
         assertTrue(outsideCall.body.result?.isError !== true, "oh-mcp-3d: NOT marked isError — a soft, retryable outcome, not a tool failure");
         assertEq(countRows(), beforeCountOutsideMcp, "oh-mcp-3e: no row created for the soft-blocked outside-hours attempt");
 
+        // An organic word in the hours, provider without a Debio status: still
+        // checked against the stored hours, and the answer does not show it.
+        const setHours = (t: string) => db.prepare("UPDATE experience_providers SET opening_hours_text = ? WHERE id = 'bk-hours'").run(t);
+        setHours("Man-fre 10:00-18:00, økologisk kafé");
+        const organicCall = await callTool("book_gardssalg", {
+          provider_id: "bk-hours", slot_at: outsideHoursSlotMcp, party_size: 2,
+          guest_name: "MCP Gjest Øko", guest_email: "mcp-oko@example.no",
+        });
+        setHours("Man-fre 10:00-18:00");
+        assertEq([organicCall.parsed.outside_hours, organicCall.parsed.opening_hours_text, /økologisk/i.test(JSON.stringify(organicCall.parsed))], [true, null, false],
+          "oh-mcp-3f: still warns, without the organic claim");
+
         // ── same outside-hours slot WITH confirm_outside_hours:true ─────────
         // -> booking IS created, and the producer notification carries the
         // provider's own opening_hours_text verbatim (the reviewer's exact

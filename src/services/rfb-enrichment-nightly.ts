@@ -52,11 +52,12 @@
 //                           producer, both report in report.brreg_discovery
 //                           and never fail the run:
 //     brreg harvest         up to RFB_ENRICHMENT_CAP_BRREG_DISCOVERY_PAGES
-//                           (default 5) Brreg pages of 100 units for the
+//                           (default 15) Brreg pages of 100 units for the
 //                           routine's food NACE codes, from a cursor in
 //                           rfb_enrichment_sweep_state (`brreg_discovery_nace`);
 //                           skips konkurs / under avvikling / wholesale /
-//                           blocklisted; 0 turns it off.
+//                           blocklisted, and under the filtered codes units
+//                           that do not say they sell directly; 0 turns it off.
 //     brreg website search  up to RFB_ENRICHMENT_CAP_BRREG_WEBSITE_SEARCH
 //                           (default 40) stored rows without a usable Brreg
 //                           hjemmeside, through the RFB website discovery's
@@ -157,6 +158,22 @@
 // a page text that passes every write check (rfb-stock-about-repair.ts). The
 // attempt is recorded on the stock row: repaired (kept) or waiting + reason;
 // counted in the step's extra.about_mismatch_repair.
+// New-website chain (dev-request 2026-12-14-rfb-nattjobb-ny-nettside-kjede):
+// cohort rows (every exclusion unchanged) whose agents_website_review_queue
+// row became `applied` within RFB_ENRICHMENT_NEW_WEBSITE_DAYS (default 3) and
+// that are not yet stamped `new_website_chain` (at or after that apply), at
+// most RFB_ENRICHMENT_CAP_NEW_WEBSITE (default 7; 0 = off, as before). They
+// rank first in steps 1, 3, 4 and 5 (behind AK2's about mismatch), within
+// each step's cap, LLM budget, deadline, retry window and own eligibility —
+// the chain forces no row through a step. Between steps 3 and 4 the sub-step
+// homepage_provenance runs runHomepageProvenanceBatch (the body of POST
+// /admin/homepage-provenance-batch) for them, one row per call (worst case 2
+// model calls), write-pause checked before every row; transient outcomes
+// are not stamped. Report: report.new_website_chain (per id: steps +
+// outcomes, address_conflict — reported, never corrected — and pool-blocker-
+// explain's pool_blockers after the chain); envelope claim
+// new_website_chain_selected on a night that selected rows. A row whose
+// homepage_provenance had a real outcome is stamped `new_website_chain`.
 //
 // Load and timing guards (serverheng):
 //   • Flag RFB_ENRICHMENT_NIGHTLY_ENABLED ("1"/"true"), default OFF. Off =
@@ -289,7 +306,7 @@ import {
   type DiscoveryPrescreenResult,
 } from "./discovery-candidate-screen";
 import {
-  BRREG_DISCOVERY_NACE_CODES,
+  BRREG_DISCOVERY_HARVEST_CODES,
   BRREG_DISCOVERY_PAGES_NIGHTLY_CAP,
   BRREG_WEBSITE_SEARCH_MAX_MINUTES_DEFAULT,
   BRREG_WEBSITE_SEARCH_NIGHTLY_CAP,
@@ -318,6 +335,7 @@ import {
   type OwnerRefreshStepReport,
 } from "./rfb-owner-refresh";
 import { ownerAutoUpdatesEnabled } from "../owner-features/registry";
+import poolBlockerExplainRouter from "../routes/admin-pool-blocker-explain";
 import {
   runVerifierBatch,
   resolveBrregLookup,
@@ -393,6 +411,24 @@ export const RFB_ENRICHMENT_PRODUCTS_NOT_SUPPORTED = "products_not_supported_by_
 /** content_refresh: the product-name model call failed (API/network/timeout/unparseable) / was not started (deadline) — transient, retried next night. */
 export const RFB_ENRICHMENT_PRODUCTS_EXTRACTION_FAILED = "products_extraction_failed";
 export const RFB_ENRICHMENT_PRODUCTS_EXTRACTION_SKIPPED = "products_extraction_skipped";
+
+/**
+ * New-website chain (dev-request 2026-12-14-rfb-nattjobb-ny-nettside-kjede):
+ * the rotation-memory step key a chain row is stamped with once the chain ran
+ * with real outcomes, the sub-step's name, and the knobs' start values.
+ */
+export const RFB_ENRICHMENT_NEW_WEBSITE_CHAIN_STEP = "new_website_chain";
+export const RFB_ENRICHMENT_HOMEPAGE_PROVENANCE_STEP = "homepage_provenance";
+export const RFB_ENRICHMENT_NEW_WEBSITE_DAYS_DEFAULT = 3;
+export const RFB_ENRICHMENT_CAP_NEW_WEBSITE_DEFAULT = 7;
+/** Hard max for RFB_ENRICHMENT_CAP_NEW_WEBSITE. */
+export const RFB_ENRICHMENT_CAP_NEW_WEBSITE_MAX = 50;
+/** Worst-case model calls of one homepage_provenance row: the contact gate judges phone AND e-mail. */
+export const RFB_ENRICHMENT_HOMEPAGE_PROVENANCE_LLM_PER_ROW = 2;
+/** Per-row wall clock for homepage_provenance (10 s fetch + optional 12 s render + the judges). */
+export const RFB_ENRICHMENT_HOMEPAGE_PROVENANCE_PER_ROW_MS = 60_000;
+/** A chain row ranks ahead of every tier and of D4's claim priority (0), behind AK2's about mismatch (-1). */
+export const RFB_ENRICHMENT_NEW_WEBSITE_RANK = -0.5;
 
 /**
  * Slice B3 (dev-request 2026-11-15-rfb-nattjobb-hull-kontaktuttrekk-bm-og-
@@ -506,6 +542,16 @@ export function resolveRfbEnrichmentCaps(): Record<RfbEnrichmentStep, number> {
     out[step] = intEnv(spec.env, spec.def, 0, spec.max);
   }
   return out;
+}
+
+/** New-website chain: rows per night (env RFB_ENRICHMENT_CAP_NEW_WEBSITE, default 7); 0 turns the selection off. */
+export function resolveRfbEnrichmentNewWebsiteCap(): number {
+  return intEnv("RFB_ENRICHMENT_CAP_NEW_WEBSITE", RFB_ENRICHMENT_CAP_NEW_WEBSITE_DEFAULT, 0, RFB_ENRICHMENT_CAP_NEW_WEBSITE_MAX);
+}
+
+/** New-website chain: how many days back an `applied` review-queue row counts (env RFB_ENRICHMENT_NEW_WEBSITE_DAYS, 1–30). */
+export function resolveRfbEnrichmentNewWebsiteDays(): number {
+  return intEnv("RFB_ENRICHMENT_NEW_WEBSITE_DAYS", RFB_ENRICHMENT_NEW_WEBSITE_DAYS_DEFAULT, 1, 30);
 }
 
 export function resolveRfbEnrichmentLlmCap(): number {
@@ -1156,7 +1202,7 @@ export function setRfbEnrichmentBrregDiscoveryCursor(db: Db, c: { code_idx: numb
        next_offset = excluded.next_offset,
        total = excluded.total,
        updated_at = excluded.updated_at`,
-  ).run(RFB_ENRICHMENT_BRREG_DISCOVERY_CURSOR, encodeBrregDiscoveryCursor(c), BRREG_DISCOVERY_NACE_CODES.length, at.toISOString());
+  ).run(RFB_ENRICHMENT_BRREG_DISCOVERY_CURSOR, encodeBrregDiscoveryCursor(c), BRREG_DISCOVERY_HARVEST_CODES.length, at.toISOString());
 }
 
 /**
@@ -1246,6 +1292,13 @@ export interface RfbEnrichmentCohort {
    * `about` only (no description / products / categories).
    */
   aboutRepairOnly?: Set<string>;
+  /**
+   * New-website chain (set by applyRfbEnrichmentNewWebsiteSelection, only
+   * with RFB_ENRICHMENT_CAP_NEW_WEBSITE > 0): cohort row id → when its
+   * review-queue row became `applied` (ms), for tonight's selected chain rows
+   * (at most the cap). Steps 1, 3, 4 and 5 rank them first.
+   */
+  newWebsite?: Map<string, number>;
 }
 
 /** What the preview / run report show of the cohort. The claim_priority keys exist only with the D4 flag. */
@@ -1824,6 +1877,8 @@ export interface RfbEnrichmentSelection {
   contacted_verified_held?: { eligible: number; selected: number };
   /** content_refresh only, when the stock count has about mismatches queued (AK2): of eligible/selected. */
   about_mismatch?: { eligible: number; selected: number };
+  /** Steps 1/3/4/5, only with chain rows tonight: of eligible/selected, new-website chain rows (ranked first). */
+  new_website?: { eligible: number; selected: number };
 }
 
 function parseMs(v: string | null | undefined): number | null {
@@ -1982,6 +2037,85 @@ export function rfbEnrichmentAboutMismatchHash(cohort: RfbEnrichmentCohort, r: R
     : null;
 }
 
+/** What the new-website chain selected (preview + report). */
+export interface RfbEnrichmentNewWebsiteSelection {
+  cap: number;
+  days: number;
+  /** Cohort rows applied within the window and not yet stamped. */
+  eligible: number;
+  /** Tonight's chain rows (at most `cap`), oldest apply first. */
+  ids: string[];
+  /** id → applied_at (ISO) for `ids`. */
+  applied_at: Record<string, string>;
+}
+
+/**
+ * New-website chain, point 1: cohort rows (cohort.rows — the cohort rule and
+ * every exclusion unchanged; no contacted/held row) whose website-review
+ * queue row became `applied` (agents_website_review_queue.status / updated_at,
+ * set by applyRfbAgentWebsite) within `days`, and that the rotation memory
+ * has not stamped `new_website_chain` at or after that apply. Oldest apply
+ * first (closest to leaving the window), then cohort order; the first `cap`.
+ * Read-only; a missing queue table reads as no rows.
+ */
+export function selectRfbEnrichmentNewWebsiteRows(
+  db: Db,
+  cohort: RfbEnrichmentCohort,
+  nowMs: number,
+  attempts: Map<string, Map<string, number>>,
+  cap: number,
+  days: number,
+): RfbEnrichmentNewWebsiteSelection {
+  const out: RfbEnrichmentNewWebsiteSelection = { cap, days, eligible: 0, ids: [], applied_at: {} };
+  if (cap <= 0) return out;
+  let rows: Array<{ agent_id: string; updated_at: string | null }> = [];
+  try {
+    rows = db
+      .prepare(`SELECT agent_id, updated_at FROM agents_website_review_queue WHERE status = 'applied'`)
+      .all() as typeof rows;
+  } catch {
+    return out;
+  }
+  const cutoff = nowMs - days * 86_400_000;
+  const appliedAt = new Map<string, number>();
+  for (const r of rows) {
+    const t = parseMs(r.updated_at);
+    if (t === null || t < cutoff || t > nowMs) continue;
+    appliedAt.set(r.agent_id, t);
+  }
+  if (appliedAt.size === 0) return out;
+  const stamped = attempts.get(RFB_ENRICHMENT_NEW_WEBSITE_CHAIN_STEP) ?? new Map<string, number>();
+  const picked: Array<{ id: string; at: number; idx: number }> = [];
+  cohort.rows.forEach((r, idx) => {
+    const at = appliedAt.get(r.id);
+    if (at === undefined) return;
+    const s = stamped.get(r.id);
+    if (s !== undefined && s >= at) return;
+    picked.push({ id: r.id, at, idx });
+  });
+  picked.sort((a, b) => a.at - b.at || a.idx - b.idx);
+  out.eligible = picked.length;
+  for (const p of picked.slice(0, cap)) {
+    out.ids.push(p.id);
+    out.applied_at[p.id] = new Date(p.at).toISOString();
+  }
+  return out;
+}
+
+/** Hand the chain selection to the cohort, so steps 1/3/4/5 rank those rows first. */
+function applyRfbEnrichmentNewWebsiteSelection(cohort: RfbEnrichmentCohort, sel: RfbEnrichmentNewWebsiteSelection): void {
+  if (sel.ids.length === 0) return;
+  cohort.newWebsite = new Map(sel.ids.map((id) => [id, Date.parse(sel.applied_at[id])]));
+}
+
+/** Steps whose selection ranks the new-website chain rows first (point 2). */
+const RFB_ENRICHMENT_NEW_WEBSITE_RANKED_STEPS: ReadonlySet<RfbEnrichmentStep> = new Set([
+  "url_check",
+  "contact_extraction",
+  "content_refresh",
+  "reverify",
+]);
+
 /**
  * Rows a step would take now: eligible, not attempted by this step within the
  * retry window, ordered closest-to-pool first then least recently attempted;
@@ -2042,6 +2176,10 @@ export async function selectRfbEnrichmentStepRows(
     // those rows the call cannot add an e-mail — they come after the rows
     // where it can (their org_nr/website gain is unchanged).
     const second = step === "brreg_contact" && trimmed(r.contact_email) !== "" ? 1 : 0;
+    // New-website chain: a chain row (cohort rows only) ranks ahead of D4 and
+    // the tiers in steps 1/3/4/5, behind AK2's about mismatch.
+    const newWebsite =
+      !isHeld && !isMismatchContacted && RFB_ENRICHMENT_NEW_WEBSITE_RANKED_STEPS.has(step) && !!cohort.newWebsite?.has(r.id);
     // D4: a prioritised row ranks 0, ahead of tiers 1–6 (no priority → its tier, as before).
     // AK2: an about mismatch ranks first (RFB_ENRICHMENT_ABOUT_MISMATCH_RANK).
     picked.push({
@@ -2052,9 +2190,11 @@ export async function selectRfbEnrichmentStepRows(
         ? RFB_ENRICHMENT_ABOUT_MISMATCH_RANK
         : isHeld
           ? RFB_ENRICHMENT_HELD_RANK_OFFSET + r.tier
-          : claimMs !== undefined
-            ? 0
-            : r.tier,
+          : newWebsite
+            ? RFB_ENRICHMENT_NEW_WEBSITE_RANK
+            : claimMs !== undefined
+              ? 0
+              : r.tier,
       held: isHeld,
       mismatch: isMismatch,
       repairOnly,
@@ -2077,6 +2217,11 @@ export async function selectRfbEnrichmentStepRows(
         selected: top.filter((p) => p.mismatch).length,
       };
     }
+  }
+  if (cohort.newWebsite && cohort.newWebsite.size > 0 && RFB_ENRICHMENT_NEW_WEBSITE_RANKED_STEPS.has(step)) {
+    const chain = cohort.newWebsite;
+    const nw = (p: { row: RfbEnrichmentCohortRow; held: boolean }) => !p.held && chain.has(p.row.id);
+    out.new_website = { eligible: picked.filter(nw).length, selected: top.filter(nw).length };
   }
   if (step === "url_check") {
     const aOnly = (r: RfbEnrichmentCohortRow) => trimmed(r.k_website) === "";
@@ -2356,6 +2501,68 @@ export interface RfbEnrichmentExecutors {
     },
   ): Promise<RfbEnrichmentRowOutcome>;
   reverify(agentId: string): Promise<RfbEnrichmentReverifyOutcome>;
+  /**
+   * New-website chain sub-step homepage_provenance: runHomepageProvenanceBatch
+   * — the body of POST /admin/homepage-provenance-batch — for this one row
+   * (explicit agentIds). `address_conflict`: the page's address differs from
+   * the stored one and was left as stored.
+   */
+  homepageProvenance(row: RfbEnrichmentCohortRow, timeoutMs: number): Promise<RfbEnrichmentRowOutcome & { address_conflict?: boolean }>;
+}
+
+/** The knowledge columns homepage_provenance may write (to tell a real change from a no-op). */
+function homepageProvenanceSnapshot(db: Db, agentId: string): string {
+  try {
+    const r = db
+      .prepare(`SELECT email, phone, address, field_provenance FROM agent_knowledge WHERE agent_id = ?`)
+      .get(agentId) as Record<string, unknown> | undefined;
+    return JSON.stringify(r ?? null);
+  } catch {
+    return "unreadable";
+  }
+}
+
+/**
+ * The real homepage_provenance executor: the route's own body, in process,
+ * with this row as the explicit agentIds. A non-200 answer is transient (423 =
+ * the route's write-pause gate, 400/5xx as for the other in-process calls); a
+ * call that outlives `timeoutMs` is route_timeout (stops the run — it may
+ * still write and spend its judge calls).
+ */
+export async function runRfbEnrichmentHomepageProvenance(
+  db: Db,
+  row: RfbEnrichmentCohortRow,
+  timeoutMs: number,
+): Promise<RfbEnrichmentRowOutcome & { address_conflict?: boolean }> {
+  const { runHomepageProvenanceBatch } = await import("../routes/marketplace");
+  const before = homepageProvenanceSnapshot(db, row.id);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), Math.max(0, timeoutMs));
+  });
+  let res: Awaited<ReturnType<typeof runHomepageProvenanceBatch>> | null;
+  try {
+    res = await Promise.race([runHomepageProvenanceBatch({ agentIds: [row.id] }), timedOut]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (res === null) return rfbEnrichmentHttpFailureOutcome(504);
+  if (res.status === 423) {
+    return { outcome: "enrichment_write_paused", written: false, changed: false, stop: "enrichment_write_paused" };
+  }
+  if (res.status !== 200) {
+    return rfbEnrichmentHttpFailureOutcome(res.status, typeof res.body?.error === "string" ? res.body.error : undefined);
+  }
+  const o = res.outcomes.find((x) => x.agentId === row.id) ?? res.outcomes[0];
+  if (!o) return { outcome: "no_result", written: false, changed: false, error: true };
+  const changed = homepageProvenanceSnapshot(db, row.id) !== before;
+  return {
+    outcome: o.status,
+    written: changed,
+    changed,
+    ...(o.status === "fetch_error" ? { detail: o.error } : {}),
+    ...(o.status === "enriched" && o.addressConflict ? { address_conflict: true } : {}),
+  };
 }
 
 /**
@@ -2371,6 +2578,7 @@ export function createDefaultRfbEnrichmentExecutors(
   let wdState: { existing: Set<string>; proposed: Set<string>; counters: RfbWdFallbackCounters } | null = null;
   const judgeRunState = newSecondLineJudgeRunState();
   return {
+    homepageProvenance: (row, timeoutMs) => runRfbEnrichmentHomepageProvenance(db, row, timeoutMs),
     async urlCheck(row) {
       if (!row.has_knowledge) return { outcome: "no_knowledge_row", written: false, changed: false };
       const url = homepageOf(row);
@@ -2659,11 +2867,15 @@ export interface RfbEnrichmentPreview {
     contacted_verified_held?: { eligible: number; selected: number };
     /** content_refresh (AK2), only with mismatches queued: of eligible/selected, stock-count about mismatches. */
     about_mismatch?: { eligible: number; selected: number };
+    /** Steps 1/3/4/5, only with new-website chain rows: of eligible/selected, chain rows (ranked first). */
+    new_website?: { eligible: number; selected: number };
     note?: string;
     bm?: { offset: number; limit: number; last_total: number | null; cursor_updated_at: string | null };
   }>;
   /** Step 6 — only with OWNER_AUTO_UPDATES_ENABLED (absent otherwise). */
   owner_refresh?: OwnerRefreshPreview;
+  /** New-website chain rows tonight — only with RFB_ENRICHMENT_CAP_NEW_WEBSITE > 0 (absent otherwise). */
+  new_website?: RfbEnrichmentNewWebsiteSelection;
   /** B3: profiles whose content_refresh field is marked needs_owner now (active markers). */
   needs_owner: RfbEnrichmentNeedsOwnerSummary;
   /** B1 step 1: read-only count of cohort rows with contact_email but no knowledge e-mail (counts only). */
@@ -2730,8 +2942,48 @@ export interface RfbEnrichmentNightlyReport {
   needs_owner?: RfbEnrichmentNeedsOwnerSummary & {
     newly_set: { total: number; categories: number; products: number };
   };
+  /**
+   * New-website chain (dev-request 2026-12-14-rfb-nattjobb-ny-nettside-
+   * kjede) — only with RFB_ENRICHMENT_CAP_NEW_WEBSITE > 0, in an apply run
+   * that reached the steps (absent otherwise).
+   */
+  new_website_chain?: RfbEnrichmentNewWebsiteChainReport;
   envelope_recorded: boolean;
   errors: string[];
+}
+
+/** One chain row in report.new_website_chain.per_id. */
+export interface RfbEnrichmentNewWebsiteChainEntry {
+  applied_at: string;
+  /** The steps that took this row tonight, in run order, with their outcome. */
+  steps: Array<{ step: string; outcome: string }>;
+  /** homepage_provenance saw a page address that differs from the stored one (reported, never corrected). */
+  address_conflict: boolean;
+  /** GET /admin/pool-blocker-explain's pool_blockers after the chain (null = not derived). */
+  pool_blockers: string[] | null;
+  in_pool: boolean | null;
+  /** Stamped `new_website_chain` in the rotation memory tonight (homepage_provenance had a real outcome). */
+  stamped: boolean;
+}
+
+export interface RfbEnrichmentNewWebsiteChainReport {
+  cap: number;
+  days: number;
+  eligible: number;
+  selected: number;
+  ids: string[];
+  per_id: Record<string, RfbEnrichmentNewWebsiteChainEntry>;
+  homepage_provenance: {
+    attempted: number;
+    written: number;
+    outcomes: Record<string, number>;
+    llm_calls: number;
+    llm_calls_per_row_max: number;
+    skipped_reason: string | null;
+    stopped_reason: string | null;
+    duration_ms: number;
+  };
+  pool_blockers_error?: string;
 }
 
 export interface RfbEnrichmentNightlyDeps {
@@ -2814,7 +3066,15 @@ export async function buildRfbEnrichmentPreview(db: Db, now: Date): Promise<RfbE
   const caps = resolveRfbEnrichmentCaps();
   const windowHours = resolveRfbEnrichmentWindowHours();
   const cohort = await loadRfbEnrichmentCohort(db, now.getTime());
-  const ctx = buildSelectionContext(db, now.getTime(), readRfbEnrichmentAttempts(db));
+  const previewAttempts = readRfbEnrichmentAttempts(db);
+  const ctx = buildSelectionContext(db, now.getTime(), previewAttempts);
+  // New-website chain (cap 0 = off: no selection, no preview key).
+  const nwCap = resolveRfbEnrichmentNewWebsiteCap();
+  const newWebsite =
+    nwCap > 0
+      ? selectRfbEnrichmentNewWebsiteRows(db, cohort, now.getTime(), previewAttempts, nwCap, resolveRfbEnrichmentNewWebsiteDays())
+      : null;
+  if (newWebsite) applyRfbEnrichmentNewWebsiteSelection(cohort, newWebsite);
   const perRow = {} as Record<RfbEnrichmentStep, number>;
   for (const s of RFB_ENRICHMENT_STEP_ORDER) perRow[s] = rfbEnrichmentLlmCallsPerRowMax(s);
   const steps: RfbEnrichmentPreview["steps"] = [];
@@ -2844,6 +3104,7 @@ export async function buildRfbEnrichmentPreview(db: Db, now: Date): Promise<RfbE
       ...(sel.contact_email_not_in_knowledge ? { contact_email_not_in_knowledge: sel.contact_email_not_in_knowledge } : {}),
       ...(sel.contacted_verified_held ? { contacted_verified_held: sel.contacted_verified_held } : {}),
       ...(sel.about_mismatch ? { about_mismatch: sel.about_mismatch } : {}),
+      ...(sel.new_website ? { new_website: sel.new_website } : {}),
       ...(step === "reverify" ? { note: "plus every row steps 1–4 change tonight (taken first, same cap)" } : {}),
     });
   }
@@ -2873,6 +3134,7 @@ export async function buildRfbEnrichmentPreview(db: Db, now: Date): Promise<RfbE
     cohort: summarizeRfbEnrichmentCohort(cohort),
     steps,
     ...(ownerRefresh ? { owner_refresh: ownerRefresh } : {}),
+    ...(newWebsite ? { new_website: newWebsite } : {}),
     needs_owner: summarizeRfbEnrichmentNeedsOwner(ctx.needsOwner ?? new Map(), now.getTime()),
     contact_email_not_in_knowledge: summarizeRfbContactEmailNotInKnowledge(cohort.rows),
   };
@@ -3125,8 +3387,42 @@ async function runSteps(rc: RunContext): Promise<void> {
   const needsOwner = readRfbEnrichmentNeedsOwner(db);
   const needsOwnerNew: Record<RfbEnrichmentNeedsOwnerField, number> = { categories: 0, products: 0 };
 
+  // New-website chain (point 1): tonight's chain rows; cap 0 = off (no
+  // selection, no report key — steps 1–6 exactly as without it).
+  const nwCap = resolveRfbEnrichmentNewWebsiteCap();
+  const chain: RfbEnrichmentNewWebsiteChainReport | null = (() => {
+    if (nwCap <= 0) return null;
+    const sel = selectRfbEnrichmentNewWebsiteRows(db, cohort, now.getTime(), attempts, nwCap, resolveRfbEnrichmentNewWebsiteDays());
+    applyRfbEnrichmentNewWebsiteSelection(cohort, sel);
+    const perId: Record<string, RfbEnrichmentNewWebsiteChainEntry> = {};
+    for (const id of sel.ids) {
+      perId[id] = { applied_at: sel.applied_at[id], steps: [], address_conflict: false, pool_blockers: null, in_pool: null, stamped: false };
+    }
+    return {
+      cap: sel.cap,
+      days: sel.days,
+      eligible: sel.eligible,
+      selected: sel.ids.length,
+      ids: sel.ids,
+      per_id: perId,
+      homepage_provenance: {
+        attempted: 0,
+        written: 0,
+        outcomes: {},
+        llm_calls: 0,
+        llm_calls_per_row_max: RFB_ENRICHMENT_HOMEPAGE_PROVENANCE_LLM_PER_ROW,
+        skipped_reason: null,
+        stopped_reason: null,
+        duration_ms: 0,
+      },
+    };
+  })();
+  if (chain) report.new_website_chain = chain;
+  /** Chain rows whose homepage_provenance had a real (non-transient) outcome tonight → stamped. */
+  const chainRealOutcome = new Set<string>();
+
   /** agent_id → the first step that changed it tonight (step 5's work list, in order). */
-  const changed = new Map<string, RfbEnrichmentStep>();
+  const changed = new Map<string, RfbEnrichmentStep | typeof RFB_ENRICHMENT_HOMEPAGE_PROVENANCE_STEP>();
   let globalStop: string | null = null;
   let llmCapReached = false;
   let writesPaused = false;
@@ -3253,6 +3549,7 @@ async function runSteps(rc: RunContext): Promise<void> {
     }
     if (out.product_names) tallyExtra(sr, "product_names", out.product_names);
     if (out.knowledge_gap) tallyExtra(sr, "contact_email_not_in_knowledge_outcomes", out.outcome);
+    chain?.per_id[agentId]?.steps.push({ step: sr.step, outcome: out.outcome });
     sr.rows.push({ agent_id: agentId, outcome: out.outcome, ...(out.detail ? { detail: out.detail.slice(0, 200) } : {}) });
   };
 
@@ -3318,6 +3615,7 @@ async function runSteps(rc: RunContext): Promise<void> {
       : null;
     if (mismatchRepair) sr.extra = { ...(sr.extra ?? {}), about_mismatch_repair: mismatchRepair };
     if (pauseRepairStats) sr.extra = { ...(sr.extra ?? {}), write_pause_repair_exception: pauseRepairStats };
+    if (sel.new_website) sr.extra = { ...(sr.extra ?? {}), new_website: sel.new_website };
     const llmOptional = RFB_ENRICHMENT_LLM_OPTIONAL_STEPS.has(step);
     // Brreg outage guard (R3-NB1): consecutive brreg_contact_fetch_failed rows
     // are held back unstamped; a different outcome (or the end of the step)
@@ -3550,7 +3848,7 @@ async function runSteps(rc: RunContext): Promise<void> {
       timeSkip() ?? (capPages <= 0 ? "cap_zero" : null) ?? (testEnv && !bd?.fetchImpl ? "test_env_no_fetch" : null);
     let harvest: BrregDiscoveryHarvestResult = {
       pages_fetched: 0, units_seen: 0, stored_new: 0, updated: 0, with_hjemmeside: 0, skipped_dead: 0,
-      skipped_wholesale: 0, skipped_blocklisted: 0, removed: 0, errors: 0, stopped_reason: null,
+      skipped_wholesale: 0, skipped_blocklisted: 0, skipped_no_signal: 0, with_direct_sales: 0, removed: 0, errors: 0, stopped_reason: null,
       cursor, next_cursor: cursor, wrapped: false,
     };
     if (!hSkip) {
@@ -3648,6 +3946,84 @@ async function runSteps(rc: RunContext): Promise<void> {
       },
     }),
   );
+  // 3b — homepage_provenance (new-website chain only): the body of POST
+  // /admin/homepage-provenance-batch for each chain row, between contact
+  // extraction and the content refresh. Write-pause before every row,
+  // inside the write deadline and tonight's LLM budget; a transient outcome
+  // (timeout, 5xx, pause) is not stamped and the row comes back next night.
+  if (chain) {
+    const hp = chain.homepage_provenance;
+    const t0 = Date.now();
+    const llmBefore = meter.calls;
+    const perRowLlm = RFB_ENRICHMENT_HOMEPAGE_PROVENANCE_LLM_PER_ROW;
+    const skip =
+      globalStop ??
+      (chain.ids.length === 0 ? "none_selected" : null) ??
+      (writesPaused ? "enrichment_write_paused" : null) ??
+      (llmCapReached ? "llm_cap_reached" : null);
+    if (skip) {
+      hp.skipped_reason = skip;
+    } else {
+      const byId = new Map(cohort.rows.map((r) => [r.id, r]));
+      for (const id of chain.ids) {
+        const row = byId.get(id);
+        if (!row) continue;
+        await yieldToEventLoop();
+        // Same guards as a writing step's stopBefore (it is not one of the
+        // seven steps): 08Z ban, run + write deadline, LLM budget (this row
+        // only — the sticky flag is left to the steps' own reservations),
+        // and the write-pause before every row (fail closed counts).
+        const t = clock();
+        let stop: string | null = null;
+        if (isRfbEnrichmentForbiddenHour(t)) stop = globalStop = "forbidden_hour";
+        else if (t.getTime() >= rc.deadline.getTime()) stop = globalStop = "time_budget";
+        else if (t.getTime() >= rc.writeDeadline.getTime()) stop = "time_budget";
+        else if (meter.calls + perRowLlm > llmCap) stop = "llm_cap_reached";
+        else if (writePauseActive()) {
+          writesPaused = true;
+          stop = "enrichment_write_paused";
+        }
+        if (stop) {
+          hp.stopped_reason = stop;
+          break;
+        }
+        const reserved = reserveLlm(perRowLlm);
+        if (reserved === null) {
+          hp.stopped_reason = "llm_counter_unwritable";
+          break;
+        }
+        const callsBefore = meter.calls;
+        let out: RfbEnrichmentRowOutcome & { address_conflict?: boolean };
+        try {
+          out = await exec.homepageProvenance(
+            row,
+            Math.max(0, Math.min(RFB_ENRICHMENT_HOMEPAGE_PROVENANCE_PER_ROW_MS, rc.writeDeadline.getTime() - clock().getTime())),
+          );
+        } catch (err) {
+          out = { outcome: "error", written: false, changed: false, error: true, detail: errMessage(err) };
+        }
+        settleLlm(reserved, settledLlmCalls(out.outcome, out.stop, reserved, meter.calls - callsBefore));
+        hp.attempted++;
+        hp.outcomes[out.outcome] = (hp.outcomes[out.outcome] ?? 0) + 1;
+        if (out.written) hp.written++;
+        const entry = chain.per_id[id];
+        entry.steps.push({ step: RFB_ENRICHMENT_HOMEPAGE_PROVENANCE_STEP, outcome: out.outcome });
+        if (out.address_conflict) entry.address_conflict = true;
+        if (out.changed && !changed.has(id)) changed.set(id, RFB_ENRICHMENT_HOMEPAGE_PROVENANCE_STEP);
+        if (!isTransientRfbEnrichmentOutcome(out)) chainRealOutcome.add(id);
+        if (out.stop) {
+          hp.stopped_reason = out.stop;
+          if (out.stop === "enrichment_write_paused") writesPaused = true;
+          if (out.stop === "route_timeout") globalStop = "route_timeout";
+          break;
+        }
+      }
+    }
+    if (hp.stopped_reason && !report.stopped_reason) report.stopped_reason = `${RFB_ENRICHMENT_HOMEPAGE_PROVENANCE_STEP}:${hp.stopped_reason}`;
+    hp.llm_calls = meter.calls - llmBefore;
+    hp.duration_ms = Date.now() - t0;
+  }
+
   await runRowStep("content_refresh", (row, rowLlm, ctx) => {
     // AK2: a stock-count about mismatch is handed to the refresh as such.
     const mismatchHash = rfbEnrichmentAboutMismatchHash(cohort, row);
@@ -3699,10 +4075,17 @@ async function runSteps(rc: RunContext): Promise<void> {
       sr.skipped_reason = skip;
       // The changed rows are not verified tonight; the hourly verifier reaches them.
     } else {
-      const work: Array<{ id: string; source: RfbEnrichmentStep | "unreachable_14d" }> = [];
+      const work: Array<{ id: string; source: RfbEnrichmentStep | typeof RFB_ENRICHMENT_HOMEPAGE_PROVENANCE_STEP | "unreachable_14d" }> = [];
       for (const [id, from] of changed) work.push({ id, source: from });
       const sel = await selectRfbEnrichmentStepRows(step, cohort, buildSelectionContext(db, now.getTime(), attempts), sr.cap);
       for (const r of sel.rows) if (!changed.has(r.id)) work.push({ id: r.id, source: "unreachable_14d" });
+      // New-website chain (point 2): chain rows first (stable — the order
+      // within each group is unchanged); only rows the step takes anyway.
+      if (chain && chain.ids.length > 0) {
+        const isChain = (w: { id: string }) => !!chain.per_id[w.id];
+        const ordered = [...work.filter(isChain), ...work.filter((w) => !isChain(w))];
+        work.splice(0, work.length, ...ordered);
+      }
       const take = work.slice(0, sr.cap);
       sr.eligible = work.length;
       sr.selected = take.length;
@@ -3749,8 +4132,9 @@ async function runSteps(rc: RunContext): Promise<void> {
         if (!out.error) sr.re_verified++;
         if (newlyVerified) sr.new_verified++;
         if (newlyInPool) sr.new_in_pool++;
+        chain?.per_id[w.id]?.steps.push({ step, outcome: key });
         if (w.source !== "unreachable_14d") {
-          const origin = stepReports.get(w.source);
+          const origin = stepReports.get(w.source as RfbEnrichmentStep);
           if (origin && !out.error) origin.re_verified++;
           if (origin && newlyVerified) origin.new_verified++;
           if (origin && newlyInPool) origin.new_in_pool++;
@@ -3782,6 +4166,39 @@ async function runSteps(rc: RunContext): Promise<void> {
       };
     }
     finishStep(sr, t0, llmBefore);
+  }
+
+  // New-website chain (points 4–5): pool blockers after the chain (GET
+  // /admin/pool-blocker-explain's own derivation, in process, read-only) and
+  // the rotation-memory stamp for rows whose chain ran with real outcomes.
+  if (chain && chain.ids.length > 0) {
+    try {
+      const pb = await callAdminRouterInProcess(poolBlockerExplainRouter, {
+        method: "GET",
+        path: "/",
+        query: { agentIds: chain.ids.join(",") },
+        timeoutMs: 30_000,
+      });
+      if (pb.status === 200 && Array.isArray(pb.body?.agents)) {
+        for (const a of pb.body.agents as Array<{ agent_id: string; found: boolean; pool_blockers?: string[]; in_pool?: boolean }>) {
+          const entry = chain.per_id[a.agent_id];
+          if (!entry || !a.found) continue;
+          entry.pool_blockers = Array.isArray(a.pool_blockers) ? a.pool_blockers : null;
+          entry.in_pool = typeof a.in_pool === "boolean" ? a.in_pool : null;
+        }
+      } else {
+        chain.pool_blockers_error = `http_${pb.status}`;
+      }
+    } catch (err) {
+      chain.pool_blockers_error = errMessage(err).slice(0, 200);
+    }
+    for (const id of chain.ids) {
+      if (!chainRealOutcome.has(id)) continue;
+      const entry = chain.per_id[id];
+      const summary = entry.steps.map((s) => `${s.step}=${s.outcome}`).join(";");
+      stampAttempt(db, id, RFB_ENRICHMENT_NEW_WEBSITE_CHAIN_STEP, clock(), summary || "chain_ran", report.run_id);
+      entry.stamped = true;
+    }
   }
 
   // 6 — owner refresh (OWNER_AUTO_UPDATES_ENABLED only; header step 6). After
@@ -4019,6 +4436,28 @@ function recordEnvelope(
                 est_cost_usd: report.owner_refresh.est_cost_usd,
                 agent_ids: report.owner_refresh.changed_agent_ids.slice(0, 100),
                 errors: report.owner_refresh.errors,
+                metric: true,
+              },
+            }]
+          : []),
+        // New-website chain: its own claim, only on a night it selected rows
+        // (cap 0, or nothing selected → the claims above read exactly as before).
+        ...(report.new_website_chain && report.new_website_chain.selected > 0
+          ? [{
+              type: "custom" as const,
+              value: report.new_website_chain.selected,
+              meta: {
+                kind: "new_website_chain_selected",
+                new_website_chain_selected: report.new_website_chain.selected,
+                cap: report.new_website_chain.cap,
+                days: report.new_website_chain.days,
+                eligible: report.new_website_chain.eligible,
+                agent_ids: report.new_website_chain.ids,
+                stamped: Object.values(report.new_website_chain.per_id).filter((e) => e.stamped).length,
+                address_conflict_ids: Object.entries(report.new_website_chain.per_id)
+                  .filter(([, e]) => e.address_conflict)
+                  .map(([id]) => id),
+                homepage_provenance: report.new_website_chain.homepage_provenance,
                 metric: true,
               },
             }]
