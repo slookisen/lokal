@@ -226,6 +226,13 @@ export const SHOP_WORDS: ReadonlyMap<string, string> = new Map(([
 export const COUNTRY_WORDS: ReadonlySet<string> = new Set(["norge", "noreg", "norway"]);
 
 /**
+ * What somebody wants to know about a shop they have named: «slakteri Voss
+ * pris» still asks for Voss Gardsslakteri. Only shopWordsAsGoods
+ * (marketplace-registry.ts) reads them.
+ */
+export const ASKED_ABOUT_WORDS: ReadonlySet<string> = new Set(["pris", "priser", "telefon", "telefonnummer", "adresse", "kontakt"]);
+
+/**
  * Slice I-W4: common question words the lists above lack, the nynorsk forms
  * (the shared list has «kva», «kor» and «korleis»). None is a place in the
  * repo's place data. Only the place reading uses them (FILLER_WORDS): the
