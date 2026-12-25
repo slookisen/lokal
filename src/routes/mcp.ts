@@ -1393,7 +1393,7 @@ export function registerTools(
       const discoverMeta: DiscoverMeta = {};
       // S2c-2: audience "ai" — a profile hidden from AI assistants is left out.
       // The markets the text asks for («bondens marked oslo»), before the producers.
-      const markets = marketsAskedFor(q, hasCoords ? { lat: lat as number, lng: lng as number } : null);
+      const markets = marketsAskedFor(q, hasCoords ? { lat: lat as number, lng: lng as number } : null, "ai");
       let results = marketplaceRegistry.discover({ ...parsed, limit: limit || 10, offset: 0 }, discoverMeta, { trackDiscovery: countable(extra, q) && markets.length === 0, audience: "ai" });
       const marketLines = markets.length > 0
         ? marketsText(q, markets, (slug) => addAiUtmParams(`${process.env.BASE_URL || "https://rettfrabonden.com"}/produsent/${slug}`, getClientIdentity?.())) + "\n\n"

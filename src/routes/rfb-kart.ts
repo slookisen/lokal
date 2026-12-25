@@ -172,6 +172,12 @@ export async function rfbKartSearch(req: Request, res: Response, next: NextFunct
     const trackDiscovery = searchTrafficClass({ meta: buildRequestMeta(req), text: q }) === "external";
     const sok = await runSokSearch({ q, coords, radiusKm: resolveSearchRadiusKm(req.query.radius), heleNorge, trackDiscovery });
     const { parsed, results } = sok;
+    // «bondens marked oslo»: the markets are no lights on the map, so the page goes to /sok, which lists them (and logs the search).
+    if (sok.markets.length > 0) {
+      const to = new URLSearchParams({ q: q.trim(), ...(coords ? { lat: String(coords.lat), lng: String(coords.lng) } : {}), ...(heleNorge ? { heleNorge: "true" } : {}) });
+      res.json({ ...empty, go_to: `/sok?${to}` } satisfies MapSearchAnswer);
+      return;
+    }
 
     // The heading of /sok: when the first page is full, count again with a higher limit.
     let total = results.length;

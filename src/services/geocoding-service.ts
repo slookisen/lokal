@@ -318,6 +318,13 @@ const MAJOR_CITIES: Record<string, { lat: number; lng: number; radius: number }>
   "hundvag":           { lat: 58.998, lng: 5.751,  radius: 5 },
 };
 
+/** The middle of a town in the table above, without a lookup; null for any other place. */
+export function townPosition(name: string): { lat: number; lng: number } | null {
+  const key = name.trim().toLocaleLowerCase("nb-NO");
+  const hit = Object.hasOwn(MAJOR_CITIES, key) ? MAJOR_CITIES[key] : undefined;
+  return hit ? { lat: hit.lat, lng: hit.lng } : null;
+}
+
 // ── Shared distance helper (dev-request 2026-07-04-opplevagent-naer-meg-
 // geosok, item 2) ──────────────────────────────────────────────────
 // MOVED (dev-request 2026-07-25-reisesok…, Fase 2a — «konsolider de tre

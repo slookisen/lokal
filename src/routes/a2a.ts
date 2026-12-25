@@ -534,7 +534,7 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // the producers there are no matches, nor counted as discovered.
     const discoverMeta: DiscoverMeta = {};
     // The markets the text asks for («bondens marked oslo»), before the producers.
-    const markets = messageText && readAsSearch && !outsideNorway ? marketsAskedFor(messageText) : [];
+    const markets = messageText && readAsSearch && !outsideNorway ? marketsAskedFor(messageText, null, "ai") : [];
     const marketData = markets.length > 0 ? {
       markets: markets.map((m) => ({ name: m.name, city: m.city || undefined, nextMarketDay: marketDayText(m.next) || null, profileUrl: `${BASE_URL}/produsent/${m.slug}` })),
     } : {};
@@ -549,7 +549,7 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     const answerAgents = results.map((r) =>
       isJunkDescription(r.agent.description) ? { ...r, agent: { ...r.agent, description: "" } } : r);
     const tagsRelaxed = !unmatchedTerms && !!discoverMeta.tagsRelaxed;
-    res.locals.a2aCountable = countable && results.length > 0;
+    res.locals.a2aCountable = countable && results.length + markets.length > 0;
     // «Med i AI-svar»: the producers in a countable answer, once per profile.
     recordA2aDelivery(req, res, results.map((r) => r.agent.id), queryText);
     const durationMs = Date.now() - startTime;

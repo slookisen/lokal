@@ -35,6 +35,7 @@ const SEEDS: Seed[] = [
   seed(1, "Bondens Grøntmarked Bergen", 60.39, 5.32, "Bergen", "vegetables", "Gulrot"),
   seed(2, "Osloslakteren", 59.91, 10.75, "Oslo", "meat", "Lammelår"),
   seed(3, "Mathallen Ost", 59.92, 10.75, "Oslo", "cheese", "Brunost"),
+  seed(4, "Bakeriet i Otta", 61.77, 9.54, "Otta", "bread", "Grovbrød"),
 ];
 
 /** [name, type, parent, city, position] */
@@ -49,6 +50,8 @@ const MARKETS: [string, string, string | null, string | null, [number, number]?]
   ["Bondens marked — Bærums Verk", "venue", "Bondens marked Oslo", "Bærum"],
   ["Bondens marked — Levanger", "venue", "Bondens marked Trøndelag", "Levanger"],
   ["Bondens marked — Otta", "venue", "Bondens marked Innlandet", "Otta"],
+  ["Bondens marked — Ålesund", "venue", "Bondens marked Norge", "Ålesund"],
+  ["Bondens marked — Gran", "venue", "Bondens marked Innlandet", "Gran"],
   ["Mathallen Oslo", "venue", null, "Oslo"],
   ["Hanen", "industry_org", null, null],
 ];
@@ -92,6 +95,11 @@ export async function runRfbSokMarkederTests(opts: { log?: boolean } = {}): Prom
   console.log = () => { /* silence module chatter */ };
   const { a2aConversationCap } = require("../services/a2a-traffic-classifier") as typeof import("../services/a2a-traffic-classifier");
   a2aConversationCap.reset();
+  // The browser tool and the map are on; an owner's choices are off until 5k.
+  const ENV = { RFB_WEBMCP_ENABLED: "1", RFB_LISTER_V2_ENABLED: "0", RFB_FORSIDE_V3_ENABLED: "1", OWNER_FEATURES_ENFORCE: undefined, OWNER_FEATURES_ALLOWED_SUBJECTS: undefined } as Record<string, string | undefined>;
+  const setEnv = (values: Record<string, string | undefined>) => { for (const [k, v] of Object.entries(values)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
+  const envBefore = Object.fromEntries(Object.keys(ENV).map((k) => [k, process.env[k]]));
+  setEnv(ENV);
   try {
     // The markets, as copies of a producer row with the umbrella columns set.
     const { db } = fixtures;
@@ -123,31 +131,47 @@ export async function runRfbSokMarkederTests(opts: { log?: boolean } = {}): Prom
     const a2a = async (q: string) =>
       (await call(a2aRouter, "POST", "/a2a", {}, { jsonrpc: "2.0", method: "message/send", id: "m", params: { message: { role: "user", parts: [{ kind: "text", text: q }] } } }))
         ?.result?.artifacts?.[0]?.parts?.[0]?.data;
-    const names = (q: string) => marketsAskedFor(q).map((m) => m.name.replace("Bondens marked ", ""));
+    const found = (q: string, here: { lat: number; lng: number } | null = null, audience: "all" | "ai" = "all") => marketsAskedFor(q, here, audience);
+    const names = (q: string) => found(q).map((m) => m.name.replace("Bondens marked ", ""));
     const VIKA = "Vikaterrassen (Vika)";
 
     // 1. Which markets a text asks for
-    for (const q of ["bondens marked oslo", "Bondens marked i Oslo 2026", "når er bondens marked i oslo?", "bondemarked oslo lørdag", "farmers' market in Oslo", "oslo bondensmarked åpningstider"]) {
+    for (const q of ["bondens marked oslo", "Bondens marked i Oslo 2026", "når er bondens marked i oslo?", "bondemarked oslo lørdag", "farmers' market in Oslo", "oslo bondensmarked åpningstider",
+      "bondens marked oslo i morgen", "bondens marked oslo 9. januar", "bondens marked oslo lørdag kl 10-15", "bondens  marked oslo", "farmersmarket oslo", "bondemarknad oslo", "🧺 bondens marked oslo"]) {
       same(names(q), ["Oslo", VIKA], `1: «${q}»`);
     }
     same(names("bondens marked trondheim"), ["Trøndelag"], "1b: the branch in the town");
     same(names("bondens marked bærums verk"), ["— Bærums Verk"], "1c: a market place of more than one word");
     same(names("bondens marked vika oslo"), [VIKA], "1d: a market and its town");
-    same(names("bondens marked innlandet"), ["Innlandet", "— Otta"], "1e: a branch named after an area, with its markets");
+    same(names("bondens marked innlandet"), ["Innlandet", "— Gran", "— Otta"], "1e: a branch named after an area, with its markets");
     same(names("bondens marked røros"), ["Trøndelag", "— Levanger"], "1f: no market in the town: those in the fylke");
     same(names("bondens marked nord-norge"), ["Norge"], "1g: none in the area: the national page");
     same(names("Bondens marked Norge")[0], "Norge", "1g2: the whole country by name");
     same(names("bondens marked"), ["Norge", "Bergen", "Innlandet", "Oslo", "Trøndelag"], "1h: no place: the national one and its branches");
     same(names("bondens marked nær meg"), ["Norge", "Bergen", "Innlandet", "Oslo", "Trøndelag"], "1i: near me, position unknown");
-    same(marketsAskedFor("bondens marked", { lat: 59.84, lng: 10.44 }).map((m) => [m.name, (m.distanceKm ?? 99) < 25]), [["Bondens marked Asker", true], ["Bondens marked Vikaterrassen (Vika)", true]], "1j: near a position: the nearest first");
-    same([names("Mathallen Oslo"), names("mathallen")], [["Mathallen Oslo"], ["Mathallen Oslo"]], "1k: another market by its own name");
+    same(found("bondens marked", { lat: 59.84, lng: 10.44 }).slice(0, 4).map((m) => [m.name, m.distanceKm !== undefined]), [["Bondens marked Asker", true], ["Bondens marked — Bærums Verk", false], ["Bondens marked Vikaterrassen (Vika)", true], ["Bondens marked Oslo", false]],
+      "1j: near a position: the nearest first, with no distance from the middle of a town");
+    for (const q of ["Mathallen Oslo", "mathallen", "mathallen i oslo", "mathallen oslo åpningstider"]) same(names(q), ["Mathallen Oslo"], `1k: another market by its own name: «${q}»`);
+    same([names("bondens marked møre og romsdal"), names("bondens marked asker og bærums verk")], [["— Ålesund"], ["Asker", "— Bærums Verk"]], "1l: «og» in a name and between two");
+    same(names("bondens marked hadeland"), ["— Gran"], "1m: a district");
+    same(names("bondens marked –"), names("bondens marked"), "1n: a sign is no place");
+    const long = `bondens marked ${"ål voss hamar ".repeat(140)}`, began = performance.now();
+    same([found(long), performance.now() - began < 50], [[], true], "1o: a long text names no market, and costs nothing");
     // 2. What is no search for a market
     for (const q of ["kjøtt bondens marked oslo", "bondens grøntmarked bergen", "oslo", "honning oslo", "bondens marked xyzzy", "hanen", "mathallen ost", "marked", ""]) same(names(q), [], `2: «${q}»`);
     // 3. The next market day: of the market, and for a branch at its venues; never one that is over
-    const [branch, vika] = marketsAskedFor("bondens marked oslo");
+    const [branch, vika] = found("bondens marked oslo");
     same([marketDayText(branch.next), marketDayText(vika.next)], [`${day(9)} 11:00, Vikaterrassen`, `${day(9)} 11:00, Vikaterrassen`], "3: a branch has the first day at its venues");
-    same(marketDayText(marketsAskedFor("bondens marked asker")[0].next), `${day(20)} 10:00–15:00, Asker`, "3b: not the day that has been");
-    same(marketsAskedFor("bondens marked bergen")[0].next, null, "3c: none registered");
+    same(marketDayText(found("bondens marked asker")[0].next), `${day(20)} 10:00–15:00, Asker`, "3b: not the day that has been");
+    same(found("bondens marked bergen")[0].next, null, "3c: none registered");
+    // 3d. The time is Norwegian, also when the site called it UTC, and a market that is open now is not over
+    const clock = (minutes: number) => new Date(Date.now() + minutes * 60_000).toLocaleString("sv-SE", { timeZone: "Europe/Oslo" }).replace(" ", "T");
+    event.run(idOf("Bondens marked — Levanger"), "levanger", "Levanger", "Levanger", "2099-01-16T10:00:00+00:00", "2099-01-16T15:00:00+00:00", "https://example.no/d");
+    event.run(idOf("Bondens marked — Otta"), "otta-over", "Otta", "Otta", `${clock(-300)}+00:00`, `${clock(-10)}+00:00`, "https://example.no/e");
+    event.run(idOf("Bondens marked — Otta"), "otta-now", "Otta", "Otta", `${clock(-90)}+00:00`, `${clock(90)}+00:00`, "https://example.no/f");
+    const levanger = found("bondens marked levanger")[0].next;
+    same([levanger?.startAt, levanger?.endAt, marketDayText(levanger)], ["2099-01-16T10:00:00+01:00", "2099-01-16T15:00:00+01:00", "2099-01-16 10:00–15:00, Levanger"], "3d: Norwegian time");
+    same(found("bondens marked otta")[0].next?.startAt.slice(0, 16), clock(-90).slice(0, 16), "3e: open now");
 
     // 4. Every surface: the markets, and nobody in Bergen
     const text = await lokalSearch({ query: "bondens marked oslo" });
@@ -163,19 +187,67 @@ export async function runRfbSokMarkederTests(opts: { log?: boolean } = {}): Prom
     same([bergen.indexOf("**Bondens marked Bergen**") >= 0, bergen.indexOf("**Bondens marked Bergen**") < bergen.indexOf("Bondens Grøntmarked Bergen"), namesIn(bergen).includes("Bondens Grøntmarked Bergen")], [true, true, true], "5: lokal_search");
     same([(await sok("bondens marked bergen")).results.map((r: any) => r.agent.name), (await api({ q: "bondens marked bergen" })).results.map((r: any) => r.agent.name)], [["Bondens Grøntmarked Bergen"], ["Bondens Grøntmarked Bergen"]], "5b: /sok and the API");
     same(bergen.includes("Vi har ingen kommende markedsdager registrert nå"), true, "5c: says so when no day is registered");
+    // 5d. A producer with some of the words, there, too («Slik rangerer vi»)
+    same([(await sok("bondens marked otta")).markets.map((m) => m.name), (await sok("bondens marked otta")).results.map((r: any) => r.agent.name)], [["Bondens marked — Otta"], ["Bakeriet i Otta"]], "5d: /sok");
+    // 5e. The page, the browser tool, the map
+    try { require("../config/vertical-config").loadConfigsAtBoot({ dir: "./verticals" }); } catch { /* loaded already */ }
+    for (const look of ["0", "1"]) {
+      setEnv({ RFB_LISTER_V2_ENABLED: look });
+      const html = String(await call(require("./seo").default, "GET", "/sok", { q: "bondens marked oslo" }));
+      same([html.includes("/produsent/bondens-marked-oslo"), html.includes("Bondens marked Vikaterrassen (Vika)"), html.includes("Bondens Grøntmarked Bergen")], [true, true, false], `5e: the page /sok lists the markets, look ${look}`);
+    }
+    const direct = (handler: any, query: Record<string, string>) => new Promise<any>((resolve) => {
+      const headers: Record<string, string> = { host: "rettfrabonden.com", "user-agent": "curl/8.5.0" };
+      const res: any = { locals: {}, setHeader() {}, vary() {}, status() { return res; }, json: resolve, send: resolve };
+      handler({ method: "GET", query, headers, hostname: "rettfrabonden.com", ip: "10.128.0.1", get: (n: string) => headers[n.toLowerCase()], header: (n: string) => headers[n.toLowerCase()] }, res, () => resolve("next"));
+    });
+    const { rfbWebMcpSearch } = require("./rfb-webmcp") as any;
+    const tool = await direct(rfbWebMcpSearch, { q: "bondens marked oslo" });
+    same([tool.markets?.map((m: any) => m.profile_path), tool.producers], [["/produsent/bondens-marked-oslo", "/produsent/bondens-marked-vikaterrassen-vika"], []], "5f: the browser tool");
+    const { rfbKartSearch } = require("./rfb-kart") as typeof import("./rfb-kart");
+    same([(await direct(rfbKartSearch, { q: "bondens marked oslo" })).go_to, (await direct(rfbKartSearch, { q: "bondens marked", lat: "59.9", lng: "10.7" })).go_to, (await direct(rfbKartSearch, { q: "brunost oslo" })).go_to],
+      ["/sok?q=bondens+marked+oslo", "/sok?q=bondens+marked&lat=59.9&lng=10.7", undefined], "5g: the map sends the visitor to the page that lists them");
+    // 5h. No producer is counted as found by a search for a market
+    const counted = () => (db.prepare("SELECT COALESCE(SUM(discovery_count), 0) AS n FROM agents").get() as { n: number }).n, start = counted();
+    await runSokSearch({ q: "bondens marked bergen", coords: null, radiusKm: 30, heleNorge: false, trackDiscovery: true });
+    const afterMarket = counted();
+    await runSokSearch({ q: "gulrot bergen", coords: null, radiusKm: 30, heleNorge: false, trackDiscovery: true });
+    same([afterMarket - start, counted() > afterMarket], [0, true], "5h: the discovery counter");
+    // 5i. A market that is not public is in no search, and has no market day
+    const asker = idOf("Bondens marked Asker")!;
+    for (const [column, hidden, shown] of [["is_active", 0, 1], ["is_vetted", 0, 1], ["catalog_hidden", 1, 0], ["vertical_id", "dental", "rfb"]] as const) {
+      db.prepare(`UPDATE agents SET ${column} = ? WHERE id = ?`).run(hidden, asker);
+      same([names("bondens marked asker").includes("Asker"), (await lokalSearch({ query: "bondens marked asker" })).includes("Bondens marked Asker**")], [false, false], `5i: ${column} = ${hidden}`);
+      db.prepare(`UPDATE agents SET ${column} = ? WHERE id = ?`).run(shown, asker);
+    }
+    same(names("bondens marked asker"), ["Asker"], "5i2: shown again");
+    db.prepare("UPDATE agents SET umbrella_type = 'bm_venue', agent_review_status = 'pending' WHERE id = ?").run(asker);
+    same(names("bondens marked asker").includes("Asker"), false, "5j: a place nobody has confirmed is not shown");
+    db.prepare("UPDATE agents SET agent_review_status = 'confirmed' WHERE id = ?").run(asker);
+    same(found("bondens marked asker").map((m) => [m.name, m.type]), [["Bondens marked Asker", "venue"]], "5j2: a confirmed one is");
+    // 5k. The owner keeps it from assistants: only the page shows it
+    setEnv({ OWNER_FEATURES_ENFORCE: "1", OWNER_FEATURES_ALLOWED_SUBJECTS: `rfb:${asker}` });
+    const { setOwnerFeatureValue } = require("../owner-features/resolve") as typeof import("../owner-features/resolve");
+    same(setOwnerFeatureValue("rfb", asker, "visibility.ai_assistants", false, { actor: "owner" }, { db }).kind, "ok", "5k: the choice is stored");
+    const holds = (list: { name: string }[] | undefined) => (list ?? []).some((m) => m.name === "Bondens marked Asker");
+    const q = "bondens marked asker";
+    same([holds(found(q)), holds((await sok(q)).markets), holds(found(q, null, "ai")), holds((await direct(rfbWebMcpSearch, { q })).markets), holds((await api({ q })).markets), holds((await a2a(q)).markets), (await lokalSearch({ query: q })).includes("Bondens marked Asker**")],
+      [true, true, false, false, false, false, false], "5k2: on the page, and not to an assistant");
+    setEnv({ OWNER_FEATURES_ENFORCE: undefined, OWNER_FEATURES_ALLOWED_SUBJECTS: undefined });
     // 6. A search that names no market is as before
     const meat = await api({ q: "kjøtt oslo" });
     same([meat.results.map((r: any) => r.agent.name), meat.markets], [["Osloslakteren"], undefined], "6: the API has no markets field");
     same([(await lokalSearch({ query: "kjøtt oslo" })).includes("🧺"), "markets" in (await a2a("kjøtt oslo"))], [false, false], "6b: lokal_search and A2A");
     // 7. The table can be missing or empty
     db.exec("DROP TABLE bm_market_events");
-    same(marketsAskedFor("bondens marked asker")[0].next, null, "7: no table of market days");
+    same(found("bondens marked asker")[0].next, null, "7: no table of market days");
   } catch (err) {
     failed++;
     failures.push("unexpected error: " + String((err as Error)?.stack ?? err));
   } finally {
     console.log = print;
     a2aConversationCap.reset();
+    setEnv(envBefore);
     fixtures.restore();
   }
   return { passed, failed, failures };
