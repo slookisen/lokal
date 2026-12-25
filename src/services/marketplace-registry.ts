@@ -832,6 +832,19 @@ class MarketplaceRegistry {
     };
   }
 
+  /** True when `query` is a producer's name as written, or the first words of it («Hitra Sjømat» of «Hitra Sjømat AS»). */
+  private startsProducerName(query: string, rows: ReadonlyArray<{ name: string }>): boolean {
+    const typed = foldProducerName(query);
+    return rows.some((r) => foldProducerName(r.name).startsWith(typed));
+  }
+
+  /** True when discover() keeps the producer in a search for these categories and this kind of drink (steps 3 and 3b). */
+  private isFoundByGoods(id: string, categories: readonly string[], drink: DrinkSubcategory | undefined): boolean {
+    const agent = this.rowToAgent(getDb().prepare("SELECT * FROM agents WHERE id = ?").get(id) as any);
+    return !!agent && agent.categories.some((c) => categories.includes(c))
+      && (!drink || classifyDrinkSubcategoryFromText(`${agent.name} ${agent.description || ""}`) === drink);
+  }
+
   // ─── Name-match result builder (geo-aware) ────────────────
   // dev-request 2026-07-25-reisesok-korridor-discovery-og-naerhetssok, fix 0d.
   //
@@ -1366,18 +1379,31 @@ class MarketplaceRegistry {
       // preposition makes no difference when the indicator word is itself
       // goods («bakeri», «meieri», «bryggeri», «sjømat»). «bakeri Voss» was
       // the name query «Voss», so the producers named after Voss answered and
-      // no bakery; now it reads as «bakeri i Voss». A word that only ends in
-      // an indicator still names the producer whose name has the place and
-      // that ending («Dyrøy Sjømat» is Dyrøymat); each place is looked for in
-      // the names once.
+      // no bakery; now it reads as «bakeri i Voss». Not when the search has
+      // another word of names too («sjømat butikk Svolvær»), or is a
+      // producer's name as written («Viken Bakeri Flateby»); two words like
+      // «Hardanger Bryggeri» are as much the goods and the place.
       const kind = lowAt(indicatorIndex);
-      const kindIsGoods = isCategoryOrTagWord(kind, categoryMap, tagMap);
       const endings = nameIndicators.includes(kind) ? [] : nameIndicators.filter(ind => kind.endsWith(ind));
+      const kindIsGoods = isCategoryOrTagWord(kind, categoryMap, tagMap)
+        && !queryWords.some((_, i) => nameIndicators.includes(lowAt(i)) && !isCategoryOrTagWord(lowAt(i), categoryMap, tagMap))
+        && !((endings.length > 0 || queryWords.length > 2) && this.startsProducerName(query, publicNameRows()));
+      // The place still names a producer in two cases, each place weighed once:
+      // a word that only ends in an indicator, and a name with the place and
+      // that ending in one word («Dyrøy Sjømat» is Dyrøymat); or a producer of
+      // the goods in that place that a search for them misses («bryggeri
+      // Vadsø»: nothing on Qvænbrygg's profile says beer).
+      const stem = KIND_STEMS[kind];
       const placeInName = new Map<string, boolean>();
       const namedAfter = (place: string): boolean => {
-        if (endings.length === 0) return false;
         let hit = placeInName.get(place);
-        if (hit === undefined) placeInName.set(place, hit = publicNames().some(name => name.includes(place) && endings.some(e => name.includes(e))));
+        if (hit === undefined) placeInName.set(place, hit = publicNameRows().some(r => {
+          const name = String(r.name || "").toLowerCase();
+          if (!name.includes(place)) return false;
+          const words = tokenize(name);
+          return words.some(w => w.startsWith(place) && endings.some(e => w.endsWith(e)))
+            || (!!stem && words.includes(place) && words.some(w => w.includes(stem)) && !this.isFoundByGoods(r.id, detectedCategories, parsed.drinkSubcategory));
+        }));
         return hit;
       };
       const nameParts: string[] = [];
@@ -1441,11 +1467,12 @@ class MarketplaceRegistry {
       // (hoisted to module scope, and since slice I-W the gazetteer's: isPlace above)
 
       // Don't name-search if all words are food/location/place terms (avoid false positives)
-      // A search of one word that is a part of a town and a word of a
-      // producer's name («Bjørndal», «Tøyen») is read as before: the producer,
-      // as «Slik rangerer vi» says of a word in a name.
+      // A search of places only, where one is a part of a town and a word of a
+      // producer's name («Bjørndal», «Bjørndal Oppdal»), is read as before: the
+      // producer, as «Slik rangerer vi» says of a word in a name.
+      const placesOnly = nonSkipWords.every(isPlace);
       const isKnownTerm = (w: string) => {
-        if (isPlace(w) && !(oneWord && !PLACE_WORDS_OUTSIDE_GAZETTEER.has(w) && isOnlyTownPart(w) && isNameWord(w))) return true;
+        if (isPlace(w) && !(placesOnly && !PLACE_WORDS_OUTSIDE_GAZETTEER.has(w) && isOnlyTownPart(w) && isNameWord(w))) return true;
         for (const keywords of Object.values(categoryMap)) {
           if ((keywords as string[]).includes(w)) return true;
         }
@@ -3126,6 +3153,9 @@ export function placeWordsIn(query: string): Set<string> {
   return out;
 }
 
+/** The part of a producer's name that says it makes the goods of the word: «brygg» in «Qvænbrygg» and «Senja Handbryggeri». */
+const KIND_STEMS: Readonly<Record<string, string>> = { bakeri: "baker", bryggeri: "brygg", meieri: "meieri" };
+
 /**
  * The words of `query` (as tokenize() splits them) that belong to a place of two or more words in it («mo», «i», «rana»),
  * one the geocoder never looks up whole because it leaves out the «i». «Øvre Eiker» and «Danmarks plass» it does.
@@ -3135,7 +3165,7 @@ function multiWordPlaceWordsIn(query: string): Set<string> {
   const out = new Set<string>();
   for (const m of detectPlaces(tokens, rfbPlaceGazetteer(), { notAlone: FILLER_WORDS })) {
     const words = tokens.slice(m.start, m.start + m.length);
-    if (words.some((t) => t.length < 2)) for (const t of words) out.add(t);
+    if (words.some((t) => /^\p{L}$/u.test(t))) for (const t of words) out.add(t);
   }
   return out;
 }

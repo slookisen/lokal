@@ -16475,8 +16475,8 @@ const _pr78Promise: Promise<void> = new Promise<void>(r => { _pr78Resolve = r; }
     const { RFB_TOWN_PARTS } = require("../src/config/rfb-search-districts") as typeof import("../src/config/rfb-search-districts");
     const entryCount78 = (geoSrc78.match(/^\s+"[a-zæøå][^"]*":\s+\{ lat:/gm) || []).length
       + RFB_TOWN_PARTS.reduce((n, d) => n + 1 + (d.aliases?.length ?? 0), 0);
-    assertTrue(entryCount78 >= 160,
-      `pr78: MAJOR_CITIES has ≥160 entries after PR-78 expansion (got ${entryCount78})`);
+    assertTrue(entryCount78 >= 220,
+      `pr78: MAJOR_CITIES has ≥220 entries, the parts of a town with them (got ${entryCount78})`);
     const oppsal = RFB_TOWN_PARTS.find((d) => d.name === "Oppsal");
     assertEq(`${oppsal?.lat}, ${oppsal?.lng}`, "59.886, 10.879",
       "pr78: source contains oppsal entry with lat=59.886, lng=10.879 (Oslo, not Lier)"

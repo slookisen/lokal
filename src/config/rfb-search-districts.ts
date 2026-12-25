@@ -114,7 +114,6 @@ export const RFB_TOWN_PARTS: readonly RfbSearchDistrict[] = [
   { name: "Røa", lat: 59.948, lng: 10.642, radiusKm: 4 },
   { name: "Grønland", aliases: ["gronland"], lat: 59.912, lng: 10.763, radiusKm: 2 },
   { name: "Vika", lat: 59.914, lng: 10.732, radiusKm: 2 },
-  { name: "Kampen", lat: 59.913, lng: 10.780, radiusKm: 2 },
   { name: "Ensjø", aliases: ["ensjo"], lat: 59.913, lng: 10.789, radiusKm: 3 },
   { name: "Helsfyr", lat: 59.913, lng: 10.802, radiusKm: 3 },
   { name: "Sørenga", aliases: ["sorenga"], lat: 59.901, lng: 10.751, radiusKm: 2 },

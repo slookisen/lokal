@@ -61,7 +61,13 @@ const TOWN_PART_NAME_KM = 30;
 
 /** The radius of a search around the place its text names; `nameQuery` is the parser's `_nameQuery`. */
 export function searchRadiusKm(place: { radiusKm: number }, nameQuery: unknown): number {
-  return typeof nameQuery === "string" && isOnlyTownPart(nameQuery) ? Math.max(place.radiusKm, TOWN_PART_NAME_KM) : place.radiusKm;
+  return typeof nameQuery === "string" && nameQuery.split(" ").some(isOnlyTownPart) ? Math.max(place.radiusKm, TOWN_PART_NAME_KM) : place.radiusKm;
+}
+
+/** The poststeder and kommuner `text` names, in its order: «Oppdal» in «Bjørndal Oppdal». */
+export function officialPlacesIn(text: string): string[] {
+  return detectPlaces(tokenize(text), rfbPlaceGazetteer(), { notAlone: FILLER_WORDS })
+    .filter((m) => m.kind === "poststed" || m.kind === "kommune").sort((a, b) => a.start - b.start).map((m) => m.phrase);
 }
 
 const districtByName: ReadonlyMap<string, RfbSearchDistrict> = new Map(RFB_SEARCH_DISTRICTS.map((d) => [d.name, d]));

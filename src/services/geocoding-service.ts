@@ -14,7 +14,7 @@ import { getDb } from "../database/init";
 import { publicPositionsOn, withPublicPositions } from "../owner-features/hidden-position";
 import { MAX_NAME_CHARS } from "../utils/free-text";
 import { COUNTRY_WORDS, isFillerNoPlaceAt } from "./search-intent/rfb-filler-words";
-import { searchAreaIn } from "./rfb-search-area";
+import { isOnlyTownPart, officialPlacesIn, searchAreaIn } from "./rfb-search-area";
 import { RFB_TOWN_PARTS } from "../config/rfb-search-districts";
 
 export interface GeoResult {
@@ -51,6 +51,9 @@ const CACHE_MAX = 500;
  * has 15.
  */
 export const MAX_GEOCODE_WORDS = 20;
+
+/** A town this far from a part of a town is another place than the one it is a part of. */
+const OTHER_TOWN_KM = 40;
 
 /**
  * Separate cache for geocodePlaceForBackfill(). Deliberately NOT geoCache: the
@@ -269,7 +272,8 @@ export function townPosition(name: string): { lat: number; lng: number } | null 
 // RE-exported (not merely moved) so the existing OpplevAgent call sites —
 // experience-store.ts does `import { haversineDistanceKm } from
 // "./geocoding-service"` — keep resolving unchanged.
-export { haversineDistanceKm } from "./geo-distance";
+import { haversineDistanceKm } from "./geo-distance";
+export { haversineDistanceKm };
 
 // ── Kartverket navneobjekttype allowlist (dev-request 2026-07-25 fix 0c) ──
 //
@@ -813,6 +817,17 @@ class GeocodingService {
       words.push(tokens[i]);
     }
 
+    // A part of a town is where to search only when the text names no town far
+    // from it: «Bjørndal Oppdal» is Oppdal, «Solsiden Oslo» Oslo.
+    const unlessElsewhere = async (phrase: string, part: GeoResult): Promise<GeoResult> => {
+      if (!isOnlyTownPart(phrase)) return part;
+      for (const name of officialPlacesIn(tokens.slice(0, MAX_GEOCODE_WORDS).join(" ")).filter((n) => !n.split(" ").every((w) => skipWords.has(w))).slice(0, 3)) {
+        const town = await this.geocode(name);
+        if (town && haversineDistanceKm(part.lat, part.lng, town.lat, town.lng) > OTHER_TOWN_KM) return town;
+      }
+      return part;
+    };
+
     // Try 3-word combos first (e.g. "mo i rana")
     for (let i = 0; i < words.length - 2; i++) {
       const combo = words.slice(i, i + 3).join(" ");
@@ -827,7 +842,7 @@ class GeocodingService {
       const combo = words[i] + " " + words[i + 1];
       if (!skipWords.has(words[i]) || !skipWords.has(words[i + 1])) {
         const result = await this.geocode(combo);
-        if (result) return result;
+        if (result) return unlessElsewhere(combo, result);
       }
     }
 
@@ -837,7 +852,7 @@ class GeocodingService {
     for (let i = 0; i < words.length; i++) {
       if (skipWords.has(words[i]) || noPlace.has(i)) continue;
       const result = await this.geocode(words[i]);
-      if (result) return result;
+      if (result) return unlessElsewhere(words[i], result);
     }
 
     return null;

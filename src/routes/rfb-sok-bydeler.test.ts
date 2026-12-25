@@ -73,6 +73,9 @@ const SEEDS: Seed[] = [
   seed(40, "Mangleruddalen Hjort", 59.4, 8.9, "Bø", "meat", "Hjortekjøtt"),
   // «Nordstrand» only inside a longer word of a name
   seed(41, "Nordstrandholmen Reker", 67.28, 14.4, "Bodø", "fish", "Reker"),
+  // A brewery that a search for beer misses (its category is wrong), and a name of goods and two places
+  seed(42, "Otra Brygg — Evje", 58.587, 7.8, "Evje", "meat", "Pølse"),
+  seed(43, "Viken Bakeri — Flateby", 59.83, 11.15, "Flateby", "bakery", "Kneipp"),
   // Far from all of them
   ...three(35, ["Aasen Kjøtt", "Aabakken Epler", "Aaland Bakst"], 58.2, 8.1, "Birkeland", "meat", "Kjøttdeig"),
 ];
@@ -147,7 +150,17 @@ export async function runRfbSokBydelerTests(opts: { log?: boolean } = {}): Promi
     const TOWNS = ["Oslo", "Bergen", "Trondheim", "Stavanger", "Kristiansand", "Drammen", "Tromsø"].map((t) => geo.townPosition(t)!);
     const spelled = RFB_TOWN_PARTS.flatMap((d) => [d.name, ...(d.aliases ?? [])].map((n) => [n, d] as const));
     same(new Set(spelled.map(([n]) => n.toLowerCase())).size, spelled.length, "1a: no name stands there twice");
+    const TOWN_OF: Record<string, readonly string[]> = {
+      Oslo: ["Grønland", "Vika", "Ensjø", "Helsfyr", "Sørenga", "Holmenkollen", "Lilleaker", "Årvoll", "Nordstrand", "Alnabru", "Youngstorget", "Birkelunden", "Vulkan"],
+      Bergen: ["Godvik", "Danmarks plass", "Lagunen", "Rådal", "Mjølkeråen", "Olsvik", "Sandsli"],
+      Trondheim: ["City Syd", "Midtbyen", "Solsiden", "Flatåsen", "Jakobsli"],
+      Stavanger: ["Jåttåvågen"], Kristiansand: ["Vågsbygd", "Sørlandsparken"], Drammen: ["Gulskogen"], "Tromsø": ["Kaldfjord"],
+    };
     const wrong: string[] = [];
+    for (const [town, parts] of Object.entries(TOWN_OF)) for (const n of parts) {
+      const d = RFB_TOWN_PARTS.find((p) => p.name === n), t = geo.townPosition(town)!;
+      if (!d || haversineDistanceKm(t.lat, t.lng, d.lat, d.lng) >= 17) wrong.push(`${n}: not in ${town}`);
+    }
     for (const [n, d] of spelled) {
       const g = await geo.geocodingService.geocode(n);
       if (!g || g.source !== "hardcoded" || g.lat !== d.lat || g.lng !== d.lng || g.radiusKm !== d.radiusKm) wrong.push(`${n}: the lookup`);
@@ -158,6 +171,7 @@ export async function runRfbSokBydelerTests(opts: { log?: boolean } = {}): Promi
     same(wrong, [], "1b: every name in the table");
     same(asked, [], "1c: the place register is not asked for any of them");
     const roa = await geo.geocodingService.geocode("Roa");
+    same(["kampen", "hoff", "skjold"].filter((w) => geo.townPosition(w)), [], "1e: an ordinary word, or a name a place elsewhere has too, is no part of a town here");
     same([roa?.lat, isPlaceWord("Røa"), (await geo.geocodingService.geocode("Røa"))?.lat], [60.29093, true, 59.948], "1d: «Roa» is the poststed in Lunner, «Røa» the part of Oslo");
 
     // 2. A search with a part of a town: the producers there, not those with its name far away
@@ -168,6 +182,11 @@ export async function runRfbSokBydelerTests(opts: { log?: boolean } = {}): Promi
     await everywhere("lokalmat Furuset", GRORUDDALEN, ["Furuset Tunet", ...EVANGER], "2e:");
     await everywhere("bakeri St. Hanshaugen", HEGDEHAUGEN, ["Furuset Tunet", ...EVANGER], "2f:");
 
+    // The town the text names too, when the part of a town is far from it
+    await everywhere("bakeri Furuset Voss", EVANGER, GRORUDDALEN, "2g:");
+    await everywhere("frukt Grønland Oslo", TORGET, EVANGER, "2h:");
+    same((await geo.geocodingService.extractAndGeocode("frukt Grønland Oslo"))?.lat, 59.912, "2i: and the part of a town in its own town");
+
     // 3. Goods next to a town: as with «i», in any order, and never the producers named after the town
     for (const [goods, town] of [["bakeri", "Voss"], ["bryggeri", "Voss"], ["meieri", "Grønland"], ["sjømat", "Voss"], ["bakeri", "Øvre Eiker"], ["bakeri", "Danmarks plass"]]) {
       const withI = parse(`${goods} i ${town}`);
@@ -176,6 +195,8 @@ export async function runRfbSokBydelerTests(opts: { log?: boolean } = {}): Promi
         same([p._nameQuery, p.categories], [undefined, withI.categories], `3a: «${q}» is no name search`);
       }
     }
+    same(["bakeri – Voss", "sjømat Manglerud"].map((q) => parse(q)._nameQuery ?? null), [null, null], "3a: nor with a dash, nor where a name only has «mat» as a word of its own");
+    same(["sjømat butikk Voss", "bakeri og ysteri Voss"].map((q) => parse(q)._nameQuery), ["butikk Voss", "ysteri Voss"], "3a: with a word of names only beside the goods the place stays in the name");
     await everywhere("bakeri Voss", EVANGER, VOSS_NAMES, "3b:");
     await everywhere("Voss bryggeri", HANGURS, VOSS_NAMES, "3c:");
     await everywhere("bakeri Øvre Eiker", HOKKSUND, ["Eiker Hjort"], "3d:");
@@ -184,6 +205,12 @@ export async function runRfbSokBydelerTests(opts: { log?: boolean } = {}): Promi
     for (const n of ["Vika Frukt og Grønt", "Lille Tøyen Kolonial", "Solsiden Andelslandbruk", "Furuset Tunet", "Smalahovetunet Voss"]) await everywhere(n, [n], [], "4a:");
     await everywhere("slakteri Voss", ["Voss Gardsslakteri"], ["Vossasmøret"], "4b:");
     await everywhere("Bremanger Sjømat", ["Bremangermat"], NIDAROS, "4c:");
+    await everywhere("bryggeri Evje", ["Otra Brygg — Evje"], HANGURS, "4c: missed by the goods,");
+    await everywhere("Viken Bakeri Flateby", ["Viken Bakeri — Flateby"], EVANGER, "4c: without the dash,");
+    await everywhere("Furuset Nes", ["Furuset Tunet"], EVANGER, "4c: with its town,");
+    same(["Viken Bakeri Flateby", "lam gardsslakteri Voss", "bakeri Flateby"].map((q) => parse(q)._nameQuery ?? null), ["Flateby", "gardsslakteri Voss", null],
+      "4c: a whole name and a word that is no goods are read as a name, goods and a place where the search finds the producer are not");
+    same(parse("Voss Bremanger Sjømat")._nameQuery, "Bremanger", "4c: each place is weighed by itself");
     // One word: the producer with it in the name, as «Slik rangerer vi» says; without such a producer, or next to goods, the place
     for (const [q, name] of [["Furuset", "Furuset Tunet"], ["tøyen", "Lille Tøyen Kolonial"], ["Solsiden", "Solsiden Andelslandbruk"]]) await everywhere(q, [name], EVANGER, "4d:");
     await everywhere("Manglerud", ["Manglerud Bær", "Rayan Mat — Manglerud"], ["Mangleruddalen Hjort"], "4d: within 30 km,");
