@@ -148,7 +148,7 @@ export const DIRECTORY_HOSTS: readonly string[] = [
   "visittelemark.no", "visitnorway.com", "visitbergen.com", "visitgreateroslo.com",
   "visitsorlandet.com", "visitbo.no", "mathallenoslo.no", "matrikevestfold.no", "gladmat.no",
   "ostelandet.no", "ivaldres.no", "godtlokalt.no", "rensmak.no", "siderlandet.no",
-  "honninglandet.no", "proff.no", "debio.no", "google.com", "maps.google.com", "business.site",
+  "honninglandet.no", "matarena.no", "osteloypa.no", "proff.no", "debio.no", "google.com", "maps.google.com", "business.site",
 ];
 
 export function isDirectoryHost(url: string): boolean {

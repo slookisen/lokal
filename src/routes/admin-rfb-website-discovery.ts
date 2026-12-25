@@ -365,6 +365,8 @@ export const RFB_WD_DIRECTORY_HOSTS: ReadonlySet<string> = new Set([
   "kortreistmat.no",
   "godtlokalt.no",
   "matprat.no",
+  "matarena.no",
+  "osteloypa.no",
   "visitnorway.no",
   "visitnorway.com",
   "tripadvisor.com",

@@ -980,7 +980,7 @@ router.post("/register", async (req: Request, res: Response) => {
       }
       // Soft 404: an unknown slug still answers 200 with a generic page, so the
       // producer's name must be on the page. Nothing is written otherwise.
-      if (!listingShowsProducer(page.html, String(name))) {
+      if (!listingShowsProducer(page.html, String(name), listing.kind)) {
         res.status(422).json({
           error: "listing_not_found",
           detail: "the producer name is not shown on the listing page; nothing was registered",

@@ -20,14 +20,15 @@
 //
 // Smak fra Vest and Osteløypa (Daniel 2026-12-25, dev-request
 // 2026-12-25-discovery-direktesalg-forst-og-ko) name OTHER producers on the
-// same page, so readListing() hands on only the producer's own block: the
-// name, phone and e-mail checks never see a neighbour's.
+// same page, so readListing() hands on only the producer's own block, and its
+// name counts only in that block's heading: the text may mention a neighbour.
 
 import { getDb } from "../database/init";
 import { RFB_PARAPLY_EMAIL_DOMAINS } from "../agents/lokal-agent-verifier";
 import { emailDomain, isFreeMailDomain, isHostedPlatformHost, registrableDomain } from "./claim-domain-rule";
 import { fetchPage } from "./fetch-page";
 import { domainTiesToName, getRegistrationPrecheckDeps, pageShowsName } from "./registration-precheck";
+import { decodeHtmlEntities } from "./search-enrich";
 import { activeRfbProfileWhereSql, findRfbDomainEmailSiblings } from "./rfb-domain-siblings";
 import { slugify } from "../utils/slug";
 
@@ -122,9 +123,10 @@ function isListingHost(host: string): boolean {
  * the theme repeats a tile for every other producer. Null when absent. PURE.
  */
 export function smakFraVestBlock(html: string): string | null {
-  const open = html.match(/<article\b[^>]*\bclass="[^"]*\bgrve-single-porfolio\b[^"]*"[^>]*>/i);
+  const page = html.replace(/<!--[\s\S]*?-->/g, " ");
+  const open = page.match(/<article\b[^>]*\sclass="(?:[^"]*\s)?grve-single-porfolio(?:\s[^"]*)?"[^>]*>/i);
   if (!open || open.index === undefined) return null;
-  const rest = html.slice(open.index);
+  const rest = page.slice(open.index);
   const end = rest.search(/<\/article>/i);
   return end < 0 ? null : `<main>${rest.slice(0, end)}</article></main>`;
 }
@@ -132,29 +134,34 @@ export function smakFraVestBlock(html: string): string | null {
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/**
- * Osteløypa: the one entry whose slugify(name) is `slug`, as a small page with
- * its name, address, phone, e-mail and text. Null when the JSON is not the
- * list, or no entry or more than one entry has the slug. PURE.
- */
-export function osteloypaBlock(json: string, slug: string): string | null {
-  let list: unknown;
+/** Osteløypa's producers from its JSON; null when the answer is not that list. PURE. */
+export function osteloypaList(json: string): Record<string, unknown>[] | null {
   try {
-    list = JSON.parse(json);
+    const list: unknown = JSON.parse(json);
+    if (!Array.isArray(list)) return null;
+    const named = list.filter((p) => typeof p?.name === "string");
+    return named.length > 0 ? named : null;
   } catch {
     return null;
   }
-  if (!Array.isArray(list)) return null;
-  const hits = list.filter((p) => typeof p?.name === "string" && slugify(p.name) === slug);
+}
+
+/**
+ * Osteløypa: the one entry whose slugify(name) is `slug`, as a small page with
+ * its name, address, phone, e-mail and text. Null when no entry or more than
+ * one entry has the slug. PURE.
+ */
+export function osteloypaBlock(list: Record<string, unknown>[], slug: string): string | null {
+  const hits = list.filter((p) => slugify(String(p.name)) === slug);
   if (hits.length !== 1) return null;
-  const p = hits[0] as Record<string, unknown>;
+  const p = hits[0]!;
   const field = (k: string): string => {
     const v = p[k];
     return typeof v === "string" ? v.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim() : "";
   };
   const lines = ["address", "phone", "email", "text"].map(field).filter(Boolean);
   // Values may carry entities of their own (&nbsp;): decode once, then escape.
-  const safe = (s: string) => escapeHtml(decodeBasicEntities(s.replace(/&nbsp;/gi, " ")));
+  const safe = (s: string) => escapeHtml(decodeHtmlEntities(s));
   return `<main><h1>${safe(field("name"))}</h1>${lines.map((l) => `<p>${safe(l)}</p>`).join("")}</main>`;
 }
 
@@ -167,6 +174,14 @@ const LISTING_USER_AGENT = "Lokal-Listing-Check/1.0 (+https://rettfrabonden.com)
 type PageReader = (url: string, opts: Parameters<typeof fetchPage>[1]) => Promise<
   { ok: true; html: string; finalUrl: string } | { ok: false; reason: string }
 >;
+
+/**
+ * A 200 answer that is not the page or list we know (maintenance, a new
+ * layout): says nothing about whether the producer is still listed. A removed
+ * Smak fra Vest page answers 404; a removed Osteløypa entry is missing from a
+ * list that otherwise reads (listing_block_not_found).
+ */
+export const LISTING_FORMAT_UNKNOWN = "listing_format_unknown";
 
 /** Reads one canonical listing URL. `read` is a test seam; the default is fetchPage. */
 export async function readListing(url: string, read: PageReader = fetchPage): ReturnType<ListingFetch> {
@@ -185,8 +200,16 @@ export async function readListing(url: string, read: PageReader = fetchPage): Re
   }
   // A redirect off the listing site means the page is not the producer's listing.
   if (!isListingHost(finalHost)) return { ok: false, detail: "redirected_off_listing_host" };
-  if (kind === "smakfravest" || kind === "osteloypa") {
-    const own = kind === "smakfravest" ? smakFraVestBlock(r.html) : osteloypaBlock(r.html, new URL(url).hash.slice(1));
+  if (kind === "smakfravest") {
+    // An old slug redirects to the new one: one page, so one listing URL.
+    if (parseListingUrl(r.finalUrl)?.url !== parseListingUrl(url)?.url) return { ok: false, detail: "redirected_to_other_page" };
+    const own = smakFraVestBlock(r.html);
+    return own ? { ok: true, html: own } : { ok: false, detail: LISTING_FORMAT_UNKNOWN };
+  }
+  if (kind === "osteloypa") {
+    const list = osteloypaList(r.html);
+    if (!list) return { ok: false, detail: LISTING_FORMAT_UNKNOWN };
+    const own = osteloypaBlock(list, new URL(url).hash.slice(1));
     return own ? { ok: true, html: own } : { ok: false, detail: "listing_block_not_found" };
   }
   return { ok: true, html: r.html };
@@ -313,10 +336,13 @@ export async function judgeListingEmail(
 /**
  * The listing page is this producer's page: the producer name is shown on it.
  * Bondens marked answers 200 with a generic page for an unknown slug (soft
- * 404), so a 200 alone does not prove the listing exists.
+ * 404), so a 200 alone does not prove the listing exists. On Smak fra Vest and
+ * Osteløypa the name must stand in the block's heading: their texts mention
+ * other producers on the list.
  */
-export function listingShowsProducer(html: string, producerName: string): boolean {
-  return pageShowsName(html, producerName);
+export function listingShowsProducer(html: string, producerName: string, kind: ListingKind): boolean {
+  if (kind === "bondensmarked" || kind === "hanen") return pageShowsName(html, producerName);
+  return pageShowsName(html.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/i)?.[0] ?? "", producerName);
 }
 
 /**
