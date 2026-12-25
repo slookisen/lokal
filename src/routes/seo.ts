@@ -19,6 +19,7 @@
 
 import { resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
 import express, { Router, Request, Response, NextFunction } from "express";
+import { createHash } from "node:crypto";
 import { RFB_CHATGPT_APP_URL, RFB_CLAUDE_CONNECTOR_URL } from "../config/distribution-channels";
 import { marketplaceRegistry, PRODUCT_CATEGORY_KEYWORDS, isPlaceWord, type DiscoverMeta } from "../services/marketplace-registry";
 import { safeHonestCatalogCount } from "../services/honest-count";
@@ -5126,7 +5127,8 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
       ? `<div class="sk-grid">${cards}</div>`
       : `<div class="sk-empty"><p>${emptyText}</p></div>`;
 
-    const title = `${name} — ${countLabel} | ${getConfig().display_name}`;
+    // «gårdsutsalg» is searched for as often as «gårdsbutikk», and is the same page.
+    const title = lang === "no" && slug === "gardsbutikk" ? `Gårdsutsalg og gårdsbutikker i Norge — ${countLabel}` : `${name} — ${countLabel} | ${getConfig().display_name}`;
     const metaDesc = `${intro} ${countLabel}.`;
 
     const jsonLd = {
@@ -6003,7 +6005,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
 
     recordAiPageDelivery(req, res, "ai_page_list", cityAgents.map((a: any) => a.id));
     res.send(shell(
-      t(lang, "city.title", { city: cityName }),
+      cityPageTitle(lang, cityName, cityAgents.map((a: any) => a.id)),
       t(lang, "city.description", { count: cityAgents.length, city: cityName }),
       content,
       { canonical: cityCanonicalUrl, jsonLd: jsonLdItems, extraCss: (newLook ? rfbListerV2Css() : CITY_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : "")) + (links ? pageLinksCss(newLook) : ""), lang, pathForAlternate: "/" + citySlug, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
@@ -6736,6 +6738,13 @@ export function buildBreadcrumbJsonLd(items: Array<{ name: string; url: string }
   };
 }
 
+/** Title of a place page: the words people search for. «gårdsutsalg» only where a producer there has one. */
+function cityPageTitle(lang: Lang, city: string, ids: readonly string[]): string {
+  if (lang !== "no") return t(lang, "city.title", { city });
+  const what = matLandingChannels(ids).gardsbutikk > 0 ? "Lokalmat og gårdsutsalg" : "Lokalmat";
+  return `${what} i ${city}${ids.length >= 3 ? ` — ${ids.length} produsenter` : ""}`;
+}
+
 // ─── dev-request 2026-07-19-en-produsentsider-engelsk-innhold ──────────────
 // /en/produsent/<slug> pages were reusing the NB <title> and meta-description
 // almost verbatim (Google flags them as thin duplicates of /produsent/<slug>).
@@ -6748,6 +6757,24 @@ export function buildBreadcrumbJsonLd(items: Array<{ name: string; url: string }
 // the dev-request spec.
 
 /**
+ * What a producer page shows that people search for next to the name, in the
+ * title's words: «åpningstider, adresse og varer». "" with fewer than two.
+ */
+export function titleFacts(has: { hours: boolean; address: boolean; products: boolean; phone: boolean }): string {
+  const words = [has.hours && "åpningstider", has.address && "adresse", has.products && "varer", has.phone && "telefon"].filter(Boolean).slice(0, 3) as string[];
+  return words.length < 2 ? "" : `${words.slice(0, -1).join(", ")} og ${words[words.length - 1]}`;
+}
+
+/**
+ * Half of the producer pages carry titleFacts() in the title, by their slug
+ * (A2A dev-request 2026-12-25-rfb-titler-etter-sok): the other half is what the
+ * clicks are compared with. A2A scripts/title-test-report.py splits the same way.
+ */
+export function inTitleTest(slug: string): boolean {
+  return createHash("sha256").update(slug).digest()[0] % 2 === 1;
+}
+
+/**
  * Producer-page <title>. NB output is unchanged. EN output gets a distinct
  * fallback suffix when cityName is empty, so an English page for a cityless
  * agent no longer renders a title byte-identical to the NB page's title.
@@ -6757,8 +6784,10 @@ export function buildProducerPageTitle(
   cityName: string,
   lang: Lang,
   updatedAtDate: Date | null,
-  now: Date = new Date()
+  now: Date = new Date(),
+  facts: string = ""
 ): string {
+  if (facts && lang === "no") return `${cityName ? `${nameForPlaceSentence(agentName, cityName)} i ${cityName}` : agentName}: ${facts}`;
   let suffix: string;
   if (cityName) {
     suffix = t(lang, "producer.title_suffix", { city: cityName });
@@ -8906,7 +8935,9 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // try-block's scope — keeps this slice's diff isolated from the
     // unrelated related-producers try/catch.
     const primaryCategory = ((agent.categories as string[] | undefined) || [])[0] || "";
-    const pageTitle = buildProducerPageTitle(agent.name, cityName, lang, updatedAtDate);
+    const pageTitle = buildProducerPageTitle(agent.name, cityName, lang, updatedAtDate, new Date(), !inTitleTest(slugify(agent.name)) ? "" : titleFacts({
+      hours: hoursList.length > 0 || hoursText !== "", address: Boolean(k.address), products: productsList.length >= 3, phone: isDisplayablePhone(k.phone),
+    }));
     const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription, primaryCategory, productsList.length);
 
     recordAiPageDelivery(req, res, "ai_page_profile", [agent.id]);
