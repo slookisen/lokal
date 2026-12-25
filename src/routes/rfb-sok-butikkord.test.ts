@@ -148,6 +148,10 @@ export async function runRfbSokButikkordTests(opts: { log?: boolean } = {}): Pro
     same(["gårds mat", "fiske butikken", "TT Meat", "tt", "meat", "sætre hon", "ttmeatoslo", ""].map((q) => nameWrittenOtherwise(q, NAMES, generic)), Array(8).fill(null),
       "4: general words, a name written as it is, too short, half a word or more than the name: no name");
     same(["TTMeat", "saetre honning", "sætrehonning", "gårdsmathansen"].map((q) => nameWrittenOtherwise(q, NAMES, generic)), ["TT Meat", "Sætre Honning", "Sætre Honning", "Gårdsmat Hansen"], "4b: the name in its own spelling");
+    // 4c. A search is read also when the producers cannot be (as before this change)
+    fixtures.db.close();
+    const unread = marketplaceRegistry.parseNaturalQuery("poteter Bodø") as any;
+    same([unread.categories, unread._nameQuery], [["vegetables"], undefined], "4c: without a database");
     // 5. The table: every shop is read as goods the search knows, and none of the words «Slik rangerer vi» calls words of names
     const goods = new Set(Object.values(PRODUCT_CATEGORY_KEYWORDS).flat());
     same([...SHOP_WORDS].filter(([w, g]) => !goods.has(g) || w !== w.toLowerCase() || ["gård", "butikk", "ysteri", "marked"].includes(w)), [], "5: the shop words");

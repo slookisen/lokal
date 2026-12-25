@@ -1513,7 +1513,7 @@ class MarketplaceRegistry {
     const nameWords = String((parsed as any)._nameQuery ?? "").toLowerCase().split(/\s+/).filter(Boolean);
     const named = nameWords.length > 0 && publicNames().some(n => nameWords.every(w => n.includes(w)));
     if (!named && !asksForLocalFood && !(oneWord && isPlace(plain[0]))) {
-      const name = nameWrittenOtherwise(query, publicNameRows().map(r => String(r.name || "")), (w) =>
+      const name = nameWrittenOtherwise(query, publicProducerRows().map(r => r.name), (w) =>
         isPlace(w) ? !oneWord : skipWords.has(w) || GENERIC_NAME_TOKENS.has(w) || GENERIC_NAME_WORDS.has(w) || LOCAL_FOOD_WORDS.has(w)
           || SHOP_WORDS.has(w) || nameFiller(w) || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w));
       if (name) (parsed as any)._nameQuery = name;
@@ -3289,15 +3289,18 @@ export function findExplicitProducerNames(query: string, isGenericWord: (w: stri
   return [...hits.entries()].sort((a, b) => b[1] - a[1]).map(([core]) => core);
 }
 
-/** The names of the public producers, lower case; [] when they cannot be read. */
-function publicProducerNames(): string[] {
+/** The public producers; [] when they cannot be read. */
+function publicProducerRows(): Array<{ id: string; name: string }> {
   try {
-    return (getDb().prepare(`SELECT name FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
-      .all() as Array<{ name: string | null }>).map((r) => String(r.name ?? "").toLowerCase());
+    return (getDb().prepare(`SELECT id, name FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
+      .all() as Array<{ id: string; name: string | null }>).map((r) => ({ id: r.id, name: String(r.name ?? "") }));
   } catch {
     return [];
   }
 }
+
+/** Their names, lower case. */
+const publicProducerNames = (): string[] => publicProducerRows().map((r) => r.name.toLowerCase());
 
 /**
  * «fiskebutikk Hamar» read as «fisk Hamar» (SHOP_WORDS), when the search names
