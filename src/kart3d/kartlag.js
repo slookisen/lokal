@@ -3,6 +3,7 @@
 import { clamp } from "./kamera.js";
 import { boxAt, farmView, kmBetween, nearestOf, stepFrom, withoutPlace } from "./utsnitt.js";
 import { Explorer } from "./utforsk.js";
+import { enlarged } from "./vente.js";
 
 export const upright = matchMedia("(max-width: 899px) and (max-aspect-ratio: 1/1)");
 export const narrow = matchMedia("(max-width: 899px)");
@@ -188,7 +189,7 @@ export class MapLayer {
     element.setAttribute("aria-labelledby", "kl-kort-navn");
     // One finger drawn across the card goes on, as the buttons do. Two of them make the card larger.
     let down = null;
-    element.addEventListener("pointerdown", (e) => { down = e.pointerType === "touch" && e.isPrimary ? e : null; });
+    element.addEventListener("pointerdown", (e) => { down = e.pointerType === "touch" && e.isPrimary && !enlarged() ? e : null; });
     element.addEventListener("pointerup", (e) => {
       if (e.pointerId !== down?.pointerId) return;
       const [dx, dy] = [e.clientX - down.clientX, e.clientY - down.clientY];

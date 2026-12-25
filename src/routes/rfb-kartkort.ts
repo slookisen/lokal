@@ -121,7 +121,9 @@ const KARTKORT_CSS = `
   .kl-drar { cursor: grabbing; }
   .kl-utforsk::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(rgba(4,18,24,.66), rgba(4,18,24,0) 24%); }
   .kl-utforsk > * { position: absolute; touch-action: pinch-zoom; } /* a finger on a button does not move the page behind; two make the text larger */
-  .kl-utforsk > .kl-flate { inset: 0; touch-action: none; } .kl-storre > .kl-flate { touch-action: pinch-zoom; }
+  .kl-utforsk > .kl-flate { inset: 0; touch-action: none; }
+  /* Made larger with two fingers, to read: now the fingers move the window, as on any page. */
+  .kl-storre, .kl-storre > *, .kl-uten-kart { touch-action: auto !important; overscroll-behavior: auto !important; }
   .kl-utforsk:focus { outline: 0; }
   .kl-utforsk .kl-kort { position: fixed; cursor: auto; user-select: text; -webkit-user-select: text; } .kl-utforsk .kl-kort :focus-visible { outline-color: var(--blad); }
   .kl-treff { left: 20px; top: 150px; width: min(340px, calc(100vw - 40px)); max-height: calc(100vh - 260px); overflow: auto; overscroll-behavior: contain; touch-action: pan-y pinch-zoom; margin: 0; padding: 8px; border-radius: 18px; background: rgba(6,26,33,.94); list-style: none; opacity: 0; pointer-events: none; }

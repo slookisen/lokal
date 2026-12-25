@@ -35,3 +35,6 @@ export function atFirstSight(seen, run) {
   for (const what of ["scroll", "resize"]) addEventListener(what, first, { passive: true, signal: look.signal });
   first();
 }
+
+/** Has the visitor made the page larger with two fingers? Then a finger is there to move the window, and nothing else. */
+export const enlarged = () => visualViewport.scale > 1.01;

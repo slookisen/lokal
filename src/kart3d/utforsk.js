@@ -4,7 +4,7 @@ import { clamp, smooth } from "./kamera.js";
 import { sentenceFor } from "./ord.js";
 import { button, make, upright } from "./kartlag.js";
 import { groupView, withoutPlace } from "./utsnitt.js";
-import { isDrag, oneAtATime } from "./vente.js";
+import { enlarged, isDrag, oneAtATime } from "./vente.js";
 
 const RAD = Math.PI / 180;
 const FARTHEST = 19;
@@ -32,8 +32,9 @@ export class Explorer {
     this.top = scrollY;
     this.gone = new AbortController();
     addEventListener("popstate", () => this.close({ back: true }), { signal: this.gone.signal });
-    // Two fingers on the map move the map, unless the visitor has made the window larger (on the card, to read it): then they take it back.
-    visualViewport.addEventListener("resize", () => this.element.classList.toggle("kl-storre", visualViewport.scale > 1.01), { signal: this.gone.signal });
+    const larger = () => this.element.classList.toggle("kl-storre", enlarged());
+    visualViewport.addEventListener("resize", larger, { signal: this.gone.signal });
+    larger();
     this.show(true, layer.around?.());
     this.closer.focus({ preventScroll: true });
   }
@@ -248,7 +249,7 @@ export class Explorer {
     let last = 0;
     const gap = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
     el.addEventListener("pointerdown", (e) => {
-      if (e.button || !this.isMap(e)) return;
+      if (e.button || !this.isMap(e) || (enlarged() && e.pointerType !== "mouse")) return;
       el.focus({ preventScroll: true });
       el.setPointerCapture(e.pointerId);
       fingers.set(e.pointerId, [e.clientX, e.clientY]);
