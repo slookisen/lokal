@@ -82,6 +82,32 @@ export const kmBetween = (a, b) => 12742 * Math.asin(Math.sqrt(
   Math.sin(((b.lat - a.lat) * RAD) / 2) ** 2 + Math.cos(a.lat * RAD) * Math.cos(b.lat * RAD) * Math.sin(((b.lng - a.lng) * RAD) / 2) ** 2,
 ));
 
+/**
+ * Where «Forrige» and «Neste» go. The hits of a search go round and round. With `all`, `way` grows at both ends: on to
+ * the nearest of them that is not on the way already, and back along it. So no step is long, and there is always one more.
+ */
+export function stepFrom(way, point, step, all) {
+  const i = way.indexOf(point) + step;
+  if (all && !way[i]) {
+    const next = nearestOf(point, all.filter((p) => !way.includes(p)))[0]?.point;
+    if (next) { if (step > 0) way.push(next); else way.unshift(next); return next; }
+  }
+  return way[(i + way.length) % way.length];
+}
+
+/** The nearest of these to a point, nearest first: { point, km }. */
+export const nearestOf = (from, points, most = 1) => points.filter((p) => p !== from).map((point) => ({ point, km: kmBetween(from, point) })).sort((a, b) => a.km - b.km).slice(0, most);
+
+/** Which of these ([key, { left, top, right, bottom }]) is at x, y, or at most `reach` from it: the nearest one's key. */
+export function boxAt(boxes, x, y, reach) {
+  let found = null;
+  for (const [key, b] of boxes) {
+    const d = Math.hypot(Math.max(b.left - x, 0, x - b.right), Math.max(b.top - y, 0, y - b.bottom));
+    if (d <= reach) { reach = d; found = key; }
+  }
+  return found;
+}
+
 /** «Aarvik Gard — Bjørnafjorden» is «Aarvik Gard» where the place stands beside it anyway. */
 export function withoutPlace(name, place) {
   const found = /^(.*?)\s+[—–-]\s+(.+)$/.exec(name);

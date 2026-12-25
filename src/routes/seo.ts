@@ -2088,6 +2088,7 @@ const LANDING_CSS = `
   .hero-sub { font-size: 1.1rem; color: var(--g500); max-width: 500px; margin: 0 auto 28px; }
   .hero-search { max-width: 540px; margin: 0 auto 20px; }
   .hero-search form { display: flex; gap: 0; }
+  @media (pointer: coarse) { #homeRadius { font-size: 16px !important; } } /* Safari zooms in on less */
   .hero-search input { flex: 1; padding: 16px 20px; border: 2px solid var(--g200); border-right: none; border-radius: 14px 0 0 14px; font-size: 1rem; outline: none; transition: border-color 0.3s; background: var(--white); box-shadow: var(--shadow-lg); }
   .hero-search input:focus { border-color: var(--green-700); }
   .hero-search button { padding: 16px 28px; background: var(--green-700); color: var(--white); border: 2px solid var(--green-700); border-radius: 0 14px 14px 0; font-weight: 700; font-size: 0.95rem; cursor: pointer; transition: background 0.2s; }
@@ -2686,6 +2687,8 @@ router.get(MARKEDSNETTVERK_PATH, (req: Request, res: Response, next: NextFunctio
 // GET /sok?q=... — Search results
 // ═══════════════════════════════════════════════════════════════
 
+/** For the English search page, which has the older look: Safari on a phone zooms in on a field with smaller type. */
+const SEARCH_TOUCH_CSS = "  @media (pointer: coarse) { .search-form input, #radiusSelect { font-size: 16px !important; } }\n";
 const SEARCH_CSS = `
   .search-hero { background: var(--green-50); padding: 32px 24px; }
   .search-hero .container { max-width: 1100px; margin: 0 auto; }
@@ -2741,7 +2744,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
           ...form,
           browseHtml: rfbBrowseSectionsHtml(lang),
         }),
-        { canonical: BASE_URL + localizedPath("/sok", lang), extraCss: newLook ? rfbListerV2Css() : SEARCH_CSS + V2_BROWSE_CSS + V2_SEARCH_CSS, lang, pathForAlternate: "/sok", webmcp: true, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) },
+        { canonical: BASE_URL + localizedPath("/sok", lang), extraCss: newLook ? rfbListerV2Css() : (lang === "en" ? SEARCH_TOUCH_CSS : "") + SEARCH_CSS + V2_BROWSE_CSS + V2_SEARCH_CSS, lang, pathForAlternate: "/sok", webmcp: true, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) },
       ));
       return;
     }
@@ -3111,7 +3114,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       // noindex: /sok?q= is an unbounded query space — GSC 2026-07 showed ~1k
       // of these stuck in "crawled, not indexed". follow keeps link equity
       // flowing to the producer pages listed in the results.
-      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: newLook ? rfbListerV2Css() : SEARCH_CSS + (v2BrowseHtml ? V2_BROWSE_CSS + V2_SEARCH_CSS : ""), lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow", webmcp: true, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
+      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: newLook ? rfbListerV2Css() : (lang === "en" ? SEARCH_TOUCH_CSS : "") + SEARCH_CSS + (v2BrowseHtml ? V2_BROWSE_CSS + V2_SEARCH_CSS : ""), lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow", webmcp: true, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
     ));
   } catch (err) {
     console.error("SEO /sok error:", err);
@@ -4543,6 +4546,21 @@ function sendFlagOffNotFound(res: Response, lang: Lang, path: string): void {
   ));
 }
 
+/** Addresses that programs ask for: they keep the short answer they have always had. */
+const NOT_A_PAGE = /^\/(?:(?:api|a2a|mcp|admin|auth|platform|kart3d|health)(?:\/|$)|\.)|\.(?!html?$)[a-z0-9]{1,8}$/i;
+
+/**
+ * After every route: an address that is nothing at all, like /mat/ost/voss, gets the site's own 404 page when somebody
+ * reads it in a browser. index.ts mounts it last. Programs, and everything but a GET, go on to Express's own answer.
+ */
+export function siteNotFound(req: Request, res: Response, next: any): void {
+  if (req.method !== "GET" || !String(req.headers.accept ?? "").includes("text/html") || NOT_A_PAGE.test(req.path)) return next();
+  // The address is the visitor's own text, and shell() writes it into <link href>: URL() encodes quotes and brackets.
+  let path = "/";
+  try { path = new URL(BASE_URL + req.path).pathname; } catch { return next(); }
+  sendFlagOffNotFound(res, req.lang ?? "no", path);
+}
+
 router.get(FOR_PRODUSENTER_PATH, async (req: Request, res: Response) => {
   const lang = req.lang;
   // Flag off: the site's own 404 page, see sendFlagOffNotFound().
@@ -5825,7 +5843,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
         lang === "en" ? "No producers found" : "Fant ingen produsenter",
         lang === "en" ? "No producers found." : "Ingen produsenter funnet.",
         `<div class="sec" style="text-align:center;padding:80px 24px;">
-          <h1 style="font-size:1.8rem;margin-bottom:12px;">Fant ingen produsenter for \u201c${escapeHtml(citySlug)}\u201d</h1>
+          <h1 style="font-size:1.8rem;margin-bottom:12px;">${lang === "en" ? "No producers found for" : "Fant ingen produsenter for"} \u201c${escapeHtml(citySlug)}\u201d</h1>
           <p style="color:var(--g500);"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.back_home"))}</a></p>
         </div>`,
         {
@@ -9591,6 +9609,12 @@ router.get("/kontakt", (req: Request, res: Response) => {
   if(!form) return;
   form.addEventListener('submit', async function(e){
     e.preventDefault();
+    var gap = form.querySelector(':invalid');
+    if(gap){ // the browser says what is missing, in the reader's own language, and the top bar does not cover it
+      gap.scrollIntoView({ block: 'center', behavior: 'instant' });
+      form.reportValidity();
+      return;
+    }
     var btn = form.querySelector('button[type=submit]');
     btn.disabled = true;
     btn.textContent = '${en ? "Sending…" : "Sender…"}';
@@ -9605,9 +9629,16 @@ router.get("/kontakt", (req: Request, res: Response) => {
       var json = await res.json();
       if(json.success){
         form.innerHTML = '<p style="color:var(--green-700,#15803d);font-size:1.1rem;font-weight:600;padding:24px 0">&#10003; ${en ? "Thank you! We&apos;ll reply as soon as possible." : "Takk! Vi svarer så snart vi kan."}</p>';
+        // The form is taller than its answer: on a phone the answer would be above what one sees.
+        var said = form.firstElementChild;
+        said.tabIndex = -1;
+        said.style.outline = 'none';
+        said.focus({ preventScroll: true });
+        form.scrollIntoView({ block: 'center' });
       } else {
         btn.disabled = false;
         btn.textContent = '${en ? "Send message" : "Send melding"}';
+        if(window.turnstile) try { window.turnstile.reset(); } catch(x) { /* its answer counts once only */ }
         alert('${en ? "Something went wrong. Please try again." : "Noe gikk galt. Prøv igjen."}');
       }
     } catch(err) {

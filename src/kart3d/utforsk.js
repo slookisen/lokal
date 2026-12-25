@@ -4,7 +4,7 @@ import { clamp, smooth } from "./kamera.js";
 import { sentenceFor } from "./ord.js";
 import { button, make, upright } from "./kartlag.js";
 import { groupView, withoutPlace } from "./utsnitt.js";
-import { isDrag, oneAtATime } from "./vente.js";
+import { enlarged, isDrag, oneAtATime } from "./vente.js";
 
 const RAD = Math.PI / 180;
 const FARTHEST = 19;
@@ -14,7 +14,8 @@ const ROWS = 60; // a longer list of hits is no way to a producer; the search is
 const ARROWS = { ArrowLeft: [70, 0], ArrowRight: [-70, 0], ArrowUp: [0, 70], ArrowDown: [0, -70] };
 
 export class Explorer {
-  constructor(layer, onClose) {
+  /** `again`: the page was left from here, and the visitor is back; the browser's history has the map already. */
+  constructor(layer, onClose, again = false) {
     Object.assign(this, { layer, world: layer.world, onClose });
     this.chosen = null; // the ids of a search or a kind of goods; null for everyone
     this.view = null; // the place in the middle of the picture (l), how far off (r), and the lens
@@ -27,9 +28,13 @@ export class Explorer {
     document.body.append(this.element);
     document.documentElement.classList.add("kl-i-kartet");
     // The phone's Back button closes the map, and does not leave the page.
-    history.pushState({ ...history.state, kart: true }, "");
+    if (!again) history.pushState({ ...history.state, kart: true }, "");
+    this.top = scrollY;
     this.gone = new AbortController();
     addEventListener("popstate", () => this.close({ back: true }), { signal: this.gone.signal });
+    const larger = () => this.element.classList.toggle("kl-storre", enlarged());
+    visualViewport.addEventListener("resize", larger, { signal: this.gone.signal });
+    larger();
     this.show(true, layer.around?.());
     this.closer.focus({ preventScroll: true });
   }
@@ -75,7 +80,7 @@ export class Explorer {
     this.rows = make("ul", "kl-treff"); // the lights as a list, for the keyboard and for whoever listens; seen while it has focus
     this.rows.setAttribute("aria-label", words.utforsk);
     this.rows.hidden = true;
-    el.append(line, this.kinds, this.note, this.rows, zoom);
+    el.append(make("div", "kl-flate"), line, this.kinds, this.note, this.rows, zoom); // the first is the map under the fingers
   }
   /** The producers that are lit, when there are few enough to go through. */
   #list() {
@@ -99,11 +104,14 @@ export class Explorer {
   close({ back = false } = {}) {
     if (!this.element.isConnected) return;
     this.gone.abort();
-    if (!back) history.back();
+    // The page stands where it was, whatever a phone's keyboard or the way back in the history has moved.
+    const still = () => { if (Math.abs(scrollY - this.top) > 1) scrollTo({ top: this.top, behavior: "instant" }); };
+    if (!back) { addEventListener("popstate", still, { once: true }); history.back(); }
     clearTimeout(this.hiding);
     this.asking.stop();
     this.element.remove();
     document.documentElement.classList.remove("kl-i-kartet");
+    still();
     this.onClose();
   }
 
@@ -178,6 +186,16 @@ export class Explorer {
     });
   }
 
+  /** To a town: so near that its farms have their names. */
+  goTo([x, , z], r = 0.8) {
+    this.moved = true;
+    this.goal = 0;
+    this.view = { ...this.view, l: [x, 0, z], r: Math.max(r, this.world.nearest), o: [0, 0.02], f: 40 };
+    this.show();
+  }
+  /** The card is closed: still by that farm, a little farther off, with the neighbours to choose from. */
+  stay({ id }) { this.goTo(this.world.positionOf(id), 0.5); }
+
   // ── Moving it ──
   /** Moves the map so many pixels, as seen from the distance `r`. */
   #move(dx, dy, r = this.view.r) {
@@ -223,6 +241,7 @@ export class Explorer {
 
   #hands() {
     const el = this.element;
+    el.addEventListener("click", () => {}); // an iPhone sends a tap on to the window only from what listens itself
     const fingers = new Map();
     let down = null; // where the first finger came down
     let apart = 0;
@@ -230,7 +249,7 @@ export class Explorer {
     let last = 0;
     const gap = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
     el.addEventListener("pointerdown", (e) => {
-      if (e.button || !this.isMap(e)) return;
+      if (e.button || !this.isMap(e) || (enlarged() && e.pointerType !== "mouse")) return;
       el.focus({ preventScroll: true });
       el.setPointerCapture(e.pointerId);
       fingers.set(e.pointerId, [e.clientX, e.clientY]);

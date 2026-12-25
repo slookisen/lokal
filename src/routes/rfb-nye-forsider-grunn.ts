@@ -53,6 +53,7 @@ const GRUNN_CSS = `
   nav.nav { background: rgba(6,26,33,.8); border-bottom: 0; padding-inline: var(--kant); }
   .ft { padding-inline: var(--kant); } .ft-inner { max-width: none; } .ft .ft-col h4, .ft .ft-bottom { color: #a8a8a8; opacity: 1; }
   .nav-logo, .nav-logo:hover { color: #f6f3ea; }
+  @media (pointer: coarse) { .nav-logo { min-height: 44px; } .ft-col a { margin: 0; padding-block: 11px; } } /* room for a finger */
   @media (min-width: 769px) {
     .nav-links > a:not(.nav-cta), .lang-switch > button { color: #f6f3ea; }
     .nav-links > a:not(.nav-cta):hover { color: #ffb45e; }

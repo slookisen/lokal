@@ -17,6 +17,7 @@ const map = showMap({
     const home = (options) => world.go(views[part](), options);
     return {
       home,
+      layer: { around: () => (data.id ? [data.id, ...data.naboer] : null) }, // the whole map starts here, not over the country
       /** Where the reader is decides which view the map shows. */
       follow() {
         const b = neighbours?.getBoundingClientRect();

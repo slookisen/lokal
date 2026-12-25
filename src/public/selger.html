@@ -196,6 +196,8 @@
     /* ── Company line (operator facts, see the footer comment) ── */
     .company-foot { max-width: 900px; margin: 2rem auto 0; padding: 1rem 1.5rem 2rem; border-top: 1px solid var(--gray-200); text-align: center; font-size: 0.8rem; color: var(--gray-500); }
     .company-foot a { color: inherit; text-decoration: underline; }
+    /* Safari on a phone zooms in on a field with smaller type, and stays there. */
+    @media (pointer: coarse) { input, select, textarea { font-size: 16px !important; } }
   </style>
 </head>
 <body>
