@@ -181,7 +181,7 @@ export async function runRfbSokMarkederTests(opts: { log?: boolean } = {}): Prom
     const rest = await api({ q: "bondens marked oslo" });
     same([rest.markets.map((m: any) => m.name), rest.count, rest.relaxed_filters, rest.markets[0].profileUrl.endsWith("/produsent/bondens-marked-oslo")], [["Bondens marked Oslo", "Bondens marked Vikaterrassen (Vika)"], 0, undefined, true], "4c: the API");
     const task = await a2a("bondens marked oslo");
-    same([task.markets.map((m: any) => m.name), task.count, task.conversations], [["Bondens marked Oslo", "Bondens marked Vikaterrassen (Vika)"], 0, []], "4d: A2A, with no conversation with a producer elsewhere");
+    same([task.markets.map((m: any) => m.name), task.count, task.conversations, task.note, task.relaxed_filters], [["Bondens marked Oslo", "Bondens marked Vikaterrassen (Vika)"], 0, [], undefined, undefined], "4d: A2A, with no conversation with a producer elsewhere, and no word of them");
     // 5. A producer with the words in its name, there, still stands below
     const bergen = await lokalSearch({ query: "bondens marked bergen" });
     same([bergen.indexOf("**Bondens marked Bergen**") >= 0, bergen.indexOf("**Bondens marked Bergen**") < bergen.indexOf("Bondens Grøntmarked Bergen"), namesIn(bergen).includes("Bondens Grøntmarked Bergen")], [true, true, true], "5: lokal_search");
