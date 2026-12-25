@@ -164,6 +164,7 @@ const KARTKORT_CSS = `
   /* A phone held sideways, or a low window: the card to the right, the map to the left. */
   @media (max-width: 899px) and (min-aspect-ratio: 1/1), (min-width: 900px) and (max-height: 520px) {
     .kl-kort { left: auto; right: 12px; top: auto; bottom: calc(8px + env(safe-area-inset-bottom)); width: 340px; --mest: calc(100vh - 24px); padding: 15px 18px 10px; border-radius: 20px; } .kl-kort h2 { font-size: 23px; } .kl-kort .kl-hvor { margin-top: 2px !important; } .kl-kort .kl-varer { min-height: 0; margin-block: 9px 11px !important; padding-top: 9px; } .kl-kort .kl-profil { min-height: 46px; } .kl-kort .kl-bla { margin-top: 6px; } .kl-bla button { min-height: 46px; } .kl-lukk { top: 4px; right: 6px; }
+    .kl-med-kort .kl-hint, .kl-med-kort .kl-zoom { visibility: hidden; }
   }
   @media (max-width: 359px) { .kl-knapp { left: 10px; padding: 0 11px; font-size: 16px !important; } .v3-stans { right: 10px; padding-inline: 10px; } }
   @media (max-width: 389px) { .kl-sok { gap: 2px; } .kl-sok input { padding: 0 8px; font-size: 16px; } .kl-sok button { padding: 0 13px; } }
