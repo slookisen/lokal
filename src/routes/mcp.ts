@@ -1404,7 +1404,7 @@ export function registerTools(
         ? marketsText(q, markets, (slug) => addAiUtmParams(`${process.env.BASE_URL || "https://rettfrabonden.com"}/produsent/${slug}`, getClientIdentity?.())) + "\n\n"
         : "";
       if (marketLines) {
-        results = producersBesideMarkets(results, discoverMeta);
+        results = producersBesideMarkets(results, parsed, discoverMeta);
         discoverMeta.unmatchedTerms = undefined;
         if (results.length === 0) return { content: [{ type: "text" as const, text: marketLines.trimEnd() }] };
       }
