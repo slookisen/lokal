@@ -25,16 +25,16 @@ The client must send `initialize` first. A request without a live session gets 4
 
 | Tool | `title` | `annotations.title` | readOnlyHint | destructiveHint | openWorldHint | What it does (first sentence) |
 |---|---|---|---|---|---|---|
-| `lokal_search` | Search local food producers | (same) | true | false | true | Use when the user wants to find or buy food from Norwegian farms, farm shops or local producers, or asks about a named producer. |
-| `lokal_discover` | Discover producers by filter | (same) | true | false | false | Structured search in the Lokal food producer registry. |
+| `lokal_search` | Find local food and farm shops in Norway | (same) | true | false | true | Use when the user wants to find or buy local food (lokalmat, kortreist mat) from Norwegian farms, farm shops (gårdsbutikk, gårdsutsalg) or small producers, or asks about a named producer. |
+| `lokal_discover` | Discover producers by filter | (same) | true | false | false | Use to list Norwegian local food producers by food category, tag or distance, such as every cheese producer within 50 km of a position. |
 | `lokal_info` | Producer details | (same) | true | false | false | Get a specific producer's full listed product catalog, contact details, opening hours, and delivery options. |
 | `lokal_stats` | Platform statistics | (same) | true | false | false | Get Lokal platform statistics — total agents, cities covered, interactions. |
 | `lokal_list_umbrellas` | List umbrella organizations | (same) | true | false | false | List all umbrella organizations on Lokal — markets-networks (Bondens marked, REKO), venues (Mathallen), industry orgs (Hanen), and cooperatives. |
 | `lokal_get_umbrella_members` | Get producers in an umbrella's network | (same) | true | false | false | List producers that are members of a specific umbrella organization (e.g. all farmers selling at Bondens marked, all Mathallen tenants). |
 | `lokal_get_producer_affiliations` | Get a producer's umbrella affiliations | (same) | true | false | false | List umbrella organizations a specific producer is a member of (e.g. which markets a farm sells at, which certifications they hold, which networks they're part of). |
-| `lokal_bm_next_markets` | Get upcoming Bondens marked events | Upcoming Bondens marked events | true | false | false | Returns upcoming Bondens marked events (markedsdager) for a region or specific lokallag/venue. |
+| `lokal_bm_next_markets` | Get upcoming Bondens marked events | Upcoming Bondens marked events | true | false | false | Use when the user asks when or where the next farmers' market (bondens marked) in Norway is. |
 | `lokal_geocode` | Geocode a Norwegian place name | Geocode Norwegian place | true | false | true | Resolve a Norwegian place name (city, town, region, fylke, or kommune) to lat/lng coordinates. |
-| `lokal_find_offers` | Find local food to buy | (same) | true | false | true | Use when the user wants to buy one food item or a shopping list from Norwegian local producers and has a place or coordinates. |
+| `lokal_find_offers` | Find local food to buy | (same) | true | false | true | Use when the user wants to buy one local food item or a shopping list (handleliste) from Norwegian producers and has a place or coordinates. |
 | `lokal_cart_view` | View shopping cart | View cart | true | false | false | View the current contents of a cart, grouped by producer, with subtotals and a total. |
 | `lokal_order_status` | Get order status | Order status | true | false | false | Fetch the status, items and status timeline of a pickup order created by lokal_cart_submit. |
 
