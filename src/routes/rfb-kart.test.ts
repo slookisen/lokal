@@ -422,6 +422,10 @@ export async function runRfbKartTests(opts: { log?: boolean } = {}): Promise<Tes
     const here = { lat: 60.79, lng: 11.07 };
     ok(grown.widened === true && grown.radius_km > 30 && areaOf(grown)?.lat === grown.place?.lat && areaOf(hamar, here)?.lat === here.lat && voss.widened === true && areaOf(voss) === null && areaOf(answers[8]) === null,
       "k5b3: both kinds of widening are `widened`; the camera flies when only the area grew, not when the place was given up", [grown.place, grown.radius_km, grown.widened, areaOf(grown), areaOf(voss)]);
+    const innlandet = await json(`/api/kart/rfb/sok?q=${encodeURIComponent("honning i Innlandet")}`);
+    ok(innlandet.place?.name === "Innlandet" && innlandet.radius_km === null && innlandet.widened === false && innlandet.count >= 2
+      && Math.abs(areaOf(innlandet)?.aim.lat - 60.79) < 0.7 && areaOf(innlandet).km < 200 && innlandet.producers.every((p: any) => p.distance_km === null),
+      "k5b4: a fylke has a place and no radius, and the camera goes to where its hits are", [innlandet.place, innlandet.radius_km, innlandet.widened, innlandet.count, areaOf(innlandet)]);
     ok(answers[8].place === null && answers[8].radius_km === null && answers[8].widened === false, "k5b2: «hele Norge» is no widening: no place and no radius", answers[8]);
     const near = await json(`/api/kart/rfb/sok?q=${encodeURIComponent("honning nær meg")}`);
     ok(near.needs_position === true && near.place === null, "k5c: «nær meg» without a position is said, so the page can ask for one", near);

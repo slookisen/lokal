@@ -68,7 +68,7 @@ export interface MapSearchAnswer {
   go_to?: string;
   /** The place read from the words, for the camera; null for none, or when the visitor's own position was used. */
   place: { name: string; lat: number; lng: number } | null;
-  /** The radius used; null when the search is not limited to an area. */
+  /** The radius used; null when the search is not limited to an area, or is for a fylke or a part of the country (`place` says which). */
   radius_km: number | null;
   /** No, or too few, near the place: the answer is from a wider area than asked for, or from the whole country. */
   widened: boolean;

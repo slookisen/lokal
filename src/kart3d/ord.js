@@ -32,5 +32,7 @@ export function sentenceFor(answer, T, { near = false } = {}) {
   const vare = goodsIn(answer.query, answer.place?.name);
   if (place && answer.radius_km) return fill(vare ? T.K3 : T.K3_uten_vare, { n, vare, km: answer.radius_km, sted: place });
   if (place && answer.widened) return fill(T.K21, { sted: place });
+  // A fylke or a part of the country has no radius: «13 treff på honning i Vestfold.»
+  if (place) return fill(T.K3_uten_sted, { n, vare: answer.query });
   return fill(T.K3_uten_sted, { n, vare: vare || answer.query });
 }

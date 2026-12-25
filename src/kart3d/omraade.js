@@ -1,18 +1,27 @@
 // Where the camera goes after a search.
 import { toPlane, toScene } from "./projeksjon.js";
 
+const ends = (spots, key) => [Math.min(...spots.map((spot) => spot[key])), Math.max(...spots.map((spot) => spot[key]))];
 const mean = (spots, key) => spots.reduce((sum, spot) => sum + spot[key], 0) / spots.length;
 
 /**
  * The place searched from, how far its hits reach in kilometres, and where the camera aims; null when there is no
  * such area: the hits are from the whole country, or none of them has a light. The radius tells the two apart.
  * `widened` does not: it is true both when the area grew («ost i Voss», 50 km) and when the place was given up.
+ * A place without a radius that was not given up is a fylke or a part of the country: the area is where its hits are.
  *   numbered  the hits with a number on the map     own  the visitor's own position, when that was searched from
  */
 export function areaOf(answer, numbered, own = null) {
   const place = own ?? answer.place;
-  if (answer.radius_km === null || !place || !answer.producers.some((p) => p.position)) return null;
+  const lights = answer.producers.flatMap((p) => p.position ?? []);
+  if ((answer.radius_km === null && answer.widened) || !place || !lights.length) return null;
   const { lat, lng } = place;
+  if (answer.radius_km === null) {
+    const [south, north] = ends(lights, "lat"), [west, east] = ends(lights, "lng");
+    const aim = { lat: (south + north) / 2, lng: (west + east) / 2 };
+    const acrossKm = (east - west) * 111 * Math.cos((aim.lat * Math.PI) / 180);
+    return { lat, lng, km: Math.max((north - south) * 111, acrossKm) / 2, aim };
+  }
   if (answer.widened && numbered.length) {
     // Few or none are at the place itself, and those to the south would be behind the list on a phone.
     const spots = [place, ...numbered.map((p) => p.position)];
