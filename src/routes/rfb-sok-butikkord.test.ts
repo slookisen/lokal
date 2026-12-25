@@ -59,6 +59,9 @@ const SEEDS: Seed[] = [
   seed("Toten Kjøtt AS", [60.72, 10.61, "Bøverbru"], "meat", "Medister"),
   seed("Aron Mat — Kvaløysletta", [69.69, 18.87, "Kvaløysletta"], "meat", "Karbonader"),
   seed("Likanés Honning", BERGEN, "honey", "Lynghonning"),
+  // A shop in a place of two letters, among others with meat there
+  seed("Bø Gårdsslakteri", [59.41, 9.06, "Bø i Telemark"], "meat", "Lammelår"),
+  seed("Lifjellhjort", [59.42, 9.05, "Bø i Telemark"], "meat", "Hjortestek"),
   // A place and a product in one word, among others with that product there
   seed("Hamarhonning", HAMAR, "honey", "Sommerhonning"),
   seed("Vikingskipet Bigård", HAMAR, "honey", "Kløverhonning"),
@@ -143,6 +146,11 @@ export async function runRfbSokButikkordTests(opts: { log?: boolean } = {}): Pro
     same(await on.sok("fiskebutikk"), ["Fiskebutikken Nevlunghavn Brygge"], "2d: one word is read as before");
     for (const [q, name] of [["slakteri Voss", "Voss Gardsslakteri"], ["Voss slakteri", "Voss Gardsslakteri"], ["slaktehus Trondheim", "Trondheim Slaktehus"]]) await everywhere(q, [name], `2e: the words apart in a name: «${q}»`);
     await everywhere("ostebutikken Oslo", ["Ostebutikken Deli"], "2f: the shop word in the name, the place in the producer's town");
+    // 2g. … also with a word about the shop, or the country; 2h. … and a place of two letters, as a whole word of the name
+    for (const q of ["slakteri Voss pris", "slakteri Voss, Norge", "Voss slakteri telefon"]) same(await on.sok(q), ["Voss Gardsslakteri"], `2g: «${q}»`);
+    same([await on.sok("Bø slakteri"), await on.sok("slakter i Bø")], [["Bø Gårdsslakteri"], ["Bø Gårdsslakteri"]], "2h: «Bø»");
+    const os = marketplaceRegistry.parseNaturalQuery("slakteri Os") as any;
+    same([os.categories, os._nameQuery], [["meat"], undefined], "2h2: «Os» is not «Voss»: a search for meat there, not for a name");
     // 3. The name, with the words together or apart
     const written: Record<string, string> = {
       "ttmeat": "TT Meat", "svea hjort": "Sveahjort", "bryggebakeren": "Brygge Bakeren — Hommersåk", "bryggebakeren hommersåk": "Brygge Bakeren — Hommersåk",
@@ -167,8 +175,8 @@ export async function runRfbSokButikkordTests(opts: { log?: boolean } = {}): Pro
     same(["TTMeat", "saetre honning", "sætrehonning", "gårdsmathansen"].map((q) => nameWrittenOtherwise(q, NAMES, generic)), ["TT Meat", "Sætre Honning", "Sætre Honning", "Gårdsmat Hansen"], "4b: the name in its own spelling");
     // 4c. A search is read also when the producers cannot be (as before this change)
     fixtures.db.close();
-    const unread = marketplaceRegistry.parseNaturalQuery("poteter Bodø") as any;
-    same([unread.categories, unread._nameQuery], [["vegetables"], undefined], "4c: without a database");
+    const unread = marketplaceRegistry.parseNaturalQuery("fiskebutikk Bodø") as any;
+    same([unread.categories, unread._nameQuery], [["fish"], undefined], "4c: without a database");
     // 5. The table: every shop is read as goods the search knows, and none of the words «Slik rangerer vi» calls words of names
     const goods = new Set(Object.values(PRODUCT_CATEGORY_KEYWORDS).flat());
     same([...SHOP_WORDS].filter(([w, g]) => !goods.has(g) || w !== w.toLowerCase() || ["gård", "butikk", "ysteri", "marked"].includes(w)), [], "5: the shop words");

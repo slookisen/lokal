@@ -66,7 +66,7 @@ import {
 } from "./search-intent/norwegian-query";
 // Slice I-W4: the search's own filler words, shared with the geocoder. Pure, same rule.
 import {
-  COUNTRY_WORDS, FARM_SHOP_TAG, FILLER_WORDS, SHOP_WORDS, isFillerNoPlaceAt, LOCAL_FOOD_WORDS, localFoodIntent, NO_PRODUCT_WORDS, QUALIFIER_WORDS,
+  ASKED_ABOUT_WORDS, COUNTRY_WORDS, FARM_SHOP_TAG, FILLER_WORDS, SHOP_WORDS, isFillerNoPlaceAt, LOCAL_FOOD_WORDS, localFoodIntent, NO_PRODUCT_WORDS, QUALIFIER_WORDS,
 } from "./search-intent/rfb-filler-words";
 import { producerPlaceFylke } from "./producer-fylke";
 import { FYLKE_BOUNDS, inBounds } from "./fylke-bounds";
@@ -3327,8 +3327,11 @@ function shopWordsAsGoods(query: string): string {
     const own = ` ${name.split(/\s+[—–-]\s+/)[0]} `;
     return own.includes(search) || (search.includes(own) && own.split(" ").some((w) => SHOP_WORDS.has(w)) && own.trim().includes(" "));
   });
-  const said = [...new Set(low)].filter((w) => w.length >= 3 && !FILLER_WORDS.has(w));
-  const holdsAll = said.length > 1 && rows.some((r) => said.every((w) => r.name.includes(w) || (!SHOP_WORDS.has(w) && r.city.includes(w))));
+  // «Bø» and «Os» are places too, but only as a whole word of the name: «Os» is in «Voss» and «Bø» in many towns.
+  const said = [...new Set(low)].filter((w) => (w.length >= 3 || (w.length === 2 && isPlace(w))) && !FILLER_WORDS.has(w) && !COUNTRY_WORDS.has(w) && !ASKED_ABOUT_WORDS.has(w));
+  const has = (r: { name: string; city: string }, w: string): boolean => w.length === 2
+    ? r.name.split(/[^\p{L}\p{N}]+/u).includes(w) : r.name.includes(w) || (!SHOP_WORDS.has(w) && r.city.includes(w));
+  const holdsAll = said.length > 1 && rows.some((r) => said.every((w) => has(r, w)));
   return named || holdsAll ? query : words.map((w, i) => SHOP_WORDS.get(low[i]) ?? w).join(" ");
 }
 
