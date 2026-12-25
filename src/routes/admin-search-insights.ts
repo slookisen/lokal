@@ -5,7 +5,8 @@
 //   ?view=queries|pages|ai         stored rows, most seen first (`ai`: Google's AI answers)
 //   ?view=opportunities            position 4-20, with estimated extra clicks
 //   ?view=gaps                     queries where we are past the first ten
-//   ?view=producers                rfb profiles that are seen but lack something
+//   ?view=producers                rfb profiles that are seen but lack something, or have something
+//                                  visibly wrong; &minImpressions=0 for the ones nobody sees yet too
 //   ?view=indexing                 the weekly sample of addresses checked for indexing
 //   &domain=rettfrabonden.com      required for every view but summary
 //   &week=YYYY-MM-DD               Monday of a stored week (default: the newest)
@@ -21,8 +22,10 @@ import { Router, Request, Response } from "express";
 import { SEARCH_CONSOLE_DOMAINS } from "../config/search-consoles";
 import { getDb } from "../database/init";
 import { ownerProfileFieldBlank } from "../owner-features/blank-field";
+import { customerRuleSql } from "../services/customer-rule";
 import { marketplaceRegistry } from "../services/marketplace-registry";
 import { ownerReportMissingFields } from "../services/owner-monthly-report";
+import { profileFaults } from "../services/rfb-profile-faults";
 import {
   SEARCH_INSIGHT_VIEWS,
   gapsView,
@@ -57,20 +60,21 @@ function requireAdmin(req: Request, res: Response): boolean {
 const THIN_ABOUT_CHARS = 80;
 
 /**
- * What the public profile behind a slug lacks, from the fields the enrichment job fills in; null
- * when the slug is no public profile. Opening hours and products by the owner portal's own rule
+ * What public profiles lack, from the fields the enrichment job fills in, and what is visibly wrong
+ * with them (rfb-profile-faults.ts). By slug: null when the slug is no public profile. Opening hours and products by the owner portal's own rule
  * (ownerReportMissingFields): what an owner has written in any form is not missing.
  */
-export function producerProfileLookup(): (slug: string) => ProducerProfile | null {
+export function producerProfiles(): { bySlug: (slug: string) => ProducerProfile | null; all: () => ProducerProfile[] } {
   const db = getDb();
-  const listed = new Set(marketplaceRegistry.getActiveAgents().map((a) => a.id));
+  const active = marketplaceRegistry.getActiveAgents();
+  const listed = new Set(active.map((a) => a.id));
   const read = db.prepare(
-    "SELECT a.city, k.about, k.address, k.website, k.phone, k.email, k.images, k.last_enriched_at FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?",
+    `SELECT ${customerRuleSql("a")} AS owned, a.city, a.description, k.about, k.address, k.postal_code, k.website, k.phone, k.email, k.products, k.images, k.last_enriched_at, k.homepage_unreachable_since
+       FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?`,
   );
-  return (slug) => {
-    const agent = marketplaceRegistry.getAgentBySlugIncludingUmbrellas(slug) ?? marketplaceRegistry.resolveAgentSlugAlias(slug);
-    if (!agent || !listed.has(agent.id)) return null;
-    const k = read.get(agent.id) as Record<string, string | null>;
+  const profile = (agent: { id: string; name: string }): ProducerProfile | null => {
+    const k = read.get(agent.id) as Record<string, string | null> | undefined;
+    if (!k) return null; // deleted while the list of active profiles was still cached
     const has = (v: string | null) => (v ?? "").trim() !== "";
     const owners = ownerReportMissingFields(db, agent.id);
     const missing: string[] = [];
@@ -81,7 +85,18 @@ export function producerProfileLookup(): (slug: string) => ProducerProfile | nul
     if (owners.includes("opening_hours")) missing.push("opening_hours");
     if (owners.includes("products")) missing.push("products");
     if (ownerProfileFieldBlank(k.images)) missing.push("images");
-    return { id: agent.id, name: agent.name, slug: slugify(agent.name), city: k.city, missing, lastEnrichedAt: k.last_enriched_at };
+    return {
+      id: agent.id, name: agent.name, slug: slugify(agent.name), city: k.city, missing,
+      faults: profileFaults({ city: k.city, about: k.about, description: k.description, address: k.address, postal_code: k.postal_code, website: k.website, products: k.products }),
+      lastEnrichedAt: k.last_enriched_at, siteDownSince: k.homepage_unreachable_since, claimed: Number(k.owned) === 1,
+    };
+  };
+  return {
+    bySlug: (slug) => {
+      const agent = marketplaceRegistry.getAgentBySlugIncludingUmbrellas(slug) ?? marketplaceRegistry.resolveAgentSlugAlias(slug);
+      return agent && listed.has(agent.id) ? profile(agent) : null;
+    },
+    all: () => active.map(profile).filter((p): p is ProducerProfile => p !== null),
   };
 }
 
@@ -129,7 +144,11 @@ router.get("/", (req: Request, res: Response) => {
       case "ai": res.json(insightRowsView(db, "ai_page", q)); return;
       case "opportunities": res.json(opportunitiesView(db, q)); return;
       case "gaps": res.json(gapsView(db, q)); return;
-      case "producers": res.json(producersView(db, q, producerProfileLookup())); return;
+      case "producers": {
+        const profiles = producerProfiles();
+        res.json(producersView(db, q, profiles.bySlug, q.domain === "rettfrabonden.com" ? profiles.all : undefined));
+        return;
+      }
       case "indexing": res.json(indexingView(db, q)); return;
     }
   } catch (err: any) {
