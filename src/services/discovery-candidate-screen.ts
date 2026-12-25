@@ -23,7 +23,9 @@
 //                   - name + place: the name-variant rule of
 //                     findKnownBmProducerVariant (equal compact name, or pruned
 //                     Dice ≥ BM_KNOWN_VARIANT_NAME_THRESHOLD) AND the same place
-//                     (a Brreg row tries its poststed, then its kommune).
+//                     (a Brreg row tries its poststed, then its kommune), or
+//                     the same name without the place behind it, in the same
+//                     place (rfb-name-with-place.ts: «Lefsebua — Verdal»).
 //                 screen_match_agent_id / screen_match_kind say which profile.
 //   uten_nettside no duplicate and no website at all. For a Brreg row the
 //                 website is Brreg's usable `hjemmeside`, or the site the
@@ -43,6 +45,7 @@ import { normaliseName, normaliseNamePruned } from "./brreg-client";
 import { diceCoefficient } from "./debio-cross-check";
 import { BM_KNOWN_VARIANT_NAME_THRESHOLD, bmCompactName } from "./bm-unmatched-candidates";
 import { activeRfbProfileWhereSql, findRfbDomainEmailSiblings } from "./rfb-domain-siblings";
+import { nameWithPlace, sameNameAndPlace, type NameWithPlace } from "./rfb-name-with-place";
 import { yieldToEventLoop } from "./boot-job-gate";
 import { ensureBrregDiscoveryCandidatesTable, usableBrregHjemmeside } from "./brreg-discovery-candidates";
 
@@ -141,6 +144,8 @@ interface ProfileNameEntry {
  */
 export interface ProfileNameIndex {
   byPlaceToken: Map<string, ProfileNameEntry[]>;
+  /** NameWithPlace.core → the profiles with that name, in id order; also those without a city. */
+  byCore: Map<string, Array<{ id: string; name: NameWithPlace }>>;
   size: number;
   /**
    * Normalised org.nr (9 digits) → the lowest active RFB profile id carrying
@@ -195,8 +200,15 @@ export function loadActiveProfileNameIndex(db: Db): ProfileNameIndex {
     )
     .all() as Array<{ id: string; name: string; city: string | null }>;
   const byPlaceToken = new Map<string, ProfileNameEntry[]>();
+  const byCore: ProfileNameIndex["byCore"] = new Map();
   let size = 0;
   for (const r of rows) {
+    const named = nameWithPlace(r.name, r.city);
+    if (named.core) {
+      const same = byCore.get(named.core);
+      if (same) same.push({ id: r.id, name: named });
+      else byCore.set(named.core, [{ id: r.id, name: named }]);
+    }
     const placeKey = discoveryPlaceKey(r.city);
     // A profile without a place can never satisfy discoverySamePlace.
     if (!placeKey) continue;
@@ -209,22 +221,22 @@ export function loadActiveProfileNameIndex(db: Db): ProfileNameIndex {
     else byPlaceToken.set(tok, [entry]);
     size++;
   }
-  return { byPlaceToken, size, orgNrs: loadActiveRfbOrgNrs(db) };
+  return { byPlaceToken, byCore, size, orgNrs: loadActiveRfbOrgNrs(db) };
 }
 
 /**
  * The active profile with the same name (findKnownBmProducerVariant's rule:
  * equal compact name, or pruned Dice ≥ threshold) AND the same place. Best
  * name score wins, lowest id on a tie (groups keep the id order of the load).
- * Null without a place. Place is checked before the name score, and only
+ * No such profile: one with the same name when the place behind it is left out.
+ * Null without a place, behind the name or as given. Place is checked before the name score, and only
  * profiles in the candidate's place group are scored.
  */
 export function findNamePlaceMatch(index: ProfileNameIndex, name: string, place: string | null): string | null {
   const compact = bmCompactName(name);
   const placeKey = discoveryPlaceKey(place);
-  if (!compact || !placeKey) return null;
-  const group = index.byPlaceToken.get(placeFirstToken(placeKey));
-  if (!group) return null;
+  if (!compact) return null;
+  const group = placeKey ? index.byPlaceToken.get(placeFirstToken(placeKey)) ?? [] : [];
   let pruned: string | null = null;
   let best: { id: string; score: number } | null = null;
   for (const p of group) {
@@ -238,7 +250,9 @@ export function findNamePlaceMatch(index: ProfileNameIndex, name: string, place:
     if (score < BM_KNOWN_VARIANT_NAME_THRESHOLD) continue;
     if (!best || score > best.score) best = { id: p.id, score };
   }
-  return best?.id ?? null;
+  if (best) return best.id;
+  const wanted = nameWithPlace(name, place);
+  return index.byCore.get(wanted.core)?.find((p) => sameNameAndPlace(wanted, p.name))?.id ?? null;
 }
 
 /** READ-ONLY. The screen result for one candidate. */

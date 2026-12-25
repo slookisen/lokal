@@ -185,6 +185,13 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       assertEq(s({ name: "Kjent Gard", place: "Voss", website: "https://kjentvoss.no" }), ["klar", null, null], "s1: same name, other place → klar");
       agent("a-short", { name: "Kort Sted Gard", city: "Lom" });
       assertEq(s({ name: "Kort Sted Gard", place: "Lom i Gudbrandsdalen, Innlandet", website: "https://kortsted.no" }), ["dublett", "a-short", "name_place"], "s1: prefix rule works the other way too (candidate place longer than profile place)");
+      agent("a-lefse", { name: "Lefsebua — Verdal", city: "Verdal" });
+      agent("a-kraft", { name: "Superkraftmat — Nes på Hedmarken", city: "" });
+      assertEq(s({ name: "Lefsebua", place: "Verdal", website: "https://ny-lefse.no" }), ["dublett", "a-lefse", "name_place"], "s1: the profile has its place behind the name → dublett name_place");
+      assertEq(s({ name: "Superkraftmat", place: "Nes på Hedmarken", website: "https://ny-kraft.no" }), ["dublett", "a-kraft", "name_place"], "s1: also a profile without a city");
+      assertEq(s({ name: "Lefsebua — Verdal", place: null, website: "https://ny-lefse.no" }), ["dublett", "a-lefse", "name_place"], "s1: a candidate without a place, but with one behind its name");
+      assertEq(s({ name: "Lefsebua", place: "Sortland", website: "https://ny-lefse.no" }), ["klar", null, null], "s1: the same name in another place is another producer");
+      assertEq(s({ name: "Lefsebua", place: null, website: "https://ny-lefse.no" }), ["klar", null, null], "s1: a name without any place says nothing");
       assertEq(s({ name: "Kort Sted Gard", place: "Lomen", website: "https://kortsted.no" }), ["klar", null, null], "s1: a place that only shares a letter prefix («Lomen» vs «Lom») is not the same place");
       assertEq(s({ name: "Kjent Gard", place: null, website: "https://kjentvoss.no" }), ["klar", null, null], "s1: no place → no name+place match");
       assertEq(s({ name: "Sovende Gård", place: "Lom", website: "https://sovende.no" }), ["klar", null, null], "s1: inactive profile never counts");
