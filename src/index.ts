@@ -181,6 +181,7 @@ import adminAgentsCategoryDescriptionProvenanceAuditRoutes from "./routes/admin-
 import adminAgentsFylkeContradictionAuditRoutes from "./routes/admin-agents-fylke-contradiction-audit";
 import adminAgentsFacebookTierShadowRoutes from "./routes/admin-agents-facebook-tier-shadow";
 import adminAgentsLocationCoherenceRoutes from "./routes/admin-agents-location-coherence";
+import adminAgentsLocationCoherenceFixRoutes from "./routes/admin-agents-location-coherence-fix";
 import adminDrinkCoverageRoutes from "./routes/admin-drink-coverage";
 import adminEnrichmentWritePauseRoutes from "./routes/admin-enrichment-write-pause";
 import adminAgentsDuplicateMergeRoutes from "./routes/admin-agents-duplicate-merge";
@@ -1189,6 +1190,10 @@ app.use("/admin/agents/facebook-tier-shadow", adminLimiter, adminAgentsFacebookT
 // postnummer and city disagree, plus rows with coordinates but no geo_precision. No network,
 // no writes, no contact data. Mount BEFORE /admin/agents like the siblings above.
 app.use("/admin/agents/location-coherence", adminLimiter, adminAgentsLocationCoherenceRoutes);
+// POST /admin/agents/location-coherence-fix (same dev-request, S3): dry-run by default; only
+// body {"apply": true} writes. Fixes postnummer_mismatch rows Kartverket confirms (postnummer
+// from the address text, city = its kommune, geocode reset, audit rows). Owner-locked rows skipped.
+app.use("/admin/agents/location-coherence-fix", adminLimiter, adminAgentsLocationCoherenceFixRoutes);
 app.use("/admin/agents/drink-coverage", adminLimiter, adminDrinkCoverageRoutes);
 // GET/POST /admin/enrichment-write-pause (dev-request 2026-08-20-enrichment-
 // write-pause-mekanisk-gjerde, P1) — the per-vertical enrichment write-pause
