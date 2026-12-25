@@ -32,6 +32,8 @@ export class Explorer {
     this.top = scrollY;
     this.gone = new AbortController();
     addEventListener("popstate", () => this.close({ back: true }), { signal: this.gone.signal });
+    // Two fingers on the map move the map, unless the visitor has made the window larger (on the card, to read it): then they take it back.
+    visualViewport.addEventListener("resize", () => this.element.classList.toggle("kl-storre", visualViewport.scale > 1.01), { signal: this.gone.signal });
     this.show(true, layer.around?.());
     this.closer.focus({ preventScroll: true });
   }
@@ -77,7 +79,7 @@ export class Explorer {
     this.rows = make("ul", "kl-treff"); // the lights as a list, for the keyboard and for whoever listens; seen while it has focus
     this.rows.setAttribute("aria-label", words.utforsk);
     this.rows.hidden = true;
-    el.append(line, this.kinds, this.note, this.rows, zoom);
+    el.append(make("div", "kl-flate"), line, this.kinds, this.note, this.rows, zoom); // the first is the map under the fingers
   }
   /** The producers that are lit, when there are few enough to go through. */
   #list() {

@@ -242,13 +242,13 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
 
     // ── s5 ──
     ok(GONE.every((p) => words(on[p].html).includes(SIDE_TEKST.tomt) && /<form [^>]*action="\/sok"/.test(on[p].html)), "s5a: what is not there says so, and has the search");
-    const nothing = ["/mat/ost/voss", "/finnes/ikke/heller", "/en/finnes/ikke", '/x/"><img src=x onerror=1>/<b>y'];
+    const nothing = ["/mat/ost/voss", "/gammel/side.html", "/apinne/skogen", "/finnes/ikke/heller", "/en/finnes/ikke", '/x/"><img src=x onerror=1>/<b>y'];
     const reader = { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" };
     const lost = await Promise.all(nothing.map((p) => get(encodeURI(p), reader)));
     const raw = await get('/x/"><img/src=x>/y', reader);
     ok(lost.every((a) => a.status === 404 && /^\s*<!doctype html>/i.test(a.html) && a.html.includes('<meta name="robots" content="noindex, follow">')), "s5g: an address that is nothing gets the site's own page, still with 404", lost.map((a) => a.status));
     ok([...lost, raw].every((a) => !/<img[ /]src=x|<b>y/i.test(a.html)), "s5h: nothing of the address becomes markup");
-    ok(lost[0].html.includes('/mat/ost/voss">') && lost[2].html.includes("Page not found") && lost[2].html.includes('lang="en"'), "s5i: its own address, and the reader's language");
+    ok(lost[0].html.includes('/mat/ost/voss">') && lost[4].html.includes("Page not found") && lost[4].html.includes('lang="en"'), "s5i: its own address, and the reader's language");
     const programs = await Promise.all([get("/mat/ost/voss", { Accept: "application/json" }), get("/mat/ost/voss"), get("/api/finnes/ikke", reader), get("/admin/finnes/ikke", reader), get("/.well-known/finnes-ikke", reader), get("/x/y.php", reader)]);
     ok(programs.every((a) => a.status === 404 && a.html === "not found"), "s5j: programs get the short answer they always had", programs.map((a) => a.html.slice(0, 40)));
     ok(links(on["/produsent/mjosa-gard"].html).includes("/produsent/mjosa-gardsutsalg") && words(on["/produsent/mjosa-gard"].html).includes("Mjøsa Gårdsutsalg"), "s5b: and suggests who it may have been", links(on["/produsent/mjosa-gard"].html));

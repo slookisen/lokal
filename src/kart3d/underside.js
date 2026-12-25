@@ -1,7 +1,8 @@
 // What the scripts of the subpages share: the 3D map laid over the still picture, the visitor's own stop, the cards of
 // kartlag.js, and rest for the graphics card while the page's paper lies over all of the map.
 import { calm, fit, later, narrow, storePause, storedPause } from "./felles.js";
-import { atFirstSight, keepingPlace } from "./vente.js";
+import { keepingPlace } from "./plass.js";
+import { atFirstSight } from "./vente.js";
 
 /** Those of the page's elements that can be seen now. */
 export const inSight = (elements) => elements.some((element) => {

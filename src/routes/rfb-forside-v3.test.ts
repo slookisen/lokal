@@ -486,8 +486,13 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
       const code = ["kartlag.js", "utforsk.js"].map((f) => fs.readFileSync(path.join(__dirname, "../kart3d", f), "utf8")).join("\n") + with3.replace(styles, "");
       same([...new Set(used)].filter((c) => !new RegExp(`${c}(?![a-z-])`).test(code)), [], "f10f: every style is for something the script or the page makes");
       const css = styles.exec(with3)![0];
-      ok(/#finn, \[data-kart\] \{ touch-action: manipulation;/.test(css) && /\.kl-utforsk \{[^}]*touch-action: none/.test(css) && /\.kl-utforsk > \* \{[^}]*touch-action: pinch-zoom/.test(css) && !/touch-action: auto/.test(css),
+      ok(/#finn, \[data-kart\] \{ touch-action: manipulation;/.test(css) && /\.kl-utforsk > \.kl-flate \{ inset: 0; touch-action: none; \}/.test(css) && /\.kl-utforsk > \* \{[^}]*touch-action: pinch-zoom/.test(css) && !/touch-action: auto/.test(css),
         "f10i: a finger on the map, or on a button over it, does not move the page behind");
+      // What lies round the card has a say too: with «none» on the whole, two fingers on the card would do nothing.
+      ok(/\.kl-utforsk \{[^}]*touch-action: pinch-zoom/.test(css) && !/touch-action: pan-[xy];/.test(css) && /\.kl-storre > \.kl-flate \{ touch-action: pinch-zoom; \}/.test(css) && code.includes('"kl-storre"'),
+        "f10k: two fingers on the card, or on a button, make it larger, and two fingers on the map take it back");
+      ok((css.match(/--mest:/g) ?? []).length === 3 && !/\.kl-kort \{[^}]*max-height: (?!var\(--mest\))/.test(css) && /min-height: min\(var\(--kh, 0px\), var\(--mest\)\)/.test(css) && code.includes('setProperty("--kh"'),
+        "f10l: the card stands still, and is never taller than there is room for");
       ok(/\.kl-bla button \{[^}]*flex: 1;[^}]*min-height: 50px/.test(css), "f10j: «Forrige» and «Neste» are buttons a thumb can hit");
     }
 

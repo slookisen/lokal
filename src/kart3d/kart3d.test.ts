@@ -343,7 +343,7 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
 
     // ── m14: a part of the page gets another height when the map comes on ──
     {
-      const { keepingPlace } = require("./vente.js");
+      const { keepingPlace } = require("./plass.js");
       const g = globalThis as any;
       const names = ["document", "innerWidth", "innerHeight", "scrollBy"];
       const real = names.map((n) => Object.getOwnPropertyDescriptor(globalThis, n));
@@ -504,7 +504,8 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     ok(names.filter((n) => manifest.files[n].br).every((n) => zlib.brotliDecompressSync(bytes(`${n}.br`)).equals(bytes(n)) && zlib.gunzipSync(bytes(`${n}.gz`)).equals(bytes(n))),
       "m5c: the compressed copies unpack to the same file");
     const scripts = names.filter((n) => n.endsWith(".js"));
-    const addresses = new Set(scripts.flatMap((n) => [...bytes(n).toString("utf8").matchAll(new RegExp(`["']${KART3D_URL_PREFIX}([^"']+)["']`, "g"))].map((m) => m[1])));
+    const addressesIn = (n: string) => [...bytes(n).toString("utf8").matchAll(new RegExp(`["']${KART3D_URL_PREFIX}([^"']+)["']`, "g"))].map((m) => m[1]);
+    const addresses = new Set(scripts.flatMap(addressesIn));
     ok([...addresses].every((a) => names.includes(a)) && names.every((n) => addresses.has(n) || Object.values(manifest.entries).includes(n)),
       "m5d: every address in the scripts is a file that is served, and every file is used", [...addresses]);
     ok(!scripts.some((n) => /https?:\/\/(?!threejs\.org|github\.com|www\.w3\.org|www\.khronos\.org|registry\.khronos\.org)[a-z0-9.-]+\.[a-z]{2,}\//i.test(bytes(n).toString("utf8").replace(/\/\*[\s\S]*?\*\//g, ""))),
@@ -512,8 +513,13 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     ok(scripts.some((n) => bytes(n).includes("SPDX-License-Identifier: MIT")), "m5f: three.js keeps its licence notice");
     const sent = (n: string) => manifest.files[n].br ?? manifest.files[n].bytes;
     // The films are fetched only when somebody starts them (rfb-forklaringsfilm.test.ts holds their size), and the ground
-    // close to a farm (naer.js) and the picture of a kind of goods (m5k) only on a page that has it.
-    const weigh = (skip: RegExp) => names.filter((n) => !skip.test(n) && !/^naer-|^vare-|\.mp4$/.test(n)).reduce((sum, n) => sum + sent(n), 0);
+    // close to a farm (naer.js) and the picture of a kind of goods (m5k) only on a page that has it. What several scripts
+    // share (chunk-) counts on the pages whose own scripts lead to it.
+    const weigh = (skip: RegExp) => {
+      const files = new Set(names.filter((n) => !skip.test(n) && !/^naer-|^vare-|^chunk-|\.mp4$/.test(n)));
+      for (const n of files) if (n.endsWith(".js")) for (const a of addressesIn(n)) if (a.startsWith("chunk-")) files.add(a);
+      return [...files].reduce((sum, n) => sum + sent(n), 0);
+    };
     const onPhone = "hoyde-2048|normal-4096|maske-2048|tre-|[a-z]+-bred|film-[a-z]+-bred";
     const onComputer = "hoyde-1024|normal-2048|maske-1024|tre-|[a-z]+-hoy|film-[a-z]+-hoy";
     for (const [page, others] of [["front page", "profil|liste|side|produsenter|aker|film-produsenter"], ["producers' page", "forside|profil|liste|side|norge|bord|film-kjopere"], ["profile", "forside|liste|side|produsenter|aker|bord|film"], ["lists", "forside|profil|side|produsenter|aker|bord|film"], ["other pages", "forside|profil|liste|produsenter|aker|bord|film"]]) {

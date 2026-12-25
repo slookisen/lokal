@@ -4521,7 +4521,7 @@ function sendFlagOffNotFound(res: Response, lang: Lang, path: string): void {
 }
 
 /** Addresses that programs ask for: they keep the short answer they have always had. */
-const NOT_A_PAGE = /^\/(?:api|a2a|mcp|admin|auth|platform|kart3d|health|\.)|\.[a-z0-9]{1,8}$/i;
+const NOT_A_PAGE = /^\/(?:(?:api|a2a|mcp|admin|auth|platform|kart3d|health)(?:\/|$)|\.)|\.(?!html?$)[a-z0-9]{1,8}$/i;
 
 /**
  * After every route: an address that is nothing at all, like /mat/ost/voss, gets the site's own 404 page when somebody
