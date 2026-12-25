@@ -45,7 +45,7 @@ import {
   withoutDentalSideColumns,
   type DentalAgentRow,
 } from "../services/dental-store";
-import { shownDentalAgent, shownDentalFieldProvenance, isPrivateEnkAddress } from "../services/dental-places-display";
+import { shownDentalAgent, shownDentalFieldProvenance, isPrivateEnkAddress, hidesDentalPosition } from "../services/dental-places-display";
 // A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon (F2-S8):
 // GET /discover gives verification_status as the badge says it.
 import { shownVerificationStatus } from "../services/dental-verified-claim";
@@ -199,13 +199,14 @@ function restSummaryProvenance(agent: DentalAgentRow, adminView: boolean) {
 // contract in the dev-request; res.vary keeps the Vary: Origin of the CORS
 // layer). With the rule off every caller gets the same answer and the
 // headers are as before, unless the answer has a clinic whose private
-// address is hidden (dev-request 2026-10-18-dental-privat-adresse-skjules).
+// address (dev-request 2026-10-18-dental-privat-adresse-skjules) or position
+// (dev-request 2026-12-25-finn-tannlege-porselen-ny-nettside) is hidden.
 // F2-S7: while REST_CLAIMS_REQUIRE_SOURCE is on, acute_vakt, helfo_agreement
 // and their filters depend on the key too, so the same two headers are set.
 // F2-S10 (same dev-request): while IMPORT_VALUES_HIDDEN is on, so do the rows
 // listed and the import's address and website.
 function restAdminView(req: Request, res: Response, agents: readonly DentalAgentRow[]): boolean {
-  if (placesDisplayPolicyEnabled() || restClaimsRequireSource() || importValuesHidden() || agents.some((agent) => isPrivateEnkAddress(agent))) {
+  if (placesDisplayPolicyEnabled() || restClaimsRequireSource() || importValuesHidden() || agents.some((agent) => isPrivateEnkAddress(agent) || hidesDentalPosition(agent))) {
     res.vary("X-Admin-Key");
     res.set("Cache-Control", "private");
   }

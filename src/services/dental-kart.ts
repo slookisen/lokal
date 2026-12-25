@@ -11,6 +11,7 @@
  * company's clinic gives no point at all.
  */
 import { getDb } from "../database/db-factory";
+import { isSoleProprietorship } from "./dental-places-display";
 import { buildDentalWhere, ListFilterSchema, type ListFilter } from "./dental-store";
 
 export interface DentalMapPoint { lat: number; lng: number; approx: boolean }
@@ -38,7 +39,6 @@ const median = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - 
 const placeKey = (s: string | null | undefined): string => (s ?? "").trim().toLowerCase();
 const inNorway = (lat: unknown, lng: unknown): boolean => typeof lat === "number" && typeof lng === "number" && lat > 57 && lat < 81.5 && lng > 3 && lng < 33;
 const districtKey = (r: DentalMapRow): string => { const p = (r.postnummer ?? "").trim(); return /^\d{4}$/.test(p) && placeKey(r.poststed) ? `${p.slice(0, 3)} ${placeKey(r.poststed)}` : ""; };
-const isEnk = (row: DentalMapRow): boolean => (row.organisasjonsform ?? "").trim().toUpperCase() === "ENK";
 const round = (x: number, digits: number): number => Number(x.toFixed(digits));
 
 function middlesNow(): NonNullable<typeof middles> {
@@ -64,7 +64,7 @@ function middlesNow(): NonNullable<typeof middles> {
 
 /** The clinic's point, or null when the map cannot say where it is. */
 export function dentalMapPoint(row: DentalMapRow): DentalMapPoint | null {
-  if (!isEnk(row) && inNorway(row.lat, row.lng)) return { lat: round(row.lat!, 4), lng: round(row.lng!, 4), approx: false };
+  if (!isSoleProprietorship(row) && inNorway(row.lat, row.lng)) return { lat: round(row.lat!, 4), lng: round(row.lng!, 4), approx: false };
   const { byPostnummer, byDistrict, byPlace } = middlesNow();
   const middle = byPostnummer.get((row.postnummer ?? "").trim()) ?? byDistrict.get(districtKey(row)) ?? byPlace.get(placeKey(row.poststed));
   return middle ? { lat: middle[0], lng: middle[1], approx: true } : null;

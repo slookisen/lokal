@@ -66,7 +66,7 @@ import { DENTAL_NAME_WORDS, isPublicDentalServiceHost, DENTAL_CLINIC_CLASSES } f
 import { normalizeHostname } from "../services/dental-hjemmeside-classifier";
 import { isDentalSyntheticProbeId } from "../services/dental-contamination";
 import { isHiddenImportRow } from "../services/dental-import-display";
-import { shownDentalAgent } from "../services/dental-places-display";
+import { dentalMapsHref, shownDentalAgent } from "../services/dental-places-display";
 import { emailRevealGuardEnabled, emailRevealTrapRetryAfterSeconds, isCcBotUserAgent, revealEmailFor } from "../services/email-reveal-guard";
 import { redactEmailsInText } from "../services/email-text-redact";
 import {
@@ -2236,8 +2236,9 @@ function renderClinicProfile(
     : "";
 
   // ── Map link
-  const mapSection = agent.lat && agent.lng
-    ? `<div class="section-box"><h2>Kart</h2><p style="font-size:.9rem"><a href="https://www.google.com/maps/search/?api=1&query=${agent.lat},${agent.lng}" rel="nofollow noopener" target="_blank">Se på Google Maps &rarr;</a></p></div>`
+  const mapsHref = dentalMapsHref(stored, agent);
+  const mapSection = mapsHref
+    ? `<div class="section-box"><h2>Kart</h2><p style="font-size:.9rem"><a href="${mapsHref}" rel="nofollow noopener" target="_blank">Se på Google Maps &rarr;</a></p></div>`
     : "";
 
   // ── JSON-LD Dentist
@@ -2440,7 +2441,7 @@ function renderClinicProfile(
     call: callBtn,
     book: bookBtn,
     beacon: clinicId ? profileClickBeaconScript() : "",
-    mapsHref: agent.lat && agent.lng ? `https://www.google.com/maps/search/?api=1&query=${agent.lat},${agent.lng}` : null,
+    mapsHref,
     fylke: isValidLocality(agent.fylke) ? agent.fylke! : null,
     tiles: aiDeliveriesTileFor("dental", agent.id) + aiClicksTileFor("dental", agent.id),
     notices: inactiveNotice + thinProfileCta,

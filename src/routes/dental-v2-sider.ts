@@ -4,6 +4,7 @@
  * builds every section as before and hands them in; this file only sets them.
  */
 import { dentalMapPoint, type DentalMapRow } from "../services/dental-kart";
+import { isSoleProprietorship } from "../services/dental-places-display";
 import { porselenUrl } from "../services/dental-porselen-filer";
 import { dentalV2Script, esc } from "./dental-v2";
 import { DENTAL_V2_TEKST as T } from "./dental-v2-tekster";
@@ -65,8 +66,8 @@ export interface ProfileParts {
 
 export function dentalV2Profile(p: ProfileParts): string {
   const point = dentalMapPoint(p.row);
-  // The link is the point itself, so it is there only when the map shows the point (never a sole proprietor's: dental-kart.ts).
-  const mapsHref = point && !point.approx ? p.mapsHref : null;
+  // A company's link is its point, so it is there only when the map shows that point. A sole proprietor's is the address on the page (dentalMapsHref).
+  const mapsHref = isSoleProprietorship(p.row) || (point && !point.approx) ? p.mapsHref : null;
   const still = porselenUrl("norge-hoy-liten.webp");
   const map = point && still
     ? `<div class="kartflate" data-kart data-p="${point.lat},${point.lng}${point.approx ? ",1" : ""}" aria-hidden="true"><img src="${still}" alt="" width="720" height="982" loading="lazy" decoding="async"><canvas></canvas>${point.approx ? `<p class="note">${T.profil.omtrent}</p>` : ""}</div>`
