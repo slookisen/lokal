@@ -46,6 +46,9 @@ export const corsOptions = {
     // MCP Streamable HTTP (spec 2025-06-18) — session + version headers
     "Mcp-Session-Id",
     "Mcp-Protocol-Version",
+    // MCP 2026-07-28 — a request names its method and tool in the headers too
+    "Mcp-Method",
+    "Mcp-Name",
     // SSE resumption for Streamable HTTP long-lived responses
     "Last-Event-ID",
   ],
