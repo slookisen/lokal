@@ -26,7 +26,7 @@ export interface TestSummary {
   failures: string[];
 }
 
-function seed(n: number, name: string, lat: number, lng: number, city: string, category: string, product: string): Seed {
+function seed(n: number, name: string, lat: number | null, lng: number | null, city: string, category: string, product: string): Seed {
   return {
     id: `2b000000-0000-4000-8000-${String(n).padStart(12, "0")}`, name, lat, lng, city, categories: [category],
     products: [{ name: product, category }], catalog: [{ name: product, priceNok: 50, category }],
@@ -53,6 +53,13 @@ const SEEDS: Seed[] = [
   // Named after places
   seed(10, "Buskerud Bikompani", 58.97, 5.73, "Stavanger", "honey", "Jærhonning"),
   seed(11, "Hadeland Viltslakteri", 60.24, 10.38, "Jevnaker", "meat", "Hjortestek"),
+  seed(14, "Honning i Nord", 69.65, 18.96, "Tromsø", "honey", "Ishonning"),
+  // A word of names: one in Vestfold, one there without a position, one far away in a town no table knows
+  seed(15, "Sandefjord Ysteri", 59.13, 10.22, "Sandefjord", "dairy", "Kvitost"),
+  seed(16, "Tønsberg Ysteri", null, null, "Tønsberg", "dairy", "Blåmuggost"),
+  seed(17, "Fjordblikk Ysteri", 61.67, 6.38, "Ukjentvik", "dairy", "Geitost"),
+  // … and one with neither a position nor a town
+  seed(18, "Tjamsland Ysteri", null, null, "", "dairy", "Brunost"),
 ];
 
 const SURFACES = ["mcp", "sok", "api", "a2a"] as const;
@@ -124,16 +131,17 @@ export async function runRfbSokFylkeLandsdelTests(opts: { log?: boolean } = {}):
 
     // 1. A fylke: the producers in it, near or far from each other, and nobody else
     const BUSKERUD = ["Elvebikuben", "Fjellbikuben"];
+    const YSTERI = ["Sandefjord Ysteri", "Tønsberg Ysteri"];
     const TOTEN = ["Balke Egg", "Kapp Rotgrønnsaker", "Totenbikuben"];
     for (const q of ["honning i Buskerud", "honey in Buskerud"]) await everywhere(q, BUSKERUD, `1: «${q}»`);
     await everywhere("honning Vestfold", ["Kystbikuben"], "1b: one hit is enough: the search is not widened past the fylke");
-    await everywhere("lokalmat Vestfold", ["Holmestrand Røykeri", "Kystbikuben"], "1c: local food in a fylke");
+    await everywhere("lokalmat Vestfold", ["Holmestrand Røykeri", "Kystbikuben", ...YSTERI], "1c: local food in a fylke, also from a producer without a position");
     await everywhere("honning i Oppland", ["Furubikuben", "Totenbikuben"], "1d: an old fylke is today's, not the village Oppland");
     await everywhere("honning i Viken", BUSKERUD, "1e: Viken is Akershus, Buskerud and Østfold");
     await everywhere("honning i Buskerud og Vestfold", [...BUSKERUD, "Kystbikuben"], "1f: two fylker are read together");
     // 2. A part of the country
-    await everywhere("honning i Nord-Norge", ["Lyngenbikuben"], "2: Nord-Norge");
-    await everywhere("lokalmat Østlandet", [...BUSKERUD, ...TOTEN, "Furubikuben", "Hadeland Viltslakteri", "Holmestrand Røykeri", "Kystbikuben"], "2b: Østlandet");
+    await everywhere("honning i Nord-Norge", ["Honning i Nord", "Lyngenbikuben"], "2: Nord-Norge, not only the producer «Honning i Nord»");
+    await everywhere("lokalmat Østlandet", [...BUSKERUD, ...TOTEN, "Furubikuben", "Hadeland Viltslakteri", "Holmestrand Røykeri", "Kystbikuben", ...YSTERI], "2b: Østlandet");
     await everywhere("fish in Northern Norway", ["Polar Røkt"], "2c: the English name");
     // 3. A district is a circle
     await everywhere("lokalmat Toten", TOTEN, "3: Toten");
@@ -152,6 +160,13 @@ export async function runRfbSokFylkeLandsdelTests(opts: { log?: boolean } = {}):
     // 7. A producer's name is found also when the fylke in it is another
     same((await on.mcp("Buskerud Bikompani"))[0], "Buskerud Bikompani", "7: a name with a fylke in it");
     same((await on.sok("Hadeland Viltslakteri"))[0], "Hadeland Viltslakteri", "7b: a name with a district in it");
+    // 7c. A word of names in a fylke: those there; none there is said as in 5
+    await everywhere("ysteri Vestfold", YSTERI, "7c: a word of names in a fylke");
+    const noDairy = await api({ q: "ysteri Finnmark", limit: "20" });
+    same([(noDairy.results ?? []).map((x: any) => x.agent.name).sort(), noDairy.relaxed_filters, noDairy.geoFiltered], [["Fjordblikk Ysteri", "Sandefjord Ysteri", "Tjamsland Ysteri", "Tønsberg Ysteri"], ["geo"], false], "7d: none in the fylke: all of Norway, and says so");
+    const unplaced = await api({ q: "Tjamsland Ysteri Agder", limit: "20" }), elsewhere = await api({ q: "Fjordblikk Ysteri Finnmark", limit: "20" });
+    same([unplaced, elsewhere].map((r) => [r.results?.[0]?.agent.name, r.relaxed_filters]), [["Tjamsland Ysteri", undefined], ["Fjordblikk Ysteri", ["geo"]]],
+      "7e: a name we cannot place is found, and not said to be elsewhere; one whose position is elsewhere is");
     // 8. limit=1 is no reason to widen
     const one = await api({ q: "honning i Drammen", limit: "1" });
     same([one.results.length, one.relaxed_filters, one.note], [1, undefined, undefined], "8: one hit asked for, one given, nothing widened");
