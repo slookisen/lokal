@@ -181,7 +181,7 @@ export function mcpUsageLogger(protocol: "mcp" | "a2a", vertical: VerticalId) {
             vertical,
             toolName: toolNameFor(entry),
             clientName: initInfo.name || opening || uaClientName || sessionAssistant || named?.name || null,
-            clientVersion: initInfo.version || named?.version || null,
+            clientVersion: initInfo.version ?? named?.version ?? null,
             userAgent,
             ipHash,
             durationMs,

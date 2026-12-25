@@ -20,6 +20,7 @@
  * new one as soon as it is answered, so turning this on moves real traffic.
  */
 
+import { createHash } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import type { Request, Response } from "express";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -44,6 +45,18 @@ const PASSED_ON = {
 /** How long a client may keep a list or the discovery answer. The same for everybody. */
 const LISTS = { ttlMs: 60 * 60 * 1000, cacheScope: "public" } as const;
 
+/**
+ * What a tool gets as its session id. The new form has none, and «Med i
+ * AI-svar» counts the same answer once per session (profile-ai-deliveries.ts),
+ * so the caller stands in for it: the address and program, and ChatGPT's own
+ * anonymous id for the conversation or the user when it sends one.
+ */
+function callerKey(req: Request): string {
+  const meta = (req.body as { params?: { _meta?: Record<string, unknown> } })?.params?._meta;
+  const caller = [req.ip, req.headers["user-agent"], meta?.["openai/session"] ?? meta?.["openai/subject"]];
+  return `caller:${createHash("sha256").update(JSON.stringify(caller)).digest("hex").slice(0, 32)}`;
+}
+
 /** The version 1 server as a function: one request in, its result out. */
 class VersionOneServer implements Transport {
   onclose?: () => void;
@@ -52,7 +65,7 @@ class VersionOneServer implements Transport {
   private nextId = 0;
   private readonly waiting = new Map<number, (message: JSONRPCMessage) => void>();
 
-  constructor(private readonly headers: IncomingHttpHeaders) {}
+  constructor(private readonly headers: IncomingHttpHeaders, readonly sessionId: string) {}
 
   async start(): Promise<void> { /* nothing to open */ }
   async close(): Promise<void> { this.onclose?.(); }
@@ -76,14 +89,14 @@ class VersionOneServer implements Transport {
 }
 
 /** A version 2 server that answers with what `build()`'s version 1 server says. */
-async function versionTwoServer(build: () => McpServer, headers: IncomingHttpHeaders, body: unknown): Promise<Server> {
-  const source = new VersionOneServer(headers);
+async function versionTwoServer(build: () => McpServer, req: Request): Promise<Server> {
+  const source = new VersionOneServer(req.headers, callerKey(req));
   const one = build();
   await one.connect(source);
   const about = await source.request("initialize", {
     protocolVersion: LATEST_PROTOCOL_VERSION,
     capabilities: {},
-    clientInfo: { version: "0", ...(mcpEnvelopeClient(body) ?? { name: "unknown" }) },
+    clientInfo: { version: "0", ...(mcpEnvelopeClient(req.body) ?? { name: "unknown" }) },
   }) as unknown as InitializeResult;
 
   // No list changes while the server runs, so nothing to subscribe to.
@@ -112,10 +125,11 @@ export async function serveModernMcpRequest(req: Request, res: Response, build: 
   if (await isLegacyRequest(await toWebRequest(req, req.body), req.body)) return false;
   // Usage log: the assistant from the headers or the client's name, as for a session.
   setMcpSessionAssistant(res, () => aiClientFromHeaders(req.headers, mcpEnvelopeClient(req.body)?.name ?? null));
-  const handler = createMcpHandler(() => versionTwoServer(build, req.headers, req.body), {
+  const handler = createMcpHandler(() => versionTwoServer(build, req), {
     legacy: "reject",
     maxSubscriptions: 0,
-    onerror: (error) => console.warn(`[mcp-modern-era] ${error.message.slice(0, 200)}`),
+    // Quoted: the message can carry the caller's own text, line breaks included.
+    onerror: (error) => console.warn(`[mcp-modern-era] ${JSON.stringify(error.message.slice(0, 200))}`),
   });
   await toNodeHandler(handler)(req, res, req.body);
   return true;

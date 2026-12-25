@@ -25,6 +25,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import Database from "better-sqlite3";
 import * as initMod from "../database/init";
+import { seedRfbApiEmailFixture } from "../routes/rfb-api-email-reveal.test";
 import {
   isModernMcpMessage, mcpEnvelopeClient, mcpProtocolDeclaration, MCP_MODERN_ERA_ENV, MCP_MODERN_ERA_FIRST_VERSION,
 } from "./mcp-protocol-version";
@@ -63,7 +64,7 @@ function post(port: number, host: string, body: unknown, headers: Record<string,
 }
 
 /** A request in the new form, body and headers. */
-function modern(method: string, params: Record<string, unknown> = {}, client: unknown = CLIENT): [unknown, Record<string, string>] {
+export function modernMcpRequest(method: string, params: Record<string, unknown> = {}, client: unknown = CLIENT): [unknown, Record<string, string>] {
   const name = params.name ?? params.uri;
   return [
     {
@@ -76,6 +77,8 @@ function modern(method: string, params: Record<string, unknown> = {}, client: un
     { "MCP-Protocol-Version": NEW, "Mcp-Method": method, ...(typeof name === "string" ? { "Mcp-Name": name } : {}) },
   ];
 }
+
+const modern = modernMcpRequest;
 
 /** A result without what only the new form has. */
 function content(result: any): unknown {
@@ -91,6 +94,8 @@ const VERTICALS = [
     requests: [
       ["tools/list", {}], ["resources/list", {}], ["resources/templates/list", {}],
       ["tools/call", { name: "lokal_search", arguments: { query: "honning" } }],
+      ["tools/call", { name: "lokal_search", arguments: { query: "grønnsaker Voss" } }],
+      ["tools/call", { name: "lokal_info", arguments: { agentId: "rer-p1" } }],
       ["tools/call", { name: "lokal_search", arguments: {} }],
       ["tools/call", { name: "lokal_info", arguments: { agentId: "finnes-ikke" } }],
       ["tools/call", { name: "finnes_ikke", arguments: {} }],
@@ -120,36 +125,47 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
   const eq = (actual: unknown, expected: unknown, label: string): void =>
     ok(JSON.stringify(actual) === JSON.stringify(expected), `${label} (expected ${JSON.stringify(expected)?.slice(0, 300)}, got ${JSON.stringify(actual)?.slice(0, 300)})`);
 
-  const keep = new Map(["DENTAL_DB_PATH", "EXPERIENCES_DB_PATH", "DB_PATH", MCP_MODERN_ERA_ENV].map((k) => [k, process.env[k]]));
+  const keep = new Map(["DENTAL_DB_PATH", "EXPERIENCES_DB_PATH", "DB_PATH", "MCP_RATE_LIMIT_GOOGLE_RANGES_ENABLED", MCP_MODERN_ERA_ENV].map((k) => [k, process.env[k]]));
   for (const k of ["DENTAL_DB_PATH", "EXPERIENCES_DB_PATH", "DB_PATH"]) process.env[k] = ":memory:";
   const prevDb = initMod.getDb();
   const db = new Database(":memory:");
   const warn = console.warn;
+  const registry = (require("./marketplace-registry") as any).marketplaceRegistry;
+  const clearRegistry = () => { registry._agentsCache = null; registry._statsCache = null; registry._slugIdMap = null; };
   let server: http.Server | undefined;
   try {
     initMod.__setDbForTesting(db as any);
     initMod.__initSchemaForTesting(db as any);
+    seedRfbApiEmailFixture(db);
+    clearRegistry();
     const { mcpUsageLogger } = require("./mcp-usage-logger") as typeof import("./mcp-usage-logger");
     const limits = require("../middleware/mcp-rate-limit") as typeof import("../middleware/mcp-rate-limit");
     const app = express();
     app.set("trust proxy", true);
     app.use(express.json());
-    app.use((req, _res, next) => { if (req.headers["x-test-key"]) req.consumerKeyId = 7; next(); });
+    app.use((req, _res, next) => { if (req.headers["x-test-key"]) req.consumerKeyId = 20260728; next(); });
     for (const v of VERTICALS) {
       const chain = v.label === "rfb" ? [limits.mcpIpEmergencyBrakeLimiter, limits.mcpPrimaryLimiter, limits.mcpCartToolLimiter] : [];
       app.use(`/${v.label}`, ...chain, mcpUsageLogger("mcp", v.label), (require(v.route) as { default: express.Router }).default);
     }
+    app.use("/a2a-log", mcpUsageLogger("a2a", "rfb"), (_req, res) => { res.json({}); });
     // A server of our own, to see what a tool and a resource are handed (f).
     const { McpServer } = require("@modelcontextprotocol/sdk/server/mcp.js") as typeof import("@modelcontextprotocol/sdk/server/mcp.js");
     const { McpError } = require("@modelcontextprotocol/sdk/types.js") as typeof import("@modelcontextprotocol/sdk/types.js");
     const { serveModernMcpRequest } = require("./mcp-modern-era") as typeof import("./mcp-modern-era");
+    const { z } = require("zod") as typeof import("zod");
     let closed = 0;
+    let started = () => undefined as void;
     app.post("/own", async (req, res) => {
       const served = await serveModernMcpRequest(req, res, () => {
         const one = new McpServer({ name: "own", version: "1" });
         one.registerTool("who", { inputSchema: {} }, async (_args: unknown, extra: any) => ({
           content: [{ type: "text", text: JSON.stringify([extra.requestInfo?.headers?.["user-agent"], one.server.getClientVersion()]) }],
         }));
+        one.registerTool("session", { inputSchema: {}, outputSchema: { id: z.string() } }, async (_args: unknown, extra: any) => ({
+          content: [], structuredContent: { id: String(extra.sessionId) },
+        }));
+        one.registerTool("slow", { inputSchema: {} }, async () => { started(); return await new Promise<never>(() => undefined); });
         one.registerResource("bad", "own://bad", {}, async () => { throw new McpError(-32050, "gone", { uri: "own://bad" }); });
         one.server.onclose = () => { closed++; };
         return one;
@@ -189,8 +205,10 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
 
     // ── a: the same answers as a session ─────────────────────────────
     process.env[MCP_MODERN_ERA_ENV] = "1";
+    const funnelClients = () => (require("../database/db-factory") as typeof import("../database/db-factory")).getDb("experiences")
+      .prepare("SELECT source_client c FROM gardssalg_mcp_funnel_events ORDER BY rowid DESC LIMIT 2").all().map((x: any) => x.c);
     for (const v of VERTICALS) {
-      const at = address();
+      const at = { ...address(), "User-Agent": v.label === "experiences" ? "Cursor/1.0" : "ChatGPT-User/1.0" };
       const init = await post(port, v.label, { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: CLIENT } }, at);
       const session = { ...at, "Mcp-Session-Id": String(init.headers["mcp-session-id"]) };
       ok(init.status === 200 && !!init.headers["mcp-session-id"], `a1 ${v.label}: initialize still opens a session with the flag on`);
@@ -218,6 +236,12 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
         }
         ok(!!(older.json?.result ?? older.json?.error), `a11 ${label}: the session answers`);
         eq(newer.json?.error ?? content(newer.json?.result), older.json?.error ?? older.json?.result, `a12 ${label}: same answer in both forms`);
+        if (params.name === "lokal_info" && (params.arguments as any).agentId === "rer-p1") {
+          ok(/Visprøve Gård En/.test(older.text) && /utm_source=chatgpt/.test(older.text), `a17 ${v.label}: … with a real producer and links marked with the assistant from the headers`);
+        }
+        if (params.name === "discover_gardssalg") {
+          eq(funnelClients(), ["cursor", "cursor"], `a19 ${v.label}: … and the caller is known from the same headers`);
+        }
         if (method === "tools/call") ok(newer.json?.result?.ttlMs === undefined, `a13 ${label}: … and nothing says a result may be kept`);
       }
 
@@ -227,6 +251,7 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
         const newer = await post(port, v.label, ...((([b, h]) => [b, { ...h, ...at }] as const)(modern("resources/read", { uri }))));
         ok(older.json?.result?.contents?.[0]?.text?.length > 0, `a14 ${v.label}: ${uri} has content`);
         eq(content(newer.json?.result), older.json?.result, `a15 ${v.label}: … the same in both forms`);
+        eq([newer.json?.result?.ttlMs, newer.json?.result?.cacheScope], [0, "private"], `a18 ${v.label}: … and nobody is told to keep it`);
       } else {
         eq(v.label, "dental", `a16 ${v.label}: only Finn-tannlege has no resources`);
       }
@@ -277,6 +302,12 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
       eq(await asks("server/discover", {}, { name: "openai-mcp", version: "2" }), [["server/discover", "openai-mcp", "2", 200, 0]], "c1: server/discover is logged under the client's own name, as initialize is");
       eq(await asks("tools/call", stats, { name: "claude-ai", version: "1" }), [["lokal_stats", "Claude", "1", 200, 0]], "c2: a tool call is logged as the assistant the client's name belongs to, as in a session");
       eq(await asks("tools/call", stats, { name: "ukjent-klient", version: "1" }), [["lokal_stats", "ukjent-klient", "1", 200, 0]], "c3: … else under the client's own name");
+      eq(await asks("tools/call", stats, { name: "ukjent-klient", version: "1" }, { "User-Agent": "ChatGPT-User/1.0" }), [["lokal_stats", "ChatGPT", "1", 200, 0]], "c5: … and as the assistant the headers tell of, before its own name");
+      await post(port, "rfb", { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "tom", version: "" } } }, at);
+      eq(logged().map((x) => [x.c, x.cv]), [["tom", ""]], "c6: initialize is logged as before, an empty version included");
+      const [b] = modern("message/send", {}, { name: "a2a-klient", version: "1" });
+      await post(port, "a2a-log", b, at);
+      eq(logged().map((x) => [x.t, x.c, x.cv]), [["message/send", null, null]], "c7: a request that is not MCP gets no name from _meta");
       eq(await asks("tools/call", stats, { name: "rfb-verifier", version: "1" }), [["lokal_stats", "rfb-verifier", "1", 200, 1]], "c4: … and a client of our own is marked as ours");
     }
 
@@ -291,6 +322,12 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
       eq(limit(await post(port, "rfb", bare, at)), [200, 199], "d2: … counted apart from requests without a session");
       eq(limit(await post(port, "rfb", b, { ...h, ...at }))[1], limits.MODERN_ERA_MAX - 2, "d3: … and shared by all in the new form from that address");
       eq(limit(await post(port, "rfb", b, { ...h, ...at, "X-Test-Key": "1" })), [600, 599], "d4: a key has its own quota, as before");
+      const keyOf = (ip: string, client: unknown) => { const [kb, kh] = modern("tools/list", {}, client); return limits.mcpPrimaryKey({ headers: Object.fromEntries(Object.entries(kh).map(([k, x]) => [k.toLowerCase(), x])), body: kb, ip, get: () => undefined, header: () => undefined } as any); };
+      eq([keyOf("198.18.0.1", { name: "a", version: "1" }), keyOf("198.18.0.1", { name: "b", version: "2" })], ["modern:198.18.0.1", "modern:198.18.0.1"], "d8: a new client name gives no new quota");
+      process.env[limits.GOOGLE_RANGES_FLAG_ENV] = "true";
+      const google = keyOf("74.125.232.5", CLIENT);
+      eq([google, limits.googleRangesAwareMax(limits.MODERN_ERA_MAX, () => google)({} as any)], [`modern:${limits.GOOGLE_RANGES_BUCKET}`, limits.MODERN_ERA_MAX * limits.GOOGLE_RANGES_LIMIT_MULTIPLIER], "d9: Google's shared bucket has its multiple here too");
+      delete process.env[limits.GOOGLE_RANGES_FLAG_ENV];
       ok(limits.MODERN_ERA_MAX < limits.MCP_RATE_LIMIT_PROFILES.rfb.brake.max, "d5: the emergency brake is still above it");
       const cart = () => { const [cb, ch] = modern("tools/call", { name: "lokal_cart_create", arguments: { ukjent: 1 } }); return post(port, "rfb", cb, { ...ch, ...at }); };
       const statuses: number[] = [];
@@ -313,6 +350,56 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
       eq([noMeta.status, noMeta.json?.error?.code], [400, -32602], "f3: the header alone is refused, with what is missing");
       await new Promise((r) => setTimeout(r, 20));
       eq(closed, 2, "f4: the version 1 server is closed after each answer");
+
+      // The session id a tool sees: one per caller, the same from call to call.
+      const at = address();
+      const idFor = async (headers: Record<string, string>, meta: Record<string, unknown> = {}) => {
+        const [b, bh] = modern("tools/call", { name: "session", arguments: {} }) as [any, Record<string, string>];
+        Object.assign(b.params._meta, meta);
+        const got = (await post(port, "own", b, { ...bh, ...at, ...headers })).json?.result?.structuredContent?.id;
+        return /^caller:[0-9a-f]{32}$/.test(got) ? got : `not an id: ${got}`;
+      };
+      const gpt = { "User-Agent": "openai-mcp/1.0" };
+      const ids = [await idFor(gpt), await idFor({ "User-Agent": "Claude-User" }), await idFor({ ...gpt, ...address() }), await idFor(gpt, { "openai/session": "s1" }), await idFor(gpt, { "openai/session": "s2" }), await idFor(gpt, { "openai/subject": "u1" })];
+      eq(new Set(ids).size, ids.length, "f5: another program, address or ChatGPT conversation is another caller");
+      eq([await idFor(gpt), await idFor(gpt, { "openai/session": "s1", "openai/subject": "u1" })], [ids[0], ids[3]], "f6: … and the same one is the same caller again");
+
+      const before = closed;
+      const running = new Promise<void>((resolve) => { started = resolve; });
+      const [slow, slowHeaders] = modern("tools/call", { name: "slow", arguments: {} });
+      const hanging = http.request({ host: "127.0.0.1", port, path: "/own", method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...slowHeaders } });
+      hanging.on("error", () => undefined);
+      hanging.end(JSON.stringify(slow));
+      await running;
+      hanging.destroy();
+      for (let i = 0; i < 100 && closed === before; i++) await new Promise((x) => setTimeout(x, 10));
+      eq(closed, before + 1, "f7: … also when the caller hangs up before the answer");
+    }
+
+    // ── g: «Med i AI-svar» counts the same as with sessions ────────────
+    {
+      const deliveries = require("./profile-ai-deliveries") as typeof import("./profile-ai-deliveries");
+      const client = { name: "claude-ai", version: "1" };
+      const ask = { name: "lokal_info", arguments: { agentId: "rer-p1" } };
+      const count = async (run: () => Promise<void>) => {
+        deliveries.__resetAiDeliveriesForTesting();
+        db.prepare("DELETE FROM profile_ai_deliveries").run();
+        await run();
+        deliveries.flushAiDeliveries(db as any);
+        return (db.prepare("SELECT COALESCE(SUM(count), 0) n FROM profile_ai_deliveries WHERE profile_id = 'rer-p1' AND channel = 'mcp'").get() as { n: number }).n;
+      };
+      const callers = Array.from({ length: 5 }, address);
+      const inSessions = await count(async () => {
+        for (const at of callers) {
+          const init = await post(port, "rfb", { jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: client } }, at);
+          for (let i = 0; i < 2; i++) await post(port, "rfb", { jsonrpc: "2.0", id: 1, method: "tools/call", params: ask }, { ...at, "Mcp-Session-Id": String(init.headers["mcp-session-id"]) });
+        }
+      });
+      const without = await count(async () => {
+        for (const at of callers) for (let i = 0; i < 2; i++) { const [b, h] = modern("tools/call", ask, client); await post(port, "rfb", b, { ...h, ...at }); }
+      });
+      eq([inSessions, without], [5, 5], "g1: five callers who ask twice each count five, in both forms");
+      deliveries.__resetAiDeliveriesForTesting();
     }
 
     // ── e: what we declare ─────────────────────────────────────────────
@@ -333,6 +420,7 @@ export async function runMcpModernEraTests(opts: { log?: boolean } = {}): Promis
       await new Promise<void>((resolve) => server!.close(() => resolve()));
     }
     initMod.__setDbForTesting(prevDb);
+    clearRegistry();
     db.close();
     for (const [k, value] of keep) { if (value === undefined) delete process.env[k]; else process.env[k] = value; }
   }
