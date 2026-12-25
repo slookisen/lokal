@@ -22,6 +22,7 @@ import { conversationService, buildRequestMeta } from "../services/conversation-
 import { slugify } from "../utils/slug";
 import { normalizeBmEventTime } from "../utils/bm-event-time";
 import { publicListableSql, hasProducerPage, failsProducerRoleGate, ownerPauseEnabled, ownerVisibilityEnforced, isAsPublicView } from "../services/agent-visibility";
+import { shownUmbrellaType } from "../services/umbrella-indexability";
 import {
   SALGSKANAL_CATEGORY_SLUGS,
   SALGSKANAL_CATEGORY_NAMES,
@@ -954,7 +955,7 @@ router.get("/search", async (req: Request, res: Response) => {
   // The markets the text asks for («bondens marked oslo»), before the producers.
   const markets = marketsAskedFor(q, hasBrowserCoords ? { lat: frontendLat, lng: frontendLng } : null, "ai");
   let results = marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable && markets.length === 0, audience: "ai" });
-  if (markets.length > 0) results = producersBesideMarkets(results, discoverMeta);
+  if (markets.length > 0) results = producersBesideMarkets(results, query, discoverMeta);
 
   // ── Auto-expanding radius ──
   // If geo-filtered and too few results, widen the search automatically.
@@ -1427,7 +1428,7 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
             id: "umbrella-members",
             name: "Produsenter i nettverket",
             description: "Liste over produsenter som er medlem av denne paraplyen.",
-            tags: ["umbrella", "members", "network", a.umbrella_type],
+            tags: ["umbrella", "members", "network", shownUmbrellaType(a.umbrella_type)],
             members: members.map(m => ({
               producer_id: m.id,
               producer_name: m.name,
@@ -1442,7 +1443,7 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
         }
         // Always expose umbrella metadata so AI clients can parse type + parent
         card.umbrella = {
-          type: a.umbrella_type,
+          type: shownUmbrellaType(a.umbrella_type),
           parent_umbrella_id: a.parent_umbrella_id || null,
           member_count: a.umbrella_member_count || 0,
         };
@@ -1470,7 +1471,7 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
             affiliations: affs.map(u => ({
               umbrella_id: u.id,
               umbrella_name: u.name,
-              umbrella_type: u.umbrella_type,
+              umbrella_type: shownUmbrellaType(u.umbrella_type),
               labels: u.labels ? (() => { try { return JSON.parse(u.labels); } catch { return []; } })() : [],
               card_url: `${getBaseUrl(req)}/api/marketplace/agents/${u.id}/card`,
               profile_url: `https://rettfrabonden.com/produsent/${slugify(u.name)}`,
@@ -6528,7 +6529,7 @@ router.get("/umbrellas", (req: Request, res: Response) => {
     // confirm, but the additional review-status filter is defensive.
     wheres.push("(umbrella_type != \'bm_venue\' OR agent_review_status = \'confirmed\')");
     const params: any[] = [];
-    if (umbrellaType) { wheres.push("umbrella_type = ?"); params.push(umbrellaType); }
+    if (umbrellaType) { wheres.push("REPLACE(umbrella_type, 'bm_venue', 'venue') = ?"); params.push(shownUmbrellaType(umbrellaType)); }
     params.push(limit);
 
     const rows = db.prepare(`
@@ -6552,7 +6553,7 @@ router.get("/umbrellas", (req: Request, res: Response) => {
         id: r.id,
         name: r.name,
         description,
-        umbrella_type: r.umbrella_type,
+        umbrella_type: shownUmbrellaType(r.umbrella_type),
         parent_umbrella_id: r.parent_umbrella_id,
         member_count: r.umbrella_member_count || 0,
         city: r.city,
@@ -6631,7 +6632,7 @@ router.get("/umbrellas/:id/members", (req: Request, res: Response) => {
     res.json({
       success: true,
       count: members.length,
-      umbrella: { id: umbrella.id, name: umbrella.name, umbrella_type: umbrella.umbrella_type },
+      umbrella: { id: umbrella.id, name: umbrella.name, umbrella_type: shownUmbrellaType(umbrella.umbrella_type) },
       members,
     });
   } catch (err: any) {
@@ -6687,7 +6688,7 @@ router.get("/producers/:id/affiliations", (req: Request, res: Response) => {
       umbrella: {
         id: r.id,
         name: r.name,
-        umbrella_type: r.umbrella_type,
+        umbrella_type: shownUmbrellaType(r.umbrella_type),
         parent_umbrella_id: r.parent_umbrella_id,
         slug: slugify(r.name),
         profile_url: `${getBaseUrl(req)}/produsent/${slugify(r.name)}`,
@@ -7767,7 +7768,7 @@ router.get("/bm-events", (req: Request, res: Response) => {
         agent_id: r.venue_agent_id,
         name: r.venue_name,
         slug: slugify(r.venue_name),
-        type: r.venue_type,
+        type: shownUmbrellaType(r.venue_type),
       },
       location_text: r.location_text,
       start_at: normalizeBmEventTime(r.start_at),

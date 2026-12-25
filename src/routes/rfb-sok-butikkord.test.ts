@@ -59,6 +59,25 @@ const SEEDS: Seed[] = [
   seed("Toten Kjøtt AS", [60.72, 10.61, "Bøverbru"], "meat", "Medister"),
   seed("Aron Mat — Kvaløysletta", [69.69, 18.87, "Kvaløysletta"], "meat", "Karbonader"),
   seed("Likanés Honning", BERGEN, "honey", "Lynghonning"),
+  // A shop in a place of two letters, among others with meat there
+  seed("Bø Gårdsslakteri", [59.41, 9.06, "Bø i Telemark"], "meat", "Lammelår"),
+  seed("Lifjellhjort", [59.42, 9.05, "Bø i Telemark"], "meat", "Hjortestek"),
+  // A shop whose name does not say the town, beside a producer whose name does; and two in a big place
+  seed("Jens Eide Slakteri", [58.25, 8.38, "Lillesand"], "meat", "Spekeskinke"),
+  seed("Gorines — Lillesand", [58.25, 8.38, "Lillesand"], "bakery", "Skolebrød"),
+  seed("Slakter Frivold", [58.15, 8.0, "Kristiansand"], "meat", "Medisterkaker"),
+  seed("Spikkeland Viltslakteri", [58.15, 8.0, "Kristiansand"], "meat", "Elgpølse"),
+  // A shop word few names have, with the place only in the town; and one that only ends a name
+  seed("Erdahl Kjøttforretning AS", [65.84, 13.19, "Mosjøen"], "meat", "Lammerull"),
+  seed("Øyfjellvilt", [65.84, 13.19, "Mosjøen"], "meat", "Elggryte"),
+  seed("Fjordslaktehuset AS", LARVIK, "meat", "Pinnekjøtt"),
+  // A place and a product in one word, among others with that product there
+  seed("Hamarhonning", HAMAR, "honey", "Sommerhonning"),
+  seed("Vikingskipet Bigård", HAMAR, "honey", "Kløverhonning"),
+  seed("Domkirkeodden", HAMAR, "honey", "Skogshonning"),
+  seed("Ostebutikken Deli", [59.91, 10.75, "Oslo"], "dairy", "Brunost"),
+  seed("Vålerenga Meieri", [59.91, 10.75, "Oslo"], "dairy", "Kremost"),
+  seed("Paaske Gård", [59.83, 10.43, "Asker"], "vegetables", "Gulrot"),
 ];
 
 const SURFACES = ["mcp", "sok", "api", "a2a"] as const;
@@ -127,21 +146,49 @@ export async function runRfbSokButikkordTests(opts: { log?: boolean } = {}): Pro
     const FISH = ["Mjøsrøye", "Stangelandet", "Åkersvika"], MEAT = ["Hedmark Svin", "Ottestadlammet", "Ridabuviltet"];
     await everywhere("fiskebutikk Hamar", FISH, "1: «fiskebutikk Hamar»");
     await everywhere("slakter i Hamar", MEAT, "1b: «slakter i Hamar»");
-    for (const q of ["Hamar fiskebutikk", "fiskehandleren på Hamar", "fiskebutikk Hamar åpningstider", "fishmonger Hamar"]) same((await on.mcp(q)).sort(), FISH, `1c: «${q}»`);
+    for (const q of ["Hamar fiskebutikk", "fiskehandleren på Hamar", "fiskebutikk Hamar åpningstider", "fiskebutikk Hamar åpent lørdag", "fishmonger Hamar"]) same((await on.mcp(q)).sort(), FISH, `1c: «${q}»`);
     for (const q of ["Hamar slakteri", "kjøttbutikk Hamar", "butcher near Hamar"]) same((await on.mcp(q)).sort(), MEAT, `1d: «${q}»`);
     // 2. A producer's name goes first
     await everywhere("Fiskebutikken Nevlunghavn", ["Fiskebutikken Nevlunghavn Brygge"], "2: the start of a name");
     same([(await on.sok("Trondheim Slaktehus"))[0], (await on.sok("Voss Gardsslakteri"))[0]], ["Trondheim Slaktehus", "Voss Gardsslakteri"], "2b: names with a place and a shop");
     same(await on.sok("Bymarka slakteri"), ["Bymarka Vilt"], "2c: a word of a name beside the shop word: a search for that name");
     same(await on.sok("fiskebutikk"), ["Fiskebutikken Nevlunghavn Brygge"], "2d: one word is read as before");
+    for (const [q, name] of [["slakteri Voss", "Voss Gardsslakteri"], ["Voss slakteri", "Voss Gardsslakteri"], ["slaktehus Trondheim", "Trondheim Slaktehus"]]) await everywhere(q, [name], `2e: the words apart in a name: «${q}»`);
+    await everywhere("ostebutikken Oslo", ["Ostebutikken Deli"], "2f: the shop word in the name, the place in the producer's town");
+    // 2g. … also with a word about the shop, or the country; 2h. … and a place of two letters, as a whole word of the name
+    for (const q of ["slakteri Voss pris", "slakteri Voss, Norge", "Voss slakteri telefon"]) same(await on.sok(q), ["Voss Gardsslakteri"], `2g: «${q}»`);
+    same([await on.sok("Bø slakteri"), await on.sok("slakter i Bø")], [["Bø Gårdsslakteri"], ["Bø Gårdsslakteri"]], "2h: «Bø»");
+    const os = marketplaceRegistry.parseNaturalQuery("slakteri Os") as any;
+    same([os.categories, os._nameQuery], [["meat"], undefined], "2h2: «Os» is not «Voss»: a search for meat there, not for a name");
+    // 2i. The shop word in the name and the place only in the town: a name search that cannot find the shop is a search for its goods there
+    for (const s of SURFACES) {
+      const there = await on[s]("slakteri Lillesand");
+      same([there[0], there.includes("Gorines — Lillesand")], ["Jens Eide Slakteri", false], `2i: «slakteri Lillesand» [${s}]`);
+    }
+    await everywhere("ostebutikk Oslo", ["Ostebutikken Deli", "Vålerenga Meieri"], "2i2: «ostebutikk» is only the start of a word in a name");
+    same((await on.sok("slakteri Kristiansand"))[0], "Spikkeland Viltslakteri", "2i3: a big place is left out of the name search, which finds the shop near it");
+    same(await on.sok("kjøttforretning Mosjøen"), ["Erdahl Kjøttforretning AS"], "2i4: the name search finds the shop by a word few names have");
+    same((await on.sok("slaktehuset Larvik")).filter((n) => /slaktehuset|Svea/.test(n)).sort(), ["Fjordslaktehuset AS", "Sveahjort"], "2i5: a shop word that only ends a name makes no name search");
     // 3. The name, with the words together or apart
     const written: Record<string, string> = {
       "ttmeat": "TT Meat", "svea hjort": "Sveahjort", "bryggebakeren": "Brygge Bakeren — Hommersåk", "bryggebakeren hommersåk": "Brygge Bakeren — Hommersåk",
       "rekoringen bergen": "REKO-ringen Bergen", "reko ringen bergen": "REKO-ringen Bergen", "totenkjøtt": "Toten Kjøtt AS", "aronmat": "Aron Mat — Kvaløysletta",
-      "likanes honning": "Likanés Honning",
+      "likanes honning": "Likanés Honning", "rekoringen i bergen": "REKO-ringen Bergen",
     };
     for (const [q, name] of Object.entries(written)) same(await on.sok(q), [name], `3: «${q}»`);
     await everywhere("ttmeat", ["TT Meat"], "3b: «ttmeat»");
+    same((await on.sok("rekoring bergen"))[0], "REKO-ringen Bergen", "3b2: «rekoring bergen»");
+    // 3c. A place and a product is a search there, not for the one with both in its name
+    await everywhere("hamar honning", ["Hamarhonning", "Vikingskipet Bigård", "Domkirkeodden"], "3c: «hamar honning»");
+    same([(marketplaceRegistry.parseNaturalQuery("reko ringerike") as any)._nameQuery, await on.sok("påske")], ["reko ringerike", []], "3d: a place that starts with «ring», and a day");
+    // 3e. Nobody the site does not show
+    fixtures.db.prepare("UPDATE agents SET is_vetted = 0 WHERE name = 'TT Meat'").run();
+    (marketplaceRegistry as any)._agentsCache = null;
+    same([await on.sok("ttmeat"), await on.mcp("ttmeat")], [[], []], "3e: not vetted, not found");
+    // 3f. «slakteri» makes a name search by itself, also when no producer has it as a word of its own
+    fixtures.db.prepare("UPDATE agents SET is_vetted = 0 WHERE name = 'Jens Eide Slakteri'").run();
+    (marketplaceRegistry as any)._agentsCache = null;
+    same(await on.sok("Voss slakteri"), ["Voss Gardsslakteri"], "3f: «Voss slakteri», with «slakteri» only inside names");
     // 4. Not a name
     const generic = (w: string) => ["gårds", "gårdsmat", "mat", "fiske", "butikken", "fiskebutikken"].includes(w);
     const NAMES = ["Gårdsmat Hansen", "Fiskebutikken Nevlunghavn", "TT Meat", "Sætre Honning"];
@@ -150,8 +197,8 @@ export async function runRfbSokButikkordTests(opts: { log?: boolean } = {}): Pro
     same(["TTMeat", "saetre honning", "sætrehonning", "gårdsmathansen"].map((q) => nameWrittenOtherwise(q, NAMES, generic)), ["TT Meat", "Sætre Honning", "Sætre Honning", "Gårdsmat Hansen"], "4b: the name in its own spelling");
     // 4c. A search is read also when the producers cannot be (as before this change)
     fixtures.db.close();
-    const unread = marketplaceRegistry.parseNaturalQuery("poteter Bodø") as any;
-    same([unread.categories, unread._nameQuery], [["vegetables"], undefined], "4c: without a database");
+    const unread = marketplaceRegistry.parseNaturalQuery("fiskebutikk Bodø") as any;
+    same([unread.categories, unread._nameQuery], [["fish"], undefined], "4c: without a database");
     // 5. The table: every shop is read as goods the search knows, and none of the words «Slik rangerer vi» calls words of names
     const goods = new Set(Object.values(PRODUCT_CATEGORY_KEYWORDS).flat());
     same([...SHOP_WORDS].filter(([w, g]) => !goods.has(g) || w !== w.toLowerCase() || ["gård", "butikk", "ysteri", "marked"].includes(w)), [], "5: the shop words");

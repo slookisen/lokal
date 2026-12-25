@@ -108,7 +108,7 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
   let results: any[] = outsideNorway ? [] : search(query, discoverMeta);
   let unmatchedTerms = discoverMeta.unmatchedTerms;
   if (markets.length > 0) {
-    results = producersBesideMarkets(results, discoverMeta);
+    results = producersBesideMarkets(results, query, discoverMeta);
     unmatchedTerms = undefined;
   }
   let lastMeta = discoverMeta;

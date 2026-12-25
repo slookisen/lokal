@@ -14,7 +14,8 @@ const GARDS = "g(?:å|aa|a)rds?";
 
 /** Words that by themselves mean direct food sales from a farm or small producer. */
 const FARM_SALES = new RegExp(
-  `${GARDS}[-\\s]?(?:s?utsal|butikk|s[ae]lg?(?![a-zæøå])|mat(?![a-zæøå])|ysteri)` +
+  // «gårdsbutikk», «gårds butikk», «gårdsprodukter»; not «Nygård butikk», nor «gårdssal» (a hall; «gardssal» is a sale)
+  `(?:${GARDS}-?|(?<![a-zæøå])g(?:å|aa|a)rds\\s)(?:s?utsalg?|butikk|salg(?![a-zæøå])|selg|mat(?![a-zæøå])|ysteri|produkt)|gards?-?sal(?![a-zæøå])` +
     "|s(?:elv|jølv|jøl)plukk|andels(?:land|jord)bruk|mark(?:eds|nads)hage|bondens mark(?:ed|nad)" +
     "|(?<![a-zæøå])reko(?:-?ring|(?![a-zæøå]))",
   "i",
@@ -22,7 +23,7 @@ const FARM_SALES = new RegExp(
 
 /** Words that mean direct sales only when the text also names a food. */
 const GENERAL_SALES =
-  /direktes[ae]lg?(?![a-zæøå])|direkte (?:til|frå|fra) (?:for)?bruk[ea]r|direkte til (?:slutt)?kund|direkte frå gard|direkte fra gård|lokal ?mat|kortreist/i;
+  /direktes[ae]lg?(?![a-zæøå])|direkte (?:til|frå|fra) (?:for)?bruk[ea]r|direkte til (?:slutt)?kund|direkte frå gard|direkte fra gård|lokal ?mat(?!er)|kortreist|torg(?:salg?(?![a-zæøå])|handel)|(?<![a-zæøå])salg?(?: av)?(?: [^.;]{1,60})? (?:fra|frå) (?:egen |eigen )?g(?:å|a)rd(?:en)?(?![a-zæøå])/i;
 
 const FOOD =
   /(?<![a-zæøå])mat(?:v|pr|sp|kultur|(?![a-zæøå]))|kjøt|(?<![a-zæøå])egg|honning|birøkt|grønn?sak|(?<![a-zæøå])bær|frukt|potet|mjølk|melk|(?<![a-zæøå])ost|yster|fisk|kylling|lamme|saft|eple|(?<![a-zæøå])urte|bakervar|bakst|bakeri|brød|sopp|vilt|pølse|syltetøy|næringsmid/i;
@@ -38,13 +39,14 @@ function textParts(v: unknown): string[] {
 /**
  * The unit's own description: `aktivitet`, then `vedtektsfestetFormaal` when it
  * says something else. Brønnøysund delivers both as lines broken at a fixed
- * width («grønn-» + «saker»), so a hyphen at a line break is joined.
+ * width («grønn-» + «saker»), so a hyphen at a line break is joined
+ * («frukt- og bær» keeps its own).
  */
 export function brregActivityText(e: { aktivitet?: unknown; vedtektsfestetFormaal?: unknown }): string | null {
   const join = (v: unknown) =>
     textParts(v)
       .join(" ")
-      .replace(/([a-zæøå])-\s+([a-zæøå])/gi, "$1$2")
+      .replace(/([a-zæøå])-\s+(?!(?:og|eller|samt)\s)([a-zæøå])/gi, "$1$2")
       .replace(/\s+/g, " ")
       .trim();
   const a = join(e.aktivitet);
@@ -59,5 +61,5 @@ export function directSalesWord(activity: string | null, name: string | null): s
   if (farm) return farm[0].toLowerCase();
   const text = activity ?? "";
   const general = GENERAL_SALES.exec(text);
-  return general && FOOD.test(text.replace(/lokal ?mat/gi, " mat ")) ? general[0].toLowerCase() : null;
+  return general && FOOD.test(text.replace(/lokal ?mat(?!er)/gi, " mat ")) ? general[0].toLowerCase() : null;
 }

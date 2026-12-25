@@ -544,7 +544,7 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
       ? marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable && markets.length === 0, countUnmatched: false, audience: "ai" })
       : [];
     const unmatchedTerms = markets.length > 0 ? undefined : discoverMeta.unmatchedTerms;
-    const results = markets.length > 0 ? producersBesideMarkets(found, discoverMeta) : unmatchedTerms ? [] : found;
+    const results = markets.length > 0 ? producersBesideMarkets(found, query, discoverMeta) : unmatchedTerms ? [] : found;
     // The answer's copy of the rows: page code and scraped menus in a stored
     // description are left out, as /search and /discover do. A copy, because
     // the rows are shared with other requests.

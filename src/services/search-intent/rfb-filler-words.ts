@@ -80,6 +80,7 @@ export const NO_PRODUCT_WORDS: ReadonlySet<string> = new Set([
   "kortreist",
   // «brakstad kjøtt åpningstider»: when it is open, not what is sold
   "åpningstid", "åpningstider", "åpningstidene", "opningstider", "åpent", "åpen", "ope",
+  "mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag", "søndag", "laurdag", "sundag",
 ]);
 
 /**
@@ -204,7 +205,7 @@ export const SHOP_WORDS: ReadonlyMap<string, string> = new Map(([
   ["fisk", ["fiskebutikk", "fiskebutikken", "fiskebutikker", "fiskebutikkar", "fiskbutikk", "fiskehandler", "fiskehandleren", "fiskehandlere", "fiskehandlar",
     "fiskhandler", "fiskhandleren", "fiskhandlern", "fiskehandel", "fiskehandelen", "fiskeutsalg", "fiskeutsalget", "fiskeforretning", "fiskeforretninger",
     "fiskemottak", "sjømatbutikk", "sjømatbutikken", "sjømatutsalg", "fishmonger", "fishmongers"]],
-  ["kjøtt", ["slakter", "slakteren", "slaktere", "slaktar", "slakteri", "slakteriet", "slakterier", "slaktehus", "slakthus", "slakterbutikk", "slakterforretning",
+  ["kjøtt", ["slakter", "slakteren", "slaktere", "slaktar", "slakteri", "slakteriet", "slakterier", "slaktehus", "slaktehuset", "slakthus", "slakterbutikk", "slakterforretning",
     "kjøttbutikk", "kjøttbutikken", "kjøttbutikker", "kjøttforretning", "kjøttforretninger", "kjøtthandel", "kjøttutsalg", "kjøttutsalget", "butcher", "butchers"]],
   ["ost", ["ostebutikk", "ostebutikken", "ostebutikker", "ostehandel", "osteforretning", "osteutsalg", "osteutsalget"]],
   ["bakeri", ["bakehus", "bakehuset", "bakerbutikk", "bakerutsalg", "bakerforretning", "bakerier", "bakeriene", "bakeriutsalg"]],
@@ -223,6 +224,13 @@ export const SHOP_WORDS: ReadonlyMap<string, string> = new Map(([
  * gave three producers with «Norway» in their name. Lower case.
  */
 export const COUNTRY_WORDS: ReadonlySet<string> = new Set(["norge", "noreg", "norway"]);
+
+/**
+ * What somebody wants to know about a shop they have named: «slakteri Voss
+ * pris» still asks for Voss Gardsslakteri. Only shopWordsAsGoods
+ * (marketplace-registry.ts) reads them.
+ */
+export const ASKED_ABOUT_WORDS: ReadonlySet<string> = new Set(["pris", "priser", "telefon", "telefonnummer", "adresse", "kontakt"]);
 
 /**
  * Slice I-W4: common question words the lists above lack, the nynorsk forms

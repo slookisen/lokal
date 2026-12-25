@@ -712,6 +712,12 @@ export async function runRouteCorridorTests(opts: { log?: boolean } = {}): Promi
       });
       eq(r.stops.map((s) => s.id).sort(), ["p-beer", "p-wine"],
         "d8: drinkOnly narrows the corridor to drink producers (both, no subcategory filter)");
+      seedAgents(db, [{ id: "p-mikro", name: "Rutemikro", city: "Hamar", lat: 59.5, lng: 10.03, precision: "address", categories: ["Mikrobryggeri"] }]);
+      __clearRouteCacheForTesting();
+      const written = await corridorSearch({ from: "Oslo", to: "Trondheim", provider, rfbDb: db, maxDetourKm: 20, minSeparationKm: 0, drinkOnly: true, sources: ["rfb"] });
+      eq(written.stops.some((s) => s.id === "p-mikro"), true, "d8b: a producer whose category is «Mikrobryggeri» is a drink producer");
+      db.prepare("DELETE FROM agents WHERE id = 'p-mikro'").run();
+      __clearRouteCacheForTesting();
 
       // ── Fase 5a/5b: the six-value SUBCATEGORY taxonomy ─────────────────
       //

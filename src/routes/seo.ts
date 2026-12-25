@@ -19,8 +19,9 @@
 
 import { resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
 import express, { Router, Request, Response, NextFunction } from "express";
+import { createHash } from "node:crypto";
 import { RFB_CHATGPT_APP_URL, RFB_CLAUDE_CONNECTOR_URL } from "../config/distribution-channels";
-import { marketplaceRegistry, PRODUCT_CATEGORY_KEYWORDS, isPlaceWord, type DiscoverMeta } from "../services/marketplace-registry";
+import { marketplaceRegistry, PRODUCT_CATEGORY_KEYWORDS, isPlaceWord, sameCategoryKey, type DiscoverMeta } from "../services/marketplace-registry";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { resolveRouteIntent } from "../services/route-intent";
 import { productAutoSyncEnabled } from "../services/product-import/auto-sync";
@@ -98,7 +99,7 @@ import { normalizeBmEventTime } from "../utils/bm-event-time";
 import { HIDDEN_CONTACT_NOTE_NB, publicListableSql, isPubliclyListable, isAsPublicView, failsProducerRoleGate, isAgentIdPubliclyVisible, ownerPauseEnabled, ownerVisibilityEnforced, isProfileOwnerHidden, ownerHiddenChoices, ownerHiddenAgentIds, isAwaitingSelfRegisteredReview } from "../services/agent-visibility";
 import { verifyOwnerSession, isVerifiedOwner } from "./owner-portal";
 import { ownerShellLinks } from "../owner-ui/shell";
-import { umbrellaHasContent, indexableUmbrellas } from "../services/umbrella-indexability";
+import { umbrellaHasContent, indexableUmbrellas, shownUmbrellaType } from "../services/umbrella-indexability";
 // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt:
 // rating markup, Offer return/shipping terms, the visible rating text and
 // whether the producer page has Product nodes (S6 del B).
@@ -111,6 +112,7 @@ import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
 import {
   SALGSKANAL_CATEGORY_SLUGS,
   SALGSKANAL_CATEGORY_NAMES,
+  saysOwnFarmShop,
   type SalgskanalCategorySlug,
 } from "../services/salgskanal-matcher";
 import { addUtmParams, withRequestQuery } from "../utils/url-utm";
@@ -510,7 +512,7 @@ function buildUmbrellaHomeSection(lang: Lang, limit: number = 6, wrap: boolean =
         SELECT id, name, umbrella_type, umbrella_member_count
         FROM agents
         WHERE umbrella_type IS NOT NULL
-          AND umbrella_type != 'venue'
+          AND umbrella_type NOT IN ('venue', 'bm_venue')
           AND is_active = 1
           AND parent_umbrella_id IS NULL
         ORDER BY COALESCE(umbrella_member_count, 0) DESC, name ASC
@@ -2233,6 +2235,11 @@ router.get("/", async (req: Request, res: Response) => {
         categoryCounts[c] = (categoryCounts[c] || 0) + 1;
       });
     });
+    // The number beside a kind of goods is what its search finds: «kjøtt» counts as meat (sameCategoryKey).
+    const goodsCounts: Record<string, number> = Object.fromEntries(Object.keys(CATEGORY_MAP).map((key) => {
+      const values = new Set(Object.keys(categoryCounts).filter((stored) => sameCategoryKey(stored, key)));
+      return [key, agents.filter((a: any) => (a.categories || []).some((c: string) => values.has(c))).length];
+    }));
 
     // PR-85: marketplaceRegistry.getActiveAgents() does NOT populate
     // isClaimed (that's only set at API-response time in marketplace.ts:854).
@@ -2267,7 +2274,7 @@ router.get("/", async (req: Request, res: Response) => {
     // deliberately not folded in here.
     const categoryChips = Object.entries(CATEGORY_MAP)
       .map(([_key, val]) => {
-        const count = categoryCounts[_key] || 0;
+        const count = goodsCounts[_key] || 0;
         return `<a href="${localizedPath("/sok", lang)}?q=${encodeURIComponent(val.name.toLowerCase())}" class="chip">${val.emoji} ${escapeHtml(catLabel(_key, lang))} (${count})</a>`;
       }).join("");
 
@@ -2378,7 +2385,7 @@ router.get("/", async (req: Request, res: Response) => {
           samtalerHref: "/samtaler",
           chatgptUrl: RFB_CHATGPT_APP_URL,
           claudeUrl: RFB_CLAUDE_CONNECTOR_URL,
-          goods: Object.entries(CATEGORY_MAP).map(([key, val]) => ({ key, label: catLabel(key, lang), query: val.name.toLowerCase(), count: categoryCounts[key] || 0 })),
+          goods: Object.entries(CATEGORY_MAP).map(([key, val]) => ({ key, label: catLabel(key, lang), query: val.name.toLowerCase(), count: goodsCounts[key] || 0 })),
           featured: pickFrontPageProducers(agents, lang),
           verifiedHref: localizedPath("/verifisert-av-eier", lang),
           selgerHref: "/selger",
@@ -2401,7 +2408,7 @@ router.get("/", async (req: Request, res: Response) => {
     if (isRfbForsideV2Enabled()) {
       const v2Lang: V2Lang = lang === "en" ? "en" : "no";
       const v2Chips = Object.entries(CATEGORY_MAP)
-        .map(([key, val]) => `<a href="${localizedPath("/sok", lang)}?q=${encodeURIComponent(val.name.toLowerCase())}" class="chip">${catEmoji(key)} ${escapeHtml(catLabel(key, lang))} (${categoryCounts[key] || 0})</a>`)
+        .map(([key, val]) => `<a href="${localizedPath("/sok", lang)}?q=${encodeURIComponent(val.name.toLowerCase())}" class="chip">${catEmoji(key)} ${escapeHtml(catLabel(key, lang))} (${goodsCounts[key] || 0})</a>`)
         .join("");
       const v2FaqHtml = renderRfbFrontPageFaqV2(lang);
       const v2Content = renderRfbForsideV2({
@@ -5080,7 +5087,8 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
       ? `<div class="sk-grid">${cards}</div>`
       : `<div class="sk-empty"><p>${emptyText}</p></div>`;
 
-    const title = `${name} — ${countLabel} | ${getConfig().display_name}`;
+    // «gårdsutsalg» is searched for as often as «gårdsbutikk», and is the same page.
+    const title = lang === "no" && slug === "gardsbutikk" ? `Gårdsutsalg og gårdsbutikker i Norge — ${countLabel}` : `${name} — ${countLabel} | ${getConfig().display_name}`;
     const metaDesc = `${intro} ${countLabel}.`;
 
     const jsonLd = {
@@ -5957,7 +5965,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
 
     recordAiPageDelivery(req, res, "ai_page_list", cityAgents.map((a: any) => a.id));
     res.send(shell(
-      t(lang, "city.title", { city: cityName }),
+      cityPageTitle(lang, cityName, cityAgents),
       t(lang, "city.description", { count: cityAgents.length, city: cityName }),
       content,
       { canonical: cityCanonicalUrl, jsonLd: jsonLdItems, extraCss: (newLook ? rfbListerV2Css() : CITY_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : "")) + (links ? pageLinksCss(newLook) : ""), lang, pathForAlternate: "/" + citySlug, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
@@ -6690,6 +6698,13 @@ export function buildBreadcrumbJsonLd(items: Array<{ name: string; url: string }
   };
 }
 
+/** Title of a place page: the words people search for. «gårdsutsalg» only where the name or text the page shows for a producer says it. */
+function cityPageTitle(lang: Lang, city: string, producers: readonly any[]): string {
+  if (lang !== "no") return t(lang, "city.title", { city });
+  const shop = producers.some((a) => saysOwnFarmShop(String(a.name || "")) || saysOwnFarmShop(cardDescription(a, "no")));
+  return `${shop ? "Lokalmat og gårdsutsalg" : "Lokalmat"} i ${city}${producers.length >= 3 ? ` — ${producers.length} produsenter` : ""}`;
+}
+
 // ─── dev-request 2026-07-19-en-produsentsider-engelsk-innhold ──────────────
 // /en/produsent/<slug> pages were reusing the NB <title> and meta-description
 // almost verbatim (Google flags them as thin duplicates of /produsent/<slug>).
@@ -6702,6 +6717,29 @@ export function buildBreadcrumbJsonLd(items: Array<{ name: string; url: string }
 // the dev-request spec.
 
 /**
+ * What a producer page shows that people search for next to the name, in the
+ * title's words: «åpningstider, adresse og varer». "" with fewer than two.
+ */
+export function titleFacts(has: { hours: boolean; address: boolean; products: boolean; phone: boolean }): string {
+  const words = [has.hours && "åpningstider", has.address && "adresse", has.products && "varer", has.phone && "telefon"].filter(Boolean).slice(0, 3) as string[];
+  return words.length < 2 ? "" : `${words.slice(0, -1).join(", ")} og ${words[words.length - 1]}`;
+}
+
+/** True when an address says where to go: a house number, not only the town and postcode or a PO box. */
+export function hasStreetAddress(address: unknown): boolean {
+  return typeof address === "string" && /\d/.test(address.replace(/\b(postboks|p\.?\s?b\.?)\s*\d+/gi, "").replace(/\b\d{4}(?=\s+\p{L}|\s*$)/gu, ""));
+}
+
+/**
+ * Half of the producer pages carry titleFacts() in the title, by their slug
+ * (A2A dev-request 2026-12-25-rfb-titler-etter-sok): the other half is what the
+ * clicks are compared with. A2A scripts/title-test-report.py splits the same way.
+ */
+export function inTitleTest(slug: string): boolean {
+  return createHash("sha256").update(slug).digest()[0] % 2 === 1;
+}
+
+/**
  * Producer-page <title>. NB output is unchanged. EN output gets a distinct
  * fallback suffix when cityName is empty, so an English page for a cityless
  * agent no longer renders a title byte-identical to the NB page's title.
@@ -6711,8 +6749,15 @@ export function buildProducerPageTitle(
   cityName: string,
   lang: Lang,
   updatedAtDate: Date | null,
-  now: Date = new Date()
+  now: Date = new Date(),
+  facts: string = ""
 ): string {
+  if (facts && lang === "no") {
+    const name = cityName ? nameForPlaceSentence(agentName, cityName) : agentName;
+    // «Bakeriet i Lom», not «Bakeriet i Lom i Lom».
+    const saysTown = !cityName || ` ${name.toLowerCase()}`.endsWith(` ${cityName.toLowerCase()}`);
+    return `${name}${saysTown ? "" : ` i ${cityName}`}: ${facts}`;
+  }
   let suffix: string;
   if (cityName) {
     suffix = t(lang, "producer.title_suffix", { city: cityName });
@@ -6729,8 +6774,21 @@ export function buildProducerPageTitle(
 }
 
 /**
- * Producer-page <meta name="description">. NB output is unchanged (still
- * built from the raw NB `safeDescription` via safeMetaDescription()). EN
+ * A producer's longer text as a page description: whole sentences up to about
+ * 200 characters, or the first sentence cut at a word when it alone is longer.
+ */
+export function aboutAsMetaDescription(about: string): string {
+  const text = about.replace(/\s+/g, " ").trim();
+  if (text.length <= 200) return text;
+  const head = text.slice(0, 200);
+  const end = Math.max(...[". ", "! ", "? "].map((m) => head.lastIndexOf(m)));
+  return end >= 60 ? head.slice(0, end + 1) : `${head.slice(0, head.lastIndexOf(" ")).replace(/[\s,;:–-]+$/, "")}…`;
+}
+
+/**
+ * Producer-page <meta name="description">. NB output is built from the raw NB
+ * `safeDescription` via safeMetaDescription(); the page passes the start of the
+ * longer text (aboutAsMetaDescription) for a profile without one. EN
  * output is built ENTIRELY from structured/templated fields — agentName,
  * cityName, primaryCategory, productCount — and never touches
  * safeDescription/rawDescription, so untranslated NB prose can never leak
@@ -7455,7 +7513,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // optional venues list, member-producer grid. JSON-LD uses Organization
     // type with `member` (reverse direction of producer's `memberOf`).
     if (isUmbrella) {
-      const umbType = umbrellaRow.umbrella_type as string;
+      const umbType = shownUmbrellaType(umbrellaRow.umbrella_type);
       const umbTypeNo: Record<string, string> = {
         "market_network": "Marked-nettverk",
         "venue": "Salgsvenue",
@@ -7560,7 +7618,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       let bmEventsJsonLd: any[] = [];
       try {
         // Decide whether this umbrella participates in the BM tree.
-        const isVenue = umbrellaRow.umbrella_type === "venue";
+        const isVenue = umbType === "venue";
         const isLokallag = umbrellaRow.umbrella_type === "market_network" && !!umbrellaRow.parent_umbrella_id;
         const isNational = agent.name.toLowerCase() === "bondens marked norge";
 
@@ -7597,11 +7655,14 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             `).all(nowIso) as any[];
             const weekIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
             const monthIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+            // The same market days as the list above: none at a place that is not confirmed.
+            const countSql = `SELECT COUNT(*) AS c FROM bm_market_events e INNER JOIN agents a ON a.id = e.venue_agent_id
+              WHERE e.start_at >= ? AND e.start_at <= ? AND (a.umbrella_type != 'bm_venue' OR a.agent_review_status = 'confirmed')`;
             const countWeek = umbDb.prepare(
-              "SELECT COUNT(*) AS c FROM bm_market_events WHERE start_at >= ? AND start_at <= ?"
+              countSql
             ).get(nowIso, weekIso) as { c: number } | undefined;
             const countMonth = umbDb.prepare(
-              "SELECT COUNT(*) AS c FROM bm_market_events WHERE start_at >= ? AND start_at <= ?"
+              countSql
             ).get(nowIso, monthIso) as { c: number } | undefined;
             if ((countWeek?.c || 0) > 0 || (countMonth?.c || 0) > 0) {
               bmEventsCountHeader = `<div class="bm-events-counts">
@@ -7741,7 +7802,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       }) : umbContent;
       return res.send(shell(
         `${agent.name} — ${getConfig().display_name}`,
-        aboutText || `${umbTypeBadge} på rettfrabonden.com med ${umbrellaChildren.length} medlemsprodusenter`,
+        aboutText || `${umbTypeBadge} på rettfrabonden.com${umbrellaChildren.length ? ` med ${umbrellaChildren.length} medlemsprodusenter` : ""}`,
         // S-A4: the hidden trap link, only while the switch is on.
         umbPage + (emailView === null ? "" : emailTrapLinkFor("rfb")),
         {
@@ -8860,8 +8921,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // try-block's scope — keeps this slice's diff isolated from the
     // unrelated related-producers try/catch.
     const primaryCategory = ((agent.categories as string[] | undefined) || [])[0] || "";
-    const pageTitle = buildProducerPageTitle(agent.name, cityName, lang, updatedAtDate);
-    const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription, primaryCategory, productsList.length);
+    const pageTitle = buildProducerPageTitle(agent.name, cityName, lang, updatedAtDate, new Date(), !inTitleTest(slugify(agent.name)) ? "" : titleFacts({
+      hours: hoursList.length > 0 || hoursText !== "", address: hasStreetAddress(k.address), products: productsList.length >= 3, phone: isDisplayablePhone(k.phone),
+    }));
+    const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription || aboutAsMetaDescription(safeAbout), primaryCategory, productsList.length);
 
     recordAiPageDelivery(req, res, "ai_page_profile", [agent.id]);
     recordAiProfileClick(req, res, agent.id);

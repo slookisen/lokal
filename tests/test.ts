@@ -10624,7 +10624,7 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
 
   // Test 4.10: agent-card includes umbrella metadata block when role is umbrella
   assertTrue(
-    /card\.umbrella = \{[\s\S]{0,200}type: a\.umbrella_type/.test(cardBody),
+    /card\.umbrella = \{[\s\S]{0,200}type: shownUmbrellaType\(a\.umbrella_type\)/.test(cardBody),
     "phase5.11-a2.5: agent-card adds top-level umbrella metadata block for umbrellas"
   );
 
@@ -11738,8 +11738,8 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     "phase5.11-a6: query filters parent_umbrella_id IS NULL (national-level only)"
   );
   assertTrue(
-    /umbrella_type != 'venue'/.test(seoSrc),
-    "phase5.11-a6: query excludes venue-type umbrellas"
+    /umbrella_type NOT IN \('venue', 'bm_venue'\)/.test(seoSrc),
+    "phase5.11-a6: query excludes market places, also those the event scraper found"
   );
   assertTrue(
     /umbRows\.length > 0/.test(seoSrc),
@@ -17880,7 +17880,7 @@ console.log("\n── PR-99: openai-apps-challenge + read-only MCP annotations �
   // grep can't accidentally match the outer tool-config `title:` line.
   assertTrue(
     mcpSrcPr99.includes(
-      'annotations: {\n        title: "Search local food producers",\n        readOnlyHint: true,'
+      'annotations: {\n        title: "Find local food and farm shops in Norway",\n        readOnlyHint: true,'
     ),
     "pr99-B: lokal_search tool annotations declare readOnlyHint: true"
   );
@@ -46934,6 +46934,15 @@ runSerial(async () => {
     failed += si.failed;
     for (const f of si.failures) failures.push("search-insights: " + f);
     console.log(`  search-insights: ${si.passed} passed, ${si.failed} failed`);
+
+    // A2A dev-request 2026-12-25-rfb-berikelse-etter-sok-og-feil: what is visibly wrong on a profile.
+    const { runRfbProfileFaultsTests } = require("../src/services/rfb-profile-faults.test") as
+      typeof import("../src/services/rfb-profile-faults.test");
+    const pf = runRfbProfileFaultsTests();
+    passed += pf.passed;
+    failed += pf.failed;
+    for (const f of pf.failures) failures.push("rfb-profile-faults: " + f);
+    console.log(`  rfb-profile-faults: ${pf.passed} passed, ${pf.failed} failed`);
   } catch (err: any) {
     failed++;
     failures.push("search-consoles: unexpected error: " + String(err?.message || err));
@@ -54205,6 +54214,20 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-synlig-faq-og-fylkessider: unexpected error: " + String(err?.message || err));
+  }
+
+  // Page titles in the words people search for (A2A dev-request 2026-12-25-rfb-titler-etter-sok)
+  try {
+    const { runRfbTitlerEtterSokTests } = require("../src/routes/rfb-titler-etter-sok.test") as
+      typeof import("../src/routes/rfb-titler-etter-sok.test");
+    const tes = await runRfbTitlerEtterSokTests({ log: false });
+    passed += tes.passed;
+    failed += tes.failed;
+    for (const f of tes.failures) failures.push("rfb-titler-etter-sok: " + f);
+    console.log(`  rfb-titler-etter-sok: ${tes.passed} passed, ${tes.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-titler-etter-sok: unexpected error: " + String(err?.message || err));
   }
 });
 

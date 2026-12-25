@@ -66,7 +66,7 @@ import {
 } from "./search-intent/norwegian-query";
 // Slice I-W4: the search's own filler words, shared with the geocoder. Pure, same rule.
 import {
-  COUNTRY_WORDS, FARM_SHOP_TAG, FILLER_WORDS, SHOP_WORDS, isFillerNoPlaceAt, LOCAL_FOOD_WORDS, localFoodIntent, NO_PRODUCT_WORDS, QUALIFIER_WORDS,
+  ASKED_ABOUT_WORDS, COUNTRY_WORDS, FARM_SHOP_TAG, FILLER_WORDS, SHOP_WORDS, isFillerNoPlaceAt, LOCAL_FOOD_WORDS, localFoodIntent, NO_PRODUCT_WORDS, QUALIFIER_WORDS,
 } from "./search-intent/rfb-filler-words";
 import { producerPlaceFylke } from "./producer-fylke";
 import { FYLKE_BOUNDS, inBounds } from "./fylke-bounds";
@@ -74,6 +74,7 @@ import { rfbPlaceGazetteer } from "./rfb-search-area";
 import { productNameMatch, type ProductNameMatch } from "../utils/product-name-match";
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { isCategoryLabel } from "../utils/category-label";
+import { matCategoryWords } from "./rfb-mat-landing";
 import { safeHonestCatalogCount } from "./honest-count";
 import { registeredMcpTools } from "./mcp-tool-manifest";
 import { agentCardProvider } from "./company-legal";
@@ -875,14 +876,12 @@ class MarketplaceRegistry {
     if (inArea) {
       const there = candidates.map(inArea);
       if (there.every((t) => t === null)) return candidates;
-      if (there.includes(true)) {
-        const { _nameQuery, _fylker } = query as any;
-        const asked = new Set(foldProducerName(`${_nameQuery ?? ""} ${_fylker.join(" ")}`).split(" "));
-        const wholeName = (a: RegisteredAgent) => foldProducerName(a.name).split(" ").every((w) => asked.has(w));
-        return candidates.filter((a, i) => there[i] ?? wholeName(a));
-      }
-      // One in a town we do not know may still stand on the map there.
-      const onMap = candidates.filter((a, i) => there[i] === null && a.location);
+      const { _nameQuery, _fylker } = query as any;
+      const asked = new Set(foldProducerName(`${_nameQuery ?? ""} ${_fylker.join(" ")}`).split(" "));
+      const askedFor = (name: string) => foldProducerName(name).split(" ").every((w) => asked.has(w));
+      if (there.includes(true)) return candidates.filter((a, i) => there[i] ?? askedFor(a.name));
+      // One asked for by its name («Honning i Nord Troms») may still stand on the map there.
+      const onMap = candidates.filter((a, i) => there[i] === null && a.location && askedFor(a.name.split(" — ")[0]));
       if (onMap.length > 0) return onMap;
       if (meta) meta.geoRelaxed = true;
       return candidates;
@@ -1012,7 +1011,7 @@ class MarketplaceRegistry {
     const qtySplit = splitQueryQuantity(query);
     if (qtySplit.product) query = qtySplit.product;
     // «rekoringen Bergen»: the names say «REKO-ringen».
-    query = query.replace(/(?<![\p{L}\p{N}])reko\s?ring(?=en|er|ene|\s|$)/giu, "REKO-ring");
+    query = query.replace(/(?<![\p{L}\p{N}])reko\s?ring(?=(?:en)?(?![\p{L}\p{N}]))/giu, "REKO-ring");
     query = shopWordsAsGoods(query);
     const q = query.toLowerCase().replace(/[?!.,]/g, "");
 
@@ -1521,7 +1520,8 @@ class MarketplaceRegistry {
     // word a place counts as part of a name too: «totenkjøtt», «Toten Kjøtt».
     const nameWords = String((parsed as any)._nameQuery ?? "").toLowerCase().split(/\s+/).filter(Boolean);
     const named = nameWords.length > 0 && publicNames().some(n => nameWords.every(w => n.includes(w)));
-    if (!named && !asksForLocalFood && !(oneWord && isPlace(plain[0]))) {
+    const saysNothingElse = !oneWord && plain.every(w => isPlace(w) || nameFiller(w) || skipWords.has(w) || GENERIC_NAME_WORDS.has(w) || isCategoryOrTagWord(w, categoryMap, tagMap));
+    if (!named && !asksForLocalFood && !saysNothingElse && !(oneWord && (isPlace(plain[0]) || nameFiller(plain[0])))) {
       const name = nameWrittenOtherwise(query, publicProducerRows().map(r => r.name), (w) =>
         isPlace(w) ? !oneWord : skipWords.has(w) || GENERIC_NAME_TOKENS.has(w) || GENERIC_NAME_WORDS.has(w) || LOCAL_FOOD_WORDS.has(w)
           || SHOP_WORDS.has(w) || nameFiller(w) || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w));
@@ -2920,20 +2920,39 @@ const PRODUCT_TERM_EXCLUSIONS = new Set<string>([
  */
 const PRODUCER_KIND_TERMS: ReadonlySet<string> = new Set(["bakeri", "bakeriet"]);
 
-// ── Category keys the platform has replaced (slice I-W) ─────────────────
-// A replaced key, to the key the platform stores now. 41 live producers still
-// carry «bread» from the first seeds (2026-10-17), and lokal_discover's frozen
-// description lists «bread», so a search for either key finds both.
-const REPLACED_CATEGORY_KEYS: Readonly<Record<string, string>> = { bread: "bakery" };
+// ── A category written in another way than the platform's key ───────────
+// Slice I-W: the platform replaced the key «bread» with «bakery»; 41 live producers still carry the old
+// one (2026-10-17), and lokal_discover's frozen description lists it, so a search for either finds both.
+// 2026-12-25: 182 producers carry the Norwegian word instead of a key («kjøtt» 44, forms of «bakeri» 77), as
+// the discovery job was never told which words to use, and no category search found them. The list is the
+// one the pages per kind of goods read (matCategoryWords), so the search and those pages agree.
 
-function categoryKey(value: string): string {
-  const k = value.trim().toLowerCase();
-  return Object.prototype.hasOwnProperty.call(REPLACED_CATEGORY_KEYS, k) ? REPLACED_CATEGORY_KEYS[k] : k;
+// The two sides are not alike. A stored «vilt» is meat, but a search for «vilt» must not give every meat
+// producer: only a word for the whole category is read as its key when somebody searches for it.
+// «sjømat» and «seafood» are the whole fish category here, as the search reads «sjømat», «krabbe» and
+// «blåskjell» as fish (PRODUCT_CATEGORY_KEYWORDS); a page headed «Fisk» must not list a shellfish seller.
+const WHOLE_CATEGORY_WORDS: ReadonlyMap<string, string> = new Map([
+  ["bread", "bakery"], ["bakeri", "bakery"], ["bakervarer", "bakery"], ["bakevarer", "bakery"],
+  ["kjøtt", "meat"], ["fisk", "fish"], ["sjømat", "fish"], ["seafood", "fish"], ["grønnsaker", "vegetables"], ["frukt", "fruit"],
+  ["bær", "berries"], ["meieri", "dairy"], ["egg", "eggs"], ["honning", "honey"], ["urter", "herbs"], ["drikke", "beverages"],
+]);
+
+const plainCategory = (value: string): string => value.normalize("NFC").trim().toLowerCase();
+
+/** What a stored category counts as: itself, and the key or keys it means. */
+function storedCategoryKeys(stored: string): string[] {
+  const plain = plainCategory(stored);
+  return [plain, ...matCategoryWords(plain).map((word) => WHOLE_CATEGORY_WORDS.get(word) ?? word)];
 }
 
-/** True when two category values are the same key, a replaced key counting as its successor («bread» = «bakery»). */
-export function sameCategoryKey(a: string, b: string): boolean {
-  return categoryKey(a) === categoryKey(b);
+/**
+ * True when a producer's stored category is the searched one, however either is
+ * written: «kjøtt», «vilt» and «meat» are all found by «meat» and by «kjøtt»,
+ * and «vilt» finds only «vilt».
+ */
+export function sameCategoryKey(stored: string, searched: string): boolean {
+  const plain = plainCategory(searched);
+  return storedCategoryKeys(stored).includes(WHOLE_CATEGORY_WORDS.get(plain) ?? plain);
 }
 
 /**
@@ -3296,7 +3315,7 @@ export function findExplicitProducerNames(query: string, isGenericWord: (w: stri
   const foldedQuery = foldProducerName(query);
   // «honning i Nord-Norge» and «honning i Nord-Jæren» do not name «Honning i Nord».
   const nordIsPartOfAPlace = foldProducerName(query.replace(/(?<!\p{L})nord-(?=\p{L})/giu, "nord0"))
-    .replace(/ nord (?=(?:norge|noreg|trondelag) )/g, " nord0");
+    .replace(/ nord (?=(?:norge|noreg|trondelag|odal|fron|aurdal) )/g, " nord0");
   if (foldedQuery.trim().length < 4) return [];
   // A matching name has at least one non-generic word, and that word is in
   // the query — so a query of only generic words ("poteter Bodø") cannot
@@ -3324,32 +3343,31 @@ export function findExplicitProducerNames(query: string, isGenericWord: (w: stri
 }
 
 /** The public producers; [] when they cannot be read. */
-function publicProducerRows(): Array<{ id: string; name: string }> {
+function publicProducerRows(): Array<{ id: string; name: string; city: string }> {
   try {
-    return (getDb().prepare(`SELECT id, name FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
-      .all() as Array<{ id: string; name: string | null }>).map((r) => ({ id: r.id, name: String(r.name ?? "") }));
+    return (getDb().prepare(`SELECT id, name, city FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
+      .all() as Array<{ id: string; name: string | null; city: string | null }>).map((r) => ({ id: r.id, name: String(r.name ?? ""), city: String(r.city ?? "") }));
   } catch {
     return [];
   }
 }
 
-/** Their names, lower case. */
-const publicProducerNames = (): string[] => publicProducerRows().map((r) => r.name.toLowerCase());
-
 /**
  * «fiskebutikk Hamar» read as «fisk Hamar» (SHOP_WORDS), when the search names
  * no producer: none of its other words stands in a producer name, apart from
- * places, filler and category words, and it is or holds no producer's own name
- * («Dullum slakteri», «Trondheim Slaktehus»). A search of one word is read as
+ * places, filler and category words, it is or holds no producer's own name
+ * («Dullum slakteri»), and no producer has all its words in the name, or in the
+ * name and the town («slakteri Voss», «ostebutikken Oslo»). A search of one word is read as
  * before, and so is one with a word of names («gård», «butikk»), as «Slik
  * rangerer vi» says.
  */
 function shopWordsAsGoods(query: string): string {
   const words = query.split(/\s+/).filter(Boolean);
   const low = words.map((w) => w.replace(/[.,!?]/g, "").toLowerCase());
-  if (words.length < 2 || !low.some((w) => SHOP_WORDS.has(w))) return query;
+  if (low.filter(Boolean).length < 2 || !low.some((w) => SHOP_WORDS.has(w))) return query;
   const isPlace = placeWordTest(query);
-  const names = publicProducerNames();
+  const rows = publicProducerRows().map((r) => ({ name: r.name.toLowerCase(), city: r.city.toLowerCase() }));
+  const names = rows.map((r) => r.name);
   const all = names.join("\n");
   const others = [...new Set(low)].filter((w) => w.length >= 3 && !SHOP_WORDS.has(w) && !isPlace(w) && !FILLER_WORDS.has(w)
     && !ENGLISH_SKIP_WORDS.includes(w) && !isCategoryOrTagWord(w, PRODUCT_CATEGORY_KEYWORDS, {}) && !isEnglishFoodWord(w));
@@ -3359,7 +3377,19 @@ function shopWordsAsGoods(query: string): string {
     const own = ` ${name.split(/\s+[—–-]\s+/)[0]} `;
     return own.includes(search) || (search.includes(own) && own.split(" ").some((w) => SHOP_WORDS.has(w)) && own.trim().includes(" "));
   });
-  return named ? query : words.map((w, i) => SHOP_WORDS.get(low[i]) ?? w).join(" ");
+  // «Bø» and «Os» are places too, but only as a whole word of the name: «Os» is in «Voss» and «Bø» in many towns.
+  const said = [...new Set(low)].filter((w) => (w.length >= 3 || (w.length === 2 && isPlace(w))) && !FILLER_WORDS.has(w) && !COUNTRY_WORDS.has(w) && !ASKED_ABOUT_WORDS.has(w));
+  // It stays a name search only where that search finds the producer. The shop word must be a whole word of some name, or
+  // «slakteri», the one in parseNaturalQuery's nameIndicators: «ostebutikk» is only the start of «Ostebutikken». The town counts when
+  // the name search leaves the place out (NAME_PASS_PLACE_WORDS: «slakteri Kristiansand») or can use the shop word, which few names have
+  // («kjøttforretning Mosjøen»). «slakteri Lillesand» does neither: read as «kjøtt Lillesand» it has Jens Eide Slakteri.
+  const shop = said.filter((w) => SHOP_WORDS.has(w));
+  const inName = (name: string, w: string): boolean => (w.length === 2 ? name.split(/[^\p{L}\p{N}]+/u).includes(w) : name.includes(w));
+  const inTown = (city: string, w: string): boolean => w.length > 2 && !SHOP_WORDS.has(w) && city.includes(w)
+    && (NAME_PASS_PLACE_WORDS.has(w) || !shop.some((s) => GENERIC_NAME_TOKENS.has(s)));
+  const holdsAll = said.length > 1 && shop.every((s) => s === "slakteri" || names.some((name) => productNameMatch(name, s) === 3))
+    && rows.some((r) => said.every((w) => inName(r.name, w) || inTown(r.city, w)));
+  return named || holdsAll ? query : words.map((w, i) => SHOP_WORDS.get(low[i]) ?? w).join(" ");
 }
 
 /**

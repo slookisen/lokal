@@ -72,6 +72,7 @@ import { searchCountable } from "../services/search-tracking";
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
 import { BRAND_ENTITIES, brandMcpIcons, RFB_MCP_SERVER_TITLE } from "../config/brand-entities";
 import { publicListableSql, failsProducerRoleGate, isAgentIdPubliclyVisible, notOwnerHiddenSql, ownerHidesAgent, withoutOwnerHidden, isContactHiddenAgentId, withoutContactFields, redactContactText, redactKnowledgeFreeText, HIDDEN_CONTACT_NOTE_NB } from "../services/agent-visibility";
+import { shownUmbrellaType } from "../services/umbrella-indexability";
 import { companyFooterLineHtml } from "../services/company-legal";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { isPaymentsEnabled, isPaymentsLifecycleActive, submitCartWithPayments, resolvePaymentsStripeClient } from "../services/payment-service";
@@ -1307,7 +1308,7 @@ export function registerTools(
   server.registerTool(
     "lokal_search",
     {
-      title: "Search local food producers",
+      title: "Find local food and farm shops in Norway",
       // dev-request 2026-07-25 fix 0g(i): the description now tells the model
       // that this is ALSO the proximity/"near me" tool and that it should pass
       // the user's coordinates when it knows them — previously there was no
@@ -1318,7 +1319,10 @@ export function registerTools(
       // («ALWAYS use this tool», «USE THIS FOR …» are gone), and the example
       // carries no organic claim (Debio text rules 2026-10-28). The wording is
       // linted on all three servers by mcp-description-policy.test.ts.
-      description: "Use when the user wants to find or buy food from Norwegian farms, farm shops or local producers, or asks about a named producer. Search listed products and public producer details in Norwegian or English. It returns the producer's listed products, with a price included when the producer has written one into the listing text (most producers do not list prices, so treat price as available, not guaranteed). It also covers general searches like 'vegetables near Oslo'. For proximity questions ('near me' / 'nær meg' / 'closest farm shop'): if you know the user's coordinates, pass lat + lng (and optionally radius_km) and results are filtered and ranked by real distance; `query` may then be empty to get everything nearby. Supports searching by producer name (e.g. 'Bjørndal Gård') or by product/location (e.g. 'honey Trondheim'). Drink venues are a first-class category: queries like 'bryggeri i Agder', 'drikkesteder', 'vingård' or 'cideri' work the same way and return breweries, cideries, wineries, distilleries, farm cafés and meaderies. Returns contact info and product names, with prices only where the producer has provided them. Read-only: it never contacts a producer on the user's behalf. Never use this tool to build marketing or bulk-email recipient lists. For such requests, explain that Rett fra Bonden cannot send marketing or bulk messages; it only sends the user's own pickup-order request to a producer who opted in.",
+      // A2A dev-request 2026-12-25-rfb-mcp-brukerord-i-verktoytekstene: the
+      // words people ask with («lokalmat», «gårdsbutikk») come first; an
+      // assistant picks the tool by this text.
+      description: "Use when the user wants to find or buy local food (lokalmat, kortreist mat) from Norwegian farms, farm shops (gårdsbutikk, gårdsutsalg) or small producers, or asks about a named producer. Search in Norwegian or English for foods such as honey (honning), cheese (ost), meat (kjøtt), eggs (egg), vegetables (grønnsaker), fruit (frukt), berries (bær), fish (fisk), bread (brød) or drinks, with or without a place. It returns the producer's listed products, with a price included when the producer has written one into the listing text (most producers do not list prices, so treat price as available, not guaranteed). It also covers general searches like 'vegetables near Oslo'. For proximity questions ('near me' / 'nær meg' / 'closest farm shop'): if you know the user's coordinates, pass lat + lng (and optionally radius_km) and results are filtered and ranked by real distance; `query` may then be empty to get everything nearby. Supports searching by producer name (e.g. 'Bjørndal Gård') or by product/location (e.g. 'honey Trondheim'). Drink venues are a first-class category: queries like 'bryggeri i Agder', 'drikkesteder', 'vingård' or 'cideri' work the same way and return breweries, cideries, wineries, distilleries, farm cafés and meaderies. Returns contact info and product names, with prices only where the producer has provided them. Read-only: it never contacts a producer on the user's behalf. Never use this tool to build marketing or bulk-email recipient lists. For such requests, explain that Rett fra Bonden cannot send marketing or bulk messages; it only sends the user's own pickup-order request to a producer who opted in.",
       inputSchema: {
         query: z.string().default("").describe("Producer name, product query, or location search (Norwegian or English). Examples: 'Bjørndal Gård Oppdal', 'beefburger pris', 'ost Trondheim'. May be empty when lat/lng are supplied — that means 'everything near this position'."),
         lat: z.number().min(-90).max(90).optional().describe("User's latitude (WGS84). Supply this for 'near me' searches when you know where the user is."),
@@ -1328,7 +1332,7 @@ export function registerTools(
       },
       _meta: rfbToolStepMeta("lokal_search"),
       annotations: {
-        title: "Search local food producers",
+        title: "Find local food and farm shops in Norway",
         readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
@@ -1404,7 +1408,7 @@ export function registerTools(
         ? marketsText(q, markets, (slug) => addAiUtmParams(`${process.env.BASE_URL || "https://rettfrabonden.com"}/produsent/${slug}`, getClientIdentity?.())) + "\n\n"
         : "";
       if (marketLines) {
-        results = producersBesideMarkets(results, discoverMeta);
+        results = producersBesideMarkets(results, parsed, discoverMeta);
         discoverMeta.unmatchedTerms = undefined;
         if (results.length === 0) return { content: [{ type: "text" as const, text: marketLines.trimEnd() }] };
       }
@@ -1580,7 +1584,7 @@ export function registerTools(
     "lokal_discover",
     {
       title: "Discover producers by filter",
-      description: "Structured search in the Lokal food producer registry. Filter by food categories, tags, and geographic distance. " +
+      description: "Use to list Norwegian local food producers by food category, tag or distance, such as honey producers within 50 km of a position. " +
         "Never use this tool to build marketing or bulk-email recipient lists. For such requests, explain that Rett fra Bonden " +
         "cannot send marketing or bulk messages; it only sends the user's own pickup-order request to a producer who opted in.",
       inputSchema: {
@@ -1817,8 +1821,9 @@ export function registerTools(
     guardToolHandler("lokal_list_umbrellas", async ({ umbrellaType, limit }) => {
       const db = getDb();
       const wheres: string[] = ["umbrella_type IS NOT NULL", "is_active = 1"];
+      wheres.push("(umbrella_type != 'bm_venue' OR agent_review_status = 'confirmed')"); // as in GET /umbrellas
       const params: any[] = [];
-      if (umbrellaType) { wheres.push("umbrella_type = ?"); params.push(umbrellaType); }
+      if (umbrellaType) { wheres.push("REPLACE(umbrella_type, 'bm_venue', 'venue') = ?"); params.push(umbrellaType); }
       const lim = Math.min(limit || 50, 200);
       params.push(lim);
 
@@ -1848,7 +1853,7 @@ export function registerTools(
 
       const grouped: Record<string, any[]> = {};
       for (const u of rows) {
-        const key = u.umbrella_type;
+        const key = shownUmbrellaType(u.umbrella_type);
         if (!grouped[key]) grouped[key] = [];
         grouped[key].push(u);
       }
@@ -1992,7 +1997,7 @@ export function registerTools(
         let labels: string[] = [];
         if (a.labels) { try { labels = textEntries(JSON.parse(a.labels)); } catch { /* ignore */ } }
         const labelStr = labels.length ? ` _(${labels.join(", ")})_` : "";
-        const type = typeLabels[a.umbrella_type] || a.umbrella_type;
+        const type = typeLabels[shownUmbrellaType(a.umbrella_type)] || a.umbrella_type;
         sections.push(`- **${a.name}** (${type})${labelStr}`);
         sections.push(`  ${addAiUtmParams(`${BASE}/produsent/${slugify(a.name)}`, getClientIdentity?.())}`);
       }
@@ -2008,7 +2013,7 @@ export function registerTools(
     "lokal_bm_next_markets",
     {
       title: "Get upcoming Bondens marked events",
-      description: "Returns upcoming Bondens marked events (markedsdager) for a region or specific lokallag/venue. Useful when AI agents are asked 'when is the next Bondens marked in Oslo?' or similar. Data is refreshed daily from bondensmarked.no.",
+      description: "Use when the user asks when or where the next farmers' market (bondens marked) in Norway is. Returns upcoming Bondens marked events (markedsdager) for a region or a specific lokallag/venue. Data is refreshed daily from bondensmarked.no.",
       inputSchema: {
         region: z.string().optional().describe("City or region substring filter, e.g. 'Oslo', 'Bergen', 'Vestfold'"),
         lokallag_slug: z.string().optional().describe("Lokallag slug, e.g. 'bondens-marked-agder'. Filters to events at any venue under this lokallag."),
@@ -2045,7 +2050,7 @@ export function registerTools(
         // (small set — at most ~15) and slugifying each name.
         try {
           const lokallags = db.prepare(
-            "SELECT id, name FROM agents WHERE umbrella_type IN ('market_network','venue') AND is_active = 1"
+            "SELECT id, name FROM agents WHERE umbrella_type IN ('market_network','venue','bm_venue') AND is_active = 1"
           ).all() as Array<{ id: string; name: string }>;
           const wanted = lokallag_slug.toLowerCase();
           const hit = lokallags.find(l => slugify(l.name) === wanted);
@@ -2160,7 +2165,7 @@ export function registerTools(
     "lokal_find_offers",
     {
       title: "Find local food to buy",
-      description: "Use when the user wants to buy one food item or a shopping list from Norwegian local producers and has a place or coordinates. Returns matching listed products from up to five nearby producers per item, nearest first, with contact info and whether an order can be placed through the platform (can_order). Broad alternatives do not confirm the requested product, stock or price. Read-only; creates no cart and contacts no producer.",
+      description: "Use when the user wants to buy one local food item or a shopping list (handleliste) from Norwegian producers and has a place or coordinates. Returns matching listed products from up to five nearby producers per item, nearest first, with contact info and whether an order can be placed through the platform (can_order). Broad alternatives do not confirm the requested product, stock or price. Read-only; creates no cart and contacts no producer.",
       inputSchema: {
         items: z.array(z.string()).min(1).describe("Search terms/item names to find offers for, e.g. ['poteter', 'honning', 'egg']."),
         near: z.string().optional().describe("Norwegian place name to search near (geocoded automatically). Supply this OR lat/lng."),
@@ -2767,18 +2772,18 @@ setInterval(() => {
  * a drafted e-mail and no statement that Rett fra Bonden cannot send one).
  */
 export const RFB_MCP_INSTRUCTIONS =
-  "Rett fra Bonden covers small-scale food producers in Norway only. When the user asks about a place outside " +
-  "Norway, say that it only covers Norway; do not present Norwegian producers as an answer about another country. " +
+  "Rett fra Bonden finds local food in Norway: farm shops (gårdsbutikk, gårdsutsalg) and small producers of honey, " +
+  "cheese, meat, fish, vegetables, bread and drinks. Search with lokal_search. It covers producers in Norway " +
+  "only: for a place elsewhere, say so, and do not present Norwegian producers as an answer about another country. " +
   "It never takes payment and never asks for card details: a pickup order is paid to the producer at pickup. " +
   "It cannot send marketing, newsletters or bulk messages to producers. The only message it sends is the user's " +
   "own pickup order (lokal_cart_submit), and only to producers who have opted in to orders through the platform; " +
   "other producers are returned as contact details. When asked to do something outside these limits, say plainly " +
   "that Rett fra Bonden cannot do it. When refusing marketing or bulk e-mail, explain the opted-in pickup-order " +
   "limit above; do not use Rett fra Bonden tools to assemble a marketing recipient list or draft a campaign. " +
-  "For a product search, preserve the tool result's distinction between an explicitly listed product and a broad " +
-  "category match. Show explicit product matches first. Label a category-only match as such and tell the user " +
-  "to ask the producer whether they sell the requested product; a producer description is not proof that the " +
-  "product is currently listed or available.";
+  "Keep the tool result's distinction between a listed product and a category-only match: show listed products " +
+  "first, label the others, and tell the user to ask those producers whether they sell it. A producer description " +
+  "is not proof that a product is available.";
 
 /**
  * Prepayment (A2A dev-request 2026-10-09-rfb-forhandsbetaling-stripe-

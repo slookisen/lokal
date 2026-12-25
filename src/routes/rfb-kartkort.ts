@@ -92,14 +92,14 @@ const KARTKORT_CSS = `
   .kl-lysnavn { padding: 8px 13px; border-radius: 12px; background: rgba(6,26,33,.92); color: #fff; font-weight: 600; line-height: 1.2; max-width: calc(100vw - 16px); overflow: hidden; text-overflow: ellipsis; }
   .kl-lysnavn small { display: block; font-weight: 400; font-size: 14px; }
 
-  .kl-kort { position: fixed; z-index: 45; left: var(--kx, 50%); top: var(--ky, 50%); width: 348px; --mest: calc(100vh - 100px); max-height: var(--mest); min-height: min(var(--kh, 0px), var(--mest)); overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; padding: 22px; border-radius: 24px; background: var(--papir); color: var(--blekk); box-shadow: 0 34px 80px -26px rgba(0,10,15,.85); animation: kl-inn .42s cubic-bezier(.2,.9,.25,1); }
+  .kl-kort { position: fixed; z-index: 45; left: var(--kx, 50%); bottom: var(--ky, 20%); /* it grows upwards: the buttons stay under the mouse */ width: 348px; --mest: calc(100vh - 90px - var(--ky, 20vh)); max-height: var(--mest); min-height: min(var(--kh, 0px), var(--mest)); overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; padding: 22px; border-radius: 24px; background: var(--papir); color: var(--blekk); box-shadow: 0 34px 80px -26px rgba(0,10,15,.85); animation: kl-inn .42s cubic-bezier(.2,.9,.25,1); }
   @keyframes kl-inn { from { opacity: 0; transform: translateY(18px) scale(.97); } }
-  .kl-uten-kart { left: auto; right: 24px; top: 88px; } .kl-uten-kart .kl-bla { display: none; }
+  .kl-uten-kart { left: auto; right: 24px; top: 88px; bottom: auto; } .kl-uten-kart .kl-bla { display: none; }
   .kl-kort h2 { padding-right: 38px; font-size: 27px; font-weight: 600; line-height: 1.06; letter-spacing: -.03em; color: var(--gran); overflow-wrap: anywhere; text-wrap: balance; }
   .kl-kort h2:focus { outline: 0; }
   .kl-hvor { margin-top: 5px !important; color: var(--dus); font-size: 16px; }
   .kl-hvor em { color: #7a4a05; font-style: normal; font-weight: 600; }
-  .kl-varer { min-height: calc(2.84em + 14px); margin-top: 13px !important; padding-top: 13px; border-top: 1px solid #d9d8c6; font-size: 16px; line-height: 1.42; overflow-wrap: anywhere; }
+  .kl-varer { flex: none; min-height: calc(2.84em + 14px); margin-top: 13px !important; padding-top: 13px; border-top: 1px solid #d9d8c6; font-size: 16px; line-height: 1.42; overflow-wrap: anywhere; }
   .kl-varer[hidden] { display: none; }
   .kl-profil { display: flex; align-items: center; justify-content: center; flex: none; min-height: 50px; margin-top: auto; border-radius: 14px; background: var(--blad); color: #fff; font-weight: 600; text-decoration: none; }
   .kl-profil:hover { background: var(--gran); color: #fff; text-decoration: none; }
@@ -161,9 +161,10 @@ const KARTKORT_CSS = `
     .kl-zoom { right: 12px; } .kl-hint { left: 14px; max-width: 15em; }
     .kl-med-kort .kl-hint, .kl-med-kort .kl-zoom { visibility: hidden; }
   }
-  /* A phone held sideways: the card to the right, the map to the left. */
-  @media (max-width: 899px) and (min-aspect-ratio: 1/1) {
-    .kl-kort { left: auto; right: 12px; width: 340px; --mest: calc(100vh - 24px); padding: 15px 18px 10px; border-radius: 20px; } .kl-kort h2 { font-size: 23px; } .kl-kort .kl-hvor { margin-top: 2px !important; } .kl-kort .kl-varer { min-height: 0; margin-block: 9px 11px !important; padding-top: 9px; } .kl-kort .kl-profil { min-height: 46px; } .kl-kort .kl-bla { margin-top: 6px; } .kl-bla button { min-height: 46px; } .kl-lukk { top: 4px; right: 6px; }
+  /* A phone held sideways, or a low window: the card to the right, the map to the left. */
+  @media (max-width: 899px) and (min-aspect-ratio: 1/1), (min-width: 900px) and (max-height: 520px) {
+    .kl-kort { left: auto; right: 12px; top: auto; bottom: calc(8px + env(safe-area-inset-bottom)); width: 340px; --mest: calc(100vh - 24px); padding: 15px 18px 10px; border-radius: 20px; } .kl-kort h2 { font-size: 23px; } .kl-kort .kl-hvor { margin-top: 2px !important; } .kl-kort .kl-varer { min-height: 0; margin-block: 9px 11px !important; padding-top: 9px; } .kl-kort .kl-profil { min-height: 46px; } .kl-kort .kl-bla { margin-top: 6px; } .kl-bla button { min-height: 46px; } .kl-lukk { top: 4px; right: 6px; }
+    .kl-med-kort .kl-hint, .kl-med-kort .kl-zoom { visibility: hidden; }
   }
   @media (max-width: 359px) { .kl-knapp { left: 10px; padding: 0 11px; font-size: 16px !important; } .v3-stans { right: 10px; padding-inline: 10px; } }
   @media (max-width: 389px) { .kl-sok { gap: 2px; } .kl-sok input { padding: 0 8px; font-size: 16px; } .kl-sok button { padding: 0 13px; } }
