@@ -151,7 +151,7 @@ import {
   parseDayLabel,
   weekdaysLabel,
   entryDaysLabel,
-  osloWeekdayAndMinutes,
+  weekdayOfTodaysHours,
   openingStatusAt,
   isSeasonalEntry,
   clockTime,
@@ -1486,10 +1486,11 @@ export function productDateLineHtml(products: unknown[], lang: Lang, env: NodeJS
  * Norway) highlights every entry that covers it, ranges too, except an entry
  * that holds only in part of the year: a period ("Mai–September") or, slice
  * I-O, a season note ("Sesongåpent til ca. 20. september"; isSeasonalEntry).
- * It may not hold today. For the declared form ({day, open, close, note}) the
- * rows are the ones I-G gave.
+ * It may not hold today. null (weekdayOfTodaysHours: a holiday) highlights
+ * none. For the declared form ({day, open, close, note}) the rows are the ones
+ * I-G gave.
  */
-export function openingHoursCardHtml(entries: readonly OpeningHoursEntry[], lang: Lang, today: number): string {
+export function openingHoursCardHtml(entries: readonly OpeningHoursEntry[], lang: Lang, today: number | null): string {
   return entries.map((h) => {
     const label = entryDaysLabel(h, lang);
     const qualifier = [h.period, h.note].filter(Boolean).join("; ");
@@ -1497,7 +1498,7 @@ export function openingHoursCardHtml(entries: readonly OpeningHoursEntry[], lang
       ? `${escapeHtml(h.open)} \u2013 ${escapeHtml(h.close)}${qualifier ? ` (${escapeHtml(qualifier)})` : ""}`
       : escapeHtml(qualifier);
     if (!label) return `<div class="hrs-day"></div><div class="hrs-time">${time}</div>`;
-    const isToday = !isSeasonalEntry(h) && h.days.includes(today as OpeningHoursEntry["days"][number]);
+    const isToday = today !== null && !isSeasonalEntry(h) && h.days.includes(today as OpeningHoursEntry["days"][number]);
     const cls = isToday ? " hrs-today" : "";
     const todayBadge = isToday ? `<span class="hrs-open"><span class="hrs-dot"></span> ${escapeHtml(t(lang, "producer.today"))}</span>` : "";
     return `<div class="hrs-day${cls}">${escapeHtml(label)}${todayBadge}</div><div class="hrs-time${cls}">${time}</div>`;
@@ -1516,7 +1517,7 @@ export function openingHoursCardHtml(entries: readonly OpeningHoursEntry[], lang
  * Slice I-O: free text for the whole field in the day-and-time form ("Man-Fre
  * 07-22, Lor 08-22") counts as its day rows, as on the producer page; other
  * text still says nothing. An entry with a season note counts for nothing,
- * as one with a period.
+ * as one with a period. No line on a holiday either.
  */
 export function isOpenNow(openingHours: unknown, at: Date = new Date()): { isOpen: boolean; todayLabel?: string } | null {
   const status = openingStatusAt(normalizeOpeningHours(openingHours), at);
@@ -7988,7 +7989,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       : typeof k.openingHours === "string" ? parseOpeningHoursText(k.openingHours) ?? [] : [];
     const hoursText = !Array.isArray(k.openingHours) && typeof k.openingHours === "string" && k.openingHours ? k.openingHours : "";
     const hoursHtml = hoursList.length
-      ? openingHoursCardHtml(hoursList, lang, osloWeekdayAndMinutes(new Date()).day)
+      ? openingHoursCardHtml(hoursList, lang, weekdayOfTodaysHours(new Date()))
       : hoursText ? `<div class="hrs-day">${escapeHtml(hoursText)}</div>` : "";
 
     // Certifications
@@ -8799,7 +8800,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       source: dataSourceText,
       disclaimer: disclaimerText,
       products: productsHtml ? { count: productsList.length, dateLineHtml: productDateLineHtml(productsList, lang), html: productsHtml } : null,
-      hours: hoursHtml ? { heading: t(lang, "producer.hours"), list: hoursList, html: hoursHtml, today: osloWeekdayAndMinutes(new Date()).day, todayText: t(lang, "producer.today") } : null,
+      hours: hoursHtml ? { heading: t(lang, "producer.hours"), list: hoursList, html: hoursHtml, today: weekdayOfTodaysHours(new Date()), todayText: t(lang, "producer.today") } : null,
       activity: activityBodyHtml || publicCountsOn || profileRating
         ? { heading: "Aktivitet", html: activityBodyHtml, tilesHtml: statTilesHtml.trim(), alone: !activityBodyHtml } : null,
       parts: [

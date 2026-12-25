@@ -242,6 +242,11 @@ export async function runDentalV2Tests(opts: { log?: boolean } = {}): Promise<Te
     const hostile = (await get(`/for-klinikker/finn?klinikk=${encodeURIComponent('"><script>alert(3)</script>')}`)).body;
     ok(!hostile.includes("<script>alert(3)") && hostile.includes("Vi fant ingen klinikk"), "d6: what is written in the field is text");
     for (const q of [`id=${rejected.id}`, "klinikk=avvist+tann", "id=finnesikke"]) ok(!/Avvist Tann|k-glass/.test((await get(`/for-klinikker/finn?${q}`)).body.replace(/value="[^"]*"/g, "").replace(/\.k-glass/g, "")), `d7: ${q}: a clinic that is not public is not found`);
+    for (const c of ["person_enk", "lab_leverandor", "holding"]) {
+      db.prepare("UPDATE dental_agents SET catalog_class = ? WHERE id = ?").run(c, company.id);
+      ok(!/Solberg Tannklinikk/i.test((await get(`/for-klinikker/finn?id=${company.id}`)).body), `d7b: ${c}: what no list shows as a clinic is not in the mirror by its id`);
+    }
+    db.prepare("UPDATE dental_agents SET catalog_class = 'klinikk' WHERE id = ?").run(company.id);
     ok(!(await get(`/for-klinikker/finn?id=${evil.id}`)).body.includes("<img src=x"), "d8: a name with markup is text in the mirror too");
     eq((await get("/for-klinikker", "", HOST, "POST")).status, 404, "d9: the page takes nothing in");
 

@@ -60,6 +60,7 @@ import {
   openingHoursEntryText,
   openingHoursText,
   osloWeekdayAndMinutes,
+  weekdayOfTodaysHours,
   openingStatusAt,
   isSeasonNote,
   isSeasonalEntry,
@@ -302,6 +303,17 @@ export function runOpeningHoursTests(opts: { log?: boolean } = {}): TestSummary 
       "f the day is Oslo's: Saturday 22:30Z is Sunday in Norway (no entry), not Saturday");
     assertEq(label(status([{ day: "Mandag-Fredag", hours: "09:00-18:00" }, { day: "Lørdag", hours: "09:00-16:00" }], "2026-10-15T13:00:00Z")),
       { isOpen: true, today: "09:00–18:00" }, "f Norwegian range from {day, hours}: Thursday 15:00 is open");
+    // Public holidays and their eves: the week says nothing about them. 25 December 2026 is a Friday, 17 May 2027 a Monday.
+    for (const iso of ["2026-12-24T09:30:00Z", "2026-12-25T10:00:00Z", "2026-12-31T10:00:00Z", "2027-03-27T10:00:00Z", "2027-05-17T10:00:00Z"]) {
+      assertEq([status(kringler, iso), weekdayOfTodaysHours(new Date(iso))], [null, null], `f a holiday: no claim on ${iso.slice(0, 10)}`);
+    }
+    assertEq([label(status(kringler, "2026-12-28T10:00:00Z")), weekdayOfTodaysHours(new Date("2026-12-28T10:00:00Z"))], [{ isOpen: true, today: "10:00–17:00" }, 0],
+      "f after the holidays: Monday 28 December is open again");
+    const late = [{ day: "mon-sun", open: "18:00", close: "02:00" }];
+    assertEq(["2026-12-26T23:30:00Z", "2027-05-17T22:30:00Z", "2027-03-29T22:30:00Z"].map((iso) => status(late, iso)), [null, null, null],
+      "f a holiday: the hours after midnight that belong to it claim nothing (27 December, 18 May and the Tuesday after Easter, 00:30)");
+    assertEq(label(status(late, "2026-12-27T17:30:00Z")), { isOpen: true, today: "18:00–02:00" }, "f a holiday: ... and the evening after it is as always");
+    assertEq(label(status(late, "2026-12-22T23:30:00Z")), { isOpen: true, today: "18:00–02:00" }, "f an ordinary night: 23 December 00:30 is open, on Tuesday's entry");
     assertEq(label(status([{ day: "Mandag", hours: "Stengt" }, { day: "Tysdag-Onsdag", hours: "10:00-16:00" }], "2026-10-12T10:00:00Z")),
       { isOpen: false, today: null }, "f a day marked \"Stengt\" (no times) is closed");
     assertEq(label(status([{ day: "mon-sun", open: "00:00", close: "24:00" }], "2026-10-12T21:59:00Z")), { isOpen: true, today: "00:00–24:00" },

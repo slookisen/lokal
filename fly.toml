@@ -591,10 +591,10 @@ primary_region = 'arn'
   RFB_LISTER_V2_ENABLED = '1'
   RFB_SIDER_V2_ENABLED = '1'
   # Finn-tannlege's new look, «porselen, gull og speil» (A2A dev-request
-  # 2026-12-25-finn-tannlege-porselen-ny-nettside). Not set, and so off, until
-  # Daniel turns them on. He approved the new texts word for word 2026-12-25
-  # (routes/dental-v2-tekster.test.ts holds them, and fails if a switch is on
-  # while one of its texts waits).
+  # 2026-12-25-finn-tannlege-porselen-ny-nettside). On from 2026-12-25: Daniel
+  # approved the new texts word for word and said yes to turning it on that day
+  # (routes/dental-v2-tekster.test.ts holds the texts, and fails if a switch is
+  # on while one of its texts waits).
   #   DENTAL_DESIGN_V2_ENABLED      every page of finn-tannlege.com: the front
   #     page with Norway in porcelain and the clinics in gold, search, lists,
   #     profiles and the pages one reads. With it on, /porselen/<file> and
@@ -604,10 +604,9 @@ primary_region = 'arn'
   # Addresses, titles, descriptions, canonical, structured data, llms.txt, the
   # sitemap, the API, MCP and A2A are unchanged by both. Rollback: '0' or
   # remove the line; every page is byte for byte as before on the next deploy.
-  # No database change. Preview before that: the Fly secret
-  # DENTAL_FORHANDSVISNING_KEY (middleware/dental-forhandsvisning.ts).
-  # DENTAL_DESIGN_V2_ENABLED = '1'
-  # DENTAL_FOR_KLINIKKER_ENABLED = '1'
+  # No database change.
+  DENTAL_DESIGN_V2_ENABLED = '1'
+  DENTAL_FOR_KLINIKKER_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'

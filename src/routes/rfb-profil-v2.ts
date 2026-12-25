@@ -53,7 +53,7 @@ export interface RfbProfilV2Input {
   source: string;
   disclaimer: string | null;
   products: { count: number; dateLineHtml: string; html: string } | null;
-  hours: { heading: string; list: readonly OpeningHoursEntry[]; html: string; today: number; todayText: string } | null;
+  hours: { heading: string; list: readonly OpeningHoursEntry[]; html: string; today: number | null; todayText: string } | null;
   /** `alone`: only the tiles that the page's script fills in; the part is not seen until one of them is. */
   activity: { heading: string; html: string; tilesHtml: string; alone: boolean } | null;
   parts: ProfilePart[];
