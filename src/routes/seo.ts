@@ -5247,8 +5247,8 @@ function matLandingListable(agents: readonly any[], knowledgeIds = matLandingKno
 
 /**
  * The gate for /mat/<kategori>, the same goods in the whole country: the same producers and the
- * same threshold as the place pages. Verified by owner first, then by trust score, because the
- * page shows only the first MAT_NATIONAL_MAX_ROWS.
+ * same threshold as the place pages, in the order of every list without a search
+ * (getActiveAgents(), described on «Slik rangerer vi»).
  */
 function matNationalGated(opts: {
   only?: string;
@@ -5265,9 +5265,7 @@ function matNationalGated(opts: {
   const listable = matLandingListable([...new Set([...byCategory.values()].flat())], opts.knowledgeIds);
   return MAT_CATEGORIES.map((category) => ({
     category,
-    producers: (byCategory.get(category) ?? [])
-      .filter((a) => listable.has(a.id))
-      .sort((a, b) => Number(!!b.isVerified) - Number(!!a.isVerified) || (b.trustScore ?? 0) - (a.trustScore ?? 0)),
+    producers: (byCategory.get(category) ?? []).filter((a) => listable.has(a.id)),
   })).filter((c) => isMatLandingComboIndexable(c.producers.length));
 }
 

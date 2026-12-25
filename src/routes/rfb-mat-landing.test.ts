@@ -416,7 +416,7 @@ export async function runRfbMatLandingTests(opts: { log?: boolean } = {}): Promi
       const national = await get("/mat/meieri");
       check(national.status === 200 && /<title>Meieriprodukter i Norge — 7 lokale produsenter \| /.test(national.body), "h4: /mat/meieri answers for the whole country");
       check(national.body.includes(`<link rel="canonical" href="https://rettfrabonden.com/mat/meieri">`) && !national.body.includes(`hreflang="en"`), "h5: self canonical, no EN alternate");
-      check(national.body.indexOf('href="/produsent/fjellost-gard"') > 0 && national.body.indexOf('href="/produsent/fjellost-gard"') < national.body.indexOf('href="/produsent/vossaost"'), "h6: the producer verified by its owner is first");
+      check(national.body.indexOf('href="/produsent/fjellost-gard"') > 0 && national.body.indexOf('href="/produsent/fjellost-gard"') < national.body.indexOf('href="/produsent/vossaost"'), "h6: the order of the other lists: the highest trust score first");
       check(!/Skjult Meieri Test|Inaktiv Meieri Test|Uvettet Meieri Test|Logistikk Meieri Test|Debio Sertifisering/.test(national.body) && !national.body.includes("<script>alert(1)</script>"), "h7: none of the producers that must not count, and the name is escaped");
       check(national.body.includes("Alene på Os"), "h8: a producer alone in its place is on the national page");
       check(!national.body.includes("Listen viser"), "h9: the whole list is shown when it is short");
