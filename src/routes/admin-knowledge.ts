@@ -912,6 +912,58 @@ export function valueChanged(oldVal: string | null | undefined, newVal: unknown)
   return oldStr !== newStr;
 }
 
+/**
+ * The geocode fields reset when address/postal_code really changes — exactly
+ * the set that makes the row selectable again under agents-geocode-worker.ts's
+ * IMPROVABLE/NOT_PARKED predicates.
+ */
+export const GEOCODE_RESET_AGENT_COLUMNS: ReadonlyArray<{ col: string; val: null | 0 }> = [
+  { col: "geo_precision", val: null },
+  { col: "lat", val: null },
+  { col: "lng", val: null },
+  { col: "geocode_source", val: null },
+  { col: "geocode_outcome", val: null },
+  { col: "geocode_attempts", val: 0 },
+  { col: "geocode_attempted_at", val: null },
+];
+
+/**
+ * Shared by PUT /admin/knowledge and POST /admin/agents/location-coherence-fix:
+ * given the address / postal_code values that are ABOUT to be written to
+ * agent_knowledge (undefined = that column is not written), decide whether the
+ * geocode must be invalidated and return the `agents` column updates to apply
+ * in the same transaction. Reads the stored values; writes nothing.
+ */
+export function geocodeInvalidationFor(
+  db: { prepare(sql: string): { get(...a: unknown[]): unknown } },
+  agentId: string,
+  finalAddressWrite: { val: unknown } | undefined,
+  finalPostalWrite: { val: unknown } | undefined,
+  logTag: string = "admin-knowledge",
+): { invalidated: boolean; addressChanged: boolean; postalChanged: boolean; agentColumnUpdates: { col: string; val: unknown }[] } {
+  if (!finalAddressWrite && !finalPostalWrite) {
+    return { invalidated: false, addressChanged: false, postalChanged: false, agentColumnUpdates: [] };
+  }
+  const geoOldRow = db
+    .prepare("SELECT address, postal_code FROM agent_knowledge WHERE agent_id = ?")
+    .get(agentId) as { address?: string | null; postal_code?: string | null } | undefined;
+  const addressChanged = !!finalAddressWrite && valueChanged(geoOldRow?.address, finalAddressWrite.val);
+  const postalChanged = !!finalPostalWrite && valueChanged(geoOldRow?.postal_code, finalPostalWrite.val);
+  if (!addressChanged && !postalChanged) {
+    return { invalidated: false, addressChanged, postalChanged, agentColumnUpdates: [] };
+  }
+  console.log(
+    `[${logTag}] geocode invalidated for agent ${agentId} — ` +
+    `address_changed=${addressChanged} postal_changed=${postalChanged}`,
+  );
+  return {
+    invalidated: true,
+    addressChanged,
+    postalChanged,
+    agentColumnUpdates: GEOCODE_RESET_AGENT_COLUMNS.map((u) => ({ ...u })),
+  };
+}
+
 // ─── Column write — body fields → agent_knowledge ──────────────────────
 //
 // We do the provenance update in a single transaction with the column
@@ -1644,32 +1696,16 @@ router.put("/", async (req: Request, res: Response) => {
   // `UPDATE agents` statement as any description/categories/city write this
   // request also made (single statement, same transaction as the
   // agent_knowledge column write below).
-  const finalAddressWrite = columnUpdates.find((u) => u.col === "address");
-  const finalPostalWrite = columnUpdates.find((u) => u.col === "postal_code");
-  let geocodeInvalidated = false;
-  if (finalAddressWrite || finalPostalWrite) {
-    const geoOldRow = db
-      .prepare("SELECT address, postal_code FROM agent_knowledge WHERE agent_id = ?")
-      .get(agentId) as { address?: string | null; postal_code?: string | null } | undefined;
-    const addressChanged = !!finalAddressWrite && valueChanged(geoOldRow?.address, finalAddressWrite.val);
-    const postalChanged = !!finalPostalWrite && valueChanged(geoOldRow?.postal_code, finalPostalWrite.val);
-    if (addressChanged || postalChanged) {
-      geocodeInvalidated = true;
-      agentColumnUpdates.push(
-        { col: "geo_precision", val: null },
-        { col: "lat", val: null },
-        { col: "lng", val: null },
-        { col: "geocode_source", val: null },
-        { col: "geocode_outcome", val: null },
-        { col: "geocode_attempts", val: 0 },
-        { col: "geocode_attempted_at", val: null },
-      );
-      console.log(
-        `[admin-knowledge] geocode invalidated for agent ${agentId} — ` +
-        `address_changed=${addressChanged} postal_changed=${postalChanged}`,
-      );
-    }
-  }
+  // The decision + reset column set live in geocodeInvalidationFor() (shared
+  // with POST /admin/agents/location-coherence-fix).
+  const geoInvalidation = geocodeInvalidationFor(
+    db,
+    agentId,
+    columnUpdates.find((u) => u.col === "address"),
+    columnUpdates.find((u) => u.col === "postal_code"),
+  );
+  const geocodeInvalidated = geoInvalidation.invalidated;
+  agentColumnUpdates.push(...geoInvalidation.agentColumnUpdates);
 
   // ── Apply ─────────────────────────────────────────────────────────────
   const now = new Date().toISOString();
