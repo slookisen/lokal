@@ -3,26 +3,25 @@ MCP Apps catalog screenshots — prompt/image pairing
 
 Each image is a render of the live `ui://opplevagent/...` card
 (src/routes/opplevagent-widgets.ts) with what https://opplevagent.no/mcp
-answered on 2026-12-25 (live-data.json, unedited). No prompt text or chat
+answered on 2026-12-25 (live-data.json, unedited). Price, duration and links
+were checked on the providers' own pages the same day. No prompt text or chat
 chrome is included, per the catalog's "app response only" rule.
 
-01-experiences-list-troms.png
-  Prompt: "Hva kan vi finne på i Troms om vinteren?"
+01-experiences-list-kajakktur.png
+  Prompt: "Hvor kan vi ta en guidet kajakktur i Norge?"
   Card: ui://opplevagent/experiences-list (discover_experiences)
 
 02-experience-detail-arctic-explorer.png
   Prompt: "Vis meg detaljer om nordlyscruise fra Tromsø"
   Card: ui://opplevagent/experience-detail (get_experience)
 
-03-experience-detail-hvalsafari-tromso.png
-  Prompt: "Fortell meg mer om hvalsafari fra Tromsø med Brim Explorer"
+03-experience-detail-kajakk-oslofjorden.png
+  Prompt: "Fortell meg mer om kajakkturen på Oslofjorden"
   Card: ui://opplevagent/experience-detail (get_experience)
-
-04-experiences-list-hvalsafari.png
-  Prompt: "Hvor kan vi dra på hvalsafari i Norge?"
-  Card: ui://opplevagent/experiences-list (discover_experiences)
 
 Regeneration: `node opplevagent-connectors-prep/assets/generate-screenshots.js --fetch`
 (fresh answers from the live tools; without --fetch it uses live-data.json).
 Requires Playwright with a Chromium binary; set PLAYWRIGHT_CHROMIUM_PATH if not
-on the default lookup path. The pictures show no alcohol: a directory listing is marketing.
+on the default lookup path. Before the pictures are used, check every price,
+duration and link in them on the provider's own page, and keep alcohol out: a
+directory listing is marketing.

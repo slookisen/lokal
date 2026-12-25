@@ -1,189 +1,84 @@
 {
   "fetched": "2026-12-25",
   "answers": {
-    "01-experiences-list-troms.png": {
-      "summary": "Fant 5 opplevelse(r). / Found 5 experience(s).",
-      "count": 5,
+    "01-experiences-list-kajakktur.png": {
+      "summary": "Fant 2 opplevelse(r). / Found 2 experience(s).",
+      "count": 2,
       "filter_applied": {
-        "fylke": "Troms",
-        "season": "winter"
+        "text_terms": [
+          "kajakktur"
+        ]
+      },
+      "query_interpretation": {
+        "source": "query",
+        "terms": [
+          "kajakktur"
+        ]
       },
       "experiences": [
         {
-          "id": "924a30d5-b9de-4926-947d-cd9a7a0e3bfc",
-          "slug": "arctic-explorer-northern-lights-cruise-from-tromso--72cad3eb",
-          "title": "Arctic Explorer — Northern Lights Cruise from Tromsø",
-          "title_no": "Nordlyscruise fra Tromsø",
-          "category": "sightseeing_transport",
-          "subcategory": "nordlys",
-          "fylke": "Troms",
-          "kommune": "Tromsø",
-          "indoor_outdoor": "outdoor",
-          "season": [
-            "autumn",
-            "winter",
-            "spring"
-          ],
-          "price_from": 990,
-          "price_unit": "per_adult",
-          "duration_min": 240,
-          "duration_max": 240,
-          "description": "Arctic Explorer tilbyr nordlyscruise fra Tromsø om bord på MS Strønstad. Turen varer fire timer, med avgang klokken 19:00 og retur klokken 23:00. Sesongen er fra 15. oktober til 1. april. Oppmøte er klokken 18:45 ved havnen nær Full Steam i Søndre Tollbodgate 3. Voksenprisen er 990 kroner. Barn fra …",
-          "booking_url": "https://arcticexplorer.no",
-          "booking_type": null,
-          "provider": {
-            "name": "Arctic Explorer / visittromso partner",
-            "org_nr": "913484401",
-            "website": "https://arcticexplorer.no",
-            "phone": null
-          },
-          "profile_url": "https://opplevagent.no/opplevelse/arctic-explorer-northern-lights-cruise-from-tromso--72cad3eb?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
-          "source_url": "https://arcticexplorer.no",
-          "booking_info_only": false,
-          "tags": [
-            "sesong"
-          ]
-        },
-        {
-          "id": "5f175783-03c4-4cd7-a03c-65676e2d358d",
-          "slug": "aurora-safari-camp-fjord-tours-tromso--f09aea75",
-          "title": "Aurora Safari Camp — Fjord Tours Tromsø",
-          "title_no": "Nordlyssafari i Tromsø",
+          "id": "6b588005-bd69-4e31-8861-321cf4a9e14a",
+          "slug": "guided-kayak-tours-courses-on-the-oslofjord-oslo-kayak-tours--c14e718d",
+          "title": "Guided Kayak Tours & Courses on the Oslofjord — Oslo Kayak Tours",
+          "title_no": "Kajakktur på Oslofjorden",
           "category": "natur_friluft",
-          "subcategory": "nordlys_safari",
-          "fylke": "Troms",
-          "kommune": "Tromsø",
-          "indoor_outdoor": "outdoor",
-          "season": [
-            "spring",
-            "autumn",
-            "winter"
-          ],
-          "price_from": 1490,
-          "price_unit": null,
-          "duration_min": 420,
-          "duration_max": 420,
-          "description": "Aurora Safari Camp er en nordlyssafari utendørs i Tromsø med Fjord Tours AS, i sesongen høst og vinter. Prisen er fra 1490 kroner, og opplevelsen bestilles via tilbyderens egen bestillingsside.",
-          "booking_url": "https://www.visitnorway.com/listings/aurora-safari-camp-in-tromso/",
-          "booking_type": null,
-          "provider": {
-            "name": "Fjord Tours AS",
-            "org_nr": "929217985",
-            "website": null,
-            "phone": null
-          },
-          "profile_url": "https://opplevagent.no/opplevelse/aurora-safari-camp-fjord-tours-tromso--f09aea75?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
-          "source_url": "https://www.visitnorway.com/things-to-do/nature-attractions/northern-lights/",
-          "booking_info_only": false,
-          "tags": [
-            "sesong"
-          ]
-        },
-        {
-          "id": "422798f5-ec37-445e-94e6-57d0597cdd4a",
-          "slug": "fjellheisen-tromso-cable-car-arctic-panorama--fd7f8015",
-          "title": "Fjellheisen — Tromsø Cable Car & Arctic Panorama",
-          "title_no": "Fjellheisen – taubane og arktisk utsikt i Tromsø",
-          "category": "sightseeing_transport",
-          "subcategory": "cable car",
-          "fylke": "Troms",
-          "kommune": "Tromsø",
+          "subcategory": "guided kayaking",
+          "fylke": "Oslo",
+          "kommune": "Oslo",
           "indoor_outdoor": "outdoor",
           "season": [
             "spring",
             "summer",
-            "autumn",
-            "winter"
+            "autumn"
           ],
-          "price_from": 195,
+          "price_from": 900,
           "price_unit": null,
-          "duration_min": 1440,
+          "duration_min": 120,
           "duration_max": null,
-          "description": "Velkommen til Fjellheisen – stolt leverandør av utsikt siden 1961. La Fjellheisen ta deg til 421 meter over havet og nyt Tromsø i panorama fra orkesterplass",
-          "booking_url": "https://fjellheisen.no/en/",
+          "description": "Oslo Kayak Tours tilbyr guidede kajakkturer og kurs på Oslofjorden. Blant turene er en guidet tur på to timer og en på tre timer, der du padler rundt øyer med fine strender og ser blant annet marinaen med husbåter. Instruktørene forteller historier om Oslo og Oslofjorden, og tilbyderen nevner også i…",
+          "booking_url": "https://www.oslokayaktours.no/tour/2-hour-guided-tour-on-the-oslofjorden/",
           "booking_type": null,
           "provider": {
-            "name": "Fjellheisen",
-            "org_nr": "925160083",
-            "website": "https://fjellheisen.no/en/",
+            "name": "Oslo Kayak Tours",
+            "org_nr": "915580785",
+            "website": "https://oslokayaktours.no",
             "phone": null
           },
-          "profile_url": "https://opplevagent.no/opplevelse/fjellheisen-tromso-cable-car-arctic-panorama--fd7f8015?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
-          "source_url": "https://fjellheisen.no/en/",
-          "booking_info_only": false,
-          "tags": [
-            "under-300",
-            "sesong"
-          ]
-        },
-        {
-          "id": "095c19c6-1c6c-4a21-a88a-6c0632391c06",
-          "slug": "sami-experience-with-reindeer-best-arctic--a89855ec",
-          "title": "Sami Experience with Reindeer — Best Arctic",
-          "title_no": "Samisk reinsdyropplevelse i Tromsø",
-          "category": "dyreliv_safari",
-          "subcategory": "sami_opplevelse",
-          "fylke": "Troms",
-          "kommune": "Tromsø",
-          "indoor_outdoor": "outdoor",
-          "season": [
-            "spring",
-            "autumn",
-            "winter"
-          ],
-          "price_from": 3995,
-          "price_unit": null,
-          "duration_min": null,
-          "duration_max": null,
-          "description": "Best Arctic AS tilbyr en samisk opplevelse med rein i Tromsø i Troms, utendørs om høsten, vinteren og våren. Prisen er fra 3995 kroner, og opplevelsen bestilles via tilbyderens egen bestillingsside.",
-          "booking_url": "https://bestarctic.com/activities-in-northern-norway/reindeer-sami-tours-tromso-norway/",
-          "booking_type": null,
-          "provider": {
-            "name": "Best Arctic AS",
-            "org_nr": "999173187",
-            "website": null,
-            "phone": null
-          },
-          "profile_url": "https://opplevagent.no/opplevelse/sami-experience-with-reindeer-best-arctic--a89855ec?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
-          "source_url": "https://www.visitnorway.com/things-to-do/outdoor-activities/dog-sledding/",
+          "profile_url": "https://opplevagent.no/opplevelse/guided-kayak-tours-courses-on-the-oslofjord-oslo-kayak-tours--c14e718d?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
+          "source_url": "https://www.oslokayaktours.no/",
           "booking_info_only": false,
           "tags": [
             "sesong"
           ]
         },
         {
-          "id": "75e5533a-927c-40ee-874d-2621d3eff65a",
-          "slug": "short-winter-cruise-hurtigruten-tromso--eeaa935c",
-          "title": "Short Winter Cruise — Hurtigruten + Tromsø",
-          "title_no": "Vintercruise med Hurtigruten fra Tromsø",
-          "category": "sightseeing_transport",
-          "subcategory": "cruise_rundtur",
-          "fylke": "Troms",
-          "kommune": "Tromsø",
-          "indoor_outdoor": "outdoor",
-          "season": [
-            "host",
-            "vinter"
-          ],
-          "price_from": 7095,
+          "id": "32406497-641d-4811-a9d2-69d6e858f910",
+          "slug": "guided-sea-kayak-tour-from-svolvaer--26f36366",
+          "title": "Guided Sea Kayak Tour from Svolvær",
+          "title_no": "Guidet havkajakktur fra Svolvær",
+          "category": "natur_friluft",
+          "subcategory": null,
+          "fylke": "Nordland",
+          "kommune": "Vågan",
+          "indoor_outdoor": null,
+          "season": [],
+          "price_from": 795,
           "price_unit": null,
-          "duration_min": null,
+          "duration_min": 120,
           "duration_max": null,
-          "description": "Short Winter Cruise er en cruise rundtur med Hurtigruten AS, knyttet til Tromsø i Troms. Prisen er fra 7095 kroner, og opplevelsen bestilles via tilbyderens egen bestillingsside.",
-          "booking_url": "https://www.hurtigruten.com/en-us/",
+          "description": "Guidet havkajakktur fra Svolvær i Vågan i Nordland med Go2Lofoten. Turen varer omtrent 120 minutter, koster fra 795 kroner og bestilles via tilbyderens egen bestillingsside.",
+          "booking_url": "https://www.go2lofoten.no/en/tours-and-activities/guided-kayak-tour/",
           "booking_type": null,
           "provider": {
-            "name": "Hurtigruten AS",
-            "org_nr": "918704981",
-            "website": null,
+            "name": "Go2Lofoten",
+            "org_nr": "818601212",
+            "website": "https://www.go2lofoten.no/",
             "phone": null
           },
-          "profile_url": "https://opplevagent.no/opplevelse/short-winter-cruise-hurtigruten-tromso--eeaa935c?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
-          "source_url": "https://www.visitnorway.com/things-to-do/outdoor-activities/whale-watching/",
+          "profile_url": "https://opplevagent.no/opplevelse/guided-sea-kayak-tour-from-svolvaer--26f36366?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
+          "source_url": "https://www.go2lofoten.no/en/tours-and-activities/",
           "booking_info_only": false,
-          "tags": [
-            "sesong"
-          ]
+          "tags": []
         }
       ]
     },
@@ -239,169 +134,58 @@
         "sesong"
       ]
     },
-    "03-experience-detail-hvalsafari-tromso.png": {
-      "id": "b46ea137-a4d4-496e-a90b-7f64ffbd3ed9",
-      "title": "Silent Whale Watching — Brim Explorer Tromsø",
-      "title_no": "Stille hvalsafari med Brim Explorer i Tromsø",
-      "slug": "silent-whale-watching-brim-explorer-tromso--1d924d23",
-      "description": "Silent Whale Watching med Brim Explorer går fra Tromsø ut i det arktiske landskapet for å se spekkhoggere, knølhval, finnhval og spermhval. Båtene er bygget for hvalsafari i Arktis og går stille på elektrisk motor nær hvalene, for å forstyrre dyrene minst mulig. Underveis deler guidene, for det meste marinbiologer, kunnskap om hvalenes atferd, vandring og næringssøk, og om arktisk natur og kultur. Om bord finnes oppvarmede salonger med panoramavinduer fra gulv til tak og tre store utedekk, samt kafe og bar med lokal mat og drikke til salgs. Oppmøte er ved kaien i Kaigata i Tromsø. Voksenbillett koster fra 1990 kroner. Det kan ikke garanteres at man ser hval, og sjøen kan tidvis være urolig.",
-      "category": "dyreliv_safari",
-      "subcategory": "hvalsafari",
+    "03-experience-detail-kajakk-oslofjorden.png": {
+      "id": "6b588005-bd69-4e31-8861-321cf4a9e14a",
+      "title": "Guided Kayak Tours & Courses on the Oslofjord — Oslo Kayak Tours",
+      "title_no": "Kajakktur på Oslofjorden",
+      "slug": "guided-kayak-tours-courses-on-the-oslofjord-oslo-kayak-tours--c14e718d",
+      "description": "Oslo Kayak Tours tilbyr guidede kajakkturer og kurs på Oslofjorden. Blant turene er en guidet tur på to timer og en på tre timer, der du padler rundt øyer med fine strender og ser blant annet marinaen med husbåter. Instruktørene forteller historier om Oslo og Oslofjorden, og tilbyderen nevner også innføring i padleteknikk. Basen ligger ved Marina Sjølyst, ti minutter med kollektivtransport fra sentrum. Nybegynnere får stabile kajakker, og det finnes også tandemkajakker. Deltakerne må kunne svømme minst 200 meter, og minstealderen er seks år. For den som vil lære mer, finnes et nybegynnerkurs på tre timer med våttkort. Guidene samler plast fra strendene og vannet på alle turene. Prisen starter fra 900 kroner.",
+      "category": "natur_friluft",
+      "subcategory": "guided kayaking",
       "activity_tags": [
-        "hvalsafari",
-        "elektrisk_bat",
-        "stille_tur",
-        "Tromso",
-        "orka"
+        "kayak",
+        "fjord",
+        "guided tour",
+        "eco-friendly",
+        "islands",
+        "beginners welcome"
       ],
       "season": [
-        "autumn",
-        "winter"
+        "spring",
+        "summer",
+        "autumn"
       ],
       "indoor_outdoor": "outdoor",
       "weather_dependent": null,
       "physical_intensity": null,
-      "duration_min": 150,
+      "duration_min": 120,
       "duration_max": null,
       "group_min": null,
       "group_max": null,
       "age_suitability": null,
       "min_age": null,
       "price_band": null,
-      "price_from": 1990,
+      "price_from": 900,
       "price_unit": null,
       "languages": [],
       "accessibility": [],
-      "booking_url": "https://brimexplorer.com/destination/tromso",
+      "booking_url": "https://www.oslokayaktours.no/tour/2-hour-guided-tour-on-the-oslofjorden/",
       "booking_type": null,
       "provider": {
-        "name": "Brim Explorer AS",
-        "org_nr": "919909889",
-        "website": "https://brimexplorer.com/",
+        "name": "Oslo Kayak Tours",
+        "org_nr": "915580785",
+        "website": "https://oslokayaktours.no",
         "phone": null
       },
-      "profile_url": "https://opplevagent.no/opplevelse/silent-whale-watching-brim-explorer-tromso--1d924d23?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
-      "source_url": "https://www.visitnorway.com/things-to-do/outdoor-activities/whale-watching/",
+      "profile_url": "https://opplevagent.no/opplevelse/guided-kayak-tours-courses-on-the-oslofjord-oslo-kayak-tours--c14e718d?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
+      "source_url": "https://www.oslokayaktours.no/",
       "booking_info_only": false,
       "meeting_point": null,
-      "kommune": "Tromsø",
-      "fylke": "Troms",
+      "kommune": "Oslo",
+      "fylke": "Oslo",
       "verification_status": "verified",
       "tags": [
         "sesong"
-      ]
-    },
-    "04-experiences-list-hvalsafari.png": {
-      "summary": "Fant 3 opplevelse(r). / Found 3 experience(s).",
-      "count": 3,
-      "filter_applied": {
-        "text_terms": [
-          "hvalsafari"
-        ]
-      },
-      "query_interpretation": {
-        "source": "query",
-        "terms": [
-          "hvalsafari"
-        ]
-      },
-      "experiences": [
-        {
-          "id": "5f5937d3-24b5-4660-b182-b5dbecd2b84b",
-          "slug": "rib-whale-safari-from-andenes--b8646006",
-          "title": "RIB Whale Safari from Andenes",
-          "title_no": "Hvalsafari med RIB fra Andenes",
-          "category": "dyreliv_safari",
-          "subcategory": null,
-          "fylke": "Nordland",
-          "kommune": "Andøy",
-          "indoor_outdoor": null,
-          "season": [],
-          "price_from": 1690,
-          "price_unit": null,
-          "duration_min": 120,
-          "duration_max": null,
-          "description": "RIB Whale Safari from Andenes er en hvalsafari i Andøy som varer omtrent 120 minutter, med pris fra 1690 kroner. Opplevelsen bestilles via tilbyderens egen bestillingsside.",
-          "booking_url": "https://whalesafari.no/",
-          "booking_type": null,
-          "provider": {
-            "name": "Hvalsafari",
-            "org_nr": "954583996",
-            "website": "https://whalesafari.no",
-            "phone": null
-          },
-          "profile_url": "https://opplevagent.no/opplevelse/rib-whale-safari-from-andenes--b8646006?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
-          "source_url": "https://whalesafari.no/",
-          "booking_info_only": false,
-          "tags": []
-        },
-        {
-          "id": "b46ea137-a4d4-496e-a90b-7f64ffbd3ed9",
-          "slug": "silent-whale-watching-brim-explorer-tromso--1d924d23",
-          "title": "Silent Whale Watching — Brim Explorer Tromsø",
-          "title_no": "Stille hvalsafari med Brim Explorer i Tromsø",
-          "category": "dyreliv_safari",
-          "subcategory": "hvalsafari",
-          "fylke": "Troms",
-          "kommune": "Tromsø",
-          "indoor_outdoor": "outdoor",
-          "season": [
-            "autumn",
-            "winter"
-          ],
-          "price_from": 1990,
-          "price_unit": null,
-          "duration_min": 150,
-          "duration_max": null,
-          "description": "Silent Whale Watching med Brim Explorer går fra Tromsø ut i det arktiske landskapet for å se spekkhoggere, knølhval, finnhval og spermhval. Båtene er bygget for hvalsafari i Arktis og går stille på elektrisk motor nær hvalene, for å forstyrre dyrene minst mulig. Underveis deler guidene, for det mest…",
-          "booking_url": "https://brimexplorer.com/destination/tromso",
-          "booking_type": null,
-          "provider": {
-            "name": "Brim Explorer AS",
-            "org_nr": "919909889",
-            "website": "https://brimexplorer.com/",
-            "phone": null
-          },
-          "profile_url": "https://opplevagent.no/opplevelse/silent-whale-watching-brim-explorer-tromso--1d924d23?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
-          "source_url": "https://www.visitnorway.com/things-to-do/outdoor-activities/whale-watching/",
-          "booking_info_only": false,
-          "tags": [
-            "sesong"
-          ]
-        },
-        {
-          "id": "df8affc0-f064-4e58-bd34-93893383c665",
-          "slug": "whale-bird-safari-from-sto-arctic-whale-tours--1e88e70e",
-          "title": "Whale & Bird Safari from Stø — Arctic Whale Tours",
-          "title_no": null,
-          "category": "dyreliv_safari",
-          "subcategory": "whale watching",
-          "fylke": "Nordland",
-          "kommune": "Øksnes",
-          "indoor_outdoor": "outdoor",
-          "season": [
-            "summer"
-          ],
-          "price_from": 1200,
-          "price_unit": null,
-          "duration_min": 360,
-          "duration_max": null,
-          "description": "Arctic Whale Tours AS tilbyr hval- og fuglesafari fra Stø i Øksnes i Nordland om sommeren, med varighet på omtrent 360 minutter og pris fra 1200 kroner. Turen bestilles via tilbyderens egen bestillingsside.",
-          "booking_url": "https://www.arcticwhaletours.com/",
-          "booking_type": null,
-          "provider": {
-            "name": "Arctic Whale Tours AS",
-            "org_nr": "918824669",
-            "website": null,
-            "phone": null
-          },
-          "profile_url": "https://opplevagent.no/opplevelse/whale-bird-safari-from-sto-arctic-whale-tours--1e88e70e?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
-          "source_url": "https://visitvesteralen.com/en/whale-safari/arctic-whale-tours",
-          "booking_info_only": false,
-          "tags": [
-            "sesong"
-          ]
-        }
       ]
     }
   }

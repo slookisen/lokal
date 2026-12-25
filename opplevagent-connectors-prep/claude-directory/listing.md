@@ -60,10 +60,9 @@ This server serves interactive cards (MCP Apps), so the listing takes 3–5 PNG 
 
 | File | Size | md5 |
 |---|---|---|
-| `opplevagent-connectors-prep/assets/01-experiences-list-troms.png` | 1260×1998 | `fce5c5dca2e2206698463da9d527b40d` |
+| `opplevagent-connectors-prep/assets/01-experiences-list-kajakktur.png` | 1260×867 | `49d7d34e98bd07fc815f8232a471e8ac` |
 | `opplevagent-connectors-prep/assets/02-experience-detail-arctic-explorer.png` | 1260×1449 | `f445673ab4bd5009202d487a9bb6aa11` |
-| `opplevagent-connectors-prep/assets/03-experience-detail-hvalsafari-tromso.png` | 1260×1566 | `e8b39f1065cdceaf5f56021f3a517170` |
-| `opplevagent-connectors-prep/assets/04-experiences-list-hvalsafari.png` | 1260×1179 | `4dad630206cfd23d271e14b9c310f0f7` |
+| `opplevagent-connectors-prep/assets/03-experience-detail-kajakk-oslofjorden.png` | 1260×1566 | `76f6e569665652f30c213e1cc7174c67` |
 
 Prompts: `opplevagent-connectors-prep/assets/prompts.txt`.
 

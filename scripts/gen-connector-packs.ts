@@ -253,10 +253,9 @@ export const PACKS: Readonly<Record<CatalogVertical, PackSpec>> = {
     icon: "opplevagent-connectors-prep/assets/opplevagent-brand-512.png",
     screenshots: {
       files: [
-        "opplevagent-connectors-prep/assets/01-experiences-list-troms.png",
+        "opplevagent-connectors-prep/assets/01-experiences-list-kajakktur.png",
         "opplevagent-connectors-prep/assets/02-experience-detail-arctic-explorer.png",
-        "opplevagent-connectors-prep/assets/03-experience-detail-hvalsafari-tromso.png",
-        "opplevagent-connectors-prep/assets/04-experiences-list-hvalsafari.png",
+        "opplevagent-connectors-prep/assets/03-experience-detail-kajakk-oslofjorden.png",
       ],
       prompts: "opplevagent-connectors-prep/assets/prompts.txt",
       templates: { module: "src/routes/opplevagent-widgets.ts", exports: ["EXPERIENCES_LIST_HTML", "EXPERIENCE_DETAIL_HTML"] },
@@ -586,7 +585,7 @@ export function prerequisites(spec: PackSpec, input: PackInput): Prerequisite[] 
           ? `Rendered ${rendered.date} (${rendered.commit}) from the card templates as they are now (\`${templates.module}\`, md5 \`${rendered.templatesMd5}\`).`
           : `Rendered ${rendered.date} (${rendered.commit}), but the card templates in \`${templates.module}\` have changed since ` +
             `(md5 \`${rendered.templatesMd5}\` when rendered), so the screenshots do not show the live cards. ${renderAfter}, ` +
-            `render them again with \`${renderCommand}\`, check its mock data against the live tool output, then set \`rendered\` in \`PACKS\` to the new date, commit and md5 (\`cardTemplatesMd5()\`).`),
+            `render them again with \`${renderCommand}\`, check every price, duration and link in them on the provider's own page, then set \`rendered\` in \`PACKS\` to the new date, commit and md5 (\`cardTemplatesMd5()\`).`),
       owner: ok ? DASH : spec.owners.screenshots,
     }));
   }
