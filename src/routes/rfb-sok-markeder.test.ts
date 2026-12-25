@@ -58,13 +58,13 @@ const MARKETS: [string, string, string | null, string | null, [number, number]?]
 
 let ipSeq = 0;
 /** One request through router.handle(); the JSON body of the answer. */
-function call(router: any, method: "GET" | "POST", path: string, query: Record<string, string>, body?: unknown): Promise<any> {
+function call(router: any, method: "GET" | "POST", path: string, query: Record<string, string>, body?: unknown, lang?: string): Promise<any> {
   return new Promise((resolve) => {
     ipSeq++;
     const ip = `10.127.${Math.floor(ipSeq / 250)}.${ipSeq % 250}`;
     const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "curl/8.5.0" };
     const req: any = {
-      method, url: path, originalUrl: path, path, query, headers, body, ip, socket: { remoteAddress: ip },
+      method, url: path, originalUrl: path, path, query, headers, body, ip, lang, socket: { remoteAddress: ip },
       get: (name: string) => headers[name.toLowerCase()], header: (name: string) => headers[name.toLowerCase()],
     };
     const res: any = Object.assign(new EventEmitter(), { statusCode: 200, locals: {} });
@@ -158,7 +158,7 @@ export async function runRfbSokMarkederTests(opts: { log?: boolean } = {}): Prom
     const long = `bondens marked ${"ål voss hamar ".repeat(140)}`, began = performance.now();
     same([found(long), performance.now() - began < 50], [[], true], "1o: a long text names no market, and costs nothing");
     // 2. What is no search for a market
-    for (const q of ["kjøtt bondens marked oslo", "bondens grøntmarked bergen", "oslo", "honning oslo", "bondens marked xyzzy", "hanen", "mathallen ost", "marked", ""]) same(names(q), [], `2: «${q}»`);
+    for (const q of ["kjøtt bondens marked oslo", "honning bondens marked møre og romsdal", "kjøtt bondens marked hadeland", "bondens marked xyzzy nord-norge", "bondens grøntmarked bergen", "oslo", "honning oslo", "bondens marked xyzzy", "hanen", "mathallen ost", "marked", ""]) same(names(q), [], `2: «${q}»`);
     // 3. The next market day: of the market, and for a branch at its venues; never one that is over
     const [branch, vika] = found("bondens marked oslo");
     same([marketDayText(branch.next), marketDayText(vika.next)], [`${day(9)} 11:00, Vikaterrassen`, `${day(9)} 11:00, Vikaterrassen`], "3: a branch has the first day at its venues");
@@ -189,11 +189,15 @@ export async function runRfbSokMarkederTests(opts: { log?: boolean } = {}): Prom
     same(bergen.includes("Vi har ingen kommende markedsdager registrert nå"), true, "5c: says so when no day is registered");
     // 5d. A producer with some of the words, there, too («Slik rangerer vi»)
     same([(await sok("bondens marked otta")).markets.map((m) => m.name), (await sok("bondens marked otta")).results.map((r: any) => r.agent.name)], [["Bondens marked — Otta"], ["Bakeriet i Otta"]], "5d: /sok");
+    // 5d2. … but with no position for the place, nobody by some of the words («Bondens Grøntmarked Bergen»)
+    const VIKA_ONLY = "bondens marked vikaterrassen";
+    same([names(VIKA_ONLY), (await sok(VIKA_ONLY)).results.length, (await api({ q: VIKA_ONLY })).count, namesIn(await lokalSearch({ query: VIKA_ONLY })).includes("Bondens Grøntmarked Bergen"), (await a2a(VIKA_ONLY)).count, (await a2a(VIKA_ONLY)).conversations], [[VIKA], 0, 0, false, 0, []], "5d2: every surface");
     // 5e. The page, the browser tool, the map
     try { require("../config/vertical-config").loadConfigsAtBoot({ dir: "./verticals" }); } catch { /* loaded already */ }
     for (const look of ["0", "1"]) {
       setEnv({ RFB_LISTER_V2_ENABLED: look });
-      const html = String(await call(require("./seo").default, "GET", "/sok", { q: "bondens marked oslo" }));
+      const html = String(await call(require("./seo").default, "GET", "/sok", { q: "bondens marked oslo" }, undefined, "no"));
+      same(html.includes('class="li2-rad"'), look === "1", `5e0: look ${look} is the one rendered`);
       same([html.includes("/produsent/bondens-marked-oslo"), html.includes("Bondens marked Vikaterrassen (Vika)"), html.includes("Bondens Grøntmarked Bergen")], [true, true, false], `5e: the page /sok lists the markets, look ${look}`);
     }
     const direct = (handler: any, query: Record<string, string>) => new Promise<any>((resolve) => {

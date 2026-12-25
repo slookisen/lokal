@@ -13,6 +13,7 @@
  */
 
 import { getDb } from "../database/init";
+import type { DiscoveryQuery } from "../models";
 import { slugify } from "../utils/slug";
 import { normalizeBmEventTime } from "../utils/bm-event-time";
 import { activeVettedListableSql, notOwnerHiddenSql, type OwnerVisibilityAudience } from "./agent-visibility";
@@ -115,6 +116,12 @@ function toMarket(r: Row): Market {
 /** Do the words of `part` stand together in `whole`? */
 const holds = (whole: string, part: string): boolean => ` ${whole} `.includes(` ${part} `);
 
+/** The places `words` name, in order, or [] when one of the words is something else («kjøtt … vestfold»). */
+function placesIn(words: string[]): ReturnType<typeof detectPlaces> {
+  const places = detectPlaces(words, rfbPlaceGazetteer()).sort((a, b) => a.start - b.start);
+  return places.reduce((n, p) => n + tokenize(p.phrase).length, 0) < words.length ? [] : places;
+}
+
 /** The markets of Bondens marked in `place`: by its own name first, then by town, then in the same fylke. */
 function inPlace(rows: readonly Row[], place: string): Row[] {
   const key = keysOf(place).join(" ");
@@ -128,7 +135,7 @@ function inPlace(rows: readonly Row[], place: string): Row[] {
   // «Vestland», «Innlandet»: a local branch named after an area has its markets in other towns.
   const branch = own && own.umbrella_type === "market_network" && cityOf(own) !== key ? rows.filter((r) => r.parent_umbrella_id === own.id && !first.includes(r)) : [];
   if (first.length > 0) return [...first, ...branch];
-  const area = searchAreaIn(place);
+  const area = placesIn(tokenize(place)).length > 0 ? searchAreaIn(place) : null;
   // «Hadeland»: a district is a circle.
   if (area && !area.fylker) return nearest(rows, area, area.radiusKm).map(({ r }) => r);
   const inFylke = area?.fylker ?? fylkeOf(place);
@@ -189,8 +196,8 @@ export function marketsAskedFor(text: string, here: { lat: number; lng: number }
     if (found.length > 0) return found.slice(0, MAX_MARKETS).map(toMarket);
   }
   // «Vika Oslo», «Asker og Bærum»: each place on its own, when all the words are places.
-  const places = detectPlaces(words, rfbPlaceGazetteer()).sort((a, b) => a.start - b.start);
-  if (places.reduce((n, p) => n + tokenize(p.phrase).length, 0) < words.length) return [];
+  const places = placesIn(words);
+  if (places.length === 0) return [];
   const each = [...new Set(places.flatMap((p) => inPlace(markets, p.phrase)))];
   // A place we know, with no market we know of: the national page lists them all.
   return (each.length > 0 ? each : national ? [national] : []).slice(0, MAX_MARKETS).map(toMarket);
@@ -199,10 +206,12 @@ export function marketsAskedFor(text: string, here: { lat: number; lng: number }
 /**
  * The producers to show below the markets: those the search found by name near
  * the place asked for. Not «Bondens Grøntmarked Bergen» for Oslo, and not
- * producers in general.
+ * producers in general. With no position to search near («birkelunden»), only
+ * one that has all the words in its name.
  */
-export function producersBesideMarkets<T extends { matchReasons?: readonly string[] }>(results: readonly T[], meta: { geoRelaxed?: boolean }): T[] {
-  return meta.geoRelaxed ? [] : results.filter((r) => r.matchReasons?.some((m) => m.startsWith("Navnematch") || m.startsWith("Mulig navnematch")));
+export function producersBesideMarkets<T extends { matchReasons?: readonly string[] }>(results: readonly T[], query: Pick<DiscoveryQuery, "location" | "maxDistanceKm">, meta: { geoRelaxed?: boolean }): T[] {
+  const near = Boolean(query.location && query.maxDistanceKm);
+  return meta.geoRelaxed ? [] : results.filter((r) => r.matchReasons?.some((m) => m.startsWith("Navnematch") || (near && m.startsWith("Mulig navnematch"))));
 }
 
 /** «2027-01-16 10:00–15:00, Birkelunden», or "" when no market day is registered. */

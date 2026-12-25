@@ -951,7 +951,7 @@ router.get("/search", async (req: Request, res: Response) => {
   // The markets the text asks for («bondens marked oslo»), before the producers.
   const markets = marketsAskedFor(q, hasBrowserCoords ? { lat: frontendLat, lng: frontendLng } : null, "ai");
   let results = marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable && markets.length === 0, audience: "ai" });
-  if (markets.length > 0) results = producersBesideMarkets(results, discoverMeta);
+  if (markets.length > 0) results = producersBesideMarkets(results, query, discoverMeta);
 
   // ── Auto-expanding radius ──
   // If geo-filtered and too few results, widen the search automatically.
