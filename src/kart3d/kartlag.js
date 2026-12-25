@@ -329,7 +329,7 @@ export class MapLayer {
     const { world } = this;
     const wanted = new Map();
     const r = world.shown?.r ?? 9;
-    if ((this.busy || this.townNames) && world.flying > 0.8) {
+    if ((this.busy || this.townNames) && (world.flying > 0.8 || world.close)) {
       const taken = [];
       for (const element of document.querySelectorAll(this.taken && !this.busy ? `${TAKEN},${this.taken}` : TAKEN)) {
         const b = element.getBoundingClientRect();
@@ -382,7 +382,15 @@ export class MapLayer {
     }
     for (const [key, n] of wanted) {
       const there = this.names.get(key);
-      if (there) { clearTimeout(there.leaving); there.leaving = 0; there.shown = true; continue; }
+      if (there) {
+        clearTimeout(there.leaving);
+        Object.assign(there, { leaving: 0, shown: true });
+        if (there.className !== n.className) { // the card is another farm's now
+          there.element.classList.toggle("kl-valgt", !!n.className);
+          Object.assign(there, { className: n.className, width: there.element.offsetWidth });
+        }
+        continue;
+      }
       const element = this.box.appendChild(make("span", `kl-navn ${n.className}`, n.text));
       element.translate = false;
       const made = { ...n, element, width: element.offsetWidth, shown: false, leaving: 0 };
