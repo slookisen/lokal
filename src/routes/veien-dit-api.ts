@@ -16,13 +16,23 @@
  *   404 { feil: "ukjent" }    every id without a public profile here
  *   429 { feil: "for_mange" } 413 { feil: "ugyldig" }
  *
+ *   POST /api/marketplace/veien-dit/tall   { "id", "kind": "aapnet" | "google_maps" }   VEIEN_DIT_RFB_ENABLED (S3a)
+ *
+ * tells that the panel on a profile was opened, or left for Google Maps
+ * (services/rfb-veien-tall.ts). 204 whether it was counted or not; our own
+ * visits are not. No position is read or taken there.
+ *
  * Codes only, no text for people. Every answer is no-store. Flag off (default):
  * the request passes through and is answered as an address that does not exist.
  */
 
 import type { Express, NextFunction, Request, Response } from "express";
+import { getDb } from "../database/init";
 import { checkSameOriginWrite } from "../middleware/same-origin-write";
 import { veienDitLimiter } from "../middleware/security";
+import { isOwnerRequest } from "../services/analytics-service";
+import { recordVeien, VEIEN_KINDS, type VeienKind } from "../services/rfb-veien-tall";
+import { clientClassForUA } from "../services/traffic-classifier";
 import { isVeienDitEnabled, veienDit, type VeienDitPlatform } from "../services/veien-dit-service";
 import type { LatLng } from "../services/route-geometry";
 
@@ -30,6 +40,8 @@ export const VEIEN_DIT_PATHS: Record<VeienDitPlatform, string> = {
   rfb: "/api/marketplace/veien-dit",
   opplevagent: "/api/opplevelser/veien-dit",
 };
+
+export const VEIEN_DIT_TALL_PATH = `${VEIEN_DIT_PATHS.rfb}/tall`;
 
 /** Profile ids are uuids and short slugs like «exp-12»; never longer than this. */
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/;
@@ -69,6 +81,17 @@ function handler(platform: VeienDitPlatform) {
   };
 }
 
+function countVisit(req: Request, res: Response): void {
+  if (checkSameOriginWrite(req, VEIEN_DIT_TALL_PATH).refused) { res.status(403).json({ feil: "avvist" }); return; }
+  const { id, kind, ...rest } = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+  if (Object.keys(rest).length > 0 || typeof id !== "string" || !ID.test(id) || !VEIEN_KINDS.includes(kind as VeienKind)) { res.status(400).json({ feil: "ugyldig" }); return; }
+  if (!isOwnerRequest(req)) {
+    try { recordVeien(getDb(), id, kind as VeienKind, clientClassForUA(req.get("user-agent") || "") !== "human"); }
+    catch (err) { console.error(`[veien-dit] not counted (${err instanceof Error ? err.name : "error"})`); }
+  }
+  res.status(204).end();
+}
+
 /**
  * A body that is not valid JSON fails in the global express.json(), and
  * Express would then print (and outside production answer with) the parser's
@@ -87,5 +110,6 @@ export function mountVeienDit(app: Express): void {
   for (const platform of Object.keys(VEIEN_DIT_PATHS) as VeienDitPlatform[]) {
     app.post(VEIEN_DIT_PATHS[platform], gate(platform), veienDitLimiter, handler(platform));
   }
+  app.post(VEIEN_DIT_TALL_PATH, gate("rfb"), countVisit);
   app.use(veienDitBodyError);
 }

@@ -33,6 +33,7 @@ import {
   type HumanReferralPattern,
 } from "./human-referrals";
 import { deleteOldReports } from "./rfb-sidemaaling";
+import { deleteOldVeienTall } from "./rfb-veien-tall";
 import { assertDbNotBeingRead, truncateWal } from "./db-read-lock";
 
 // Moved to human-referrals.ts (pure, worker-safe); re-exported so every
@@ -966,6 +967,7 @@ export class AnalyticsService {
     // pruneAnalyticsMcpCalls's own doc comment).
     const mcpCallsResult = pruneAnalyticsMcpCalls(ctx.daysKept, false);
     try { deleteOldReports(getDb()); } catch (err) { console.error("[analytics] old page reports not deleted:", err); }
+    try { deleteOldVeienTall(getDb()); } catch (err) { console.error("[analytics] old «Veien dit» numbers not deleted:", err); }
 
     // Reclaim WAL space — mirrors the /ops/prune route.
     try { truncateWal(getDb()); } catch { /* non-fatal */ }
@@ -1002,6 +1004,7 @@ export class AnalyticsService {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const mcpCallsResult = pruneAnalyticsMcpCalls(ctx.daysKept, false);
     try { deleteOldReports(getDb()); } catch (err) { console.error("[analytics] old page reports not deleted:", err); }
+    try { deleteOldVeienTall(getDb()); } catch (err) { console.error("[analytics] old «Veien dit» numbers not deleted:", err); }
 
     try { getDb().pragma("wal_checkpoint(PASSIVE)"); } catch { /* non-fatal */ }
 

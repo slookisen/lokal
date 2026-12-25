@@ -34,11 +34,13 @@ function buildKart3d(outdir = path.join(__dirname, "ut")) {
     entryPoints: { forside: at("forside.js"), profil: at("profil.js"), liste: at("liste.js"), side: at("side.js"), produsenter: at("produsenter.js"), paraply: at("paraply.js"), tre: at("tre.js") },
     define: { KART3D_WORKER_URL: JSON.stringify(URL_PREFIX + workerName) },
   });
+  // «Veien dit» draws no map and shares no code. Packed alone: one more entry above gives every file there a new name.
+  const veien = esbuild.buildSync({ ...common, metafile: true, entryPoints: { veien: at("veien.js") } });
 
   fs.rmSync(outdir, { recursive: true, force: true });
   fs.mkdirSync(outdir, { recursive: true });
   const files = {};
-  for (const { path: file, contents } of [...worker.outputFiles, ...map.outputFiles]) {
+  for (const { path: file, contents } of [...worker.outputFiles, ...map.outputFiles, ...veien.outputFiles]) {
     const name = path.basename(file);
     const ext = path.extname(name);
     if (!TYPES[ext]) throw new Error(`src/kart3d/build.js: no content type for ${name}`);
@@ -55,7 +57,7 @@ function buildKart3d(outdir = path.join(__dirname, "ut")) {
     Object.assign(files[name], { br: br.length, gz: gz.length });
   }
   const entries = {};
-  for (const [file, output] of Object.entries(map.metafile.outputs)) {
+  for (const [file, output] of Object.entries({ ...map.metafile.outputs, ...veien.metafile.outputs })) {
     if (output.entryPoint) entries[path.basename(output.entryPoint, ".js")] = path.basename(file);
   }
   for (const [folder, ext] of LOOSE) {

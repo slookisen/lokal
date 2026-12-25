@@ -539,7 +539,7 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     };
     const onPhone = "hoyde-2048|normal-4096|maske-2048|tre-|[a-z]+-bred|film-[a-z]+-bred";
     const onComputer = "hoyde-1024|normal-2048|maske-1024|tre-|[a-z]+-hoy|film-[a-z]+-hoy";
-    for (const [page, others] of [["front page", "profil|liste|side|produsenter|aker|film-produsenter"], ["producers' page", "forside|profil|liste|side|norge|bord|film-kjopere"], ["profile", "forside|liste|side|produsenter|aker|bord|film"], ["lists", "forside|profil|side|produsenter|aker|bord|film"], ["other pages", "forside|profil|liste|produsenter|aker|bord|film"]]) {
+    for (const [page, others] of [["front page", "profil|liste|side|produsenter|aker|film-produsenter|veien"], ["producers' page", "forside|profil|liste|side|norge|bord|film-kjopere|veien"], ["profile", "forside|liste|side|produsenter|aker|bord|film"], ["lists", "forside|profil|side|produsenter|aker|bord|film|veien"], ["other pages", "forside|profil|liste|produsenter|aker|bord|film|veien"]]) {
       const small = weigh(new RegExp(`^(${onPhone}|${others})`));
       const large = weigh(new RegExp(`^(${onComputer}|${others})`));
       ok(small < SMALL_LIMIT && large < LARGE_LIMIT, `m5g: the ${page}'s 3D drawings and pictures weigh ${Math.round(small / 1000)} kB on a phone and ${Math.round(large / 1000)} kB on a computer, within the limits`, { small, large });
@@ -550,7 +550,7 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     same([pictureOf("rfb").arriveTall, pictureOf("rfb").wide].map((x) => [x.p, x.l, x.f, x.o]), begins, "m5n: the way in to Rett fra Bonden ends on that page's own first shot, upright and wide");
     const rfbScripts = scripts.filter((n) => !n.startsWith("paraply") && !n.startsWith("chunk-"));
     ok(rfbScripts.length > 5 && rfbScripts.every((n) => !/paraply/.test(bytes(n).toString("utf8"))), "m5l: no page of Rett fra Bonden asks for agentplatform.no's files", rfbScripts);
-    const umbrella = ["bred", "hoy"].map((other) => weigh(new RegExp(`^(${other === "bred" ? onPhone : onComputer}|paraply-[a-z]+-${other}|forside|profil|liste|side|produsenter|aker|bord|film${other === "bred" ? "|norge-hoy" : ""})`), /^$/));
+    const umbrella = ["bred", "hoy"].map((other) => weigh(new RegExp(`^(${other === "bred" ? onPhone : onComputer}|paraply-[a-z]+-${other}|forside|profil|veien|liste|side|produsenter|aker|bord|film${other === "bred" ? "|norge-hoy" : ""})`), /^$/));
     ok(umbrella[0] < SMALL_LIMIT + 200_000 && umbrella[1] < LARGE_LIMIT + 150_000, `m5m: agentplatform.no's front page, with all four pictures, weighs ${Math.round(umbrella[0] / 1000)} kB on a phone and ${Math.round(umbrella[1] / 1000)} kB on a computer, within its limits`, umbrella);
     // The producers' page fetches the map only when somebody is about to use the field.
     const asks = (n: string, how: string) => [...bytes(n).toString("utf8").matchAll(new RegExp(`${how}"(?:\\./|${KART3D_URL_PREFIX})([^"]+)"`, "g"))].map((m) => m[1]);
