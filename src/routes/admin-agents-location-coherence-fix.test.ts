@@ -58,12 +58,17 @@ export async function runAdminAgentsLocationCoherenceFixTests(
         { postnummer: "9360", poststed: "BARDU", kommunenavn: "BARDU" },
         { postnummer: "9365", poststed: "BARDU", kommunenavn: "BARDU" },
       ],
+      "Flyttveien 1 9360": [{ postnummer: "9365", poststed: "BARDU", kommunenavn: "BARDU" }],
+      "Vollvegen 38 4354": [{ postnummer: "4354", poststed: "VOLL", kommunenavn: "KLEPP" }],
     };
+    // Runs while Kartverket is asked, as another write would.
+    let duringLookup: ((sok: string) => void) | null = null;
     const fakeFetch = (async (input: any) => {
       const url = String(input);
       fetchCalls.push(url);
       if (!url.startsWith("https://ws.geonorge.no/adresser/v1/sok?")) throw new Error("unexpected url " + url);
       const sok = new URL(url).searchParams.get("sok") ?? "";
+      duringLookup?.(sok);
       const hits = (answers[sok] ?? []).map((h) => ({ ...h, kommunenummer: "5520", adressetekst: sok }));
       return {
         ok: true,
@@ -199,7 +204,7 @@ export async function runAdminAgentsLocationCoherenceFixTests(
       [["city", "Tromsø", "Bardu", "admin"], ["postal_code", "9107", "9360", "admin"]],
       "apply: one audit row per changed field with old and new value");
     const pcNote = (db.prepare("SELECT notes FROM agent_knowledge_audit WHERE agent_id='a-myrvang' AND field_name='postal_code'").get() as any).notes;
-    eq(/old lat=69\.65 lng=18\.98 geo_precision=address/.test(pcNote), true, "apply: audit notes keep the old point for rollback");
+    eq(/old lat=69\.65 lng=18\.98 geo_precision=address geocode_source=kartverket_stedsnavn/.test(pcNote), true, "apply: audit notes keep the old point for rollback");
     const appliedBy: Record<string, any> = {};
     for (const r of applied.body.rows) appliedBy[r.id] = r;
     eq([appliedBy["a-myrvang"]?.outcome, appliedBy["a-myrvang"]?.geocode_invalidated], ["fixed", true], "apply: row outcome fixed");
@@ -222,6 +227,67 @@ export async function runAdminAgentsLocationCoherenceFixTests(
     // Idempotent: a second apply finds Myrvang clean.
     const again = await call(auth, { apply: true });
     eq([again.body.candidates, again.body.counts.fixed], [5, 0], "apply again: Myrvang no longer a candidate");
+
+    // ── More rows, one at a time: only the row under test is a candidate ──
+    db.prepare("UPDATE agents SET is_active = 0").run();
+    const only = async (id: string, body: Record<string, unknown> = { apply: true }) => {
+      const r = await call(auth, body);
+      db.prepare("UPDATE agents SET is_active = 0").run();
+      const row = r.body.rows.find((x: any) => x.id === id);
+      return [row?.outcome, row?.reason ?? null];
+    };
+    const place = (id: string) => [state(id).postal_code, state(id).city];
+
+    ins("h-other", "Tromsø"); know("h-other", "Flyttveien 1, 9360 Bardu", "9107");
+    eq([await only("h-other"), place("h-other")], [["skipped", "kartverket_other_postnummer"], ["9107", "Tromsø"]], "Kartverket gives another postnummer than the address text: not touched");
+    ins("i-poststed", "Voll"); know("i-poststed", "Vollvegen 38, 4354 Voll", "4307");
+    eq([await only("i-poststed"), place("i-poststed")], [["fixed", null], ["4354", "Voll"]], "city already the poststed of the new postnummer: kept, not turned into the kommune");
+    ins("j-kommune", "Klepp"); know("j-kommune", "Vollvegen 38, 4354 Voll", "4307");
+    eq([await only("j-kommune"), place("j-kommune")], [["fixed", null], ["4354", "Klepp"]], "… nor is a city that already is the kommune changed");
+    ins("k-dental", "Tromsø"); know("k-dental", "Sundliveien 416, 9360 Bardu", "9107");
+    db.prepare("UPDATE agents SET vertical_id = 'dental' WHERE id = 'k-dental'").run();
+    eq([await only("k-dental"), place("k-dental")], [[undefined, null], ["9107", "Tromsø"]], "another vertical is never a candidate");
+
+    // A value a person corrected through POST /admin/agents/content-correction stays.
+    const correct = async (id: string, item: Record<string, string>) => {
+      const cc = require("./admin-agents-content-correction").default;
+      return await new Promise<any>((resolve) => {
+        const res: any = { statusCode: 200, status(c: number) { this.statusCode = c; return this; }, json(p: any) { resolve(p); return this; }, setHeader() {} };
+        cc.handle({ method: "POST", url: "/", query: {}, headers: auth, body: { apply: true, reason: "test", items: [{ agent_id: id, expected_name: `Gard ${id}`, ...item }] } }, res, () => resolve(null));
+      });
+    };
+    ins("l-city", "Tromsø"); know("l-city", "Gammelveien 1, 9107 Kvaløya", "9107");
+    const c1 = await correct("l-city", { field: "address", text: "Sundliveien 416, 9360 Bardu", city: "Setermoen", source_url: "https://example.com/kontakt" });
+    eq(state("l-city").city, "Setermoen", `content-correction wrote the city (${JSON.stringify(c1?.results)?.slice(0, 200)})`);
+    eq([await only("l-city"), place("l-city")], [["skipped", "admin_corrected"], ["9107", "Setermoen"]], "a city a person corrected is not overwritten");
+    ins("m-postal", "Bardu"); know("m-postal", "Sundliveien 416, 9360 Bardu", "9107");
+    await correct("m-postal", { field: "address", text: "Sundliveien 416, 9360 Bardu", postal_code: "9365", source_url: "https://example.com/kontakt" });
+    eq([await only("m-postal"), place("m-postal")], [["skipped", "admin_corrected"], ["9365", "Bardu"]], "a postnummer a person corrected is not overwritten");
+
+    // Changes while Kartverket is asked.
+    const during: Array<[string, string]> = [
+      ["claimed", "UPDATE agents SET claimed_at = '2026-12-25' WHERE id = ?"],
+      ["city", "UPDATE agents SET city = 'Eierens by' WHERE id = ?"],
+      ["address", "UPDATE agent_knowledge SET address = 'Storgata 5, 0155 Oslo' WHERE agent_id = ?"],
+      ["lock", `UPDATE agent_knowledge SET curated_fields = '{"city":{"by":"owner"}}' WHERE agent_id = ?`],
+      ["removed", "UPDATE agents SET is_active = 0 WHERE id = ?"],
+    ];
+    for (const [what, sql] of during) {
+      const id = `n-${what}`;
+      ins(id, "Tromsø"); know(id, "Sundliveien 416, 9360 Bardu", "9107");
+      duringLookup = () => { db.prepare(sql).run(id); };
+      eq([await only(id), state(id).postal_code], [["skipped", "changed_since_read"], "9107"], `${what} changed during the lookup: not touched`);
+      duringLookup = null;
+    }
+    ins("o-pause", "Tromsø"); know("o-pause", "Sundliveien 416, 9360 Bardu", "9107");
+    ins("p-pause", "Tromsø"); know("p-pause", "Sundliveien 416, 9360 Bardu", "9107");
+    duringLookup = () => { ewp.setEnrichmentWritePause(db as any, { vertical: "rfb", enabled: true, reason: "test-pause" }, "test-actor"); };
+    fetchCalls.length = 0;
+    const mid = await call(auth, { apply: true });
+    duringLookup = null;
+    ewp.setEnrichmentWritePause(db as any, { vertical: "rfb", enabled: false, cleared_by: "test-actor" }, "test-actor");
+    eq([mid.body.counts.fixed, mid.body.counts.skipped_by_reason, fetchCalls.length], [0, { write_paused: 2 }, 1], "a pause set during the call stops it: nothing written, no more lookups");
+    eq([state("o-pause").postal_code, state("p-pause").postal_code], ["9107", "9107"], "… and both rows are as they were");
 
     // Owner lock via provenance, and unreadable lock data, are pure-checked too.
     eq(mod.ownerLockReason("{}", JSON.stringify({ city: [{ source_type: "owner", value: "X" }] })), "owner_locked",

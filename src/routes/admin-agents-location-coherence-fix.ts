@@ -27,13 +27,18 @@
 //     helper PUT /admin/knowledge uses, so the geocode worker re-places the row;
 //   - one agent_knowledge_audit row per changed field (postal_code, city) with
 //     old and new value (changed_by 'admin'); the postal_code row's notes carry
-//     the old point so a rollback can restore it.
+//     the old point and its source so a rollback can restore it.
 // Owner-locked rows are never touched: a curated_fields entry for postal_code
 // or city (owner portal / customer service lock), or an owner provenance record
 // on either field, skips the row (unreadable lock data also skips: fail closed).
 // A profile that has an owner (customerRuleSql: claimed, or a verified claim) is
 // skipped as a whole: the address may be the owner's own words, so a person decides.
-// The enrichment write-pause fence applies to an apply call (423 when paused).
+// A postnummer or city a person corrected (admin-corrected-address.ts, the guard
+// PUT /admin/knowledge has) is not overwritten either.
+// Kartverket takes time, so each row is read again after its lookup and skipped
+// if anything in it changed. Nothing is awaited between that read and the write.
+// The enrichment write-pause fence applies to an apply call (423 when paused),
+// and a pause set during the call stops the rows that are left.
 //
 // Kartverket lookups are capped per call (`limit`, default 50, max 200) and
 // run one at a time; rows past the cap are reported as lookup_cap_reached.
@@ -48,6 +53,7 @@ import { parseAddressParts, probeKartverket } from "../services/agents-postal-ba
 import { budgetedFetch } from "../services/kartverket-budget";
 import { poststedForPostnummer, resolveKommuneFromPostnummer } from "../services/norway-postnummer";
 import { sameKommuneName } from "../services/fylke-2024-migration";
+import { adminCorrectedFieldBlocks } from "../services/admin-corrected-address";
 import { customerRuleSql } from "../services/customer-rule";
 import {
   ENRICHMENT_WRITE_PAUSE_HTTP_STATUS,
@@ -103,12 +109,22 @@ interface Row {
   lat: number | null;
   lng: number | null;
   geo_precision: string | null;
+  geocode_source: string | null;
   postal_code: string | null;
   address: string | null;
   curated_fields: string | null;
   field_provenance: string | null;
   owned: number;
 }
+
+const ROW_SQL = `SELECT a.id, a.city, a.lat, a.lng, a.geo_precision, a.geocode_source,
+                k.postal_code, k.address, k.curated_fields, k.field_provenance,
+                ${customerRuleSql("a")} AS owned
+           FROM agents a
+      LEFT JOIN agent_knowledge k ON k.agent_id = a.id
+          WHERE COALESCE(a.vertical_id, 'rfb') = 'rfb'
+            AND a.role = 'producer'
+            AND a.is_active = 1`;
 
 const LOCK_KEYS = ["postal_code", "postalCode", "city"];
 
@@ -157,19 +173,8 @@ router.post("/", async (req: Request, res: Response) => {
     const kartverketFetch = budgetedFetch(deps.fetchImpl, deps.sleep);
 
     const db = getDb();
-    const rows = db
-      .prepare(
-        `SELECT a.id, a.city, a.lat, a.lng, a.geo_precision,
-                ${customerRuleSql("a")} AS owned,
-                k.postal_code, k.address, k.curated_fields, k.field_provenance
-           FROM agents a
-      LEFT JOIN agent_knowledge k ON k.agent_id = a.id
-          WHERE COALESCE(a.vertical_id, 'rfb') = 'rfb'
-            AND a.role = 'producer'
-            AND a.is_active = 1
-          ORDER BY a.id`,
-      )
-      .all() as Row[];
+    const rows = db.prepare(`${ROW_SQL} ORDER BY a.id`).all() as Row[];
+    const rereadRow = db.prepare(`${ROW_SQL} AND a.id = ?`);
 
     const candidates: Array<{ row: Row; stored: string; embedded: string }> = [];
     for (const r of rows) {
@@ -191,6 +196,7 @@ router.post("/", async (req: Request, res: Response) => {
     const skipped: Record<string, number> = {};
     let lookupsUsed = 0;
     let fixedCount = 0;
+    let paused = false;
     const skip = (base: Omit<FixRowResult, "outcome" | "reason">, reason: string) => {
       skipped[reason] = (skipped[reason] ?? 0) + 1;
       results.push({ ...base, outcome: "skipped", reason });
@@ -205,6 +211,7 @@ router.post("/", async (req: Request, res: Response) => {
         new_city: null as string | null,
       };
 
+      if (paused) { skip(base, "write_paused"); continue; }
       if (row.owned) { skip(base, "owner_claimed"); continue; }
       const lock = ownerLockReason(row.curated_fields, row.field_provenance);
       if (lock) { skip(base, lock); continue; }
@@ -218,6 +225,7 @@ router.post("/", async (req: Request, res: Response) => {
       if (lookupsUsed >= lookupLimit) { skip(base, "lookup_cap_reached"); continue; }
       lookupsUsed++;
       const probe = await probeKartverket(street, embedded, null, kartverketFetch);
+      if (JSON.stringify(rereadRow.get(row.id)) !== JSON.stringify(row)) { skip(base, "changed_since_read"); continue; }
       if (probe.status !== "resolved") {
         skip(base, `kartverket_${probe.status}`);
         continue;
@@ -232,10 +240,20 @@ router.post("/", async (req: Request, res: Response) => {
         !!oldCity && oldCity.trim() !== "" &&
         [poststed, place.kommune].some((n) => !!n && sameKommuneName(oldCity, n));
       const newCity = cityAlreadyRight ? oldCity : place.kommune;
+      if (adminCorrectedFieldBlocks(db, row.id, "postal_code", embedded) || adminCorrectedFieldBlocks(db, row.id, "city", newCity)) {
+        skip(base, "admin_corrected");
+        continue;
+      }
       const planned = { ...base, new_postnummer: embedded, new_city: newCity };
 
       if (!apply) {
         results.push({ ...planned, outcome: "would_fix" });
+        continue;
+      }
+
+      if (enrichmentWritePauseBlockForAgents(getDb, [row.id])) {
+        paused = true;
+        skip(base, "write_paused");
         continue;
       }
 
@@ -244,13 +262,8 @@ router.post("/", async (req: Request, res: Response) => {
       if (newCity !== oldCity) agentUpdates.push({ col: "city", val: newCity });
       const now = new Date().toISOString();
       const tag = `location-coherence-fix (dev-request 2026-12-04-rfb-gamle-feil-i-sted-og-avstand S3): kartverket confirmed "${probe.query}"`;
-      let raced = false;
       db.transaction(() => {
-        // Guard against a write that landed between the read and now.
-        const upd = db
-          .prepare("UPDATE agent_knowledge SET postal_code = ?, updated_at = ? WHERE agent_id = ? AND postal_code = ?")
-          .run(embedded, now, row.id, row.postal_code);
-        if (upd.changes !== 1) { raced = true; return; }
+        db.prepare("UPDATE agent_knowledge SET postal_code = ?, updated_at = ? WHERE agent_id = ?").run(embedded, now, row.id);
         if (agentUpdates.length > 0) {
           const set = agentUpdates.map((u) => `${u.col} = ?`).join(", ");
           db.prepare(`UPDATE agents SET ${set} WHERE id = ?`).run(...agentUpdates.map((u) => u.val), row.id);
@@ -261,12 +274,11 @@ router.post("/", async (req: Request, res: Response) => {
            VALUES (?, ?, ?, ?, ?, 'admin', NULL, datetime('now'), ?)`,
         );
         const oldPoint = inv.invalidated
-          ? `; geocode reset (old lat=${row.lat ?? "null"} lng=${row.lng ?? "null"} geo_precision=${row.geo_precision ?? "null"})`
+          ? `; geocode reset (old lat=${row.lat ?? "null"} lng=${row.lng ?? "null"} geo_precision=${row.geo_precision ?? "null"} geocode_source=${row.geocode_source ?? "null"})`
           : "";
         audit.run(randomUUID(), row.id, "postal_code", row.postal_code, embedded, tag + oldPoint);
         if (newCity !== oldCity) audit.run(randomUUID(), row.id, "city", oldCity, newCity, tag);
       })();
-      if (raced) { skip(base, "changed_since_read"); continue; }
       fixedCount++;
       results.push({ ...planned, outcome: "fixed", geocode_invalidated: inv.invalidated });
     }
