@@ -33,21 +33,20 @@ export interface TestSummary {
 }
 
 /** Group: number of texts, checksum, and the day the owner approved them word for word (null: waiting).
- *  He approved all 420 on 2026-12-25. Eleven were changed or added after that, when every door was to
- *  be one that can be opened, and wait for him: FORSIDE dorerIngen, dorerNoen, radH3, radT, innsideT and
- *  rangering, PRODUSENT ingress and sierAv, EKSEMPEL eget.under, PROFIL altBjelke and tarIkke. */
+ *  On 2026-12-25 he approved the list of 420, and later that day the eleven that were changed or added
+ *  when every door was to be one that can be opened. */
 const LISTE: Record<string, { antall: number; sha: string; godkjent: string | null }> = {
   FELLES: { antall: 27, sha: "57731b08ca5e8b619573388c46f8a854", godkjent: "2026-12-25" },
   HANDVERK: { antall: 42, sha: "6fa95991493f9eb34e92c3c502d99cc6", godkjent: "2026-12-25" },
   STEDSTYPE: { antall: 6, sha: "ab1403c5b95a239561aeb004a50e87b8", godkjent: "2026-12-25" },
-  FORSIDE: { antall: 81, sha: "dbabc66e90740dc63f44897551a4a6d9", godkjent: null },
+  FORSIDE: { antall: 81, sha: "dbabc66e90740dc63f44897551a4a6d9", godkjent: "2026-12-25" },
   FORSIDE_SKRIPT: { antall: 9, sha: "f802711563dc3e62c8fa768594f4dec5", godkjent: "2026-12-25" },
   BREV: { antall: 14, sha: "eca98eb35f9bd6e88568e35f02cff163", godkjent: "2026-12-25" },
-  PRODUSENT: { antall: 75, sha: "ed45816faae10e5122674bb90c4e7cf0", godkjent: null },
+  PRODUSENT: { antall: 75, sha: "ed45816faae10e5122674bb90c4e7cf0", godkjent: "2026-12-25" },
   PRODUSENT_SKRIPT: { antall: 20, sha: "bec761407d53ef3463c8c192a7a817fc", godkjent: "2026-12-25" },
-  EKSEMPEL: { antall: 106, sha: "e9ace59d6c5d1405a93e31c76fbb4a16", godkjent: null },
+  EKSEMPEL: { antall: 106, sha: "e9ace59d6c5d1405a93e31c76fbb4a16", godkjent: "2026-12-25" },
   EKSEMPEL_SKRIPT: { antall: 9, sha: "5294012c07c8a39c7d1f6f0185312c38", godkjent: "2026-12-25" },
-  PROFIL: { antall: 28, sha: "21595f6dc00f4a876c07f1e974c190aa", godkjent: null },
+  PROFIL: { antall: 28, sha: "21595f6dc00f4a876c07f1e974c190aa", godkjent: "2026-12-25" },
   PROFIL_SKRIPT: { antall: 5, sha: "6aae61c539439a44b445b7e3f35ae853", godkjent: "2026-12-25" },
 };
 
