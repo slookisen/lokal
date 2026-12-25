@@ -206,7 +206,7 @@ function fylkeTest(query: DiscoveryQuery): ((a: RegisteredAgent) => boolean | nu
 }
 
 /** Where a shown distance is measured from. Not the middle of a fylke: that orders the producers, but is nobody's position. */
-const shownOrigin = (query: DiscoveryQuery): DiscoveryQuery["location"] => (fylkeTest(query) ? undefined : query.location);
+const shownOrigin = (query: DiscoveryQuery): DiscoveryQuery["location"] => ((query as any)._fylker ? undefined : query.location);
 
 class MarketplaceRegistry {
   // ─── In-memory cache ──────────────────────────────────────────
@@ -863,12 +863,18 @@ class MarketplaceRegistry {
     if (!origin || !maxKm) return candidates;
 
     // A fylke lists only the producers we know are there. One we cannot place is
-    // kept when nobody of the name is known to be anywhere.
+    // kept when nobody of the name is known to be anywhere, or when the search
+    // holds its whole name («Tjamsland Ysteri — Agder»).
     const inArea = fylkeTest(query);
     if (inArea) {
       const there = candidates.map(inArea);
       if (there.every((t) => t === null)) return candidates;
-      if (there.includes(true)) return candidates.filter((_, i) => there[i]);
+      if (there.includes(true)) {
+        const { _nameQuery, _fylker } = query as any;
+        const asked = new Set(foldProducerName(`${_nameQuery ?? ""} ${_fylker.join(" ")}`).split(" "));
+        const wholeName = (a: RegisteredAgent) => foldProducerName(a.name).split(" ").every((w) => asked.has(w));
+        return candidates.filter((a, i) => there[i] ?? wholeName(a));
+      }
       if (meta) meta.geoRelaxed = true;
       return candidates;
     }
@@ -3238,8 +3244,9 @@ export function foldProducerName(s: string): string {
  * matched, so "Lokal Honning" cannot capture the query "honning".
  */
 export function findExplicitProducerNames(query: string, isGenericWord: (w: string) => boolean): string[] {
+  const foldedQuery = foldProducerName(query);
   // «honning i Nord-Norge» does not name «Honning i Nord».
-  const foldedQuery = foldProducerName(query).replace(/ nord (?=norge )/g, " nord-");
+  const nordIsPartOfAPlace = foldedQuery.replace(/ nord (?=(?:norge|noreg|trondelag|odal|fron|aurdal) )/g, " nord-");
   if (foldedQuery.trim().length < 4) return [];
   // A matching name has at least one non-generic word, and that word is in
   // the query — so a query of only generic words ("poteter Bodø") cannot
@@ -3261,7 +3268,7 @@ export function findExplicitProducerNames(query: string, isGenericWord: (w: stri
     if (folded.trim().length < 5) continue;
     const words = core.toLocaleLowerCase("nb-NO").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     if (words.every((w) => isGenericWord(w))) continue;
-    if (foldedQuery.includes(folded)) hits.set(core, folded.length);
+    if ((folded.endsWith(" nord ") ? nordIsPartOfAPlace : foldedQuery).includes(folded)) hits.set(core, folded.length);
   }
   return [...hits.entries()].sort((a, b) => b[1] - a[1]).map(([core]) => core);
 }

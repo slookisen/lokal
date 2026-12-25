@@ -353,6 +353,7 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
       [{ query: "", radius_km: 10 }, { near: true }, "5 treff innen 10 km fra deg."],
       [{ query: "geitost i Hamar", place: hamar, widened: true }, undefined, "Få treff nær Hamar. Viser hele Norge."],
       [{ query: "honning i Vestfold", place: { name: "Vestfold", lat: 59.3, lng: 10.2 } }, undefined, "5 treff på honning i Vestfold."],
+      [{ query: "honning i Vestfold?", place: { name: "Vestfold", lat: 59.3, lng: 10.2 } }, undefined, "5 treff på honning i Vestfold."],
       [{ query: "egg nær meg", needs_position: true }, undefined, I_DRIFT.trengerPosisjon],
       [{ query: "ost i Stockholm", outside_norway: "Stockholm", count: 0, total: 0 }, undefined, "Rett fra Bonden dekker bare småskala matprodusenter i Norge, og «Stockholm» ligger utenfor. Ingen produsenter foreslås."],
       [{ query: "smør", count: 0, total: 0 }, undefined, "Ingen resultater for «smør»"],

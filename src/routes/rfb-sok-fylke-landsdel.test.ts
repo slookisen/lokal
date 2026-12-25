@@ -58,8 +58,9 @@ const SEEDS: Seed[] = [
   seed(15, "Sandefjord Ysteri", 59.13, 10.22, "Sandefjord", "dairy", "Kvitost"),
   seed(16, "Tønsberg Ysteri", null, null, "Tønsberg", "dairy", "Blåmuggost"),
   seed(17, "Fjordblikk Ysteri", 61.67, 6.38, "Ukjentvik", "dairy", "Geitost"),
-  // … and one with neither a position nor a town
-  seed(18, "Tjamsland Ysteri", null, null, "", "dairy", "Brunost"),
+  // … and one with neither a position nor a town, and one in Agder with nearly its name
+  seed(18, "Tjamsland Ysteri — Agder", null, null, "", "dairy", "Brunost"),
+  seed(19, "Tjamsland Gård Ysteri", 58.15, 8.0, "Kristiansand", "dairy", "Gulost"),
 ];
 
 const SURFACES = ["mcp", "sok", "api", "a2a"] as const;
@@ -116,14 +117,15 @@ export async function runRfbSokFylkeLandsdelTests(opts: { log?: boolean } = {}):
     const tools = captureTools();
     const api = (query: Record<string, string>) => call(apiRouter, "GET", "/search", query);
     const sok = (q: string) => runSokSearch({ q, coords: null, radiusKm: 30, heleNorge: false, trackDiscovery: false });
+    const a2a = async (q: string): Promise<any> => {
+      const r = await call(a2aRouter, "POST", "/a2a", {}, { jsonrpc: "2.0", method: "message/send", id: "g", params: { message: { role: "user", parts: [{ kind: "text", text: q }] } } });
+      return r?.result?.artifacts?.[0]?.parts?.[0]?.data ?? {};
+    };
     const on: Record<Surface, (q: string) => Promise<string[]>> = {
       mcp: async (q) => namesIn(textOf(await tools.get("lokal_search")!({ query: q, limit: 20 }))),
       sok: async (q) => (await sok(q)).results.map((x: any) => x.agent.name),
       api: async (q) => ((await api({ q, limit: "20" })).results ?? []).map((x: any) => x.agent.name),
-      a2a: async (q) => {
-        const r = await call(a2aRouter, "POST", "/a2a", {}, { jsonrpc: "2.0", method: "message/send", id: "g", params: { message: { role: "user", parts: [{ kind: "text", text: q }] } } });
-        return (r?.result?.artifacts?.[0]?.parts?.[0]?.data?.agents ?? []).map((x: any) => x.agent.name);
-      },
+      a2a: async (q) => ((await a2a(q)).agents ?? []).map((x: any) => x.agent.name),
     };
     const everywhere = async (q: string, names: string[], label: string) => {
       for (const s of SURFACES) same((await on[s](q)).sort(), [...names].sort(), `${label} [${s}]`);
@@ -163,10 +165,30 @@ export async function runRfbSokFylkeLandsdelTests(opts: { log?: boolean } = {}):
     // 7c. A word of names in a fylke: those there; none there is said as in 5
     await everywhere("ysteri Vestfold", YSTERI, "7c: a word of names in a fylke");
     const noDairy = await api({ q: "ysteri Finnmark", limit: "20" });
-    same([(noDairy.results ?? []).map((x: any) => x.agent.name).sort(), noDairy.relaxed_filters, noDairy.geoFiltered], [["Fjordblikk Ysteri", "Sandefjord Ysteri", "Tjamsland Ysteri", "Tønsberg Ysteri"], ["geo"], false], "7d: none in the fylke: all of Norway, and says so");
-    const unplaced = await api({ q: "Tjamsland Ysteri Agder", limit: "20" }), elsewhere = await api({ q: "Fjordblikk Ysteri Finnmark", limit: "20" });
-    same([unplaced, elsewhere].map((r) => [r.results?.[0]?.agent.name, r.relaxed_filters]), [["Tjamsland Ysteri", undefined], ["Fjordblikk Ysteri", ["geo"]]],
-      "7e: a name we cannot place is found, and not said to be elsewhere; one whose position is elsewhere is");
+    same([(noDairy.results ?? []).map((x: any) => x.agent.name).sort(), noDairy.relaxed_filters, noDairy.geoFiltered], [["Fjordblikk Ysteri", "Sandefjord Ysteri", "Tjamsland Gård Ysteri", "Tjamsland Ysteri — Agder", "Tønsberg Ysteri"], ["geo"], false], "7d: none in the fylke: all of Norway, and says so");
+    const elsewhere = await api({ q: "Fjordblikk Ysteri Finnmark", limit: "20" });
+    same([elsewhere.results?.[0]?.agent.name, elsewhere.relaxed_filters], ["Fjordblikk Ysteri", ["geo"]], "7e: a name whose position is elsewhere is found, and said to be elsewhere");
+    for (const q of ["Tjamsland Ysteri — Agder", "Tjamsland Ysteri Agder"]) await everywhere(q, ["Tjamsland Gård Ysteri", "Tjamsland Ysteri — Agder"], `7f: «${q}»: a producer we cannot place is found by its whole name`);
+    await everywhere("ysteri Agder", ["Tjamsland Gård Ysteri"], "7g: … and not by one word of it");
+    // 7h. lokal_search and A2A say it too, for a fylke and for a town
+    for (const [q, word, place] of [["ysteri Finnmark", "ysteri", "Finnmark"], ["bikompani i Bergen", "bikompani Bergen", "Bergen"]]) {
+      const says = `Ingen treff på «${word}» nær ${place} — viser navnetreff fra hele Norge.`;
+      const mcp = textOf(await tools.get("lokal_search")!({ query: q, limit: 20 })), data = await a2a(q);
+      same([mcp.includes(says), data.note?.startsWith(says), data.relaxed_filters], [true, true, ["geo"]], `7h: «${q}»`);
+    }
+    const there = await a2a("ysteri Vestfold");
+    same([textOf(await tools.get("lokal_search")!({ query: "ysteri Vestfold", limit: 20 })).includes("hele Norge"), there.note, there.relaxed_filters], [false, undefined, undefined], "7i: producers there: nothing is said");
+    const far = textOf(await tools.get("lokal_search")!({ query: "bikompani", lat: 70.07, lng: 29.75, radius_km: 20, limit: 20 }));
+    same([far.includes("nær din posisjon — viser navnetreff fra hele Norge"), far.includes("innenfor 20 km")], [true, false], "7j: with a position, the radius is not claimed");
+    for (const s of SURFACES) same(await on[s]("honning i Nord-Trøndelag"), await on[s]("honning i Trøndelag"), `7k: Nord-Trøndelag does not name «Honning i Nord» [${s}]`);
+    await everywhere("Honning i Nord", ["Honning i Nord"], "7l: … which is still found by its name");
+    // 7m. The towns are read a few times per search, not once per producer
+    const { getDb } = require("../database/init") as typeof import("../database/init");
+    const db = getDb() as any, prepare = db.prepare;
+    let reads = 0;
+    db.prepare = function (sql: string) { if (sql.includes("SELECT id, city FROM agents")) reads++; return prepare.call(db, sql); };
+    try { await on.sok("lokalmat Østlandet"); } finally { delete db.prepare; }
+    same(reads <= 2, true, `7m: ${reads} reads of the towns`);
     // 8. limit=1 is no reason to widen
     const one = await api({ q: "honning i Drammen", limit: "1" });
     same([one.results.length, one.relaxed_filters, one.note], [1, undefined, undefined], "8: one hit asked for, one given, nothing widened");

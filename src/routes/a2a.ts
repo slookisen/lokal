@@ -3,7 +3,7 @@ import { debioStatusShown } from "../services/debio-approval";
 import { Router, Request, Response } from "express";
 import { agentCardService, store } from "../services";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
-import { buildSearchNote } from "../utils/geo-query";
+import { buildSearchNote, formatPlaceLabel } from "../utils/geo-query";
 import { DiscoveryQuerySchema, type DiscoveryQuery } from "../models/marketplace";
 import { interactionLogger, InteractionEvent } from "../services/interaction-logger";
 import { conversationService, buildRequestMeta, isInternalTraffic, type MessageType } from "../services/conversation-service";
@@ -40,6 +40,7 @@ import { emailRevealGuardEnabled, withKnowledgeEmailNull } from "../services/ema
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
 import { guardConversationEmails, messageForStream, conversationListLimit, liveStreamCacheControl } from "../services/conversation-email-guard";
+import type { GeoResult } from "../services/geocoding-service";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
 import { A2A_PROTOCOL_VERSION } from "../services/a2a-protocol-version";
 import {
@@ -489,8 +490,9 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
   // as a place («hei»), stays no search, as before, so it starts no
   // conversations.
   const readAsSearch = trafficClass === "external" || trafficClass === "internal";
+  let place: GeoResult | null = null;
   if (messageText && readAsSearch && !outsideNorway && hasDiscoveryIntent(discoveryQuery, { text: messageText })) {
-    await geocodeSearchPlace(discoveryQuery, messageText);
+    place = await geocodeSearchPlace(discoveryQuery, messageText);
   }
   const hasIntent = hasDiscoveryIntent(discoveryQuery, { structured: !messageText, unknownTerms: readAsSearch, text: messageText ?? undefined });
   const capKey = req.ip ? hashIP(req.ip) : "unknown";
@@ -610,7 +612,12 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // honest signal /search, /discover and the MCP tools already surface —
     // present only when the tag filter was actually dropped, so a
     // tagsRelaxed:false result is byte-identical to before this change.
-    const relaxedFilters = tagsRelaxed ? ["tags"] : undefined;
+    // A name with nobody near the place, answered from all of Norway, is
+    // reported the same way.
+    const geoRelaxed = !unmatchedTerms && !!discoverMeta.geoRelaxed;
+    const relaxedFilters = geoRelaxed || tagsRelaxed
+      ? [...(geoRelaxed ? ["geo"] : []), ...(tagsRelaxed ? ["tags"] : [])]
+      : undefined;
     // The skill the caller named, its old id read as the current one
     // (RFB_SKILL_ALIASES); absent when none was named, so such an answer is
     // as before.
@@ -619,7 +626,11 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
     // words that match no product nationwide (services/rfb-search-reading.ts).
     const note = outsideNorway ? outsideNorwayText(outsideNorway)
       : unmatchedTerms ? (query.location ? areaNoProductMatchNote(unmatchedTerms) : noProductMatchText(unmatchedTerms))
-      : hasIntent ? buildSearchNote({ tagsDropped: tagsRelaxed }) : NO_INTENT_NOTE;
+      : hasIntent ? buildSearchNote({
+          geoDropped: geoRelaxed, geoPlaceLabel: place ? formatPlaceLabel(place.name) : undefined,
+          nameQuery: (query as any)._nameQuery, tagsDropped: tagsRelaxed,
+        })
+      : NO_INTENT_NOTE;
 
     // A2A response format — now includes conversation links
     res.json({
