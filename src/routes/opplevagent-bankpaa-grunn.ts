@@ -122,7 +122,7 @@ export function brev(til: string, withEmail = false): string {
  * that know how; the names of the parts are in the styles). In the head itself: from a style file,
  * Chrome finds the rule too late for a page that is still coming in.
  */
-const OVERGANG = "\n<style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style>";
+const OVERGANG = "\n<style id=\"overgang\">@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style>";
 
 /** Is there a clip of this name? */
 export const harKlipp = (name: string): boolean => Object.hasOwn(bankpaaManifest()?.files ?? {}, `klipp/${name}.mp4`);

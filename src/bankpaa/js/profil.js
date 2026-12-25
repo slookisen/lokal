@@ -14,6 +14,7 @@ const src = klipp(`navnedor-${retning()}`);
 try { sessionStorage.removeItem("bp-dor"); } catch { /* nothing was left there */ }
 if (root.contains("lukket") && src) {
   door.src = src;
+  door.onended = () => door.classList.remove("paa"); // the picture under it is the same, and follows when the phone is turned
   vises(door).then(() => {
     if (!root.contains("lukket")) return; // it took too long, and the door stands open already
     door.classList.add("paa");

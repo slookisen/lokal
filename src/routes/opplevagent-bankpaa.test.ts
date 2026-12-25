@@ -283,7 +283,7 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     }
     ok([profile, other].every((r) => /<div class="lerret"><picture>[^]*?bilder\/navnedor-b\.jpg" alt="Ei åpen/.test(r.body)), "b5h: the door on the profile stands open, also without a script");
     const goesUp = ["b", "h"].every((f) => Object.hasOwn(built.files, `klipp/navnedor-${f}.mp4`)); // the clip of the door
-    ok([profile, other].every((r) => goesUp === /<head[\s\S]*classList\.add\("lukket"\)[\s\S]*classList\.remove\("lukket"\)\},4000\)[\s\S]*css\/profil\.css[\s\S]*<\/head>/.test(r.body)), "b5h: it is closed only when there is a clip to open it, and never for more than four seconds");
+    ok([profile, other].every((r) => goesUp === /<head[\s\S]*;r\.add\("lukket"\);setTimeout\(function\(\)\{r\.remove\("lukket"\)\},4000\)[\s\S]*css\/profil\.css[\s\S]*<\/head>/.test(r.body)), "b5h: it is closed only when there is a clip to open it, and never for more than four seconds");
     ok(profile.body.includes("bilder/bryter-av.jpg") && !other.body.includes("bilder/bryter-av.jpg"), "b5h: no closed door by the contact information of one who takes no requests");
     const ajar = [...fs.readFileSync(path.join(folder, "css/forside.css"), "utf8").matchAll(/url\(["']?\.\.\/dorer\/([^"')]+)/g)].map((m) => m[1]);
     ok(ajar.length === 20 && ajar.every((f) => /^\dt?\.webp$/.test(f)), "b5b: behind a producer's door in the list there is a road between trees, no equipment", ajar.filter((f) => !/^\dt?\.webp$/.test(f)));
@@ -325,7 +325,7 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     const scripts = (h: string) => h.match(/<script[\s\S]*?<\/script>/g) ?? [];
     const known = new Set([old.front, old.profile, old.other].flatMap((r) => scripts(r.body)));
     const fresh = pages.map((r) => scripts(r.body).filter((s) => !known.has(s)).map((s) => s.slice(0, 60).replace(built.version, "v")));
-    const own1 = fresh.map((s) => (s[0].startsWith('<script>try{if(!matchMedia(') ? s.shift() : ""));
+    const own1 = fresh.map((s) => (s[0].startsWith('<script>try{(function(c){if(matchMedia(') ? s.shift() : ""));
     ok(own1.every((s, i) => Boolean(s) === (goesUp && [profile, other].includes(pages[i]))), "b6g: the script that shows the door closed first is on the profiles only", own1);
     ok(fresh.every((s) => s.length === 2 && s[0].startsWith('<script type="application/json" id="bp-data">') && s[1].startsWith('<script type="module" src="/bankpaa/v/js/')), "b6g: the only new scripts are the page's words and its own file", fresh);
 

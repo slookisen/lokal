@@ -18,6 +18,17 @@ export const spar = Boolean(navigator.connection?.saveData) || /2g/.test(navigat
 export const retning = () => (matchMedia("not all and (min-aspect-ratio:4/5)").matches ? "h" : "b");
 /** When the page has loaded and the browser has time to spare. */
 export const siden = (fn) => addEventListener("load", () => (window.requestIdleCallback || setTimeout)(fn, { timeout: 2500 }));
+/** A picture grows from one page to the next only between the front page and a profile: Chrome reports an error when the next page does not take part. */
+export const grow = $("#overgang");
+if (grow) {
+  window.navigation?.addEventListener("navigate", ({ destination }) => {
+    grow.media = /^\/(kategori\/gardssalg\/produsent\/[^/]+)?$/.test(new URL(destination.url).pathname) ? "" : "not all";
+  });
+  addEventListener("pagehide", () => { grow.media = ""; }); // for whoever comes back to this page
+  for (const what of ["pageswap", "pagereveal"]) {
+    addEventListener(what, ({ viewTransition: t }) => t && [t.ready, t.finished, t.updateCallbackDone].forEach((p) => p?.catch(() => { /* left before it was done */ })));
+  }
+}
 export const glatt = () => (rolig ? "auto" : "smooth");
 
 /* ---------- the knock: made here and now, with the tones of the films ---------- */

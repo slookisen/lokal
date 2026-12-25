@@ -1,5 +1,5 @@
 // Opplevagent's front page: the door to knock on, the craft step by step, and the street of doors.
-import { $, $$, bank, fil, fyll, glatt, klipp, retning, rolig, side, siden, slag, spar, stopper, stoppet, vises } from "./felles.js";
+import { $, $$, bank, fil, fyll, glatt, grow, klipp, retning, rolig, side, siden, slag, spar, stopper, stoppet, vises } from "./felles.js";
 
 document.documentElement.classList.add("js");
 
@@ -263,23 +263,34 @@ const UP = 640; // how long the door is seen before the profile is asked for
 const AJAR = .3; // where in the clip the door stands as on the picture of it ajar
 const opening = Object.assign(document.createElement("video"), { muted: true, playsInline: true, preload: "auto", tabIndex: -1 });
 opening.setAttribute("aria-hidden", "true");
-let wayIn = null;
+let wayIn = null; // the door that is going up
+let goIn = 0; // the timer that asks for the profile
 let giveUp = 0;
+let asked = false; // the profile has been asked for, and is on its way
+const still = () => { grow.media = "not all"; }; // the picture grows only from a door that goes up
+siden(still);
 
 /** The clip of this door is fetched when a pointer, a finger or the focus is on it. */
 function klargjor(a) {
   const src = rolig || spar || wayIn ? "" : klipp(`gate${design(a)}`);
   if (src && opening.getAttribute("src") !== src) opening.src = src;
 }
-function lukk() {
-  clearTimeout(giveUp);
-  if (!wayIn) return;
-  wayIn.classList.remove("opp");
-  $(".b", wayIn).style.viewTransitionName = "";
+function steng(a) {
+  a.classList.remove("opp");
+  $(".b", a).style.viewTransitionName = "";
+  if (!a.contains(opening)) return;
   opening.classList.remove("paa");
   opening.remove();
-  wayIn = null;
 }
+function lukk() {
+  clearTimeout(goIn);
+  clearTimeout(giveUp);
+  asked = false;
+  wayIn = null;
+  still();
+  $$(".hus.opp").forEach(steng);
+}
+const vanlig = (e) => !(e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
 for (const what of ["pointerover", "pointerdown", "focusin"]) {
   $("#dorer").addEventListener(what, (e) => {
     const a = e.target.closest(".hus");
@@ -288,26 +299,50 @@ for (const what of ["pointerover", "pointerdown", "focusin"]) {
 }
 $("#dorer").addEventListener("click", (e) => {
   const a = e.target.closest(".hus");
-  if (!a || rolig || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  if (!a || rolig || !vanlig(e)) return;
   e.preventDefault();
-  if (wayIn) return;
+  if (wayIn === a) return;
+  const wait = asked ? 0 : UP; // another profile is on its way: this one goes ahead of it at once
+  lukk();
+  goIn = setTimeout(() => {
+    asked = true;
+    location.assign(a.href);
+  }, wait);
+  giveUp = setTimeout(lukk, 8000); // the profile did not come: the door can be opened again
   klargjor(a);
   wayIn = a;
   const room = $(".b", a);
   const ajar = getComputedStyle(room, "::after").opacity > .5;
   a.classList.add("opp");
   room.style.viewTransitionName = "dor";
-  if (opening.getAttribute("src")?.includes(`gate${design(a)}.`)) {
-    opening.currentTime = ajar ? AJAR : 0;
-    opening.playbackRate = 1.5;
-    room.append(opening);
-    vises(opening).then(() => opening.classList.add("paa")).catch(() => { /* the picture of the door ajar stays */ });
-  }
+  grow.media = "";
   try { sessionStorage.setItem("bp-dor", "1"); } catch { /* the door on the profile goes up once more */ }
-  setTimeout(() => location.assign(a.href), UP);
-  giveUp = setTimeout(lukk, 8000); // the profile did not come: the door can be opened again
+  if (!opening.getAttribute("src")?.includes(`gate${design(a)}.`)) return;
+  opening.currentTime = ajar ? AJAR : 0;
+  opening.playbackRate = 1.5;
+  room.append(opening);
+  vises(opening).then(() => opening.classList.add("paa")).catch(() => { /* the picture of the door ajar stays */ });
 });
-addEventListener("pageshow", (e) => { if (e.persisted) setTimeout(lukk, 600); });
+// Whoever chooses something else while the door goes up, gets that and not the profile.
+document.addEventListener("click", (e) => {
+  const other = e.target.closest?.("a,button");
+  if (wayIn && other && other !== wayIn && !$("#dorer").contains(other) && vanlig(e)) lukk();
+}, true);
+addEventListener("submit", lukk, true);
+addEventListener("pagehide", () => {
+  clearTimeout(goIn);
+  clearTimeout(giveUp);
+});
+// Back from the profile: any door can be opened at once, and the one that stands open closes in a moment.
+addEventListener("pageshow", (e) => {
+  if (!e.persisted) return;
+  asked = false;
+  wayIn = null;
+  setTimeout(() => {
+    if (!wayIn) still();
+    $$(".hus.opp").forEach((a) => a !== wayIn && steng(a));
+  }, 600);
+});
 
 /** Every place has its own door. Only when two alike would stand side by side or above each other, the last gets another. */
 function mal() {

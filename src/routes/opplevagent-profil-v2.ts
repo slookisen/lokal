@@ -10,8 +10,8 @@
  *
  * What is different on purpose, by the owner's rules for a catalogue that names
  * makers of alcohol: the list of products is not shown, only a link to the
- * producer's own site; «smaking» is not used about a visit; and the picture is a closed door with the name on the
- * beam over it, marked as made on a computer, never equipment next to a real
+ * producer's own site; «smaking» is not used about a visit; and the picture is a door with the name on the
+ * beam over it and a road between trees behind it, marked as made on a computer, never equipment next to a real
  * name.
  *
  * The request form posts to /kategori/gardssalg/book/<slug> as today's form
@@ -20,7 +20,7 @@
  */
 import { GUEST_TOKEN_PARAM } from "../services/gardssalg-attendance-guard";
 import {
-  bilde, bunn, eierPath, esc, ettBilde, fillHtml, harKlipp, hodeFiler, skript, topp,
+  bilde, bunn, eierPath, esc, ettBilde, fil, fillHtml, harKlipp, hodeFiler, skript, topp,
 } from "./opplevagent-bankpaa-grunn";
 import { PROFIL as T, PROFIL_SKRIPT } from "./opplevagent-bankpaa-tekster";
 
@@ -62,11 +62,12 @@ export interface ProfilDeler {
 /**
  * The door with the name on the beam goes up when the profile opens. Set before the first picture is
  * drawn, so that the open door is not seen first; not for those who have just opened a door on the
- * front page, want no motion or save data. Whatever happens, the door stands open after four seconds.
+ * front page, want no motion, save data or have a slow line. The closed door is asked for at once, or
+ * the scene would be dark until the styles have come. Whatever happens, the door stands open after four seconds.
  */
-const LUKKET = `<script>try{if(!matchMedia("(prefers-reduced-motion:reduce)").matches&&!(navigator.connection||{}).saveData&&!sessionStorage.getItem("bp-dor")){document.documentElement.classList.add("lukket");setTimeout(function(){document.documentElement.classList.remove("lukket")},4000)}}catch(e){}</script>`;
+const lukket = (): string => `<script>try{(function(c){if(matchMedia("(prefers-reduced-motion:reduce)").matches||c.saveData||/2g/.test(c.effectiveType||"")||sessionStorage.getItem("bp-dor"))return;var r=document.documentElement.classList,l=document.createElement("link");l.rel="preload";l.as="image";l.type="image/avif";l.fetchPriority="high";l.href=matchMedia("(min-aspect-ratio:4/5)").matches?"${fil("bilder/navnedor-lukket-b.avif")}":"${fil("bilder/navnedor-lukket-h.avif")}";document.head.append(l);r.add("lukket");setTimeout(function(){r.remove("lukket")},4000)})(navigator.connection||{})}catch(e){}</script>`;
 
-export const profilHode = (): string => `${harKlipp("navnedor-b") && harKlipp("navnedor-h") ? LUKKET : ""}${hodeFiler("profil", "navnedor")}`;
+export const profilHode = (): string => `${harKlipp("navnedor-b") && harKlipp("navnedor-h") ? lukket() : ""}${hodeFiler("profil", "navnedor")}`;
 
 function skjema(p: ProfilDeler): string {
   const optional = ` <i>${esc(T.valgfritt)}</i>`;
