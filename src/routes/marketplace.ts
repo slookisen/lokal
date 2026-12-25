@@ -924,6 +924,8 @@ router.get("/search", async (req: Request, res: Response) => {
   // Preserve internal fields through schema parsing (Zod strips unknown fields)
   const productTerms = parsed._productTerms;
   const nameQuery = (parsed as any)._nameQuery;
+  // The words next to a category («brakstad» in «brakstad kjøtt»). A search of such words alone is answered as before here.
+  const besideCategory = parsed.categories?.length ? (parsed as any)._unknownTerms : undefined;
   const requestedLimit = parseInt(req.query.limit as string) || 20;
   const query = DiscoveryQuerySchema.parse({
     ...parsed,
@@ -932,6 +934,7 @@ router.get("/search", async (req: Request, res: Response) => {
   });
   if (productTerms) (query as any)._productTerms = productTerms;
   if (nameQuery) (query as any)._nameQuery = nameQuery;
+  if (besideCategory) (query as any)._unknownTerms = besideCategory;
   if (fylker) (query as any)._fylker = fylker;
 
   const startTime = Date.now();
@@ -1029,6 +1032,7 @@ router.get("/search", async (req: Request, res: Response) => {
         offset: 0,
       });
       if (productTerms) (expandedQuery as any)._productTerms = productTerms;
+      if (besideCategory) (expandedQuery as any)._unknownTerms = besideCategory;
       const expandedMeta: DiscoverMeta = {};
       results = marketplaceRegistry.discover(expandedQuery, expandedMeta, { trackDiscovery: countable, audience: "ai" });
       appliedRadiusKm = expandedRadius;
@@ -1045,6 +1049,7 @@ router.get("/search", async (req: Request, res: Response) => {
         offset: 0,
       });
       if (productTerms) (noGeoQuery as any)._productTerms = productTerms;
+      if (besideCategory) (noGeoQuery as any)._unknownTerms = besideCategory;
       const noGeoMeta: DiscoverMeta = {};
       results = marketplaceRegistry.discover(noGeoQuery, noGeoMeta, { trackDiscovery: countable, audience: "ai" });
       tagsDropped = !!noGeoMeta.tagsRelaxed;

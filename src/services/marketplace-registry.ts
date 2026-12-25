@@ -108,6 +108,8 @@ import { registerSkillDescription } from "./produsent-ai-flater";
 export interface DiscoverMeta {
   /** True when a name match was kept despite being outside query.maxDistanceKm. */
   geoRelaxed?: boolean;
+  /** The producers a word next to a kind of goods names («brakstad kjøtt»): shown first. */
+  named?: ReadonlySet<string>;
   /**
    * True when the tag filter (step 4 of discover()) was dropped because it
    * would otherwise have emptied an already-narrowed candidate set.
@@ -520,9 +522,12 @@ class MarketplaceRegistry {
 
     // 3. Filter by categories (in-app â€" JSON array matching)
     // Slice I-W: through categoryValueMatches, so «bakery» and the old «bread» find each other.
+    // «brakstad kjøtt»: the producers the other word names stay too, and come first (step 7).
+    const unknownTerms = ((query as any)._unknownTerms as string[] | undefined) ?? [];
+    const named = query.categories?.length ? producersNamedBy(db, unknownTerms) : new Set<string>();
     if (query.categories && query.categories.length > 0) {
       candidates = candidates.filter(a =>
-        query.categories!.some(cat =>
+        named.has(a.id) || query.categories!.some(cat =>
           a.categories.some(ac => categoryValueMatches(ac, cat))
         )
       );
@@ -561,7 +566,6 @@ class MarketplaceRegistry {
     // Slice I-W2 (S4): next to a category («Which bakeries make kransekake»)
     // the words name no producer of their own. The category's producers stay,
     // and the ones whose products match the words rank first (step 7).
-    const unknownTerms = ((query as any)._unknownTerms as string[] | undefined) ?? [];
     let termMatches: Map<string, CatalogTermMatch> | null = null;
     let unmatched = false;
     if (unknownTerms.length > 0 && !((query as any)._productTerms as string[] | undefined)?.length) {
@@ -773,6 +777,8 @@ class MarketplaceRegistry {
       const m = (r: DiscoveryResult) => termMatches!.get(r.agent.id) ?? NO_TERM_MATCH;
       results.sort((a, b) => Number(m(b).listed) - Number(m(a).listed) || m(b).terms - m(a).terms || m(b).best - m(a).best);
     }
+    if (meta) meta.named = named;
+    if (named.size > 0) results.sort((a, b) => Number(named.has(b.agent.id)) - Number(named.has(a.agent.id)));
 
     // S2 (2026-12-05): with `added_since`, newest first; the stable sort keeps
     // the ranking above for equal created_at.
@@ -3239,6 +3245,30 @@ function catalogTermMatches(
   return out;
 }
 
+/** A word in more producer names than this is a word of names, not a name. */
+const NAMED_MAX = 3;
+
+/**
+ * The producers a word next to a kind of goods names: «brakstad» in «brakstad
+ * kjøtt» is H. Brakstad Eftf. The word is a whole word in one to three public
+ * names, and in no product («delikatesse»). Spelling as in foldProducerName.
+ */
+function producersNamedBy(db: ReturnType<typeof getDb>, words: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  if (words.length === 0) return out;
+  const rows = publicProducerRows();
+  const names = rows.map((r) => foldProducerName(r.name));
+  const ids = new Set(rows.map((r) => r.id));
+  for (const word of words) {
+    const w = foldProducerName(word);
+    if (w.trim().length < 3) continue;
+    const hits = rows.filter((_, i) => names[i].includes(w));
+    if (hits.length === 0 || hits.length > NAMED_MAX || catalogTermMatches(db, [word], ids)?.size) continue;
+    for (const r of hits) out.add(r.id);
+  }
+  return out;
+}
+
 /**
  * Fold a name or query for spelling-tolerant comparison: lower case,
  * å/aa→a, ø→o, æ→ae, accents stripped, everything that is not a letter or
@@ -3289,15 +3319,18 @@ export function findExplicitProducerNames(query: string, isGenericWord: (w: stri
   return [...hits.entries()].sort((a, b) => b[1] - a[1]).map(([core]) => core);
 }
 
-/** The names of the public producers, lower case; [] when they cannot be read. */
-function publicProducerNames(): string[] {
+/** The public producers; [] when they cannot be read. */
+function publicProducerRows(): Array<{ id: string; name: string }> {
   try {
-    return (getDb().prepare(`SELECT name FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
-      .all() as Array<{ name: string | null }>).map((r) => String(r.name ?? "").toLowerCase());
+    return (getDb().prepare(`SELECT id, name FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
+      .all() as Array<{ id: string; name: string | null }>).map((r) => ({ id: r.id, name: String(r.name ?? "") }));
   } catch {
     return [];
   }
 }
+
+/** Their names, lower case. */
+const publicProducerNames = (): string[] => publicProducerRows().map((r) => r.name.toLowerCase());
 
 /**
  * «fiskebutikk Hamar» read as «fisk Hamar» (SHOP_WORDS), when the search names
