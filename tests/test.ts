@@ -47314,6 +47314,42 @@ runSerial(async () => {
   }
 });
 
+// «Veien dit», S2 (A2A dev-request 2026-12-25-veien-dit-kart-paa-profilene):
+// the two POST …/veien-dit addresses. First the routes on their own :memory:
+// databases with stubbed fetches, then the running app on the test data, whose
+// output and files are searched for the visitor's position.
+runSerial(async () => {
+  console.log("\n── «Veien dit»: a line, an area or nothing, and the position kept nowhere ──");
+  try {
+    const { runVeienDitApiTests } = require("../src/routes/veien-dit-api.test") as
+      typeof import("../src/routes/veien-dit-api.test");
+    const r = await runVeienDitApiTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("veien-dit-api: " + f);
+    console.log(`  veien-dit-api: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("veien-dit-api: unexpected error: " + String(err?.message || err));
+  }
+});
+
+runSerial(async () => {
+  console.log("\n── «Veien dit» in the running app ──");
+  try {
+    const { runVeienDitAppTests } = require("./veien-dit-app.test") as
+      typeof import("./veien-dit-app.test");
+    const r = await runVeienDitAppTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("veien-dit-app: " + f);
+    console.log(`  veien-dit-app: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("veien-dit-app: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-07-27-outreach-blocker-diag (Steg 1): blocker_breakdown
 // diagnostic on GET /admin/outreach-ready-pool/stats — explains WHY the
 // pending_verify/review_required cohort never reaches verified/pool
