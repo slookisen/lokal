@@ -881,6 +881,9 @@ class MarketplaceRegistry {
         const wholeName = (a: RegisteredAgent) => foldProducerName(a.name).split(" ").every((w) => asked.has(w));
         return candidates.filter((a, i) => there[i] ?? wholeName(a));
       }
+      // One in a town we do not know may still stand on the map there.
+      const onMap = candidates.filter((a, i) => there[i] === null && a.location);
+      if (onMap.length > 0) return onMap;
       if (meta) meta.geoRelaxed = true;
       return candidates;
     }
@@ -1519,7 +1522,7 @@ class MarketplaceRegistry {
     const nameWords = String((parsed as any)._nameQuery ?? "").toLowerCase().split(/\s+/).filter(Boolean);
     const named = nameWords.length > 0 && publicNames().some(n => nameWords.every(w => n.includes(w)));
     if (!named && !asksForLocalFood && !(oneWord && isPlace(plain[0]))) {
-      const name = nameWrittenOtherwise(query, publicNameRows().map(r => String(r.name || "")), (w) =>
+      const name = nameWrittenOtherwise(query, publicProducerRows().map(r => r.name), (w) =>
         isPlace(w) ? !oneWord : skipWords.has(w) || GENERIC_NAME_TOKENS.has(w) || GENERIC_NAME_WORDS.has(w) || LOCAL_FOOD_WORDS.has(w)
           || SHOP_WORDS.has(w) || nameFiller(w) || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w));
       if (name) (parsed as any)._nameQuery = name;
@@ -3291,8 +3294,9 @@ export function foldProducerName(s: string): string {
  */
 export function findExplicitProducerNames(query: string, isGenericWord: (w: string) => boolean): string[] {
   const foldedQuery = foldProducerName(query);
-  // «honning i Nord-Norge» does not name «Honning i Nord».
-  const nordIsPartOfAPlace = foldedQuery.replace(/ nord (?=(?:norge|noreg|trondelag|odal|fron|aurdal) )/g, " nord-");
+  // «honning i Nord-Norge» and «honning i Nord-Jæren» do not name «Honning i Nord».
+  const nordIsPartOfAPlace = foldProducerName(query.replace(/(?<!\p{L})nord-(?=\p{L})/giu, "nord0"))
+    .replace(/ nord (?=(?:norge|noreg|trondelag) )/g, " nord0");
   if (foldedQuery.trim().length < 4) return [];
   // A matching name has at least one non-generic word, and that word is in
   // the query — so a query of only generic words ("poteter Bodø") cannot

@@ -37,6 +37,7 @@ import { isDisplayablePhone } from "../services/contact-normalizer";
 import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/description-quality";
 import { geocodingService } from "../services/geocoding-service";
 import { marketsAskedFor, marketsText, producersBesideMarkets } from "../services/rfb-market-search";
+import { placeGivenUp } from "../services/rfb-search-reading";
 import { buildSearchNote, formatPlaceLabel, isValidLatLng, resolveSearchRadiusKm } from "../utils/geo-query";
 import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
@@ -1445,7 +1446,7 @@ export function registerTools(
         : `fant ${results.length} produsenter`;
       // A name with nobody near the place is answered from all of Norway; say
       // so, as /api/marketplace/search does.
-      const geoRelaxedLine = discoverMeta.geoRelaxed
+      const geoRelaxedLine = placeGivenUp(discoverMeta, results, geoPlaceLabel)
         ? `📍 ${buildSearchNote({ geoDropped: true, geoPlaceLabel: hasCoords ? "din posisjon" : geoPlaceLabel, nameQuery: (parsed as any)._nameQuery })}\n\n`
         : "";
       const header = hasCoords && !discoverMeta.geoRelaxed
