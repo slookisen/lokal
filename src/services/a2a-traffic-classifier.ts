@@ -35,6 +35,8 @@
  * no-intent text never creates a conversation regardless of class.
  */
 
+import { localFoodIntent } from "./search-intent/rfb-filler-words";
+
 export type A2aTrafficClass = "external" | "probe" | "spam" | "internal";
 
 /** What the conversations.traffic_class column may hold. Internal-ness has ONE home: is_internal. */
@@ -168,13 +170,17 @@ function nonEmpty(v: unknown): boolean {
  * (DiscoveryQuerySchema drops it). Not with `unknownTerms: false`, which POST
  * /a2a passes for spam and probe traffic: nearly every such payload has words
  * the parser cannot read (review of lokal#1193, B1).
+ * `text`: the message the query was parsed from. «lokal mat i Hamar» and «food
+ * in Bergen» ask for what the whole catalogue is, so the parser sets no filter
+ * for them (localFoodIntent, search-intent/rfb-filler-words.ts).
  */
-export function hasDiscoveryIntent(q: any, opts: { structured?: boolean; unknownTerms?: boolean } = {}): boolean {
+export function hasDiscoveryIntent(q: any, opts: { structured?: boolean; unknownTerms?: boolean; text?: string } = {}): boolean {
   if (!q || typeof q !== "object") return false;
   if (nonEmpty(q.categories) || nonEmpty(q.tags) || nonEmpty(q.skills)) return true;
   if (nonEmpty(q._productTerms) || nonEmpty(q._nameQuery) || nonEmpty(q.drinkSubcategory)) return true;
   if (!opts.structured && opts.unknownTerms !== false && Array.isArray(q._unknownTerms)
     && q._unknownTerms.some((t: unknown) => typeof t === "string" && t.trim() && !NO_INTENT_TERMS.has(t.trim().toLowerCase()))) return true;
+  if (typeof opts.text === "string" && localFoodIntent(opts.text).food) return true;
   if (q.location && typeof q.location === "object") return true;
   return !!opts.structured && nonEmpty(q.role);
 }

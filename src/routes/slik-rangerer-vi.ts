@@ -269,7 +269,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "score += 0.25 * (matches.length / query.categories.length);",
     "score += 0.1;",
     "score += 0.25 * productScore;",
-    "score += 0.15 * (matches.length / query.tags.length);",
+    "score += 0.15 * (matches.length / wordTags.length);",
     "score += 0.1 * (matches.length / query.skills.length);",
     "score += 0.15 * distScore;",
     "score += 0.05 * agent.trustScore;",
@@ -576,7 +576,7 @@ export const RANKING_CODE_DOCUMENTED = {
    * The lists above name the sorts, the ORDER BYs and the score terms; this catches a change on any other line.
    */
   rankingBodies: {
-    "marketplace-registry.ts calculateRelevance()": "6d20fbdb4c54cfe2",
+    "marketplace-registry.ts calculateRelevance()": "c82c16ad5ce3c2b6",
     "marketplace-registry.ts buildNameMatchResults()": "d138613bb8ce7dc7",
     "marketplace-registry.ts filterNameCandidatesByGeo()": "9c2cb6b836cb979f",
     "trust-score-service.ts verificationSignal()": "43d1d327a8e4272b",
@@ -586,7 +586,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "trust-score-service.ts communitySignal()": "d494f152d0065ea0",
     "experience-store.ts searchGardssalgProviders(), from the query to the end": "6ac80f56990bbe8c",
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
-    "marketplace-registry.ts discover()": "2ba87e7618f01113",
+    "marketplace-registry.ts discover()": "bca074bbb3a3f167",
     "marketplace-registry.ts getActiveAgents()": "13caba68acd50f95",
     "catalog-offers.ts findOffers()": "7c6a316f07eaddc3",
   },

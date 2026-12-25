@@ -355,7 +355,10 @@ export async function runMarketplaceSearchHonestyTests(opts: { log?: boolean } =
       });
       assertEq(r.body.geoFiltered, false,
         "B1: «gårdsutsalg nær meg» from Vadsø does not claim a geo filter it did not apply");
-      assertEq(r.body.relaxed_filters, ["geo"], "B1: …and says which filter went");
+      // «gårdsutsalg nær meg» is the keyword «farm-shop» near a position (A2A
+      // dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted), and
+      // no producer in this fixture is marked as one, so both went.
+      assertEq(r.body.relaxed_filters, ["geo", "tags"], "B1: …and says which filters went");
     }
 
     // ════════════════════════════════════════════════════════════════
