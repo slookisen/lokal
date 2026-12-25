@@ -3306,8 +3306,8 @@ function publicProducerRows(): Array<{ id: string; name: string; city: string }>
  * «fiskebutikk Hamar» read as «fisk Hamar» (SHOP_WORDS), when the search names
  * no producer: none of its other words stands in a producer name, apart from
  * places, filler and category words, it is or holds no producer's own name
- * («Dullum slakteri»), and no producer has all its words in the name and the
- * town («slakteri Voss», «ostebutikken Oslo»). A search of one word is read as
+ * («Dullum slakteri»), and no producer has all its words in the name, or in the
+ * name and the town («slakteri Voss», «ostebutikken Oslo»). A search of one word is read as
  * before, and so is one with a word of names («gård», «butikk»), as «Slik
  * rangerer vi» says.
  */
@@ -3329,9 +3329,16 @@ function shopWordsAsGoods(query: string): string {
   });
   // «Bø» and «Os» are places too, but only as a whole word of the name: «Os» is in «Voss» and «Bø» in many towns.
   const said = [...new Set(low)].filter((w) => (w.length >= 3 || (w.length === 2 && isPlace(w))) && !FILLER_WORDS.has(w) && !COUNTRY_WORDS.has(w) && !ASKED_ABOUT_WORDS.has(w));
-  const has = (r: { name: string; city: string }, w: string): boolean => w.length === 2
-    ? r.name.split(/[^\p{L}\p{N}]+/u).includes(w) : r.name.includes(w) || (!SHOP_WORDS.has(w) && r.city.includes(w));
-  const holdsAll = said.length > 1 && rows.some((r) => said.every((w) => has(r, w)));
+  // It stays a name search only where that search finds the producer. The shop word must be a word of some name, or the end of one
+  // («Gardsslakteri»); «ostebutikk» is only the start of «Ostebutikken». The town counts when the name search leaves the place out
+  // (NAME_PASS_PLACE_WORDS: «slakteri Kristiansand») or can use the shop word («kjøttforretning Mosjøen»), which few names have.
+  // «slakteri Lillesand» does neither: read as «kjøtt Lillesand» it has Jens Eide Slakteri.
+  const shop = said.filter((w) => SHOP_WORDS.has(w));
+  const inName = (name: string, w: string): boolean => (w.length === 2 ? name.split(/[^\p{L}\p{N}]+/u).includes(w) : name.includes(w));
+  const inTown = (city: string, w: string): boolean => w.length > 2 && !SHOP_WORDS.has(w) && city.includes(w)
+    && (NAME_PASS_PLACE_WORDS.has(w) || !shop.some((s) => GENERIC_NAME_TOKENS.has(s)));
+  const holdsAll = said.length > 1 && shop.every((s) => names.some((name) => productNameMatch(name, s) >= 2))
+    && rows.some((r) => said.every((w) => inName(r.name, w) || inTown(r.city, w)));
   return named || holdsAll ? query : words.map((w, i) => SHOP_WORDS.get(low[i]) ?? w).join(" ");
 }
 

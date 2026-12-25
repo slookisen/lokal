@@ -62,12 +62,17 @@ const SEEDS: Seed[] = [
   // A shop in a place of two letters, among others with meat there
   seed("Bø Gårdsslakteri", [59.41, 9.06, "Bø i Telemark"], "meat", "Lammelår"),
   seed("Lifjellhjort", [59.42, 9.05, "Bø i Telemark"], "meat", "Hjortestek"),
+  // A shop whose name does not say the town, beside a producer whose name does; and two in a big place
+  seed("Jens Eide Slakteri", [58.25, 8.38, "Lillesand"], "meat", "Spekeskinke"),
+  seed("Gorines — Lillesand", [58.25, 8.38, "Lillesand"], "bakery", "Skolebrød"),
+  seed("Slakter Frivold", [58.15, 8.0, "Kristiansand"], "meat", "Medisterkaker"),
+  seed("Spikkeland Viltslakteri", [58.15, 8.0, "Kristiansand"], "meat", "Elgpølse"),
   // A place and a product in one word, among others with that product there
   seed("Hamarhonning", HAMAR, "honey", "Sommerhonning"),
   seed("Vikingskipet Bigård", HAMAR, "honey", "Kløverhonning"),
   seed("Domkirkeodden", HAMAR, "honey", "Skogshonning"),
-  seed("Ostebutikken Deli", [59.91, 10.75, "Oslo"], "cheese", "Brunost"),
-  seed("Vålerenga Meieri", [59.91, 10.75, "Oslo"], "cheese", "Kremost"),
+  seed("Ostebutikken Deli", [59.91, 10.75, "Oslo"], "dairy", "Brunost"),
+  seed("Vålerenga Meieri", [59.91, 10.75, "Oslo"], "dairy", "Kremost"),
   seed("Paaske Gård", [59.83, 10.43, "Asker"], "vegetables", "Gulrot"),
 ];
 
@@ -151,6 +156,13 @@ export async function runRfbSokButikkordTests(opts: { log?: boolean } = {}): Pro
     same([await on.sok("Bø slakteri"), await on.sok("slakter i Bø")], [["Bø Gårdsslakteri"], ["Bø Gårdsslakteri"]], "2h: «Bø»");
     const os = marketplaceRegistry.parseNaturalQuery("slakteri Os") as any;
     same([os.categories, os._nameQuery], [["meat"], undefined], "2h2: «Os» is not «Voss»: a search for meat there, not for a name");
+    // 2i. The shop word in the name and the place only in the town: a name search that cannot find the shop is a search for its goods there
+    for (const s of SURFACES) {
+      const there = await on[s]("slakteri Lillesand");
+      same([there[0], there.includes("Gorines — Lillesand")], ["Jens Eide Slakteri", false], `2i: «slakteri Lillesand» [${s}]`);
+    }
+    await everywhere("ostebutikk Oslo", ["Ostebutikken Deli", "Vålerenga Meieri"], "2i2: «ostebutikk» is only the start of a word in a name");
+    same((await on.sok("slakteri Kristiansand"))[0], "Spikkeland Viltslakteri", "2i3: a big place is left out of the name search, which finds the shop near it");
     // 3. The name, with the words together or apart
     const written: Record<string, string> = {
       "ttmeat": "TT Meat", "svea hjort": "Sveahjort", "bryggebakeren": "Brygge Bakeren — Hommersåk", "bryggebakeren hommersåk": "Brygge Bakeren — Hommersåk",
