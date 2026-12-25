@@ -189,7 +189,7 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
   assertTrue(/utsendingslogg/.test(noT) && /send log/.test(enT) && /korrespondansen/.test(noT) && /correspondence/.test(enT),
     "both parts say the send log and the correspondence are stored");
   assertTrue(/kontakt@opplevagent\.no/.test(noT) && /kontakt@opplevagent\.no/.test(enT), "deletion/objection contact address is on the page in both parts");
-  assertTrue(/11\. november 2026/.test(noT) && /11 November 2026/.test(enT), "both parts show today's updated date, 11 November 2026");
+  assertTrue(/25\. desember 2026/.test(noT) && /25 December 2026/.test(enT), "both parts show the updated date, 25 December 2026");
 
   // 1b. AI-answer marker (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6).
   {
@@ -320,6 +320,47 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
     "every vendor in the vendor list is one that is verified in code"
   );
   assertTrue(JSON.stringify(namedNo) === JSON.stringify(namedEn), "the vendor list is identical in NO and EN");
+
+  // 5b. Del B (dev-request 2026-10-06-personvernerklaeringer-del-a-na-del-b-pa-t): Turnstile, Google
+  // Fonts, our contact form, Anthropic's two roles, and visit-request deletion that follows its switch.
+  {
+    const expSeo = src("experiences-seo.ts");
+    const contactSrc = src("contact.ts");
+    assertTrue(/challenges\.cloudflare\.com\/turnstile/.test(expSeo) && /verifyTurnstile\(cfToken\)/.test(contactSrc) && /createContactThread\(\{ name, email, subject, message, platform \}\)/.test(contactSrc) && /sendAdminContactFormCopy/.test(contactSrc),
+      "ground truth: /kontakt loads Turnstile, and the message is stored in the CRM and copied by e-mail");
+    assertTrue(/fonts\.googleapis\.com/.test(html), "ground truth: the page itself loads Google Fonts");
+    assertTrue(/Cloudflare \(Turnstile\) sjekker at det ikke er en robot/.test(noT) && /Cloudflare \(Turnstile\) checks that the contact form/.test(enT), "both parts name Cloudflare Turnstile");
+    assertTrue(/Google Fonts\. Nettsiden henter en skrifttype fra Google\. Da får Google IP-adressen din/.test(noT) && /Google Fonts\. The website loads a font from Google\. Google then receives your IP address/.test(enT), "both parts say Google Fonts gives Google the IP address");
+    assertTrue(/Meldinger i kontaktskjemaet vårt: navn, e-postadresse, emne og meldingen/.test(noT) && /Messages in our contact form: the name, email address, subject and message/.test(enT), "both parts describe our own contact form");
+    assertTrue(/på våre vegne, som databehandler/.test(noT) && /Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig/.test(noT) &&
+      /on our behalf, as a data processor/.test(enT) && /Anthropic Ireland, Limited, which is an independent data controller/.test(enT), "both parts state Anthropic's two roles");
+    assertTrue(/Meldinger via kontaktskjema på en profil:/.test(noT) && /Messages through the contact form on a profile:/.test(enT), "both parts have the paragraph on messages to a provider");
+
+    assertTrue(/const gsLive = process\.env\.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE === "true"/.test(indexSrc),
+      "ground truth: the nightly job deletes only when GARDSSALG_GUEST_CONTACT_SWEEP_LIVE is exactly \"true\"");
+    const prev = process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE;
+    const rows = (v: string | undefined): string[] => {
+      if (v === undefined) delete process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE;
+      else process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE = v;
+      return (invokeGet(expRouter, "/personvern").body.match(visitRow) ?? []).filter((m) => !/<td>(Avtale|Contract)</.test(m));
+    };
+    try {
+      for (const off of [undefined, "false", "1"]) {
+        const [n = "", e = ""] = rows(off);
+        assertTrue(/Slettes ikke automatisk i dag/.test(n) && !/30 dager/.test(n) && /Not deleted automatically today/.test(e) && !/30 days/.test(e),
+          `sweep switch ${off ?? "unset"}: neither part promises automatic deletion of visit requests`);
+      }
+      const [n = "", e = ""] = rows("true");
+      assertTrue(/slettes automatisk 30 dager etter/.test(n) && /avlysning, slettes ikke automatisk i dag/.test(n) &&
+        /deleted automatically 30 days after/.test(e) && /cancelling is not deleted automatically today/.test(e),
+        "sweep switch true: both parts state 30 days, and that the cancel reason is kept");
+      assertTrue(!/cancel_reason\s*=/.test(src("..", "services", "gardssalg-guest-contact-sweep.ts")),
+        "ground truth: the sweep does not clear cancel_reason (update /personvern when it does)");
+    } finally {
+      if (prev === undefined) delete process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE;
+      else process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE = prev;
+    }
+  }
 
   // 6. Same structure NO / EN.
   assertTrue(count(no, /<h2>/g) === count(en, /<h2>/g) && count(no, /<h2>/g) >= 9,

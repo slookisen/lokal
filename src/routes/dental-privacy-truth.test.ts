@@ -139,7 +139,7 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
     "the page says clicks on to the clinic are counted with the pseudonymous visit ID, not deleted automatically");
   assertTrue(/profileLinkRedirectHandler\(\["klinikk"\]\)/.test(dentalSrc) && /profileLinkBeaconAttrs\("klinikk"/.test(dentalSrc),
     "code: clinic pages count clicks (redirect + beacon), as the page says");
-  assertTrue(/Sist oppdatert: 2026-12-12/.test(text), "updated date is 2026-12-12");
+  assertTrue(/Sist oppdatert: 2026-12-25/.test(text), "updated date is 2026-12-25");
   // 7. Offsite backups (dev-request 2026-12-04-dental-personvern-nevner-backup-og-guidebook-ferskhet, S1).
   const offsiteSrc = read("..", "services", "offsite-backup.ts");
   assertTrue(/OFFSITE_VERTICALS = \["rfb", "dental", "experiences"\]/.test(offsiteSrc) && /selectBackupsToDelete\(objects: S3Object\[\], keepDays = 7, keepWeeks = 4\)/.test(offsiteSrc),
@@ -152,6 +152,43 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
   assertTrue(plain(html).includes('Meldinger via kontaktskjema på en profil: Når du sender en melding via skjemaet på en klinikks profil, videresender vi navnet ditt, e-postadressen din og meldingen til klinikkens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.'),
     "the page carries the approved contact-form forwarding paragraph (klinikk)");
   assertTrue(/<strong>Meldinger via kontaktskjema på en profil:<\/strong>/.test(html), "the paragraph lead-in is bold");
+
+  // 9. Del B: Anthropic's two roles, Google Places and Brave Search, retention, the right to complain.
+  assertTrue(/places\.googleapis\.com\/v1\/places:searchText/.test(read("dental.ts")) && /[bB]rave/.test(read("admin-dental-hjemmeside-discovery.ts")),
+    "ground truth: dental looks clinics up in Google Places and Brave Search");
+  assertTrue(/på våre vegne, som databehandler/.test(text) && /Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig/.test(text),
+    "the page states Anthropic's two roles");
+  assertTrue(/Google \(Places\) og Brave Search/.test(text), "Google Places and Brave Search are named");
+  assertTrue(/Hvor lenge vi lagrer opplysningene/.test(text) && /De slettes ikke automatisk i dag/.test(text), "retention is stated, with no automatic deletion promised");
+  assertTrue(!/24 måneder|24 months/i.test(text), "no 24-month deletion is promised");
+  assertTrue(/Klage - du kan klage til Datatilsynet/.test(text), "the right to complain to Datatilsynet is stated");
+
+  // 10. The e-mail guard paragraph follows EMAIL_REVEAL_GUARD_DENTAL.
+  {
+    const guard = require("../services/email-reveal-guard") as typeof import("../services/email-reveal-guard");
+    const guardSrc = read("..", "services", "email-reveal-guard.ts");
+    assertTrue(guard.EMAIL_REVEAL_WINDOW_MS === 3_600_000 && guard.EMAIL_REVEAL_TRAP_BLOCK_MS === 86_400_000 && /const LOGGED_IDS = 5;/.test(guardSrc) && /profile_ids: withheld\.slice\(0, LOGGED_IDS\)/.test(guardSrc),
+      "ground truth: one-hour count, 24-hour trap block, at most five clinics in the log line");
+    const prev = process.env.EMAIL_REVEAL_GUARD_DENTAL;
+    const page = (v: string | undefined): string => {
+      if (v === undefined) delete process.env.EMAIL_REVEAL_GUARD_DENTAL;
+      else process.env.EMAIL_REVEAL_GUARD_DENTAL = v;
+      return plain(invokeGet(router, "/personvern").body);
+    };
+    try {
+      const off = page(undefined);
+      assertTrue(/lagrer vi om deg som besøker siden bare besøks- og søkestatistikken beskrevet under\./.test(off) && !/Vern mot masseinnhenting/.test(off),
+        "guard off: «bare» stands and the guard paragraph is absent");
+      const on = page("1");
+      assertTrue(on.includes("Serveren teller hvor mange klinikkers e-postadresse som er vist til samme IP-adresse den siste timen.") &&
+        on.includes("viser vi ingen e-postadresser til den IP-adressen i 24 timer") && on.includes("skriver vi koden og inntil fem av klinikkene det gjaldt i serverloggen"),
+        "guard on: the paragraph describes the count, the 24-hour block and the log line");
+      assertTrue(!/besøker siden bare besøks- og søkestatistikken/.test(on), "guard on: «bare» is gone");
+    } finally {
+      if (prev === undefined) delete process.env.EMAIL_REVEAL_GUARD_DENTAL;
+      else process.env.EMAIL_REVEAL_GUARD_DENTAL = prev;
+    }
+  }
 
   return { passed, failed, failures };
 }
