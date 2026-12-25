@@ -30,6 +30,8 @@ export function runRfbProfileFaultsTests(): { passed: number; failed: number; fa
   is("a short, plain text is thin, not wrong", { about: "Vi har høner." }, []);
   is("a menu after a long name, in capitals", { about: "Aarvik Gård HEIM OVERNATTING BAKERI KURS OM OSS KONTAKT NYHENDE" }, ["text"]);
   is("the same three menu items twice", { about: "Gilhus Gård Kulturer Gårdsfolket Grøntbua Kulturer Gårdsfolket Grøntbua Gilhus er med sine 90 mål en liten gård." }, ["text"]);
+  is("four menu words are enough, also in capitals", { about: "Gården FORSIDE PRODUKTER GALLERI KONTAKT" }, ["text"]);
+  is("the link past the menu", { about: "Athena´s Home Bakery Gå til hovedinnhold Velkommen til oss. Vi er et lite hjemmebakeri på Sundvollen." }, ["text"]);
   is("code for a text", { about: "window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date());" }, ["text"]);
   is("contact lines for a text", { about: "post@garden.no 951 54 655 Følg oss på Facebook og Instagram" }, ["text"]);
   is("the short text has its own fault", { description: "Hjem - Lyngnes Gård Hjem Produkter Om oss Kontakt Login / Register Eplejuice Fantastisk god eplejuice." }, ["summary"]);
@@ -44,6 +46,10 @@ export function runRfbProfileFaultsTests(): { passed: number; failed: number; fa
     "Gården ligger i dalen. Gårdsbutikken er åpen fra mai til jul. Gårdsbutikken er åpen fra 10 på lørdager.",
     "Gården har Gårdsbutikk, Catering og Overnatting, og selger egg. Kontakt oss på Facebook eller Instagram.",
     "Vi har Butikk, Catering og Overnatting på gården.",
+    "Kontakt gården på Facebook, Instagram eller i Butikken.",
+    "Gården tilbyr Overnatting, Catering, Kurs og Butikk.",
+    "Øvre Nordgarden Gård dyrker poteter på Toten, og Øvre Nordgarden Gård leverer dem hele vinteren.",
+    "melk fra Nordre Hov, ost fra Nordre Hov, egg fra Nordre Hov og bær fra Nordre Hov",
   ]) is(`plain prose: ${t.slice(0, 40)}…`, { about: t, description: t }, []);
   is("no place", { city: null }, ["no_place"]);
   is("a country for a place", { city: "Norge" }, ["no_place"]);

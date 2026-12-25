@@ -41,7 +41,7 @@ export interface ProfileFaultFields {
 const NOT_OWN_SITE = /(?:^|\.)(?:google|bing|linkedin|gulesider|1881|proff)\.(?:com|no)$/;
 const ALSO_GOODS = /^(?:honning|egg)$/i;
 
-/** Menu words as a site writes them: with a capital first letter or all in capitals. */
+/** Menu words as a site writes them: a capital first letter or all in capitals, and no comma after. */
 const MENU_WORD = new RegExp(
   "(?<![\\p{L}\\d])(?:" +
     [
@@ -49,10 +49,11 @@ const MENU_WORD = new RegExp(
       "Produkter", "Produkt", "Produsenter", "Butikk", "Butikken", "Nettbutikk", "Netthandel", "Shop", "Gårdsbutikken", "Gardsutsal", "Handlekurv", "Bestilling", "Login", "Logg inn",
       "Nyheter", "Nyhende", "Nyhetsbrev", "Siste nytt", "Hva skjer", "Galleri", "Bildegalleri", "Bilder", "Video", "Søk", "Priser", "Kurs", "Kokebok", "Oppskrifter", "Catering",
       "Overnatting", "Utleie", "Historie", "Utsalgssteder", "Levering", "Welcome", "English", "Facebook", "Instagram", "Linkedin", "Select Page", "Velg en side", "Les mer",
-    ].flatMap((w) => [w, w.toUpperCase().replace("[OO]", "O").replace("[MM]", "M").replace("N?", "N")]).join("|") +
-    ")(?![\\p{L}\\d])", "gu",
+    ].flatMap((w) => [w, w.toUpperCase().replace("[OO]", "O").replace("[MM]", "M")]).join("|") +
+    ")(?![\\p{L}\\d,])", "gu",
 );
 const MENU_WORDS_NEEDED = 4;
+const SKIP_LINK = /(?<!\p{L})gå (?:direkte |rett )?til (?:hoved)?innhold/iu;
 
 /**
  * A scraped menu stands first and has no sentence in it: before the first sentence ends, enough different
@@ -64,20 +65,24 @@ function opensWithMenu(text: string): boolean {
   const opening = (end < 0 ? text : text.slice(0, end)).slice(0, 400);
   if (new Set((opening.match(MENU_WORD) ?? []).map((w) => w.toLowerCase())).size >= MENU_WORDS_NEEDED) return true;
   const words = opening.split(/\s+/);
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   for (let i = 0; i + 3 <= words.length; i++) {
     const three = words.slice(i, i + 3);
     if (!three.every((w) => /^\p{Lu}/u.test(w))) continue;
     const key = three.join(" ");
-    if (seen.has(key)) return true;
-    seen.add(key);
+    const before = seen.get(key);
+    seen.set(key, i);
+    if (before === undefined) continue;
+    // Mostly small words in between: a sentence that says a long name twice.
+    const between = words.slice(before + 3, i).filter((w) => /^\p{L}/u.test(w));
+    if (between.filter((w) => /^\p{Ll}/u.test(w)).length <= between.length / 2) return true;
   }
   return false;
 }
 
 function unusable(text: string | null): boolean {
   const t = (text ?? "").replace(/\s+/g, " ").trim();
-  return t !== "" && (isJunkDescription(t) || isJunkSource(t) || opensWithMenu(t));
+  return t !== "" && (SKIP_LINK.test(t) || isJunkDescription(t) || isJunkSource(t) || opensWithMenu(t));
 }
 
 const COUNTRY = /^(?:norge|noreg|norway)$/i;

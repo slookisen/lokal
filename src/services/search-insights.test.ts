@@ -390,6 +390,9 @@ export async function runSearchInsightsTests(opts: { log?: boolean } = {}): Prom
         rdb.prepare("INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, status) VALUES ('c1', 'a1', 'n', 'e', 'verified'), ('c2', 'a3', 'n', 'e', 'pending')").run();
         eq((await get(`/?view=producers&domain=${RFB}`)).body.rows.filter((r: any) => r.agentId !== "a2").map((r: any) => [r.agentId, r.claimed]).sort(), [["a1", true], ["a3", false]],
           "R11: a profile its owner has taken over is marked");
+        rdb.prepare("UPDATE agents SET claimed_at = '2026-12-01' WHERE id = 'a3'").run();
+        eq((await get(`/?view=producers&domain=${RFB}`)).body.rows.find((r: any) => r.agentId === "a3")?.claimed, true, "R13: also one taken over without a claim (activation link)");
+        rdb.prepare("UPDATE agents SET claimed_at = NULL WHERE id = 'a3'").run();
         rdb.prepare("DELETE FROM agents WHERE id = 'a4'").run();
         const gone = await get(`/?view=producers&domain=${RFB}&minImpressions=0`);
         eq([gone.status, gone.body.rows?.some((r: any) => r.agentId === "a4")], [200, false], "R12: a profile deleted a moment ago is left out, and the list still answers");

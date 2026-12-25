@@ -22,7 +22,7 @@ import { Router, Request, Response } from "express";
 import { SEARCH_CONSOLE_DOMAINS } from "../config/search-consoles";
 import { getDb } from "../database/init";
 import { ownerProfileFieldBlank } from "../owner-features/blank-field";
-import { knowledgeService } from "../services/knowledge-service";
+import { customerRuleSql } from "../services/customer-rule";
 import { marketplaceRegistry } from "../services/marketplace-registry";
 import { ownerReportMissingFields } from "../services/owner-monthly-report";
 import { profileFaults } from "../services/rfb-profile-faults";
@@ -69,7 +69,7 @@ export function producerProfiles(): { bySlug: (slug: string) => ProducerProfile 
   const active = marketplaceRegistry.getActiveAgents();
   const listed = new Set(active.map((a) => a.id));
   const read = db.prepare(
-    `SELECT a.city, a.description, k.about, k.address, k.postal_code, k.website, k.phone, k.email, k.products, k.images, k.last_enriched_at, k.homepage_unreachable_since
+    `SELECT ${customerRuleSql("a")} AS owned, a.city, a.description, k.about, k.address, k.postal_code, k.website, k.phone, k.email, k.products, k.images, k.last_enriched_at, k.homepage_unreachable_since
        FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?`,
   );
   const profile = (agent: { id: string; name: string }): ProducerProfile | null => {
@@ -88,7 +88,7 @@ export function producerProfiles(): { bySlug: (slug: string) => ProducerProfile 
     return {
       id: agent.id, name: agent.name, slug: slugify(agent.name), city: k.city, missing,
       faults: profileFaults({ city: k.city, about: k.about, description: k.description, address: k.address, postal_code: k.postal_code, website: k.website, products: k.products }),
-      lastEnrichedAt: k.last_enriched_at, siteDownSince: k.homepage_unreachable_since, claimed: knowledgeService.isAgentClaimed(agent.id),
+      lastEnrichedAt: k.last_enriched_at, siteDownSince: k.homepage_unreachable_since, claimed: Number(k.owned) === 1,
     };
   };
   return {
