@@ -238,6 +238,29 @@ primary_region = 'arn'
   # written keep their provenance/exclusion rows. Off in testmiljo.env
   # (FLAG_FILE_PROD_EXCEPTIONS).
   DENTAL_TRIAGE_JUDGEMENT_JOB_ENABLED = 'true'
+  # The clinics' e-mail addresses against mass collection, finn-tannlege.com
+  # only (A2A dev-request 2026-09-09-epost-eksponering-skjerming-mot-
+  # masseinnhosting; Daniel 2026-12-25: one site at a time, this one first,
+  # he merges). Rett fra Bonden (EMAIL_REVEAL_GUARD_RFB) and Opplevagent
+  # (EMAIL_REVEAL_GUARD_EXPERIENCES) are not set here: off. On, for the
+  # profile pages, the REST API, A2A and MCP together:
+  #   - one IP address gets the e-mail of at most 30 different clinics an hour
+  #     (EMAIL_REVEAL_PER_IP_PER_HOUR); after that the page says «Vis e-post»
+  #     and the API answers as for a clinic without e-mail;
+  #   - an AI reader or search engine whose origin is verified gets 300
+  #     (EMAIL_REVEAL_AI_READER_PER_HOUR). For that the server fetches the
+  #     published IP lists of OpenAI, Anthropic and Perplexity, and looks
+  #     Google, Bing and Apple up in DNS;
+  #   - CCBot gets no e-mail;
+  #   - whoever opens the hidden page /kontakt-arkiv, which robots.txt closes
+  #     for every robot, gets no e-mail for 24 hours.
+  # Phone, website and the rest of the profile are as before. Counters are in
+  # memory (salted hash, never the IP address), so a restart clears them; no
+  # database change. Withheld answers are logged as `email_reveal_withheld`.
+  # On for 'on', '1' or 'true' (services/email-reveal-guard.ts). A Fly secret
+  # with the same name overrides this line. Rollback: set it to 'off' or remove
+  # the line; every answer is byte for byte as before on the next deploy.
+  EMAIL_REVEAL_GUARD_DENTAL = 'on'
   # Owner gate (A2A dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-
   # eierskifte, V23; the board's decision, Daniel merges). Every owner endpoint
   # (owner-portal.ts, owner-orders.ts, payments.ts) then requires a VERIFIED
