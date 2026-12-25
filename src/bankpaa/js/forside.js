@@ -293,7 +293,6 @@ const vakt = dorvakt({
     try { sessionStorage.removeItem("bp-dor"); } catch { /* nothing was left there */ }
   },
   ga: (a) => location.assign(a.href),
-  stopp: () => window.stop(),
 });
 
 /** The clip of this door is fetched when a pointer, a finger or the focus is on it. */
@@ -317,9 +316,9 @@ $("#dorer").addEventListener("click", (e) => {
 // Whoever chooses something else while the door goes up, gets that and not the profile.
 document.addEventListener("click", (e) => {
   const other = e.target.closest?.("a,button");
-  if (other && !other.closest(".hus") && vanlig(e)) vakt.avbryt();
+  if (other && !other.closest(".hus") && vanlig(e)) vakt.avbryt(other.tagName === "A");
 }, true);
-for (const what of ["submit", "input"]) addEventListener(what, vakt.avbryt, true);
+for (const what of ["submit", "input"]) addEventListener(what, () => vakt.avbryt(), true);
 addEventListener("pagehide", vakt.borte);
 addEventListener("pageshow", (e) => {
   if (!e.persisted) return;

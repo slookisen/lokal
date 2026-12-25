@@ -4,8 +4,8 @@ export const UP = 640; // how long the door is seen before the profile is asked 
 export const GIVE_UP = 8000; // the profile did not come: the door can be opened again
 export const BACK = 600; // after Back, the door that stands open closes in a moment
 
-/** opne and lukk change the picture of a door, ga asks for its profile, stopp takes the question back. */
-export function dorvakt({ opne, lukk, ga, stopp }) {
+/** opne and lukk change the picture of a door, ga asks for its profile. */
+export function dorvakt({ opne, lukk, ga }) {
   let door = null;
   let asked = false;
   let goIn = 0;
@@ -33,11 +33,9 @@ export function dorvakt({ opne, lukk, ga, stopp }) {
       giveUp = setTimeout(slutt, GIVE_UP);
       opne(a);
     },
-    /** Something else on the page was chosen. */
-    avbryt() {
-      if (!door) return;
-      if (asked) stopp();
-      slutt();
+    /** Something else was chosen. A link takes over by itself; the rest comes too late once the profile is asked for. */
+    avbryt(link = false) {
+      if (door && (link || !asked)) slutt();
     },
     /** The page is left. */
     borte() {

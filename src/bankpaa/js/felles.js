@@ -21,18 +21,18 @@ export const siden = (fn) => addEventListener("load", () => (window.requestIdleC
 /**
  * A picture grows from one page to the next only between the front page and a profile. Chrome reports an
  * error when the next page does not take part, so the rule sleeps when another page is the next one, and
- * when Back leads to another page: a page the browser has kept is there before the rule can be changed.
+ * on a profile nobody came to through a door: a page the browser has kept is there before the rule can
+ * be changed. (The browser does not say where a visitor came from: the site sends no referrer.)
  */
 export const grow = $("#overgang");
 if (grow) {
   const sove = (url) => { grow.media = url && /^\/(kategori\/gardssalg\/produsent\/[^/]+)?$/.test(new URL(url).pathname) ? "" : "not all"; };
-  const { navigation } = window;
-  if (navigation) {
-    const hvil = () => sove(navigation.entries()[(navigation.currentEntry?.index ?? 0) - 1]?.url);
-    siden(hvil);
-    addEventListener("pageshow", (e) => e.persisted && setTimeout(hvil, 600));
-    navigation.addEventListener("navigate", ({ destination }) => sove(destination.url));
-  }
+  let throughDoor = null; // read before the profile's own script takes it away
+  try { throughDoor = sessionStorage.getItem("bp-dor"); } catch { /* then the rule sleeps */ }
+  const hvil = () => { grow.media = throughDoor ? "" : "not all"; };
+  siden(hvil);
+  addEventListener("pageshow", (e) => e.persisted && setTimeout(hvil, 600));
+  window.navigation?.addEventListener("navigate", ({ destination }) => sove(destination.url));
   addEventListener("pagehide", () => { grow.media = ""; }); // for whoever comes back to this page
   for (const what of ["pageswap", "pagereveal"]) {
     addEventListener(what, ({ viewTransition: t }) => t && [t.ready, t.finished, t.updateCallbackDone].forEach((p) => p?.catch(() => { /* left before it was done */ })));
