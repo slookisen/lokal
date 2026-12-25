@@ -102,6 +102,9 @@ export async function runAdminAgentsLocationCoherenceFixTests(
     ins("f-claimed", "Tromsø", { lat: 69.6, prec: "city" });
     know("f-claimed", "Sundliveien 416, 9360 Bardu", "9107");
     db.prepare("UPDATE agents SET claimed_at = '2026-11-01T00:00:00Z' WHERE id = 'f-claimed'").run();
+    ins("g-verifiedclaim", "Tromsø", { lat: 69.6, prec: "city" });
+    know("g-verifiedclaim", "Sundliveien 416, 9360 Bardu", "9107");
+    db.prepare("INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, verification_code, status) VALUES ('cl-1', 'g-verifiedclaim', 'Eier', 'eier@example.com', '123456', 'verified')").run();
 
     const router = mod.default;
     const call = (headers: Record<string, string>, body: unknown, query: Record<string, string> = {}) =>
@@ -139,9 +142,9 @@ export async function runAdminAgentsLocationCoherenceFixTests(
     eq(auditCount(), auditBefore, "dry-run: zero audit rows");
     eq(dry.status, 200, "dry-run: 200");
     eq(dry.body.dry_run, true, "dry-run: default is dry_run true");
-    eq(dry.body.scanned_count, 6, "dry-run: all active RFB producers scanned");
+    eq(dry.body.scanned_count, 7, "dry-run: all active RFB producers scanned");
     // (5) the clean row is not a candidate
-    eq(dry.body.candidates, 5, "dry-run: 5 postnummer_mismatch candidates (clean row excluded)");
+    eq(dry.body.candidates, 6, "dry-run: 6 postnummer_mismatch candidates (clean row excluded)");
     eq(dry.body.rows.some((r: any) => r.id === "b-clean"), false, "clean row is not a candidate");
     const dryBy: Record<string, any> = {};
     for (const r of dry.body.rows) dryBy[r.id] = r;
@@ -153,7 +156,7 @@ export async function runAdminAgentsLocationCoherenceFixTests(
     eq([dryBy["d-notconfirmed"]?.outcome, dryBy["d-notconfirmed"]?.reason], ["skipped", "kartverket_no_match"],
       "dry-run: unconfirmed row skipped with reason");
     eq(dryBy["e-ambiguous"]?.reason, "kartverket_ambiguous", "dry-run: ambiguous Kartverket answer skipped");
-    eq(dry.body.counts, { would_fix: 1, skipped: 4, skipped_by_reason: { owner_locked: 1, kartverket_no_match: 1, kartverket_ambiguous: 1, owner_claimed: 1 } },
+    eq(dry.body.counts, { would_fix: 1, skipped: 5, skipped_by_reason: { owner_locked: 1, kartverket_no_match: 1, kartverket_ambiguous: 1, owner_claimed: 2 } },
       "dry-run: counts");
     eq(dry.body.lookups_used, 3, "dry-run: locked and claimed rows cost no lookup");
     const blob = JSON.stringify(dry.body);
@@ -211,13 +214,14 @@ export async function runAdminAgentsLocationCoherenceFixTests(
     eq(appliedBy["c-locked"]?.reason, "owner_locked", "apply: owner-locked reason reported");
     eq([state("f-claimed").postal_code, state("f-claimed").city, state("f-claimed").lat],
       ["9107", "Tromsø", 69.6], "apply: claimed profile not touched");
+    eq([state("g-verifiedclaim").postal_code, state("g-verifiedclaim").city], ["9107", "Tromsø"], "apply: profile with a verified claim not touched");
     // clean row untouched
     eq([state("b-clean").postal_code, state("b-clean").lat], ["9360", 68.86], "apply: clean row untouched");
     eq(auditCount(), 2, "apply: exactly two audit rows in total");
 
     // Idempotent: a second apply finds Myrvang clean.
     const again = await call(auth, { apply: true });
-    eq([again.body.candidates, again.body.counts.fixed], [4, 0], "apply again: Myrvang no longer a candidate");
+    eq([again.body.candidates, again.body.counts.fixed], [5, 0], "apply again: Myrvang no longer a candidate");
 
     // Owner lock via provenance, and unreadable lock data, are pure-checked too.
     eq(mod.ownerLockReason("{}", JSON.stringify({ city: [{ source_type: "owner", value: "X" }] })), "owner_locked",

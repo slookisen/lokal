@@ -31,8 +31,8 @@
 // Owner-locked rows are never touched: a curated_fields entry for postal_code
 // or city (owner portal / customer service lock), or an owner provenance record
 // on either field, skips the row (unreadable lock data also skips: fail closed).
-// A profile its owner has claimed (agents.claimed_at) is skipped as a whole: the
-// address there may be the owner's own words, so a person decides.
+// A profile that has an owner (customerRuleSql: claimed, or a verified claim) is
+// skipped as a whole: the address may be the owner's own words, so a person decides.
 // The enrichment write-pause fence applies to an apply call (423 when paused).
 //
 // Kartverket lookups are capped per call (`limit`, default 50, max 200) and
@@ -48,6 +48,7 @@ import { parseAddressParts, probeKartverket } from "../services/agents-postal-ba
 import { budgetedFetch } from "../services/kartverket-budget";
 import { poststedForPostnummer, resolveKommuneFromPostnummer } from "../services/norway-postnummer";
 import { sameKommuneName } from "../services/fylke-2024-migration";
+import { customerRuleSql } from "../services/customer-rule";
 import {
   ENRICHMENT_WRITE_PAUSE_HTTP_STATUS,
   enrichmentWritePauseBlockForAgents,
@@ -106,7 +107,7 @@ interface Row {
   address: string | null;
   curated_fields: string | null;
   field_provenance: string | null;
-  claimed_at: string | null;
+  owned: number;
 }
 
 const LOCK_KEYS = ["postal_code", "postalCode", "city"];
@@ -158,7 +159,8 @@ router.post("/", async (req: Request, res: Response) => {
     const db = getDb();
     const rows = db
       .prepare(
-        `SELECT a.id, a.city, a.lat, a.lng, a.geo_precision, a.claimed_at,
+        `SELECT a.id, a.city, a.lat, a.lng, a.geo_precision,
+                ${customerRuleSql("a")} AS owned,
                 k.postal_code, k.address, k.curated_fields, k.field_provenance
            FROM agents a
       LEFT JOIN agent_knowledge k ON k.agent_id = a.id
@@ -203,7 +205,7 @@ router.post("/", async (req: Request, res: Response) => {
         new_city: null as string | null,
       };
 
-      if (row.claimed_at) { skip(base, "owner_claimed"); continue; }
+      if (row.owned) { skip(base, "owner_claimed"); continue; }
       const lock = ownerLockReason(row.curated_fields, row.field_provenance);
       if (lock) { skip(base, lock); continue; }
 
