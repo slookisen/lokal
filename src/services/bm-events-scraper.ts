@@ -398,7 +398,7 @@ export async function getOrCreateBmVenueAgent(
     `).run(
       id,
       nameCandidate,
-      `(Auto-opprettet fra Bondens marked-skraper ${now.slice(0, 10)}. Venter Daniel-bekreftelse.)`,
+      "", // NOT NULL. agent_review_status says that it waits; a confirmed place would have shown a note.
       "bondensmarked.no",
       "noreply@rettfrabonden.com",
       record.source_url,
