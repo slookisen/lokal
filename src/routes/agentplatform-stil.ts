@@ -126,14 +126,14 @@ const FRONT = `
 }
 
 /* Where the words reach further into the picture, so does the shade. */
-@media (min-aspect-ratio:4/5) and (max-width:900px) and (min-height:521px){.bilde::after,.verden>div::after{background:linear-gradient(90deg,rgba(3,10,18,.82),rgba(3,10,18,.66) 56%,rgba(3,10,18,.12) 92%)}}
+@media (min-aspect-ratio:801/1000) and (max-width:900px) and (min-height:521px){.bilde::after,.verden>div::after{background:linear-gradient(90deg,rgba(3,10,18,.82),rgba(3,10,18,.66) 56%,rgba(3,10,18,.12) 92%)}}
 @media (max-aspect-ratio:4/5) and (max-height:680px){.bilde::after,.verden>div::after{background:linear-gradient(0deg,rgba(3,10,18,.95),rgba(3,10,18,.84) 46%,rgba(3,10,18,.5) 66%,rgba(3,10,18,0) 88%)}}
 
 /* On the way to a service: the words go first, then the picture. */
 .reise .wrap,.hdr,.stans{transition:opacity .3s ease}
 .ap-reiser .reise .wrap,.ap-reiser .hdr,.ap-reiser .stans,.ap-reiser .verden>div::after{opacity:0}
 .ap-reiser{cursor:progress}
-.ap-reiser body{pointer-events:none}
+.ap-reiser body,.ap-reiser .stans{pointer-events:none}
 /* The words of a part come and go while the pictures change, and stand still in full strength while the picture does. */
 @supports (animation-timeline:view()){@media (prefers-reduced-motion:no-preference){
   .kapittel{view-timeline:--kap block}

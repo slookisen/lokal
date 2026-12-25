@@ -96,11 +96,11 @@ export async function openUmbrella(canvas, { answer, small, tall, step, onFail }
     if (goal) {
       way = clamp(way + seconds * speed);
       const there = shots[PICTURES.indexOf(pictureOf(goal))];
-      shot = mixShots(from ?? shot, there.arrive, ease(way));
-      glow = mix(glow, there.aurora, ease(way));
+      shot = mixShots(from?.shot ?? shot, there.arrive, ease(way));
+      glow = mix(from?.glow ?? glow, there.aurora, ease(way));
       if (way === 0 && speed < 0) goal = null;
     }
-    drawn = shot;
+    drawn = { shot, glow };
     light();
     place(shot);
     aurora.value = glow;
