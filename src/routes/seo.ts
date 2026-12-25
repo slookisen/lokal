@@ -186,10 +186,8 @@ import { getPublishedProfileTranslations } from "../services/profile-translation
 // dev-request 2026-10-17-integrasjonstest-oppfolging, I-E: visible FAQ from the
 // FAQPage object (SD-01) and fylke-named place pages (SD-02).
 import { faqPairsFromJsonLd, renderFaqSection } from "../services/faq-section";
-import { cityToFylke, normaliseFylke, EQUIVALENCE_CLASSES } from "../services/norway-fylke";
-import { resolveFylke2024 } from "../services/fylke-2024-migration";
-import { FYLKE_BOUNDS, inBounds, sharedKommuneNameBounds, type Bounds } from "../services/fylke-bounds";
-import { isPlausibleNorwayCoord } from "../services/geo-distance";
+import { normaliseFylke, EQUIVALENCE_CLASSES } from "../services/norway-fylke";
+import { placeByName, producerPlaceFylke, type PlaceCoord } from "../services/producer-fylke";
 import {
   parseIsoOrSqlite,
   formatUpdatedPrettyNo,
@@ -4811,10 +4809,11 @@ const CITY_CSS = `
 // lokale produsenter registrert i Vestland-området" as fact.
 //
 // A slug that names a current fylke now renders a fylke page: the producers
-// whose own place lies in that fylke. A place resolves through the SSB kommune
-// table (resolveFylke2024) and the curated town table (cityToFylke). When the
-// two disagree (Bø, Os: the same name in two fylker) or neither knows the
-// name, the producer is not placed; it is never guessed. A city value that is
+// whose own place lies in that fylke. The rule is producerPlaceFylke()
+// (services/producer-fylke.ts): the SSB kommune table, the curated town table
+// and Posten's register. When they disagree (Bø, Os: the same name in two
+// fylker) or none knows the name, the producer is not placed; it is never
+// guessed. A city value that is
 // itself a fylke name says nothing about where in the fylke the producer is
 // (and was wrong for Aarvik), so it places no one. Oslo is both a fylke and a
 // city and keeps its city page.
@@ -4834,64 +4833,14 @@ const CITY_CSS = `
 // placeSlugsForCity() is the one predicate for the route and the sitemap, so
 // the sitemap lists exactly the place pages that have producers.
 
+export { producerPlaceFylke };
+
 // The 2020-2023 merged names (Viken, Vestfold og Telemark, Troms og Finnmark)
 // are no longer fylker. EQUIVALENCE_CLASSES lists each merged name first.
 const LEGACY_MERGED_FYLKER: ReadonlySet<string> = new Set(EQUIVALENCE_CLASSES.map((cls) => cls[0]));
 
-interface PlaceByName {
-  fylke: string | null;
-  kommuneBounds: Bounds | undefined;
-}
-
-/** A producer's coordinate as the registry carries it (`agent.location`). */
-type PlaceCoord = { lat?: number | null; lng?: number | null } | null | undefined;
-
-// The caches are keyed by `agents.city` values or fylke names, bounded sets,
-// and the lookup tables behind them are static. The coordinate check is not
-// cached; it is a few comparisons.
-const placeByNameCache = new Map<string, PlaceByName>();
 const ownPlaceSlugCache = new Map<string, string | null>();
 const fylkePageSlugCache = new Map<string, string | null>();
-
-/**
- * What a `city` value says by itself: the fylke the two lookup tables give
- * it (null when they disagree or neither knows it), and the kommune's box
- * when the name is also a place in another fylke (fylke-bounds.ts). A
- * trailing " kommune" is not part of the name ("Lier kommune" -> "Lier").
- */
-function placeByName(city: string): PlaceByName {
-  const cached = placeByNameCache.get(city);
-  if (cached) return cached;
-  const name = city.trim().replace(/\s+kommune$/i, "");
-  let fylke: string | null = null;
-  if (name) {
-    const kommune = resolveFylke2024({ kommune: name });
-    const fromKommune = "fylke" in kommune ? kommune.fylke : null;
-    const fromTown = cityToFylke(name);
-    fylke = fromKommune && fromTown && fromKommune !== fromTown ? null : (fromKommune ?? fromTown);
-  }
-  const place = { fylke, kommuneBounds: name ? sharedKommuneNameBounds(name) : undefined };
-  placeByNameCache.set(city, place);
-  return place;
-}
-
-/**
- * The fylke a producer lies in, from its `city` value and its own coordinate,
- * or null when it cannot be placed without guessing: an unknown name, a name
- * the two tables put in different fylker, a fylke name rather than a place, a
- * coordinate outside the fylke's box, or a name that is also a place in
- * another fylke (fylke-bounds.ts) without a coordinate in that kommune's box.
- * Without a plausible coordinate the name decides.
- */
-export function producerPlaceFylke(city: string | null | undefined, coord?: PlaceCoord): string | null {
-  const { fylke, kommuneBounds } = placeByName(typeof city === "string" ? city : "");
-  if (!fylke) return null;
-  const lat = coord?.lat;
-  const lng = coord?.lng;
-  const located = isPlausibleNorwayCoord(lat, lng);
-  if (kommuneBounds) return located && inBounds(kommuneBounds, lat as number, lng as number) ? fylke : null;
-  return !located || inBounds(FYLKE_BOUNDS[fylke], lat as number, lng as number) ? fylke : null;
-}
 
 /**
  * The current fylke a place slug names ("vestland" -> "Vestland",
