@@ -66,7 +66,7 @@ import {
 } from "./search-intent/norwegian-query";
 // Slice I-W4: the search's own filler words, shared with the geocoder. Pure, same rule.
 import {
-  COUNTRY_WORDS, FARM_SHOP_TAG, FILLER_WORDS, isFillerNoPlaceAt, LOCAL_FOOD_WORDS, localFoodIntent, NO_PRODUCT_WORDS, QUALIFIER_WORDS,
+  COUNTRY_WORDS, FARM_SHOP_TAG, FILLER_WORDS, SHOP_WORDS, isFillerNoPlaceAt, LOCAL_FOOD_WORDS, localFoodIntent, NO_PRODUCT_WORDS, QUALIFIER_WORDS,
 } from "./search-intent/rfb-filler-words";
 import { producerPlaceFylke } from "./producer-fylke";
 import { rfbPlaceGazetteer } from "./rfb-search-area";
@@ -985,6 +985,9 @@ class MarketplaceRegistry {
     // here: lokal_search and findOffers ask for a product before this.
     const qtySplit = splitQueryQuantity(query);
     if (qtySplit.product) query = qtySplit.product;
+    // «rekoringen Bergen»: the names say «REKO-ringen».
+    query = query.replace(/(?<![\p{L}\p{N}])reko\s?ring(?=en|er|ene|\s|$)/giu, "REKO-ring");
+    query = shopWordsAsGoods(query);
     const q = query.toLowerCase().replace(/[?!.,]/g, "");
 
     // ── English queries (dev-request 2026-09-05-rfb-mcp-engelsk-sok-kategorifeil) ──
@@ -1484,6 +1487,19 @@ class MarketplaceRegistry {
           }
         }
       }
+    }
+
+    // «ttmeat», «svea hjort», «bryggebakeren hommersåk»: a producer's name with
+    // the words written together or apart. No word of it says so by itself.
+    // Before a name query no producer has («aronmat», for «Aron Mat»). In one
+    // word a place counts as part of a name too: «totenkjøtt», «Toten Kjøtt».
+    const nameWords = String((parsed as any)._nameQuery ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    const named = nameWords.length > 0 && publicNames().some(n => nameWords.every(w => n.includes(w)));
+    if (!named && !asksForLocalFood && !(oneWord && isPlace(plain[0]))) {
+      const name = nameWrittenOtherwise(query, publicNameRows().map(r => String(r.name || "")), (w) =>
+        isPlace(w) ? !oneWord : skipWords.has(w) || GENERIC_NAME_TOKENS.has(w) || GENERIC_NAME_WORDS.has(w) || LOCAL_FOOD_WORDS.has(w)
+          || SHOP_WORDS.has(w) || nameFiller(w) || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w));
+      if (name) (parsed as any)._nameQuery = name;
     }
 
     // Slice I-W: a query with no category and no producer name («kransekake»,
@@ -3252,6 +3268,70 @@ export function findExplicitProducerNames(query: string, isGenericWord: (w: stri
     if (foldedQuery.includes(folded)) hits.set(core, folded.length);
   }
   return [...hits.entries()].sort((a, b) => b[1] - a[1]).map(([core]) => core);
+}
+
+/** The names of the public producers, lower case; [] when they cannot be read. */
+function publicProducerNames(): string[] {
+  try {
+    return (getDb().prepare(`SELECT name FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
+      .all() as Array<{ name: string | null }>).map((r) => String(r.name ?? "").toLowerCase());
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * «fiskebutikk Hamar» read as «fisk Hamar» (SHOP_WORDS), when the search names
+ * no producer: none of its other words stands in a producer name, apart from
+ * places, filler and category words, and it is or holds no producer's own name
+ * («Dullum slakteri», «Trondheim Slaktehus»). A search of one word is read as
+ * before, and so is one with a word of names («gård», «butikk»), as «Slik
+ * rangerer vi» says.
+ */
+function shopWordsAsGoods(query: string): string {
+  const words = query.split(/\s+/).filter(Boolean);
+  const low = words.map((w) => w.replace(/[.,!?]/g, "").toLowerCase());
+  if (words.length < 2 || !low.some((w) => SHOP_WORDS.has(w))) return query;
+  const isPlace = placeWordTest(query);
+  const names = publicProducerNames();
+  const all = names.join("\n");
+  const others = [...new Set(low)].filter((w) => w.length >= 3 && !SHOP_WORDS.has(w) && !isPlace(w) && !FILLER_WORDS.has(w)
+    && !ENGLISH_SKIP_WORDS.includes(w) && !isCategoryOrTagWord(w, PRODUCT_CATEGORY_KEYWORDS, {}) && !isEnglishFoodWord(w));
+  if (others.some((w) => all.includes(w))) return query;
+  const search = ` ${low.join(" ")} `;
+  const named = names.some((name) => {
+    const own = ` ${name.split(/\s+[—–-]\s+/)[0]} `;
+    return own.includes(search) || (search.includes(own) && own.split(" ").some((w) => SHOP_WORDS.has(w)) && own.trim().includes(" "));
+  });
+  return named ? query : words.map((w, i) => SHOP_WORDS.get(low[i]) ?? w).join(" ");
+}
+
+/**
+ * The producer name `query` is when the spaces, hyphens, accents and å/aa are
+ * left out, or the start of one up to the end of a word: «ttmeat» is «TT Meat»,
+ * «svea hjort» «Sveahjort», «likanes» «Likanés». In the name's own spelling, or
+ * null: none, the search is written as the name is (the rules above have read
+ * it), or that part of the name has only words `isGeneric` accepts.
+ */
+export function nameWrittenOtherwise(query: string, names: readonly string[], isGeneric: (w: string) => boolean): string | null {
+  const squash = (s: string): string => foldProducerName(s).replace(/ /g, "");
+  const wordsOf = (s: string): string => (s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(" ");
+  const key = squash(query);
+  if (key.length < 5 || key.length > 60) return null;
+  const typed = wordsOf(query);
+  for (const name of names) {
+    if (!squash(name).startsWith(key)) continue;
+    for (const part of name.matchAll(/[\p{L}\p{N}]+/gu)) {
+      const start = name.slice(0, part.index + part[0].length);
+      const own = squash(start);
+      if (own.length > key.length) break;
+      if (own !== key) continue;
+      const words = wordsOf(start);
+      if (words === typed || words.split(" ").every(isGeneric)) break;
+      return start.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).join(" ");
+    }
+  }
+  return null;
 }
 
 /** Is `w` one of the food-category / tag keywords the parser already matched? */

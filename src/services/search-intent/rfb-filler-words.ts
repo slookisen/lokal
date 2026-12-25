@@ -78,6 +78,8 @@ export const NO_PRODUCT_WORDS: ReadonlySet<string> = new Set([
   // skips it, and alone it still makes that name search (a search of filler
   // words only is read by main's rule). «kortreiste» is in QUALIFIER_WORDS.
   "kortreist",
+  // «brakstad kjøtt åpningstider»: when it is open, not what is sold
+  "åpningstid", "åpningstider", "åpningstidene", "opningstider", "åpent", "åpen", "ope",
 ]);
 
 /**
@@ -189,6 +191,27 @@ export function localFoodIntent(query: string): { localFood: boolean; farmShop: 
   const localFood = farmShop || words.some((w) => LOCAL_FOOD_WORDS.has(w)) || LOCAL_FOOD_PHRASE.test(q);
   return { farmShop, localFood, food: localFood || words.some((w) => FOOD_WORDS.has(w)) };
 }
+
+/**
+ * A shop for one kind of goods, and the word for those goods (A2A dev-request
+ * 2026-12-25-rfb-sok-butikkord-og-sammenskrevne-navn). «fiskebutikk Hamar»
+ * asks for fish in Hamar. It gave the two producers with «fiskebutikk» in
+ * their name, in Larvik and Nevlunghavn, and «fiskehandler Heimdal» nobody
+ * (real Google searches, 2026-12-25). The goods are category words of
+ * PRODUCT_CATEGORY_KEYWORDS. Lower case; bokmål, nynorsk and English.
+ */
+export const SHOP_WORDS: ReadonlyMap<string, string> = new Map(([
+  ["fisk", ["fiskebutikk", "fiskebutikken", "fiskebutikker", "fiskebutikkar", "fiskbutikk", "fiskehandler", "fiskehandleren", "fiskehandlere", "fiskehandlar",
+    "fiskhandler", "fiskhandleren", "fiskhandlern", "fiskehandel", "fiskehandelen", "fiskeutsalg", "fiskeutsalget", "fiskeforretning", "fiskeforretninger",
+    "fiskemottak", "sjømatbutikk", "sjømatbutikken", "sjømatutsalg", "fishmonger", "fishmongers"]],
+  ["kjøtt", ["slakter", "slakteren", "slaktere", "slaktar", "slakteri", "slakteriet", "slakterier", "slaktehus", "slakthus", "slakterbutikk", "slakterforretning",
+    "kjøttbutikk", "kjøttbutikken", "kjøttbutikker", "kjøttforretning", "kjøttforretninger", "kjøtthandel", "kjøttutsalg", "kjøttutsalget", "butcher", "butchers"]],
+  ["ost", ["ostebutikk", "ostebutikken", "ostebutikker", "ostehandel", "osteforretning", "osteutsalg", "osteutsalget"]],
+  ["bakeri", ["bakehus", "bakehuset", "bakerbutikk", "bakerutsalg", "bakerforretning", "bakerier", "bakeriene", "bakeriutsalg"]],
+  ["bryggeri", ["bryggeriet", "bryggerier", "bryggeriene", "mikrobryggeri", "mikrobryggeriet", "mikrobryggerier"]],
+  ["grønnsaker", ["grønnsaksbutikk", "grønnsakshandler", "grønnsakshandel", "grønnsaksutsalg", "grønthandler", "grønthandel", "greengrocer", "greengrocers"]],
+  ["frukt", ["fruktbutikk", "frukthandler", "frukthandel", "fruktutsalg"]],
+] as [string, string[]][]).flatMap(([goods, words]) => words.map((w) => [w, goods] as const)));
 
 /**
  * The country itself (A2A dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted,

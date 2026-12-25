@@ -45552,6 +45552,25 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-25-rfb-sok-butikkord-og-sammenskrevne-navn: «fiskebutikk
+// Hamar» gives who sells fish there, «ttmeat» gives «TT Meat». Own in-memory DB
+// (restored in finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-butikkord-og-sammenskrevne-navn (RFB search: shop words, joined names) ──");
+  try {
+    const { runRfbSokButikkordTests } = require("../src/routes/rfb-sok-butikkord.test") as
+      typeof import("../src/routes/rfb-sok-butikkord.test");
+    const r = await runRfbSokButikkordTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-butikkord: " + f);
+    console.log(`  rfb-sok-butikkord: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-butikkord: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-F (FUNN
 // rfb-knowledge-service-typesikkerhet): a numeric product price, non-text
 // entries in the knowledge lists and a knowledge column that is not JSON no
