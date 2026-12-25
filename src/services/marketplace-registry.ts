@@ -869,14 +869,12 @@ class MarketplaceRegistry {
     if (inArea) {
       const there = candidates.map(inArea);
       if (there.every((t) => t === null)) return candidates;
-      if (there.includes(true)) {
-        const { _nameQuery, _fylker } = query as any;
-        const asked = new Set(foldProducerName(`${_nameQuery ?? ""} ${_fylker.join(" ")}`).split(" "));
-        const wholeName = (a: RegisteredAgent) => foldProducerName(a.name).split(" ").every((w) => asked.has(w));
-        return candidates.filter((a, i) => there[i] ?? wholeName(a));
-      }
-      // One in a town we do not know may still stand on the map there.
-      const onMap = candidates.filter((a, i) => there[i] === null && a.location);
+      const { _nameQuery, _fylker } = query as any;
+      const asked = new Set(foldProducerName(`${_nameQuery ?? ""} ${_fylker.join(" ")}`).split(" "));
+      const askedFor = (name: string) => foldProducerName(name).split(" ").every((w) => asked.has(w));
+      if (there.includes(true)) return candidates.filter((a, i) => there[i] ?? askedFor(a.name));
+      // One asked for by its name («Honning i Nord Troms») may still stand on the map there.
+      const onMap = candidates.filter((a, i) => there[i] === null && a.location && askedFor(a.name.split(" — ")[0]));
       if (onMap.length > 0) return onMap;
       if (meta) meta.geoRelaxed = true;
       return candidates;
@@ -3250,7 +3248,7 @@ export function findExplicitProducerNames(query: string, isGenericWord: (w: stri
   const foldedQuery = foldProducerName(query);
   // «honning i Nord-Norge» and «honning i Nord-Jæren» do not name «Honning i Nord».
   const nordIsPartOfAPlace = foldProducerName(query.replace(/(?<!\p{L})nord-(?=\p{L})/giu, "nord0"))
-    .replace(/ nord (?=(?:norge|noreg|trondelag) )/g, " nord0");
+    .replace(/ nord (?=(?:norge|noreg|trondelag|odal|fron|aurdal) )/g, " nord0");
   if (foldedQuery.trim().length < 4) return [];
   // A matching name has at least one non-generic word, and that word is in
   // the query — so a query of only generic words ("poteter Bodø") cannot

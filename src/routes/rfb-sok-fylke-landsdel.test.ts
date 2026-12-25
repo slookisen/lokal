@@ -189,6 +189,11 @@ export async function runRfbSokFylkeLandsdelTests(opts: { log?: boolean } = {}):
     same((await on.api("honning i Nord-Jæren")).includes("Honning i Nord") && (await on.api("honning i Nord-Jæren")).length === 1, false, "7k2: nor does Nord-Jæren");
     await everywhere("Honning i Nord", ["Honning i Nord"], "7l: … which is still found by its name");
     await everywhere("Skjulte Bikuben Buskerud", ["Skjulte Bikuben"], "7l2: a producer on the map there, in a town no table knows, is there");
+    const common = await api({ q: "ysteri Vestland", limit: "20" });
+    same([common.results.length, common.relaxed_filters], [5, ["geo"]], "7l3: … and not by a common word alone: «Fjordblikk Ysteri» stands on the map there");
+    const { placeGivenUp } = require("../services/rfb-search-reading") as typeof import("../services/rfb-search-reading");
+    const found = (...names: string[]) => names.map((name) => ({ agent: { name } }));
+    same([placeGivenUp({ geoRelaxed: true }, found("Finnes Gård"), "Finnes"), placeGivenUp({ geoRelaxed: true }, found("Finnes Gård", "Sørli Gård"), "Finnes"), placeGivenUp({}, found("Sørli Gård"), "Finnes")], [false, true, false], "7l4: the place is a word of every name, or it was a place");
     // 7m. The towns are read a few times per search, not once per producer
     const { getDb } = require("../database/init") as typeof import("../database/init");
     const db = getDb() as any, prepare = db.prepare;
