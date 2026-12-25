@@ -489,10 +489,10 @@ async function handleMessageSend(params: any, id: any, req: Request, res: Respon
   // as a place («hei»), stays no search, as before, so it starts no
   // conversations.
   const readAsSearch = trafficClass === "external" || trafficClass === "internal";
-  if (messageText && readAsSearch && !outsideNorway && hasDiscoveryIntent(discoveryQuery)) {
+  if (messageText && readAsSearch && !outsideNorway && hasDiscoveryIntent(discoveryQuery, { text: messageText })) {
     await geocodeSearchPlace(discoveryQuery, messageText);
   }
-  const hasIntent = hasDiscoveryIntent(discoveryQuery, { structured: !messageText, unknownTerms: readAsSearch });
+  const hasIntent = hasDiscoveryIntent(discoveryQuery, { structured: !messageText, unknownTerms: readAsSearch, text: messageText ?? undefined });
   const capKey = req.ip ? hashIP(req.ip) : "unknown";
   const rateCapped = trafficClass === "external" && hasIntent && a2aConversationCap.isOver(capKey);
   const countable = trafficClass === "external" && hasIntent && !rateCapped;

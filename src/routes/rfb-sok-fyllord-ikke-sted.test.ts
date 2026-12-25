@@ -212,7 +212,7 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
   }
 
   // Slice I-W4's own module, required here so fyllordStedMainCapture runs on main too.
-  const { FILLER_WORDS, isFillerNoPlaceAt, NO_PRODUCT_WORDS } =
+  const { COUNTRY_WORDS, FILLER_WORDS, isFillerNoPlaceAt, NO_PRODUCT_WORDS } =
     require("../services/search-intent/rfb-filler-words") as typeof import("../services/search-intent/rfb-filler-words");
   const { PLACE_PREPOSITIONS, QUERY_STOPWORDS } =
     require("../services/search-intent/norwegian-query") as typeof import("../services/search-intent/norwegian-query");
@@ -247,7 +247,9 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
         const now = await geocoderUrls(text);
         const tokens = wordsOf(text);
         // A word may be a place where it stands: right after a place preposition, or as the whole search.
-        const mayBePlace = (w: string) => tokens.length === 1 || tokens.some((t, i) => t === w && i > 0 && PLACE_PREPOSITIONS.has(tokens[i - 1]));
+        // The country never is (COUNTRY_WORDS: the whole catalogue is there).
+        const mayBePlace = (w: string) => !COUNTRY_WORDS.has(w) && (tokens.length === 1 || tokens.some((t, i) => t === w && i > 0 && PLACE_PREPOSITIONS.has(tokens[i - 1])));
+        const noPlaceWord = (w: string) => FILLER_WORDS.has(w) || COUNTRY_WORDS.has(w);
         // now is was without some requests (an ordered subsequence) ...
         let j = 0;
         for (const url of was) {
@@ -256,13 +258,13 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
           dropped++;
           if (w === "finnes") droppedFinnes++;
           // ... and each request left out asks a filler word alone, where the search names no place with it
-          if (w.includes(" ") || !FILLER_WORDS.has(w) || mayBePlace(w)) bad.push(`${JSON.stringify(text)}: left out ${w}`);
+          if (w.includes(" ") || !noPlaceWord(w) || mayBePlace(w)) bad.push(`${JSON.stringify(text)}: left out ${w}`);
         }
         if (j !== now.length) bad.push(`${JSON.stringify(text)}: ${now.length - j} requests main did not make`);
         // ... and no request left asks a filler word alone, unless the search names a place with it
         for (const url of now) {
           const w = placeAsked(url);
-          if (!w.includes(" ") && FILLER_WORDS.has(w) && !mayBePlace(w)) bad.push(`${JSON.stringify(text)}: still asks ${w}`);
+          if (!w.includes(" ") && noPlaceWord(w) && !mayBePlace(w)) bad.push(`${JSON.stringify(text)}: still asks ${w}`);
         }
       }
       // The three searches that geocode free text, through their own handlers

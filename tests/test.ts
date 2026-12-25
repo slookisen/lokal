@@ -45492,6 +45492,27 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted:
+// «gårdsbutikk Hamar», «lokalmat Bergen» and «lokal mat i Hamar» give the
+// producers there, not the producers with the word in their name. «gårdsbutikk»
+// is a keyword over the sales-channel marking. Own in-memory DB (restored in
+// finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted (RFB search: farm shops and local food near a place) ──");
+  try {
+    const { runRfbSokGardsbutikkLokalmatTests } = require("../src/routes/rfb-sok-gardsbutikk-lokalmat.test") as
+      typeof import("../src/routes/rfb-sok-gardsbutikk-lokalmat.test");
+    const r = await runRfbSokGardsbutikkLokalmatTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-gardsbutikk-lokalmat: " + f);
+    console.log(`  rfb-sok-gardsbutikk-lokalmat: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-gardsbutikk-lokalmat: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-F (FUNN
 // rfb-knowledge-service-typesikkerhet): a numeric product price, non-text
 // entries in the knowledge lists and a knowledge column that is not JSON no

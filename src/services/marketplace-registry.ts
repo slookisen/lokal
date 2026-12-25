@@ -65,7 +65,9 @@ import {
   buildNorwegianGazetteer, detectPlaces, escapeLike, placeKey, PLACE_PREPOSITIONS, QUERY_STOPWORDS, tokenize, type PlaceGazetteer,
 } from "./search-intent/norwegian-query";
 // Slice I-W4: the search's own filler words, shared with the geocoder. Pure, same rule.
-import { FILLER_WORDS, isFillerNoPlaceAt, NO_PRODUCT_WORDS, QUALIFIER_WORDS } from "./search-intent/rfb-filler-words";
+import {
+  COUNTRY_WORDS, FARM_SHOP_TAG, FILLER_WORDS, isFillerNoPlaceAt, LOCAL_FOOD_WORDS, localFoodIntent, NO_PRODUCT_WORDS, QUALIFIER_WORDS,
+} from "./search-intent/rfb-filler-words";
 import { officialPoststedFylker } from "./norway-postnummer";
 import { productNameMatch, type ProductNameMatch } from "../utils/product-name-match";
 import { splitQueryQuantity } from "../utils/query-quantity";
@@ -582,9 +584,11 @@ class MarketplaceRegistry {
     // set `tagsRelaxed:true` — falsely blaming the tag filter, and falsely
     // telling the caller "tags were dropped" for a result that stayed empty
     // regardless. Only report a drop when tags are what caused the zero.
-    if (query.tags && query.tags.length > 0 && candidates.length > 0) {
+    // «farm-shop» is a filter of its own (4b): «økologisk gårdsbutikk» asks for both.
+    const wordTags = (query.tags ?? []).filter(tag => tag !== FARM_SHOP_TAG);
+    if (wordTags.length > 0 && candidates.length > 0) {
       const tagFiltered = candidates.filter(a =>
-        query.tags!.some(tag =>
+        wordTags.some(tag =>
           a.tags.some(at => at.toLowerCase().includes(tag.toLowerCase()))
         )
       );
@@ -593,6 +597,16 @@ class MarketplaceRegistry {
       } else if (meta) {
         meta.tagsRelaxed = true;
       }
+    }
+
+    // 4b. «gårdsbutikk» (FARM_SHOP_TAG) by the same rule: the producers with
+    // the tag or marked with the sales channel when there are any here,
+    // otherwise the word is dropped, and said to be.
+    if (query.tags?.includes(FARM_SHOP_TAG) && candidates.length > 0) {
+      const members = new Set((db.prepare("SELECT agent_id FROM agent_salgskanal WHERE category_slug = 'gardsbutikk'").all() as { agent_id: string }[]).map(r => r.agent_id));
+      const farmShops = candidates.filter(a => members.has(a.id) || a.tags.some(t => t.toLowerCase() === FARM_SHOP_TAG));
+      if (farmShops.length > 0) candidates = farmShops;
+      else if (meta) meta.tagsRelaxed = true;
     }
 
     // 5. Filter by skills
@@ -1092,7 +1106,14 @@ class MarketplaceRegistry {
         detectedTags.push(tag);
       }
     }
-    if (detectedTags.length > 0) parsed.tags = detectedTags;
+    // «lokal mat i Hamar», «lokalmat Hamar», «local food in Bergen»: every
+    // producer here is local, so in these words it is no filter. As a tag it
+    // left out most producers near the place («lokal mat i Hamar» gave 4, «mat
+    // i Hamar» more than 6, live 2026-12-24).
+    const intent = localFoodIntent(query);
+    const tags = intent.localFood ? detectedTags.filter((t) => t !== "local") : detectedTags;
+    if (intent.farmShop) tags.push(FARM_SHOP_TAG);
+    if (tags.length > 0) parsed.tags = tags;
 
     // Location resolution is handled by geocodingService in the search route.
     // This keeps parseNaturalQuery synchronous and fast — geocoding (which may
@@ -1144,7 +1165,7 @@ class MarketplaceRegistry {
     // can't leak a result (discover()'s actual lookup is gated too).
     let publicRowsRead: any[] | null = null;
     const publicNameRows = (): any[] => (publicRowsRead ??= getDb()
-      .prepare(`SELECT id, name FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
+      .prepare(`SELECT id, name, city FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
       .all() as any[]);
     let publicNamesRead: string[] | null = null;
     const publicNames = (): string[] => (publicNamesRead ??= publicNameRows().map(r => (r.name || "").toLowerCase()));
@@ -1221,6 +1242,36 @@ class MarketplaceRegistry {
       return hit;
     };
 
+    // A2A dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted: the
+    // search asks for a farm shop or local food (LOCAL_FOOD_WORDS) and names
+    // no producer: it has no other word of names («gård», «ysteri», «marked»:
+    // «Slik rangerer vi» says that such a search is one for a name), none of
+    // its other words stands in a producer name, apart from places, categories
+    // and filler words, and it holds no producer's own name (namesProducer).
+    // Then it is no name search, and the words are no product to look up
+    // either. A search of one word is read as before («Gårdsutsalget» is a
+    // producer).
+    const plain = queryWords.map(w => w.replace(/[.,!?]/g, "").toLowerCase()).filter(Boolean);
+    // A producer whose own name (the part before « — ») has such a word: the
+    // whole search is in it («Bærum Gårdsmat»), or it is in the search and any
+    // place beside it is the producer's («hva har Gårdsutsalget»,
+    // «Gårdsutsalget Kristiansand», but not «gårdsutsalget i Hamar»).
+    const namesProducer = (): boolean => {
+      const search = ` ${plain.join(" ")} `;
+      return publicNameRows().some(r => {
+        const [own, ...after] = String(r.name || "").toLowerCase().split(/\s+[—–-]\s+/);
+        if (!own.split(/\s+/).some(w => LOCAL_FOOD_WORDS.has(w))) return false;
+        if (` ${own} `.includes(search)) return true;
+        if (!search.includes(` ${own} `)) return false;
+        const where = new Set(tokenize(`${after.join(" ")} ${r.city || ""}`));
+        return search.replace(` ${own} `, " ").split(/\s+/).every(w => !w || COUNTRY_WORDS.has(w) || !isPlace(w) || where.has(w));
+      });
+    };
+    const asksForLocalFood = !oneWord && plain.some(w => LOCAL_FOOD_WORDS.has(w)) && !plain.some(w =>
+      w.length >= 3 && !LOCAL_FOOD_WORDS.has(w) && (nameIndicators.includes(w) || (!skipWords.has(w) && !nameFiller(w) && !isPlace(w)
+      && !isCategoryOrTagWord(w, categoryMap, tagMap) && !isEnglishFoodWord(w) && inSomeName(w))))
+      && !namesProducer();
+
     // Slice I-W3 (FUNN rfb-sok-pass1-fyllord): an indicator counts only as a
     // whole word. «mat» counted at the end of every word, so «kortreist
     // sjømat» and «tomat fra Hardanger» went to Pass 1 and became name
@@ -1238,7 +1289,9 @@ class MarketplaceRegistry {
         || (nameIndicators.some(ind => low.endsWith(ind)) && (oneWord || isNameWord(low)));
     });
 
-    if (indicatorIndex >= 0) {
+    if (asksForLocalFood) {
+      // No name pass: the place and the categories answer.
+    } else if (indicatorIndex >= 0) {
       // Pass 1: Indicator word found — extract name from surrounding words.
       // dev-request 2026-09-05-rfb-mcp-engelsk-sok-kategorifeil: place names
       // and food words are filtered out here too, not just in Pass 2. Without
@@ -1264,7 +1317,7 @@ class MarketplaceRegistry {
         if (clean.length < 2) continue;
         const low = clean.toLowerCase();
         if (skipWords.has(low)) continue;
-        if (NAME_PASS_PLACE_WORDS.has(low)) continue;
+        if (NAME_PASS_PLACE_WORDS.has(low) || COUNTRY_WORDS.has(low)) continue;
         if (detectedCategories.length > 0
             && (isCategoryOrTagWord(low, categoryMap, tagMap) || isEnglishFoodWord(low))) continue;
         if (detectedCategories.length > 0 && i > 0 && PLACE_PREPOSITIONS.has(lowAt(i - 1)) && placeOfOneWord(low)) continue;
@@ -1424,10 +1477,10 @@ class MarketplaceRegistry {
     // «mat» does, not as a lookup of «sunn» in the product names.
     if (!(parsed as any)._nameQuery && (parsed._productTerms ?? []).every(t => PRODUCER_KIND_TERMS.has(t))) {
       const unknown = unknownProductWords(q, (w) =>
-        skipWords.has(w) || isPlace(w) || nameIndicators.includes(w)
+        skipWords.has(w) || isPlace(w) || nameIndicators.includes(w) || LOCAL_FOOD_WORDS.has(w)
         || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w)
         || Object.values(tagMap).some((kws) => kws.some((kw) => !kw.includes(" ") && w.startsWith(kw))),
-      !parsed.categories?.length && indicatorIndex < 0);
+      !parsed.categories?.length && indicatorIndex < 0 && !asksForLocalFood);
       if (unknown.length > 0) {
         parsed._unknownTerms = unknown;
         delete parsed._productTerms;
@@ -2450,13 +2503,15 @@ class MarketplaceRegistry {
       }
     }
 
-    // Tag match
-    if (query.tags && query.tags.length > 0) {
-      const matches = query.tags.filter(tag =>
+    // Tag match. Not «farm-shop»: step 4b left only farm shops, or dropped the
+    // word, so it says nothing about the order.
+    const wordTags = (query.tags ?? []).filter(tag => tag !== FARM_SHOP_TAG);
+    if (wordTags.length > 0) {
+      const matches = wordTags.filter(tag =>
         agent.tags.some(at => at.toLowerCase().includes(tag.toLowerCase()))
       );
       if (matches.length > 0) {
-        score += 0.15 * (matches.length / query.tags.length);
+        score += 0.15 * (matches.length / wordTags.length);
         reasons.push(`Tags: ${matches.join(", ")}`);
       }
     }
@@ -2920,7 +2975,7 @@ const NAME_PASS_PLACE_WORDS: ReadonlySet<string> = new Set([
 const PLACE_WORDS_OUTSIDE_GAZETTEER: ReadonlySet<string> = new Set([
   "grünerløkka", "grunerlokka", "majorstuen", "sentrum",
   "sogn", "fjordane", "møre", "more",
-  "norge", "noreg", "norway",
+  ...COUNTRY_WORDS,
 ]);
 
 let placeGazetteerCache: PlaceGazetteer | null = null;

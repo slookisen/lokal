@@ -13,7 +13,7 @@
 import { getDb } from "../database/init";
 import { publicPositionsOn, withPublicPositions } from "../owner-features/hidden-position";
 import { MAX_NAME_CHARS } from "../utils/free-text";
-import { isFillerNoPlaceAt } from "./search-intent/rfb-filler-words";
+import { COUNTRY_WORDS, isFillerNoPlaceAt } from "./search-intent/rfb-filler-words";
 
 export interface GeoResult {
   lat: number;
@@ -533,6 +533,9 @@ class GeocodingService {
     // text is no lookup and no cache entry (a 1 MB `near` used to be both,
     // and extractAndGeocode() tries runs of up to three words of any length).
     if (!key || key.length < 2 || key.length > MAX_NAME_CHARS) return null;
+    // The country is no point on the map. Step 3 gave the position of the
+    // first producer with «Norge» stored as its town.
+    if (COUNTRY_WORDS.has(key)) return null;
 
     // 1. Cache hit
     if (geoCache.has(key)) return this.cacheGet(key);
