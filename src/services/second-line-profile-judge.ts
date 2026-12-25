@@ -149,6 +149,8 @@ function sourceLabelsFor(sources: readonly string[]): string {
     facebook_official_page: "en offisiell Facebook-side registrert for produsenten",
     hanen_no: "en oppføring på hanen.no",
     bondensmarked_no: "en oppføring på bondensmarked.no",
+    matarena_no: "en oppføring hos Smak fra Vest (matarena.no)",
+    osteloypa_no: "en oppføring hos Osteløypa (osteloypa.no)",
     "1881_no": "en oppføring på 1881.no",
     siderklynga_no: "en oppføring på siderklynga.no",
     brreg_name_match: "et navnetreff mot Brønnøysundregistrene (Brreg)",
