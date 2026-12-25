@@ -74,6 +74,7 @@ import { rfbPlaceGazetteer } from "./rfb-search-area";
 import { productNameMatch, type ProductNameMatch } from "../utils/product-name-match";
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { isCategoryLabel } from "../utils/category-label";
+import { matCategoryWords } from "./rfb-mat-landing";
 import { safeHonestCatalogCount } from "./honest-count";
 import { registeredMcpTools } from "./mcp-tool-manifest";
 import { agentCardProvider } from "./company-legal";
@@ -2913,20 +2914,39 @@ const PRODUCT_TERM_EXCLUSIONS = new Set<string>([
  */
 const PRODUCER_KIND_TERMS: ReadonlySet<string> = new Set(["bakeri", "bakeriet"]);
 
-// ── Category keys the platform has replaced (slice I-W) ─────────────────
-// A replaced key, to the key the platform stores now. 41 live producers still
-// carry «bread» from the first seeds (2026-10-17), and lokal_discover's frozen
-// description lists «bread», so a search for either key finds both.
-const REPLACED_CATEGORY_KEYS: Readonly<Record<string, string>> = { bread: "bakery" };
+// ── A category written in another way than the platform's key ───────────
+// Slice I-W: the platform replaced the key «bread» with «bakery»; 41 live producers still carry the old
+// one (2026-10-17), and lokal_discover's frozen description lists it, so a search for either finds both.
+// 2026-12-25: 182 producers carry the Norwegian word instead of a key («kjøtt» 44, forms of «bakeri» 77), as
+// the discovery job was never told which words to use, and no category search found them. The list is the
+// one the pages per kind of goods read (matCategoryWords), so the search and those pages agree.
 
-function categoryKey(value: string): string {
-  const k = value.trim().toLowerCase();
-  return Object.prototype.hasOwnProperty.call(REPLACED_CATEGORY_KEYS, k) ? REPLACED_CATEGORY_KEYS[k] : k;
+// The two sides are not alike. A stored «vilt» is meat, but a search for «vilt» must not give every meat
+// producer: only a word for the whole category is read as its key when somebody searches for it.
+// «sjømat» and «seafood» are the whole fish category here, as the search reads «sjømat», «krabbe» and
+// «blåskjell» as fish (PRODUCT_CATEGORY_KEYWORDS); a page headed «Fisk» must not list a shellfish seller.
+const WHOLE_CATEGORY_WORDS: ReadonlyMap<string, string> = new Map([
+  ["bread", "bakery"], ["bakeri", "bakery"], ["bakervarer", "bakery"], ["bakevarer", "bakery"],
+  ["kjøtt", "meat"], ["fisk", "fish"], ["sjømat", "fish"], ["seafood", "fish"], ["grønnsaker", "vegetables"], ["frukt", "fruit"],
+  ["bær", "berries"], ["meieri", "dairy"], ["egg", "eggs"], ["honning", "honey"], ["urter", "herbs"], ["drikke", "beverages"],
+]);
+
+const plainCategory = (value: string): string => value.normalize("NFC").trim().toLowerCase();
+
+/** What a stored category counts as: itself, and the key or keys it means. */
+function storedCategoryKeys(stored: string): string[] {
+  const plain = plainCategory(stored);
+  return [plain, ...matCategoryWords(plain).map((word) => WHOLE_CATEGORY_WORDS.get(word) ?? word)];
 }
 
-/** True when two category values are the same key, a replaced key counting as its successor («bread» = «bakery»). */
-export function sameCategoryKey(a: string, b: string): boolean {
-  return categoryKey(a) === categoryKey(b);
+/**
+ * True when a producer's stored category is the searched one, however either is
+ * written: «kjøtt», «vilt» and «meat» are all found by «meat» and by «kjøtt»,
+ * and «vilt» finds only «vilt».
+ */
+export function sameCategoryKey(stored: string, searched: string): boolean {
+  const plain = plainCategory(searched);
+  return storedCategoryKeys(stored).includes(WHOLE_CATEGORY_WORDS.get(plain) ?? plain);
 }
 
 /**

@@ -138,6 +138,11 @@ export async function runHomepageCategoryChipsTests(opts: { log?: boolean } = {}
       });
     }
 
+    // Categories written in another way: the number is what the search finds, each producer once.
+    seedAgent({ id: "written-1", name: "Testgård kjøtt", categories: ["kjøtt"] });
+    seedAgent({ id: "written-2", name: "Testgård vilt", categories: ["vilt", "Spekemat"] });
+    seedAgent({ id: "written-3", name: "Testgård bakeri", categories: ["bakery"] });
+
     // marketplaceRegistry.getActiveAgents() caches its rows for 60s
     // (module-level singleton, independent of the DB swap above) — every
     // other suite in this file that seeds fixtures and then reads through
@@ -203,6 +208,8 @@ export async function runHomepageCategoryChipsTests(opts: { log?: boolean } = {}
       const first = lang === "en" ? "Vegetables" : "Grønnsaker";
       assertTrue(new RegExp(`${first} \\(\\d+\\)`).test(rowHtml),
         `${label}: pill row shows a live count next to a category name`);
+      const counts = lang === "en" ? ["Meat (3)", "Bread (2)", "Fish (1)"] : ["Kjøtt (3)", "Brød (2)", "Fisk (1)"];
+      assertEq(counts.filter((c) => !rowHtml.includes(c)), [], `${label}: the number counts «kjøtt» as meat, and each producer once`);
 
       // ── (2) the 3 old ad-hoc duplicate chips are gone (by their old,
       //    now-orphaned href query strings — the new pills use a bare
