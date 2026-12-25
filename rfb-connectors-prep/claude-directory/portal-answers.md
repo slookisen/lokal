@@ -26,7 +26,7 @@ The client must send `initialize` first. A request without a live session gets 4
 | Tool | `title` | `annotations.title` | readOnlyHint | destructiveHint | openWorldHint | What it does (first sentence) |
 |---|---|---|---|---|---|---|
 | `lokal_search` | Find local food and farm shops in Norway | (same) | true | false | true | Use when the user wants to find or buy local food (lokalmat, kortreist mat) from Norwegian farms, farm shops (gårdsbutikk, gårdsutsalg) or small producers, or asks about a named producer. |
-| `lokal_discover` | Discover producers by filter | (same) | true | false | false | Use to list Norwegian local food producers by food category, tag or distance, such as every cheese producer within 50 km of a position. |
+| `lokal_discover` | Discover producers by filter | (same) | true | false | false | Use to list Norwegian local food producers by food category, tag or distance, such as honey producers within 50 km of a position. |
 | `lokal_info` | Producer details | (same) | true | false | false | Get a specific producer's full listed product catalog, contact details, opening hours, and delivery options. |
 | `lokal_stats` | Platform statistics | (same) | true | false | false | Get Lokal platform statistics — total agents, cities covered, interactions. |
 | `lokal_list_umbrellas` | List umbrella organizations | (same) | true | false | false | List all umbrella organizations on Lokal — markets-networks (Bondens marked, REKO), venues (Mathallen), industry orgs (Hanen), and cooperatives. |
