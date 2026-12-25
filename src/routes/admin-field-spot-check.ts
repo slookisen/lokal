@@ -65,6 +65,7 @@ import {
   FIELD_SPOT_CHECK_MAX_EXTRA_PAGES,
   discoverSameSiteLinks,
   isSameSiteUrl,
+  fieldSourceValues,
   latestFieldSourceUrl,
   pageHitsClaims,
   rankLinksByClaims,
@@ -916,6 +917,32 @@ function parseProvenance(raw: string | null | undefined): Record<string, unknown
   }
 }
 
+/**
+ * address / phone: does field_provenance (what the enrichment jobs record)
+ * have an entry for the stored value?
+ *   "for_value"     — an entry records this value;
+ *   "not_for_value" — the field has entries, none recording this value;
+ *   "none"          — no entry for the field: the value was not written by a
+ *                     job that records its source (e.g. the catalogue import).
+ * null for about. Informational only: the verdict does not depend on it. The
+ * weekly report can count values without an entry separately. Phone numbers
+ * are compared as national digits, addresses as the address check reads them.
+ */
+export type ValueProvenance = "for_value" | "not_for_value" | "none";
+
+export function valueProvenance(
+  fieldName: SpotCheckFieldName,
+  storedValue: string | null,
+  provenance: Record<string, unknown> | null,
+): ValueProvenance | null {
+  if (fieldName === "about") return null;
+  const values = fieldSourceValues(provenance, PROVENANCE_KEYS[fieldName]!);
+  if (values.length === 0) return "none";
+  const norm = (v: string): string =>
+    (fieldName === "phone" ? normalizePhoneToNationalDigits(v) : null) ?? normalizeSourceForAddress(v);
+  return storedValue && values.some((v) => v !== null && norm(v) === norm(storedValue)) ? "for_value" : "not_for_value";
+}
+
 export type SpotCheckFieldName = "phone" | "address" | "about";
 
 /** Input of spotCheckStoredField: everything the route resolves from the DB. */
@@ -1115,13 +1142,14 @@ router.post("/", async (req: Request, res: Response) => {
     }
 
     const fieldValue = candidateOverride ?? (knowledge as any)?.[column] ?? null;
+    const provenance = parseProvenance(knowledge?.field_provenance);
     const { result, mismatchKind, sourceUrl } = await spotCheckStoredField({
       fieldName: fieldName as SpotCheckFieldName,
       fieldValue,
       storedValue: (knowledge as any)?.[column] ?? null,
       rootUrl,
       ownName: agent.name,
-      provenance: parseProvenance(knowledge?.field_provenance),
+      provenance,
     });
 
     res.json({
@@ -1147,6 +1175,10 @@ router.post("/", async (req: Request, res: Response) => {
       mismatch_kind: mismatchKind,
       // The field's latest recorded source URL (field_provenance), or null.
       source_url: sourceUrl,
+      // phone/address: does field_provenance record the STORED value?
+      // "for_value" | "not_for_value" | "none" (see valueProvenance); null
+      // for about. Does not affect `status`.
+      value_provenance: valueProvenance(fieldName as SpotCheckFieldName, (knowledge as any)?.[column] ?? null, provenance),
       // "llm" when the about LLM judge rendered the verdict, else
       // "deterministic" (every phone/address check; about matches and
       // judge-unavailable fallbacks).

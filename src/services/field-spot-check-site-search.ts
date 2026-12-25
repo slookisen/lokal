@@ -21,7 +21,8 @@
  *     pageHitsClaims),
  *   - rank them by page type so the capped search reaches contact / job /
  *     about / blog pages before shop and catalogue pages
- *     (contactSearchTier, rankLinksForContactSearch).
+ *     (contactSearchTier, rankLinksForContactSearch) — for about: the pages
+ *     that present the business and its people first (aboutSearchTier).
  *
  * Every function here is PURE (no network, no DB). Fetching stays in the
  * route, through fetchPage (SSRF guard, timeouts, size handling unchanged).
@@ -197,6 +198,19 @@ export function fieldSourceTypes(
     }
   }
   return out;
+}
+
+/** The value of every record under `keys` (null when a record has none), from
+ *  the same three on-disk shapes. Empty = no record for the field. PURE. */
+export function fieldSourceValues(
+  provenance: Record<string, unknown> | null | undefined,
+  keys: readonly string[],
+): Array<string | null> {
+  if (!provenance || typeof provenance !== "object") return [];
+  return keys
+    .filter((key) => Object.prototype.hasOwnProperty.call(provenance, key))
+    .flatMap((key) => recordsOf(provenance[key]))
+    .map((rec) => (typeof rec.value === "string" ? rec.value : null));
 }
 
 // ── same-site link discovery ─────────────────────────────────────────────────
@@ -391,13 +405,55 @@ export function claimTokens(claim: string): string[] {
   return out;
 }
 
-/** Order candidate links so the ones whose path or anchor text mention a
- *  claim token come first (more distinct token hits first); equal scores
- *  are ordered by contactSearchTier (shop / catalogue pages and language
- *  roots last), then discovery order. Stable. PURE. */
+/** Names (letters only, å/ø/æ folded) of a page that presents the business or
+ *  its people: "/hvemervi", "/omoss", "/om-oss-2", "/våre-ansatte". */
+const ABOUT_PAGE_NAMES = new Set([
+  "om", "omoss", "ommeg", "omklinikken", "omgarden", "omgaarden", "ombedriften", "about", "aboutus",
+  "hvemervi", "hvemvier", "hvemerjeg", "kvenervi", "motoss", "historie", "historien", "varhistorie",
+  "ansatte", "vareansatte", "tilsette", "medarbeidere", "varemedarbeidere", "personalet", "team", "teamet",
+  "vartteam", "varteam", "motteamet", "ourteam", "staff", "folkene", "folkenebak", "folka", "menneskene",
+  "tannlegene", "varetannleger", "behandlere", "varebehandlere",
+]);
+/** Word starts of pages that say nothing about who the business is. */
+const ABOUT_SIDE_PAGE_WORD_RE =
+  /^(?:cookie|informasjonskaps|personvern|privacy|gdpr|jobb|ledig|stilling|karriere|career|kurs)/;
+
+/** Lowercase, with å/ø/æ written a/o/ae. PURE. */
+export const foldLetters = (s: string): string =>
+  s.toLowerCase().normalize("NFC").replace(/å/g, "a").replace(/ø/g, "o").replace(/æ/g, "ae");
+
+/**
+ * Tier of one link for the ABOUT search: 0 — a page about the business or its
+ * people, 2 — cookie, privacy, job and course pages, 1 — everything else.
+ * Reads the last path segment (a single staff profile "/ansatte/kari" is not
+ * tier 0, so 30 of them cannot spend the page cap) and short anchor texts.
+ * The phone search does not use this: there a job page can be what carries
+ * the number (contactSearchTier). PURE.
+ */
+export function aboutSearchTier(link: SameSiteLink): 0 | 1 | 2 {
+  let segments: string[] = [];
+  try {
+    segments = decodeURIComponent(new URL(withScheme(link.url)).pathname).split("/").filter(Boolean);
+  } catch {
+    /* unparseable: judged on its anchor text */
+  }
+  const labels = segments.map((s) => foldLetters(s.replace(PAGE_FILE_EXTENSION_RE, "")));
+  const anchor = link.text.length <= 40 ? foldLetters(link.text) : "";
+  const wordsOf = (s: string): string[] => s.split(/[^a-z]+/).filter(Boolean);
+  if ([...labels, anchor].some((s) => wordsOf(s).some((w) => ABOUT_SIDE_PAGE_WORD_RE.test(w)))) return 2;
+  const isAboutName = (s: string): boolean => ABOUT_PAGE_NAMES.has(s.replace(/[^a-z]/g, ""));
+  return isAboutName(labels[labels.length - 1] ?? "") || isAboutName(anchor) ? 0 : 1;
+}
+
+/** Order candidate links for the about search: pages about the business and
+ *  its people first and cookie / privacy / job / course pages last
+ *  (aboutSearchTier); in between, the links whose path or anchor text
+ *  mention a claim token (more distinct token hits first), then
+ *  contactSearchTier (shop / catalogue pages and language roots last), then
+ *  discovery order. A side page that a claim names (a claim about courses,
+ *  a link to /kurs) is ranked as an ordinary page. Stable. PURE. */
 export function rankLinksByClaims(links: readonly SameSiteLink[], claims: readonly string[]): SameSiteLink[] {
   const tokens = [...new Set(claims.flatMap(claimTokens))];
-  if (tokens.length === 0) return rankLinksForContactSearch(links);
   const scored = links.map((l, i) => {
     let path = l.url;
     try {
@@ -407,9 +463,10 @@ export function rankLinksByClaims(links: readonly SameSiteLink[], claims: readon
     }
     const hay = `${path} ${l.text}`.toLowerCase().normalize("NFC");
     const score = tokens.filter((t) => hay.includes(t)).length;
-    return { l, i, score, tier: contactSearchTier(l) };
+    const aboutTier = aboutSearchTier(l);
+    return { l, i, score, about: aboutTier === 2 && score > 0 ? 1 : aboutTier, tier: contactSearchTier(l) };
   });
-  scored.sort((a, b) => b.score - a.score || a.tier - b.tier || a.i - b.i);
+  scored.sort((a, b) => a.about - b.about || b.score - a.score || a.tier - b.tier || a.i - b.i);
   return scored.map((s) => s.l);
 }
 
