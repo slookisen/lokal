@@ -683,8 +683,8 @@ function dentalEntries(opening_hours: NonNullable<DentalAgent["opening_hours"]>)
  * (mon 22:00–02:00 on Tuesday 01:00) counts, and equal times ("00:00–00:00")
  * or other entries that cannot say anything claim nothing. `row` is the index
  * of the stored row that is open now, when open. null when no row counts, and
- * on a public holiday or its eve, when the weekly hours do not say whether the
- * clinic is open (the card then has no badge).
+ * on a day in norwegian-holidays.ts, when the weekly hours do not say whether
+ * the clinic is open (the card then has no badge).
  */
 export function dentalOpenStatus(
   opening_hours: DentalAgent["opening_hours"],
@@ -4670,7 +4670,7 @@ registerDentalLandingRoutes(router, {
 // /for-klinikker (dev-request 2026-12-25-finn-tannlege-porselen-ny-nettside):
 // next() while DENTAL_FOR_KLINIKKER_ENABLED is off. Its search is the store's
 // own (public clinics only), and a clinic is found by id only when the public
-// pages would show it.
+// lists would show it.
 registerDentalForKlinikker(router, {
   baseUrl: DENTAL_BASE_URL,
   shell: dentalShell,
@@ -4683,7 +4683,7 @@ registerDentalForKlinikker(router, {
   find: (id) => {
     try {
       const row = getDentalAgentById(id);
-      return row && row.verification_status !== "rejected" && row.is_inactive !== 1 && !isDentalSyntheticProbeId(row.id) && !isHiddenImportRow(row) ? row : undefined;
+      return row && row.verification_status !== "rejected" && row.is_inactive !== 1 && !isDentalSyntheticProbeId(row.id) && !isHiddenImportRow(row) && !isNonClinicProfile(row) ? row : undefined;
     } catch { return undefined; }
   },
   shown: shownDentalAgent,

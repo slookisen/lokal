@@ -553,7 +553,7 @@ export function osloWeekdayAndMinutes(at: Date): { day: Weekday; minutes: number
 
 /**
  * The weekday (Monday = 0, in Norway) whose hours a page may mark as today's;
- * null on a public holiday or its eve, when they may not hold.
+ * null on a day in norwegian-holidays.ts, when they may not hold.
  */
 export function weekdayOfTodaysHours(at: Date): Weekday | null {
   return isNorwegianHolidayOrEve(at) ? null : osloWeekdayAndMinutes(at).day;
@@ -573,9 +573,9 @@ export function weekdayOfTodaysHours(at: Date): Weekday | null {
  * (Tromsø Mikrobryggeri, mon 12:00–01:30, is open Tuesday 00:30 on Monday's
  * entry).
  *
- * null also on a public holiday or its eve, and in the hours after midnight
- * that belong to one: a weekly timetable does not say what holds then
- * (norwegian-holidays.ts; Daniel 2026-12-25).
+ * null also on a day in norwegian-holidays.ts (public holidays, Easter
+ * Saturday, 24 and 31 December) and in the hours after midnight that belong to
+ * one: a weekly timetable does not say what holds then (Daniel 2026-12-25).
  */
 export function openingStatusAt(
   entries: readonly OpeningHoursEntry[],

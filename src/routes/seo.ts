@@ -1486,8 +1486,9 @@ export function productDateLineHtml(products: unknown[], lang: Lang, env: NodeJS
  * Norway) highlights every entry that covers it, ranges too, except an entry
  * that holds only in part of the year: a period ("Mai–September") or, slice
  * I-O, a season note ("Sesongåpent til ca. 20. september"; isSeasonalEntry).
- * It may not hold today. null (a public holiday or its eve) highlights none. For the declared form ({day, open, close, note}) the
- * rows are the ones I-G gave.
+ * It may not hold today. null (weekdayOfTodaysHours: a holiday) highlights
+ * none. For the declared form ({day, open, close, note}) the rows are the ones
+ * I-G gave.
  */
 export function openingHoursCardHtml(entries: readonly OpeningHoursEntry[], lang: Lang, today: number | null): string {
   return entries.map((h) => {
@@ -1516,7 +1517,7 @@ export function openingHoursCardHtml(entries: readonly OpeningHoursEntry[], lang
  * Slice I-O: free text for the whole field in the day-and-time form ("Man-Fre
  * 07-22, Lor 08-22") counts as its day rows, as on the producer page; other
  * text still says nothing. An entry with a season note counts for nothing,
- * as one with a period. No line on a public holiday or its eve either.
+ * as one with a period. No line on a holiday either.
  */
 export function isOpenNow(openingHours: unknown, at: Date = new Date()): { isOpen: boolean; todayLabel?: string } | null {
   const status = openingStatusAt(normalizeOpeningHours(openingHours), at);
