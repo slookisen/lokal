@@ -530,9 +530,10 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     const sent = (n: string) => manifest.files[n].br ?? manifest.files[n].bytes;
     // The films are fetched only when somebody starts them (rfb-forklaringsfilm.test.ts holds their size), and the ground
     // close to a farm (naer.js) and the picture of a kind of goods (m5k) only on a page that has it. What several scripts
-    // share (chunk-) counts on the pages whose own scripts lead to it.
-    const weigh = (skip: RegExp) => {
-      const files = new Set(names.filter((n) => !skip.test(n) && !/^naer-|^vare-|^chunk-|\.mp4$/.test(n)));
+    // share (chunk-) counts on the pages whose own scripts lead to it. agentplatform.no's own files (paraply-) are only
+    // on that page (m5l).
+    const weigh = (skip: RegExp, own = /^paraply/) => {
+      const files = new Set(names.filter((n) => !skip.test(n) && !own.test(n) && !/^naer-|^vare-|^chunk-|\.mp4$/.test(n)));
       for (const n of files) if (n.endsWith(".js")) for (const a of addressesIn(n)) if (a.startsWith("chunk-")) files.add(a);
       return [...files].reduce((sum, n) => sum + sent(n), 0);
     };
@@ -543,6 +544,14 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       const large = weigh(new RegExp(`^(${onComputer}|${others})`));
       ok(small < SMALL_LIMIT && large < LARGE_LIMIT, `m5g: the ${page}'s 3D drawings and pictures weigh ${Math.round(small / 1000)} kB on a phone and ${Math.round(large / 1000)} kB on a computer, within the limits`, { small, large });
     }
+    // agentplatform.no flies to where rettfrabonden.com begins: the same shot as in shots() there.
+    const { pictureOf } = require("./paraply-bilder.js") as { pictureOf: (service: string) => Record<string, { p: number[]; l: number[]; f: number; o: number[]; s: string }> };
+    const begins = [...fs.readFileSync(path.join(__dirname, "forside.js"), "utf8").matchAll(/^ {6}\{ p: (\[.*?\]), l: (\[.*?\]), f: ([\d.]+), o: (\[.*?\]), s: "dawn" \}/gm)].map((m) => [JSON.parse(m[1]), JSON.parse(m[2]), Number(m[3]), JSON.parse(m[4])]);
+    same([pictureOf("rfb").arriveTall, pictureOf("rfb").wide].map((x) => [x.p, x.l, x.f, x.o]), begins, "m5n: the way in to Rett fra Bonden ends on that page's own first shot, upright and wide");
+    const rfbScripts = scripts.filter((n) => !n.startsWith("paraply") && !n.startsWith("chunk-"));
+    ok(rfbScripts.length > 5 && rfbScripts.every((n) => !/paraply/.test(bytes(n).toString("utf8"))), "m5l: no page of Rett fra Bonden asks for agentplatform.no's files", rfbScripts);
+    const umbrella = ["bred", "hoy"].map((other) => weigh(new RegExp(`^(${other === "bred" ? onPhone : onComputer}|paraply-[a-z]+-${other}|forside|profil|liste|side|produsenter|aker|bord|film${other === "bred" ? "|norge-hoy" : ""})`), /^$/));
+    ok(umbrella[0] < SMALL_LIMIT + 200_000 && umbrella[1] < LARGE_LIMIT + 150_000, `m5m: agentplatform.no's front page, with all four pictures, weighs ${Math.round(umbrella[0] / 1000)} kB on a phone and ${Math.round(umbrella[1] / 1000)} kB on a computer, within its limits`, umbrella);
     // The producers' page fetches the map only when somebody is about to use the field.
     const asks = (n: string, how: string) => [...bytes(n).toString("utf8").matchAll(new RegExp(`${how}"(?:\\./|${KART3D_URL_PREFIX})([^"]+)"`, "g"))].map((m) => m[1]);
     const atOnce = (n: string): string[] => [n, ...asks(n, "(?:from|import)\\s*").flatMap(atOnce)];

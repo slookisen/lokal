@@ -8,13 +8,14 @@
  *
  * Like the WebMCP scripts (webmcp-flags.ts) they are kept outside src/public/:
  * express.static would serve them on all three sites with the pages off.
- * routes/rfb-kart.ts serves them.
+ * routes/rfb-kart.ts serves them, and routes/agentplatform-site.ts on its own host.
  *
  * No manifest (a checkout where the files are not built): kart3dManifest() is
  * null, the pages keep their still picture and load no 3D.
  */
 import fs from "node:fs";
 import path from "node:path";
+import type { NextFunction, Request, Response } from "express";
 
 export const KART3D_URL_PREFIX = "/kart3d/";
 
@@ -56,6 +57,33 @@ export function kart3dManifest(): Kart3dManifest | null {
 export function kart3dEntryUrl(entry: string): string | null {
   const m = kart3dManifest();
   return m && Object.hasOwn(m.entries, entry) ? KART3D_URL_PREFIX + m.entries[entry] : null;
+}
+
+/** Answers GET /kart3d/<file>: only names in the manifest, the brotli or gzip copy when the browser takes it. */
+export function sendKart3dFile(req: Request, res: Response, next: NextFunction, { films }: { films: boolean }): void {
+  const name = String(req.params.file ?? "");
+  const files = kart3dManifest()?.files;
+  if (!files || !Object.hasOwn(files, name)) return next();
+  const file = files[name];
+  const film = file.type.startsWith("video/");
+  if (film && !films) return next();
+  // Asked one at a time: with both offered, Express picks the first the browser lists, which is gzip.
+  const encoding = file.br && req.acceptsEncodings("br") ? "br" : file.gz && req.acceptsEncodings("gzip") ? "gzip" : null;
+  res.setHeader("Content-Type", file.type);
+  if (file.br || file.gz) res.vary("Accept-Encoding");
+  if (encoding) res.setHeader("Content-Encoding", encoding);
+  const onDisk = encoding === "br" ? `${name}.br` : encoding === "gzip" ? `${name}.gz` : name;
+  res.sendFile(path.join(kart3dDir(), onDisk), {
+    acceptRanges: film, etag: false, lastModified: false, dotfiles: "allow",
+    cacheControl: true, maxAge: "365d", immutable: true,
+  }, (err) => {
+    if (err && !res.headersSent) {
+      for (const h of ["Content-Type", "Content-Encoding", "Cache-Control"]) res.removeHeader(h);
+      // A part outside the film. The player asks again from the start; a 404 would tell it the film is gone.
+      if (film && (err as { status?: number }).status === 416) { res.status(416).setHeader("Content-Range", `bytes */${file.bytes}`); res.end(); return; }
+      next();
+    }
+  });
 }
 
 /** Tests build into a folder of their own; null puts the default back. */

@@ -42,9 +42,10 @@ function seedOf(id) {
 }
 
 export class NorwayMap {
-  /** `terrain` from loadTerrain(), `points` from GET /api/kart/rfb. `near`: naer.js, for a map that can go close to a farm. */
-  constructor(terrain, points, { small, near = null }) {
+  /** `terrain` from loadTerrain(), `points` from GET /api/kart/rfb. `near`: naer.js, for a map that can go close to a farm. `tint(point)`: each light's own colour as [r, g, b]; without it they are gold. */
+  constructor(terrain, points, { small, near = null, tint = null }) {
     this.nearby = near;
+    this.tint = tint;
     this.detail = small ? DETAIL.small : DETAIL.large;
     this.terrain = terrain;
     this.scene = new Scene();
@@ -60,7 +61,7 @@ export class NorwayMap {
     this.glow = new WebGLRenderTarget(1024, 356, { type: HalfFloatType, depthBuffer: false });
     this.u = {
       uCam: vector(), uCurve: number(CURVE), uTime: number(0), uFog: number(1), uMist: number(1), uExposure: number(1),
-      uRing: { value: [0, 1, 2, 3].map(() => new Vector4()) }, uRingColor: { value: new Color("#ff9d52") },
+      uRing: { value: [0, 1, 2, 3].map(() => new Vector4(0, 0, 0, 0)) }, uRingColor: { value: new Color("#ff9d52") },
       uSun: vector(), uSunColor: color(), uSunPower: number(1), uAmbient: color(), uAmbientPower: number(1),
       uZenith: color(), uHorizon: color(), uGlow: color(), uHaze: color(), uStars: number(1), uDisc: number(1), uLights: number(1),
       tHeight: { value: height }, tNormal: { value: normal }, tMask: { value: mask }, tGlow: { value: this.glow.texture },
@@ -143,17 +144,20 @@ export class NorwayMap {
     g.setAttribute("claimed", new BufferAttribute(claimed, 1));
     g.setAttribute("before", this.before);
     g.setAttribute("after", this.after);
+    const tinted = this.tint ? { defines: { TINTED: 1 } } : {};
+    if (this.tint) g.setAttribute("tint", new BufferAttribute(Float32Array.from(this.placed.flatMap(({ point }) => this.tint(point))), 3));
     this.positions = position;
     this.standing = position.slice();
     this.lightPosition = g.attributes.position;
     this.#add(new Points(g, this.#material(glsl.LIGHTS_VERTEX, glsl.LIGHTS_FRAGMENT, {
+      ...tinted,
       transparent: true, depthWrite: false, blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
     })), 6);
 
     this.glowScene = new Scene();
     this.glowCamera = new Camera();
     this.#add(new Points(g, new ShaderMaterial({
-      uniforms: this.u, vertexShader: glsl.GLOW_VERTEX, fragmentShader: `precision highp float;${glsl.GLOW_FRAGMENT}`,
+      ...tinted, uniforms: this.u, vertexShader: glsl.GLOW_VERTEX, fragmentShader: `precision highp float;${glsl.GLOW_FRAGMENT}`,
       transparent: true, depthTest: false, depthWrite: false, blending: AdditiveBlending,
     })), 0, this.glowScene);
 

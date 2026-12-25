@@ -194,8 +194,8 @@ export async function runHostGateRateLimitTests(opts: { log?: boolean } = {}): P
   assertEq(limitedRoutes(expRouter, generalLimiter),
     ["GET /for-tilbydere/finn", "GET /reise", "GET /sok", "GET /ut/:surface/:id/:kind", "POST /kategori/gardssalg/book/:providerSlug"],
     "g1: experiences-seo.ts — generalLimiter sits on exactly /sok, /reise, /for-tilbydere/finn, /ut/:surface/:id/:kind and the booking form post");
-  assertEq(limitedRoutes(dentalRouter, generalLimiter), ["GET /sok", "GET /ut/:surface/:id/:kind"],
-    "g2: dental-seo.ts — generalLimiter sits on exactly GET /sok and GET /ut/:surface/:id/:kind (no sitemap, robots, llms.txt, agent-card or indexable page)");
+  assertEq(limitedRoutes(dentalRouter, generalLimiter), ["GET /for-klinikker/finn", "GET /sok", "GET /ut/:surface/:id/:kind"],
+    "g2: dental-seo.ts — generalLimiter sits on exactly GET /sok, GET /for-klinikker/finn and GET /ut/:surface/:id/:kind (no sitemap, robots, llms.txt, agent-card or indexable page)");
   assertTrue(!expRouter.stack.some((l) => !l.route && l.handle === generalLimiter),
     "g3: experiences-seo.ts has no router-wide generalLimiter (crawler-facing pages stay unlimited)");
   assertTrue(!dentalRouter.stack.some((l) => !l.route && l.handle === generalLimiter),
@@ -222,8 +222,8 @@ export async function runHostGateRateLimitTests(opts: { log?: boolean } = {}): P
         }
       }
     }
-    assertTrue(checked === 8 && uncounted.length === 0,
-      `a1: ac2LimitersFor counts all 8 route-level generalLimiter paths on the SEO routers as general (checked ${checked}, uncounted ${JSON.stringify(uncounted)})`);
+    assertTrue(checked === 9 && uncounted.length === 0,
+      `a1: ac2LimitersFor counts all 9 route-level generalLimiter paths on the SEO routers as general (checked ${checked}, uncounted ${JSON.stringify(uncounted)})`);
   }
 
   // ── i1-i5: index.ts order (source inspection) ────────────────────────

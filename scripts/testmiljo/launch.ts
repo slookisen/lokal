@@ -134,6 +134,13 @@ function buildMap(): void {
   } catch (err) {
     console.warn(`[testmiljo] 3D-kartet ble ikke pakket, sidene viser stillbildet: ${(err as Error).message}`);
   }
+  try {
+    const { buildPorselen } = require("../../src/porselen/build.js") as { buildPorselen: () => unknown };
+    buildPorselen();
+    console.log("[testmiljo] Finn-tannleges porselenskart er pakket");
+  } catch (err) {
+    console.warn(`[testmiljo] porselenskartet ble ikke pakket, sidene viser seg uten bilder: ${(err as Error).message}`);
+  }
 }
 
 function main(): void {

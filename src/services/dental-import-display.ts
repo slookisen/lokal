@@ -29,7 +29,8 @@
 //     verifier found the clinic on the site (website_ownership 'verified').
 //     dental-places-display.ts hiddenColumns() applies it, so every surface
 //     that reads shownDentalAgent()/shownDentalFieldProvenance() follows.
-//     Postnummer, poststed, map and coordinates stay. No public query
+//     Postnummer, poststed, map and coordinates stay (a sole
+//     proprietorship's coordinates are hidden there anyway). No public query
 //     filters or counts on adresse or hjemmeside, so (b) has no SQL twin.
 //
 // Switch: IMPORT_VALUES_HIDDEN. Off (false) gives today's answers for (a)
