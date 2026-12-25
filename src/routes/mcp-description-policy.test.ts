@@ -284,15 +284,15 @@ export async function runMcpDescriptionPolicyTests(opts: { log?: boolean } = {})
       "e1: lokal_search has neither «ALWAYS», «USE THIS», «Fase 5» nor «organic honey»");
     assertTrue(/near me|nær meg/i.test(searchDesc) && /lat/.test(searchDesc), "e2: lokal_search still covers 'near me' and lat");
     assertTrue(/marketing or bulk-email recipient lists/.test(searchDesc), "e3: lokal_search keeps the marketing-list sentence");
-    assertEq(search?.title, "Search local food producers", "e4: lokal_search keeps its title");
+    assertEq(search?.title, "Find local food and farm shops in Norway", "e4: lokal_search has its title");
     assertEq(shortToolDescription(searchDesc),
-      "Use when the user wants to find or buy food from Norwegian farms, farm shops or local producers, or asks about a named producer.",
+      "Use when the user wants to find or buy local food (lokalmat, kortreist mat) from Norwegian farms, farm shops (gårdsbutikk, gårdsutsalg) or small producers, or asks about a named producer.",
       "e5: lokal_search's first sentence stands alone");
     const offers = byName.get("lokal_find_offers");
     assertEq(offers?.title, "Find local food to buy", "e6: lokal_find_offers has the new title");
     assertEq(offers?.annotations.title, offers?.title, "e7: lokal_find_offers annotations.title follows title");
     assertTrue(/can_order/.test(offers?.description ?? ""), "e8: lokal_find_offers keeps the can_order information");
-    assertTrue(/^Use when the user wants to buy one food item or a shopping list/.test(offers?.description ?? ""),
+    assertTrue(/^Use when the user wants to buy one local food item or a shopping list/.test(offers?.description ?? ""),
       "e9: lokal_find_offers opens with when it fits");
 
     // ── (f) one pattern list: the connector-pack generator flags the same wording ──

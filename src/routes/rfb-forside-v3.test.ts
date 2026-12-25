@@ -352,6 +352,8 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
       [{ query: "honning", radius_km: 30 }, { near: true }, "5 treff på honning innen 30 km fra deg."],
       [{ query: "", radius_km: 10 }, { near: true }, "5 treff innen 10 km fra deg."],
       [{ query: "geitost i Hamar", place: hamar, widened: true }, undefined, "Få treff nær Hamar. Viser hele Norge."],
+      [{ query: "honning i Vestfold", place: { name: "Vestfold", lat: 59.3, lng: 10.2 } }, undefined, "5 treff på honning i Vestfold."],
+      [{ query: "honning i Vestfold?", place: { name: "Vestfold", lat: 59.3, lng: 10.2 } }, undefined, "5 treff på honning i Vestfold."],
       [{ query: "egg nær meg", needs_position: true }, undefined, I_DRIFT.trengerPosisjon],
       [{ query: "ost i Stockholm", outside_norway: "Stockholm", count: 0, total: 0 }, undefined, "Rett fra Bonden dekker bare småskala matprodusenter i Norge, og «Stockholm» ligger utenfor. Ingen produsenter foreslås."],
       [{ query: "smør", count: 0, total: 0 }, undefined, "Ingen resultater for «smør»"],
@@ -385,6 +387,8 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
       area({ place: voss, radius_km: 50, widened: true, producers: [hit(null)] }),
       area({ place: voss, radius_km: 30, producers: [] }),
     ], [null, null, null, null], "f5i: the place was given up, no place, no light or no hits: no area");
+    const north = area({ place: { name: "Nord-Norge", lat: 68, lng: 20 }, radius_km: null, producers: [hit(69, 18), hit(null), hit(67, 14)] });
+    ok(north?.lat === 68 && north.aim.lat === 68 && north.aim.lng === 16 && Math.round(north.km) === 111, "f5i2: a part of the country has no radius: to where its hits are", north);
     const near3 = [hit(59.9, 10.7, 3), hit(59.95, 10.7, 8), hit(null, 0, 5)];
     same([area({ radius_km: 10, producers: near3 }, { lat: 59.9, lng: 10.7 })?.km, area({ radius_km: 50, widened: true, producers: near3 }, { lat: 59.9, lng: 10.7 })?.km], [8, 50],
       "f5j: from the visitor's own position: as far as the hits reach; in a grown area some may be further away than those that say how far");
@@ -493,6 +497,7 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
         "f10k: two fingers on the card, or on a button, make it larger, and then the fingers move the window");
       ok((css.match(/--mest:/g) ?? []).length === 3 && !/\.kl-kort \{[^}]*max-height: (?!var\(--mest\))/.test(css) && /min-height: min\(var\(--kh, 0px\), var\(--mest\)\)/.test(css) && code.includes('setProperty("--kh"'),
         "f10l: the card stands still, and is never taller than there is room for");
+      ok(/\.kl-kort \{ position: fixed;[^}]*bottom: var\(--ky, 20%\)/.test(css) && !/\.kl-kort \{[^}]*top: var\(/.test(css) && /\.kl-uten-kart \{[^}]*top: 88px; bottom: auto;/.test(css), "f10m: it stands on its foot on a computer too: a longer text does not move the buttons");
       ok(/\.kl-bla button \{[^}]*flex: 1;[^}]*min-height: 50px/.test(css), "f10j: «Forrige» and «Neste» are buttons a thumb can hit");
     }
 

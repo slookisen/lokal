@@ -32,7 +32,7 @@
  *       Fredrikstad): /vestland lists the Bergen and Voss producers only;
  *       hero, FAQ, meta description and LocalBusiness count all equal the
  *       cards; addressLocality is the producer's own place; the fylke-named
- *       Fredrikstad producer, an unknown place (Norheimsund) and the
+ *       Fredrikstad producer, an unknown place (Ukjentvik) and the
  *       ambiguous Os are not listed; /rogaland (none) answers 404; /oslo,
  *       /bergen, /bo stay city pages with their old wording.
  *   (e) review B1 on lokal#1109, live repro with live coordinates: the three
@@ -168,9 +168,15 @@ export async function runRfbSynligFaqOgFylkessiderTests(opts: { log?: boolean } 
     assertEq(producerPlaceFylke("Oslo"), "Oslo", "a: Oslo -> Oslo");
     assertEq(producerPlaceFylke("Bø"), null, "a: Bø (Telemark town, Nordland kommune) is not guessed");
     assertEq(producerPlaceFylke("Os"), null, "a: Os (Vestland town, Innlandet kommune) is not guessed");
-    for (const v of ["Vestland", "Akershus", "Hordaland", "Viken", "Norge", "Norheimsund", "", "   "]) {
+    for (const v of ["Vestland", "Akershus", "Hordaland", "Viken", "Norge", "Ukjentvik", "Ukjentvik kommune", "Oppland", "oppland", "Herøy", "Våler", "", "   "]) {
       assertEq(producerPlaceFylke(v), null, `a: "${v}" places no producer`);
     }
+    // A poststed neither table has, from Posten's register (2026-12-25).
+    for (const [v, f] of [["Lofthus", "Vestland"], ["ØYSTESE", "Vestland"], ["Nærbø", "Rogaland"], ["Spydeberg", "Østfold"], ["Vang i Valdres", "Innlandet"], ["Tana", "Finnmark"], ["Kristiansand S", "Agder"], ["Os i Østerdalen", "Innlandet"], ["Hovden i Setesdal", "Agder"]] as const) {
+      assertEq(producerPlaceFylke(v), f, `a: poststed ${v} -> ${f}`);
+    }
+    assertEq(producerPlaceFylke("Lofthus", { lat: 60.33, lng: 6.66 }), "Vestland", "a: Lofthus + a coordinate in Hardanger -> placed");
+    assertEq(producerPlaceFylke("Lofthus", { lat: 69.65, lng: 18.95 }), null, "a: Lofthus + a coordinate in Tromsø -> not placed (the coordinate vetoes)");
     assertEq(producerPlaceFylke(null), null, "a: null places no producer");
     assertEq(producerPlaceFylke(undefined), null, "a: undefined places no producer");
 
@@ -216,7 +222,7 @@ export async function runRfbSynligFaqOgFylkessiderTests(opts: { log?: boolean } 
     assertEq(placeSlugsForCity("Akershus"), [], "a: city \"Akershus\" -> no place page");
     assertEq(placeSlugsForCity("Bø"), ["bo"], "a: Bø -> its city page only");
     assertEq(placeSlugsForCity("Hordaland"), ["hordaland"], "a: Hordaland -> its city page as before");
-    assertEq(placeSlugsForCity("Kristiansand S"), ["kristiansand-s"], "a: unknown place -> its city page as before");
+    assertEq(placeSlugsForCity("Ukjentvik"), ["ukjentvik"], "a: unknown place -> its city page as before");
     assertEq(placeSlugsForCity(""), [], "a: empty city -> nothing");
     assertEq(placeSlugsForCity("Bergen", { lat: 60.391, lng: 5.322 }), ["bergen", "vestland"], "a: Bergen with a Bergen coordinate -> both pages");
     assertEq(placeSlugsForCity("Bergen", { lat: 59.68178377851215, lng: 10.526837486003666 }), ["bergen"], "a: Bergen with an Asker coordinate -> its city page only");
@@ -283,7 +289,8 @@ export async function runRfbSynligFaqOgFylkessiderTests(opts: { log?: boolean } 
     seedAgent({ id: "aarvik", name: "Aarvik Gård — Vestland", city: "Vestland", categories: ["bakery"], address: "Th.Thomassens vei 19, 1613 FREDRIKSTAD", geo: [59.21, 10.93] });
     seedAgent({ id: "bergen-honning", name: "Berg & Sønn's Honning", city: "Bergen", categories: ["honey"], verified: true, address: "Bryggen 1, 5003 Bergen", updatedAt: "2026-09-01 10:00:00", geo: [60.39, 5.32] });
     seedAgent({ id: "voss-ysteri", name: "Voss Ysteri <Fjell>", city: "Voss", categories: ["cheese", "dairy"], updatedAt: "2026-10-02 10:00:00", geo: [60.63, 6.42] });
-    seedAgent({ id: "norheimsund-gard", name: "Norheimsund Gard", city: "Norheimsund", categories: ["fruit"], geo: [60.37, 6.14] });
+    seedAgent({ id: "naerbo-gard", name: "Nærbø Gard", city: "Nærbø", categories: ["fruit"], geo: [58.66, 5.64] });
+    seedAgent({ id: "ukjentvik-gard", name: "Ukjentvik Gard", city: "Ukjentvik", categories: ["fruit"], geo: [60.37, 6.14] });
     seedAgent({ id: "os-gard", name: "Os Gard", city: "Os", categories: ["meat"], geo: [60.19, 5.47] });
     seedAgent({ id: "bo-gard", name: "Bø Gard", city: "Bø", categories: ["vegetables"], geo: [59.41, 9.06] });
     seedAgent({ id: "fredrikstad-gard", name: "Fredrikstad Gard", city: "Fredrikstad", categories: ["berries"], geo: [59.22, 10.93] });
@@ -385,7 +392,7 @@ export async function runRfbSynligFaqOgFylkessiderTests(opts: { log?: boolean } 
       assertEq(cardCount(body), 2, "d /vestland: 2 producer cards (Bergen + Voss)");
       assertTrue(body.includes("Berg &amp; Sønn&#39;s Honning") && body.includes("Voss Ysteri"), "d /vestland: the Bergen and Voss producers are listed");
       assertTrue(!body.includes("Aarvik"), "d /vestland: the city \"Vestland\" producer (address in Fredrikstad) is not listed — the live repro");
-      assertTrue(!body.includes("Norheimsund Gard"), "d /vestland: a place neither table knows is not guessed into the fylke");
+      assertTrue(!body.includes("Ukjentvik Gard"), "d /vestland: a place neither table knows is not guessed into the fylke");
       assertTrue(!body.includes("Os Gard"), "d /vestland: Os (also a kommune in Innlandet) is not guessed into the fylke");
       assertTrue(body.includes('<h1>Lokal mat i <span translate="no">Vestland</span></h1>'), "d /vestland: H1 names the fylke");
       assertTrue(body.includes('<p>2 lokale matprodusenter i kommunene i <span translate="no">Vestland</span>.</p>'), "d /vestland: hero count equals the cards and says where it comes from");
@@ -417,10 +424,15 @@ export async function runRfbSynligFaqOgFylkessiderTests(opts: { log?: boolean } 
       assertEq(cardCount(r.body), 1, "d /ostfold: only the Fredrikstad producer");
       assertTrue(r.body.includes("Fredrikstad Gard"), "d /ostfold: Fredrikstad producer listed");
     }
-    for (const [slug, why] of [["rogaland", "no producers"], ["telemark", "Bø is not guessed into Telemark"], ["nordland", "a coordinate never places a producer by itself"], ["trondelag", "no producers"]] as const) {
+    for (const [slug, why] of [["agder", "no producers"], ["telemark", "Bø is not guessed into Telemark"], ["nordland", "a coordinate never places a producer by itself"], ["trondelag", "no producers"]] as const) {
       const r = place(slug);
       assertEq(r.status, 404, `d /${slug}: 404 (${why})`);
       assertTrue(r.body.includes('content="noindex, follow"'), `d /${slug}: the 404 page is noindex`);
+    }
+    {
+      const r = place("rogaland");
+      assertEq([r.status, cardCount(r.body)], [200, 1], "d /rogaland: one producer");
+      assertTrue(r.body.includes("Nærbø Gard"), "d /rogaland: a producer in a poststed only Posten's register knows is listed");
     }
     {
       const r = place("oslo");
@@ -435,7 +447,7 @@ export async function runRfbSynligFaqOgFylkessiderTests(opts: { log?: boolean } 
       const faq = jsonLdBlocks(r.body).find((b) => b["@type"] === "FAQPage");
       assertEq(faq?.mainEntity?.[0]?.acceptedAnswer?.text, "Det er 1 lokale produsenter registrert i Bergen-området.", "d /bergen: city FAQ wording unchanged");
     }
-    for (const [slug, name] of [["bo", "Bø Gard"], ["os", "Os Gard"], ["norheimsund", "Norheimsund Gard"]] as const) {
+    for (const [slug, name] of [["bo", "Bø Gard"], ["os", "Os Gard"], ["ukjentvik", "Ukjentvik Gard"]] as const) {
       const r = place(slug);
       assertEq(r.status, 200, `d /${slug}: own city page still 200`);
       assertTrue(r.body.includes(name), `d /${slug}: lists ${name} as before`);
@@ -502,11 +514,12 @@ export async function runRfbSynligFaqOgFylkessiderTests(opts: { log?: boolean } 
       const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]!);
       assertEq(locs.length, new Set(locs).size, "f: no duplicate <loc>");
       const has = (path: string) => locs.includes(`${BASE_URL}${path}`);
-      for (const p of ["/vestland", "/en/vestland", "/ostfold", "/oslo", "/bergen", "/voss", "/fredrikstad", "/bo", "/os", "/norheimsund",
+      for (const p of ["/vestland", "/en/vestland", "/ostfold", "/oslo", "/bergen", "/voss", "/fredrikstad", "/bo", "/os", "/ukjentvik",
         "/akershus", "/more-og-romsdal", "/buskerud", "/nes", "/sande", "/amot", "/hamar", "/lier-kommune", "/rauma-kommune"]) {
         assertTrue(has(p), `f: ${p} listed`);
       }
-      for (const p of ["/rogaland", "/telemark", "/nordland", "/innlandet", "/en/innlandet", "/trondelag"]) {
+      assertTrue(has("/rogaland"), "f: /rogaland listed (its producer's poststed is only in Posten's register)");
+      for (const p of ["/agder", "/telemark", "/nordland", "/innlandet", "/en/innlandet", "/trondelag"]) {
         assertTrue(!has(p), `f: ${p} not listed (no producers placed there)`);
       }
       const vestlandEntry = xml.match(/<url>\s*<loc>https:\/\/rettfrabonden\.com\/vestland<\/loc>[\s\S]*?<\/url>/)?.[0] || "";

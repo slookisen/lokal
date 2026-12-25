@@ -17880,7 +17880,7 @@ console.log("\n── PR-99: openai-apps-challenge + read-only MCP annotations �
   // grep can't accidentally match the outer tool-config `title:` line.
   assertTrue(
     mcpSrcPr99.includes(
-      'annotations: {\n        title: "Search local food producers",\n        readOnlyHint: true,'
+      'annotations: {\n        title: "Find local food and farm shops in Norway",\n        readOnlyHint: true,'
     ),
     "pr99-B: lokal_search tool annotations declare readOnlyHint: true"
   );
@@ -45492,6 +45492,66 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted:
+// «gårdsbutikk Hamar», «lokalmat Bergen» and «lokal mat i Hamar» give the
+// producers there, not the producers with the word in their name. «gårdsbutikk»
+// is a keyword over the sales-channel marking. Own in-memory DB (restored in
+// finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted (RFB search: farm shops and local food near a place) ──");
+  try {
+    const { runRfbSokGardsbutikkLokalmatTests } = require("../src/routes/rfb-sok-gardsbutikk-lokalmat.test") as
+      typeof import("../src/routes/rfb-sok-gardsbutikk-lokalmat.test");
+    const r = await runRfbSokGardsbutikkLokalmatTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-gardsbutikk-lokalmat: " + f);
+    console.log(`  rfb-sok-gardsbutikk-lokalmat: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-gardsbutikk-lokalmat: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok, parts 2-3:
+// a search for a fylke, a part of the country or a district gives the
+// producers there on every surface. Own in-memory DB (restored in finally),
+// runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok (RFB search: fylke, part of the country, district) ──");
+  try {
+    const { runRfbSokFylkeLandsdelTests } = require("../src/routes/rfb-sok-fylke-landsdel.test") as
+      typeof import("../src/routes/rfb-sok-fylke-landsdel.test");
+    const r = await runRfbSokFylkeLandsdelTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-fylke-landsdel: " + f);
+    console.log(`  rfb-sok-fylke-landsdel: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-fylke-landsdel: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// dev-request 2026-12-25-rfb-sok-finner-markedene: a search for a market by
+// name gives that market on every surface. Own in-memory DB (restored in
+// finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-finner-markedene (RFB search: a market by its name) ──");
+  try {
+    const { runRfbSokMarkederTests } = require("../src/routes/rfb-sok-markeder.test") as
+      typeof import("../src/routes/rfb-sok-markeder.test");
+    const r = await runRfbSokMarkederTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-markeder: " + f);
+    console.log(`  rfb-sok-markeder: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-markeder: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-F (FUNN
 // rfb-knowledge-service-typesikkerhet): a numeric product price, non-text
 // entries in the knowledge lists and a knowledge column that is not JSON no
@@ -46836,6 +46896,15 @@ runSerial(async () => {
     failed += si.failed;
     for (const f of si.failures) failures.push("search-insights: " + f);
     console.log(`  search-insights: ${si.passed} passed, ${si.failed} failed`);
+
+    // A2A dev-request 2026-12-25-rfb-berikelse-etter-sok-og-feil: what is visibly wrong on a profile.
+    const { runRfbProfileFaultsTests } = require("../src/services/rfb-profile-faults.test") as
+      typeof import("../src/services/rfb-profile-faults.test");
+    const pf = runRfbProfileFaultsTests();
+    passed += pf.passed;
+    failed += pf.failed;
+    for (const f of pf.failures) failures.push("rfb-profile-faults: " + f);
+    console.log(`  rfb-profile-faults: ${pf.passed} passed, ${pf.failed} failed`);
   } catch (err: any) {
     failed++;
     failures.push("search-consoles: unexpected error: " + String(err?.message || err));
@@ -54107,6 +54176,20 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("rfb-synlig-faq-og-fylkessider: unexpected error: " + String(err?.message || err));
+  }
+
+  // Page titles in the words people search for (A2A dev-request 2026-12-25-rfb-titler-etter-sok)
+  try {
+    const { runRfbTitlerEtterSokTests } = require("../src/routes/rfb-titler-etter-sok.test") as
+      typeof import("../src/routes/rfb-titler-etter-sok.test");
+    const tes = await runRfbTitlerEtterSokTests({ log: false });
+    passed += tes.passed;
+    failed += tes.failed;
+    for (const f of tes.failures) failures.push("rfb-titler-etter-sok: " + f);
+    console.log(`  rfb-titler-etter-sok: ${tes.passed} passed, ${tes.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-titler-etter-sok: unexpected error: " + String(err?.message || err));
   }
 });
 

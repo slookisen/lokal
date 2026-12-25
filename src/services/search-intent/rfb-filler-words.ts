@@ -139,6 +139,69 @@ export const QUALIFIER_WORDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Words for what every producer here is or sells: a farm shop, local food
+ * (A2A dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted). Next
+ * to a place they ask for the producers there, as «mat i Hamar» does. Read as
+ * a producer name, «gårdsbutikk Hamar» gave the farms with «gårdsbutikk» in
+ * their name, the nearest in Drøbak, and «lokalmat Bergen» gave «Stana
+ * Lokalmat» in Ullensvang (live 2026-12-24). A word beside them that a
+ * producer name holds still makes a name search («Viker Gårdsutsalg»).
+ * Not here: «gårdssalg», which is the sale of drinks (the drink category).
+ * Lower case; bokmål, nynorsk and spellings without «å».
+ * A farm-shop word also gives the search the keyword FARM_SHOP_TAG.
+ */
+export const FARM_SHOP_WORDS: ReadonlySet<string> = new Set([
+  "gårdsbutikk", "gårdsbutikken", "gårdsbutikker", "gardsbutikk", "gardsbutikken", "gardsbutikker", "gardsbutikkar",
+  "gårdsutsalg", "gårdsutsalget", "gardsutsalg", "gardsutsalget",
+  "farmshop", "farmshops",
+]);
+export const LOCAL_FOOD_WORDS: ReadonlySet<string> = new Set([
+  ...FARM_SHOP_WORDS, "lokalmat", "lokalmaten", "lokalmatbutikk", "lokalmatbutikker", "gårdsmat", "gardsmat",
+]);
+
+/**
+ * The keyword of a search for a farm shop. Producers carry it as a tag; the
+ * ones marked with the sales channel «gårdsbutikk» (agent_salgskanal) count as
+ * tagged with it (marketplace-registry.ts discover(), step 4b). An ordinary
+ * tag, so every way to search reads it: /sok, the map, the REST API, A2A, MCP.
+ */
+export const FARM_SHOP_TAG = "farm-shop";
+
+/** «farm shop», «farm shops», «farm-shop»: FARM_SHOP_WORDS in English, two words. */
+const FARM_SHOP_PHRASE = /(?:^|\s)farm[\s-]*shops?(?=[\s.,!?]|$)/;
+/** «lokal mat», «lokale matprodusenter», «local food»: what the whole catalogue is. */
+const LOCAL_FOOD_PHRASE = /(?:^|\s)(?:lokale?\s+(?:mat|matvarer|råvarer|varer|produkt(?:er)?|produsent(?:er)?|matprodusent(?:er)?|bonde|bønder)|local\s+(?:foods?|produce|products?|producers?|farms?|farmers?))(?=[\s.,!?]|$)/;
+
+/** «mat i Hamar», «any farms near Bergen?»: a search for food or for who makes it. */
+const FOOD_WORDS: ReadonlySet<string> = new Set([
+  "mat", "maten", "matvarer", "matprodusent", "matprodusenter", "gårder", "gardar", "bønder", "food", "foods", "farm", "farms", "farmers",
+]);
+
+/**
+ * What a search asks for in words that name no single product. `food` is any
+ * of them, and food as such: the parser sets no filter for it, and POST /a2a
+ * must still answer it (a2a-traffic-classifier.ts hasDiscoveryIntent).
+ */
+export function localFoodIntent(query: string): { localFood: boolean; farmShop: boolean; food: boolean } {
+  const q = query.toLowerCase();
+  const words = q.split(/\s+/).map((w) => w.replace(/[.,!?]/g, ""));
+  const farmShop = words.some((w) => FARM_SHOP_WORDS.has(w)) || FARM_SHOP_PHRASE.test(q);
+  const localFood = farmShop || words.some((w) => LOCAL_FOOD_WORDS.has(w)) || LOCAL_FOOD_PHRASE.test(q);
+  return { farmShop, localFood, food: localFood || words.some((w) => FOOD_WORDS.has(w)) };
+}
+
+/**
+ * The country itself (A2A dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted,
+ * part 2): «ost i Norge», «farm shops in Norway». The whole catalogue is in
+ * Norway, so the word is neither a place to search around nor part of a
+ * producer name, unless the search holds the producer's whole name («Seaweed
+ * from Norway»). Live 2026-12-24 «ost i Norge» searched around Kristiansand,
+ * where a producer has «Norge» stored as its town, and «farm shops in Norway»
+ * gave three producers with «Norway» in their name. Lower case.
+ */
+export const COUNTRY_WORDS: ReadonlySet<string> = new Set(["norge", "noreg", "norway"]);
+
+/**
  * Slice I-W4: common question words the lists above lack, the nynorsk forms
  * (the shared list has «kva», «kor» and «korleis»). None is a place in the
  * repo's place data. Only the place reading uses them (FILLER_WORDS): the

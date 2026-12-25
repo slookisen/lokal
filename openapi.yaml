@@ -115,6 +115,30 @@ paths:
                   note:
                     type: string
                     description: Bilingual, human-readable explanation when the search did something other than what was literally asked for.
+                  markets:
+                    type: array
+                    description: >-
+                      Present only when q asks for a market by name («bondens marked
+                      oslo»): the markets, best first. The producers in results
+                      then stand below them, and may be none.
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        type: { type: string, enum: [market_network, venue] }
+                        city: { type: string }
+                        description: { type: string }
+                        distanceKm: { type: number }
+                        nextMarketDay:
+                          type: object
+                          nullable: true
+                          description: The next market day registered here, or null when none is.
+                          properties:
+                            startAt: { type: string }
+                            endAt: { type: string, nullable: true }
+                            place: { type: string }
+                        profileUrl: { type: string }
                   results:
                     type: array
                     items:

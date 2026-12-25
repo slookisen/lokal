@@ -9,6 +9,7 @@ import { isDebioVerifiedValue, isOrganicClaimUmbrella, stripOrganicCategories, d
 import { publicAgentText, withheldTextBlocksWrite } from "../services/organic-public";
 import { textEntries } from "../utils/text-entries";
 import { geocodingService } from "../services/geocoding-service";
+import { marketsAskedFor, producersBesideMarkets } from "../services/rfb-market-search";
 import { getDb } from "../database/init";
 import { claimBannerWeeklyReport, type ClaimBannerWeek } from "../services/claim-banner-clicks";
 import { emailService } from "../services/email-service";
@@ -891,6 +892,8 @@ router.get("/search", async (req: Request, res: Response) => {
 
   let geoSource = "none";
   let geoPlaceLabel: string | undefined;
+  // The text names a fylke: discover() counts a producer by its fylke, not by distance.
+  let fylker: readonly string[] | undefined;
 
   if (!heleNorge) {
     if (hasBrowserCoords) {
@@ -907,6 +910,7 @@ router.get("/search", async (req: Request, res: Response) => {
         parsed.maxDistanceKm = geoResult.radiusKm;
         geoSource = geoResult.source;
         geoPlaceLabel = formatPlaceLabel(geoResult.name);
+        if (geoResult.fylker) (parsed as any)._fylker = fylker = geoResult.fylker;
       }
     }
   }
@@ -928,6 +932,7 @@ router.get("/search", async (req: Request, res: Response) => {
   });
   if (productTerms) (query as any)._productTerms = productTerms;
   if (nameQuery) (query as any)._nameQuery = nameQuery;
+  if (fylker) (query as any)._fylker = fylker;
 
   const startTime = Date.now();
   // REVIEW FOLLOW-UP B1: discover() can widen a NAME search past the caller's
@@ -943,12 +948,17 @@ router.get("/search", async (req: Request, res: Response) => {
   // S2c-2 (dev-request 2026-10-22-rfb-mine-valg-eierbrytere): this REST API
   // is what AI agents call (openapi.json, GPT actions), so a profile hidden
   // from AI assistants is left out, as on MCP. The /sok web page is not this.
-  let results = marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable, audience: "ai" });
+  // The markets the text asks for («bondens marked oslo»), before the producers.
+  const markets = marketsAskedFor(q, hasBrowserCoords ? { lat: frontendLat, lng: frontendLng } : null, "ai");
+  let results = marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable && markets.length === 0, audience: "ai" });
+  if (markets.length > 0) results = producersBesideMarkets(results, query, discoverMeta);
 
   // ── Auto-expanding radius ──
   // If geo-filtered and too few results, widen the search automatically.
   // This handles rural areas where 30km might only have 1-2 sellers.
-  const MIN_RESULTS = 3;
+  // Never more than the caller asked for: with limit=1 every search was widened
+  // to all of Norway and said «Ingen treff nær …» (2026-12-25).
+  const MIN_RESULTS = fylker ? 1 : Math.min(3, query.limit);
   const RADIUS_STEPS = [50, 100, 200]; // km
 
   // Don't expand if we got results from a name-based search — those are exact
@@ -993,7 +1003,7 @@ router.get("/search", async (req: Request, res: Response) => {
   let appliedRadiusKm = parsed.maxDistanceKm;
   // Seeded from discover()'s own relaxation (B1) so the name-search path and
   // the auto-expand path report identically.
-  let geoDropped = !!discoverMeta.geoRelaxed;
+  let geoDropped = !!discoverMeta.geoRelaxed && markets.length === 0;
   // dev-request 2026-09-06-rfb-sok-adjektiv-tags-er-hardt-filter: seeded from
   // the first call, but RE-CAPTURED at every ladder step below — tag-filter
   // membership is monotonic in the candidate set, so a query can legitimately
@@ -1005,10 +1015,11 @@ router.get("/search", async (req: Request, res: Response) => {
   // relaxed_filters:["tags"] for a result that WAS honestly tag-filtered.
   let tagsDropped = !!discoverMeta.tagsRelaxed;
 
-  if (parsed.location && results.length < MIN_RESULTS && !heleNorge && !wasNameMatch) {
+  // A fylke has no wider circle to try (as in rfb-sok-search.ts).
+  if (parsed.location && results.length < MIN_RESULTS && !heleNorge && !wasNameMatch && markets.length === 0) {
     // Only ever WIDEN. RADIUS_STEPS is a fixed ladder, so a caller who asked
     // for 90 km used to be silently narrowed to 50 km on the first step.
-    const steps = RADIUS_STEPS.filter(r => r > (parsed.maxDistanceKm ?? 0));
+    const steps = fylker ? [] : RADIUS_STEPS.filter(r => r > (parsed.maxDistanceKm ?? 0));
     for (const expandedRadius of steps) {
       if (results.length >= MIN_RESULTS) break;
       const expandedQuery = DiscoveryQuerySchema.parse({
@@ -1164,7 +1175,8 @@ router.get("/search", async (req: Request, res: Response) => {
     parsed: {
       ...parsed,
       location: geoDropped ? undefined : parsed.location,
-      maxDistanceKm: geoDropped ? undefined : appliedRadiusKm,
+      maxDistanceKm: geoDropped || fylker ? undefined : appliedRadiusKm,
+      _fylker: geoDropped ? undefined : fylker,
       _nameQuery: nameQuery || undefined,
       _proximityIntent: proximityIntent || undefined,
     },
@@ -1176,13 +1188,18 @@ router.get("/search", async (req: Request, res: Response) => {
     route_suggestion: routeSuggestion,
     // Honest radius actually applied (may be wider than the one requested,
     // because of the auto-expand ladder above).
-    geoRadiusKm: geoFiltered ? appliedRadiusKm : undefined,
+    geoRadiusKm: geoFiltered && !fylker ? appliedRadiusKm : undefined,
     // Same shape discoverExperiencesRelaxed() already uses on OpplevAgent.
     relaxed_filters: geoDropped || tagsDropped
       ? [...(geoDropped ? ["geo"] : []), ...(tagsDropped ? ["tags"] : [])]
       : undefined,
     needs_location: needsLocation || undefined,
     note: buildSearchNote({ geoDropped, geoPlaceLabel, needsLocation, nameQuery, tagsDropped }),
+    // Present only when the text asks for a market by name.
+    markets: markets.length > 0 ? markets.map((m) => ({
+      id: m.id, name: m.name, type: m.type, city: m.city || undefined, description: m.description || undefined, distanceKm: m.distanceKm,
+      nextMarketDay: m.next ?? null, profileUrl: `${BASE_URL}/produsent/${m.slug}`,
+    })) : undefined,
     count: enrichedResults.length,
     results: enrichedResults,
     conversations,

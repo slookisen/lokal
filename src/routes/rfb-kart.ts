@@ -68,7 +68,7 @@ export interface MapSearchAnswer {
   go_to?: string;
   /** The place read from the words, for the camera; null for none, or when the visitor's own position was used. */
   place: { name: string; lat: number; lng: number } | null;
-  /** The radius used; null when the search is not limited to an area. */
+  /** The radius used; null when the search is not limited to an area, or is for a fylke or a part of the country (`place` says which). */
   radius_km: number | null;
   /** No, or too few, near the place: the answer is from a wider area than asked for, or from the whole country. */
   widened: boolean;
@@ -172,6 +172,12 @@ export async function rfbKartSearch(req: Request, res: Response, next: NextFunct
     const trackDiscovery = searchTrafficClass({ meta: buildRequestMeta(req), text: q }) === "external";
     const sok = await runSokSearch({ q, coords, radiusKm: resolveSearchRadiusKm(req.query.radius), heleNorge, trackDiscovery });
     const { parsed, results } = sok;
+    // «bondens marked oslo»: the markets are no lights on the map, so the page goes to /sok, which lists them (and logs the search).
+    if (sok.markets.length > 0) {
+      const to = new URLSearchParams({ q: q.trim(), ...(coords ? { lat: String(coords.lat), lng: String(coords.lng) } : {}), ...(heleNorge ? { heleNorge: "true" } : {}) });
+      res.json({ ...empty, go_to: `/sok?${to}` } satisfies MapSearchAnswer);
+      return;
+    }
 
     // The heading of /sok: when the first page is full, count again with a higher limit.
     let total = results.length;

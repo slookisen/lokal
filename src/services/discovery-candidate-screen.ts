@@ -58,7 +58,7 @@ export type DiscoveryWebsiteSource = "listing" | "brreg" | "search";
 export const DISCOVERY_PRESCREEN_NIGHTLY_CAP = 500;
 /** GET /admin/discovery/ready-candidates: default and hard cap for `limit`. */
 export const DISCOVERY_READY_DEFAULT_LIMIT = 50;
-export const DISCOVERY_READY_MAX_LIMIT = 500;
+export const DISCOVERY_READY_MAX_LIMIT = 2000;
 /**
  * GET /admin/discovery/ready-candidates re-screens at most `limit` + this many
  * stored rows per call, so a long run of stale rows cannot make one request

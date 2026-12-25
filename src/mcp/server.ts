@@ -92,7 +92,11 @@ server.tool(
       // fix 0b: never let the caller believe a nationwide fallback was a
       // local hit — the server now says so, so repeat it verbatim.
       if (data.note) text += `⚠️ ${data.note}\n`;
-      text += `Fant ${data.count} resultater:\n\n`;
+      // A search for a market by name («bondens marked oslo»): the markets come before the producers.
+      if (data.markets?.length) {
+        text += `Markeder:\n${data.markets.map((m: any) => `- **${m.name}**${m.city ? ` — ${m.city}` : ""}${m.nextMarketDay ? ` — neste markedsdag ${String(m.nextMarketDay.startAt).slice(0, 16).replace("T", " kl. ")}` : ""}\n  ${m.profileUrl}`).join("\n")}\n\n`;
+      }
+      if (data.count > 0 || !data.markets?.length) text += `Fant ${data.count} resultater:\n\n`;
 
       for (const r of data.results) {
         const a = r.agent;

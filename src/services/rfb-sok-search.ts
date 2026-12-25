@@ -14,6 +14,7 @@
 
 import { marketplaceRegistry, type DiscoverMeta } from "./marketplace-registry";
 import type { GeoResult } from "./geocoding-service";
+import { marketsAskedFor, producersBesideMarkets, type Market } from "./rfb-market-search";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, type ParsedSearch } from "./rfb-search-reading";
 
 export interface SokSearchInput {
@@ -32,6 +33,8 @@ export interface SokSearchInput {
 export interface SokSearchResult {
   /** discover()'s rows, at most 30, in the page's order. */
   results: any[];
+  /** The markets the text asks for by name («bondens marked oslo»), shown before `results`. */
+  markets: Market[];
   /** The place outside Norway the text names, or null (then `results` is empty). */
   outsideNorway: string | null;
   /** parseNaturalQuery's reading, with the place filled in. */
@@ -93,16 +96,21 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
   // discover() can widen a NAME search past our radius by itself, and the
   // ladder below never runs in that case (wasNameMatch short-circuits it).
   const discoverMeta: DiscoverMeta = {};
+  const markets = outsideNorway ? [] : marketsAskedFor(q, coords, "all");
   // Slice I-AA: a page whose unknown words match no product name
   // (meta.unmatchedTerms) is the producers near the place, not results: it
   // is shown as none, so the ladder below widens as for an empty page, and
   // it is not counted as discovered. unmatchedTerms is the last step's.
   const search = (stepQuery: typeof query, meta: DiscoverMeta) => {
-    const found = marketplaceRegistry.discover(stepQuery, meta, { trackDiscovery, countUnmatched: false });
+    const found = marketplaceRegistry.discover(stepQuery, meta, { trackDiscovery: trackDiscovery && markets.length === 0, countUnmatched: false });
     return meta.unmatchedTerms ? [] : found;
   };
   let results: any[] = outsideNorway ? [] : search(query, discoverMeta);
   let unmatchedTerms = discoverMeta.unmatchedTerms;
+  if (markets.length > 0) {
+    results = producersBesideMarkets(results, query, discoverMeta);
+    unmatchedTerms = undefined;
+  }
   let lastMeta = discoverMeta;
 
   // If discover returned name-matched results (relevanceScore≥0.9 +
@@ -116,8 +124,11 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
   // exact targets the user typed; widening geo would dilute them with
   // unrelated nearby producers (the bug Daniel hit on 2026-04-30 with
   // "Erga Gårdsutsalg": 7 random Trondheim hits instead of the 1 in Kleppe).
-  const MIN_RESULTS = 3;
-  let geoDropped = !!discoverMeta.geoRelaxed;
+  // A fylke (place.fylker) has no wider circle to try: its own producers,
+  // however few, or all of Norway when there are none.
+  const inFylke = !!place?.fylker;
+  const MIN_RESULTS = inFylke ? 1 : 3;
+  let geoDropped = !!discoverMeta.geoRelaxed && markets.length === 0;
   // dev-request 2026-09-06-rfb-sok-adjektiv-tags-er-hardt-filter: seeded
   // from the first call, but RE-CAPTURED at every ladder step below — see
   // the matching comment in /api/marketplace/search (marketplace.ts) for
@@ -125,12 +136,12 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
   // Slice I-AA: a tag dropped for a page shown as none is no news.
   let tagsDropped = !unmatchedTerms && !!discoverMeta.tagsRelaxed;
   let appliedRadiusKm = parsed.maxDistanceKm;
-  if (parsed.location && results.length < MIN_RESULTS && !heleNorge && !wasNameMatch) {
+  if (parsed.location && results.length < MIN_RESULTS && !heleNorge && !wasNameMatch && markets.length === 0) {
     // REVIEW FOLLOW-UP item 6: only ever WIDEN. This ladder is fixed at
     // [50,100,200], so a user who picked 100 km in the new radius control was
     // silently narrowed to 50 km on the first step. /api/marketplace/search
     // already got this guard; /sok is where the control actually lives.
-    const steps = [50, 100, 200].filter((r) => r > (parsed.maxDistanceKm ?? 0));
+    const steps = inFylke ? [] : [50, 100, 200].filter((r) => r > (parsed.maxDistanceKm ?? 0));
     for (const radius of steps) {
       if (results.length >= MIN_RESULTS) break;
       const expandedMeta: DiscoverMeta = {};
@@ -149,10 +160,10 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
       tagsDropped = !unmatchedTerms && !!noGeoMeta.tagsRelaxed;
     }
   }
-  if (geoDropped) appliedRadiusKm = undefined;
+  if (geoDropped || inFylke) appliedRadiusKm = undefined;
 
   return {
-    results, outsideNorway, parsed, place, proximityIntent, nameQuery,
+    results, markets, outsideNorway, parsed, place, proximityIntent, nameQuery,
     firstMeta: discoverMeta, lastMeta, unmatchedTerms, geoDropped, tagsDropped, appliedRadiusKm,
   };
 }

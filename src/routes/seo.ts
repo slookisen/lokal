@@ -19,6 +19,7 @@
 
 import { resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
 import express, { Router, Request, Response, NextFunction } from "express";
+import { createHash } from "node:crypto";
 import { RFB_CHATGPT_APP_URL, RFB_CLAUDE_CONNECTOR_URL } from "../config/distribution-channels";
 import { marketplaceRegistry, PRODUCT_CATEGORY_KEYWORDS, isPlaceWord, type DiscoverMeta } from "../services/marketplace-registry";
 import { safeHonestCatalogCount } from "../services/honest-count";
@@ -111,6 +112,7 @@ import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
 import {
   SALGSKANAL_CATEGORY_SLUGS,
   SALGSKANAL_CATEGORY_NAMES,
+  saysOwnFarmShop,
   type SalgskanalCategorySlug,
 } from "../services/salgskanal-matcher";
 import { addUtmParams, withRequestQuery } from "../utils/url-utm";
@@ -186,10 +188,8 @@ import { getPublishedProfileTranslations } from "../services/profile-translation
 // dev-request 2026-10-17-integrasjonstest-oppfolging, I-E: visible FAQ from the
 // FAQPage object (SD-01) and fylke-named place pages (SD-02).
 import { faqPairsFromJsonLd, renderFaqSection } from "../services/faq-section";
-import { cityToFylke, normaliseFylke, EQUIVALENCE_CLASSES } from "../services/norway-fylke";
-import { resolveFylke2024 } from "../services/fylke-2024-migration";
-import { FYLKE_BOUNDS, inBounds, sharedKommuneNameBounds, type Bounds } from "../services/fylke-bounds";
-import { isPlausibleNorwayCoord } from "../services/geo-distance";
+import { normaliseFylke, EQUIVALENCE_CLASSES } from "../services/norway-fylke";
+import { placeByName, producerPlaceFylke, type PlaceCoord } from "../services/producer-fylke";
 import {
   parseIsoOrSqlite,
   formatUpdatedPrettyNo,
@@ -2804,6 +2804,11 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     });
     const { outsideNorway, parsed, proximityIntent, nameQuery, unmatchedTerms, geoDropped, tagsDropped, appliedRadiusKm } = sok;
     const results = sok.results;
+    // The markets the text asks for («bondens marked oslo»), as rows before the producers.
+    const markets = sok.markets.map((m) => ({
+      id: m.id, name: m.name, city: m.city, description: m.description, categories: [], isVerified: false,
+      ...(m.distanceKm != null ? { location: { city: m.city, distanceKm: m.distanceKm } } : {}),
+    }));
     let geoPlaceLabel: string | undefined;
     if (!outsideNorway && !heleNorge) {
       if (hasBrowserCoords) geoPlaceLabel = lang === "en" ? "your location" : "din posisjon";
@@ -2818,7 +2823,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     // dev-request 2026-07-25 fix 0b: once the geo filter has been dropped, the
     // page may not keep claiming «Resultater filtrert etter sted» — it says
     // «Ingen treff nær <sted> — utvidet til hele Norge» instead.
-    const geoFiltered = !!parsed.location && !heleNorge && !geoDropped;
+    const geoFiltered = !!parsed.location && !heleNorge && !geoDropped && (results.length > 0 || markets.length === 0);
 
     // ── Total-count probe ─────────────────────────────────────
     // The display block above renders `results.length` (capped at 30) — but
@@ -2844,7 +2849,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       } catch { /* keep results.length as fallback */ }
     }
     const headerText = results.length >= totalCount
-      ? `${totalCount}${totalAtMax ? "+" : ""} ${lang === "en" ? "results" : "treff"}`
+      ? `${totalCount + markets.length}${totalAtMax ? "+" : ""} ${lang === "en" ? "results" : "treff"}`
       : `${lang === "en" ? "showing" : "viser"} ${results.length} ${lang === "en" ? "of" : "av"} ${totalCount}${totalAtMax ? "+" : ""}`;
 
     // ─── Fuzzy-match banner ──────────────────────────────────────
@@ -2869,7 +2874,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     // "[nær meg]": counted, but kept out of the top search terms.
     analyticsService.logWebSearch(req, Date.now() - searchStarted, {
       query: q.trim() || "[nær meg]",
-      resultCount: results.length,
+      resultCount: results.length + markets.length,
     });
 
     const searcherIsBot = parseUserAgent(req.get("user-agent") || "").isBot;
@@ -2892,7 +2897,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
 
     applyPublishedTranslations(results.map((r: any) => r.agent), lang);
     const newLook = isRfbListerV2Enabled() && lang === "no";
-    const resultCards = newLook ? "" : results.map((r: any) => producerCard(r.agent, r.matchReasons, lang)).join("");
+    const resultCards = newLook ? "" : markets.map((m) => producerCard(m, undefined, lang)).join("") + results.map((r: any) => producerCard(r.agent, r.matchReasons, lang)).join("");
 
     // REVIEW FOLLOW-UP item 7: on a coordinates-only search this used to build
     // `?q=&heleNorge=true`, which hits the "no q and no coords" branch at the
@@ -3021,7 +3026,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         tagsDropped ? `<p class="li2-merk" id="tagsRelaxedNote">${tagsRelaxedBody}</p>` : "",
         geoFiltered ? `<p class="li2-merk">Resultater filtrert etter sted. <a href="${escapeHtml(heleNorgeHref)}">Vis hele Norge</a></p>` : "",
       ].join(""),
-      rows: results.map((r: any) => listRow(r.agent)),
+      rows: [...markets, ...results.map((r: any) => r.agent)].map(listRow),
       food: results.length && parsed.categories?.length === 1 ? parsed.categories[0] : undefined,
       emptyHtml: `<p${nullNote ? ' id="searchNullNote"' : ""}>${nullNote ? escapeHtml(nullNote) : `Ingen resultater for ${queryLabel}`}</p><p><a href="${localizedPath("/", lang)}">Pr\u00f8v et annet s\u00f8k</a></p>${rfbSearchTipsHtml("no", q)}`,
       afterHtml: v2BrowseHtml,
@@ -3044,7 +3049,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       </div>
     </section>
     <section class="sec">
-      ${results.length > 0
+      ${results.length + markets.length > 0
         ? `<div class="results-grid">${resultCards}</div>`
         : `<div style="text-align:center;padding:48px 0;color:var(--g500);">
             ${emptyLine}
@@ -4811,10 +4816,11 @@ const CITY_CSS = `
 // lokale produsenter registrert i Vestland-området" as fact.
 //
 // A slug that names a current fylke now renders a fylke page: the producers
-// whose own place lies in that fylke. A place resolves through the SSB kommune
-// table (resolveFylke2024) and the curated town table (cityToFylke). When the
-// two disagree (Bø, Os: the same name in two fylker) or neither knows the
-// name, the producer is not placed; it is never guessed. A city value that is
+// whose own place lies in that fylke. The rule is producerPlaceFylke()
+// (services/producer-fylke.ts): the SSB kommune table, the curated town table
+// and Posten's register. When they disagree (Bø, Os: the same name in two
+// fylker) or none knows the name, the producer is not placed; it is never
+// guessed. A city value that is
 // itself a fylke name says nothing about where in the fylke the producer is
 // (and was wrong for Aarvik), so it places no one. Oslo is both a fylke and a
 // city and keeps its city page.
@@ -4834,64 +4840,14 @@ const CITY_CSS = `
 // placeSlugsForCity() is the one predicate for the route and the sitemap, so
 // the sitemap lists exactly the place pages that have producers.
 
+export { producerPlaceFylke };
+
 // The 2020-2023 merged names (Viken, Vestfold og Telemark, Troms og Finnmark)
 // are no longer fylker. EQUIVALENCE_CLASSES lists each merged name first.
 const LEGACY_MERGED_FYLKER: ReadonlySet<string> = new Set(EQUIVALENCE_CLASSES.map((cls) => cls[0]));
 
-interface PlaceByName {
-  fylke: string | null;
-  kommuneBounds: Bounds | undefined;
-}
-
-/** A producer's coordinate as the registry carries it (`agent.location`). */
-type PlaceCoord = { lat?: number | null; lng?: number | null } | null | undefined;
-
-// The caches are keyed by `agents.city` values or fylke names, bounded sets,
-// and the lookup tables behind them are static. The coordinate check is not
-// cached; it is a few comparisons.
-const placeByNameCache = new Map<string, PlaceByName>();
 const ownPlaceSlugCache = new Map<string, string | null>();
 const fylkePageSlugCache = new Map<string, string | null>();
-
-/**
- * What a `city` value says by itself: the fylke the two lookup tables give
- * it (null when they disagree or neither knows it), and the kommune's box
- * when the name is also a place in another fylke (fylke-bounds.ts). A
- * trailing " kommune" is not part of the name ("Lier kommune" -> "Lier").
- */
-function placeByName(city: string): PlaceByName {
-  const cached = placeByNameCache.get(city);
-  if (cached) return cached;
-  const name = city.trim().replace(/\s+kommune$/i, "");
-  let fylke: string | null = null;
-  if (name) {
-    const kommune = resolveFylke2024({ kommune: name });
-    const fromKommune = "fylke" in kommune ? kommune.fylke : null;
-    const fromTown = cityToFylke(name);
-    fylke = fromKommune && fromTown && fromKommune !== fromTown ? null : (fromKommune ?? fromTown);
-  }
-  const place = { fylke, kommuneBounds: name ? sharedKommuneNameBounds(name) : undefined };
-  placeByNameCache.set(city, place);
-  return place;
-}
-
-/**
- * The fylke a producer lies in, from its `city` value and its own coordinate,
- * or null when it cannot be placed without guessing: an unknown name, a name
- * the two tables put in different fylker, a fylke name rather than a place, a
- * coordinate outside the fylke's box, or a name that is also a place in
- * another fylke (fylke-bounds.ts) without a coordinate in that kommune's box.
- * Without a plausible coordinate the name decides.
- */
-export function producerPlaceFylke(city: string | null | undefined, coord?: PlaceCoord): string | null {
-  const { fylke, kommuneBounds } = placeByName(typeof city === "string" ? city : "");
-  if (!fylke) return null;
-  const lat = coord?.lat;
-  const lng = coord?.lng;
-  const located = isPlausibleNorwayCoord(lat, lng);
-  if (kommuneBounds) return located && inBounds(kommuneBounds, lat as number, lng as number) ? fylke : null;
-  return !located || inBounds(FYLKE_BOUNDS[fylke], lat as number, lng as number) ? fylke : null;
-}
 
 /**
  * The current fylke a place slug names ("vestland" -> "Vestland",
@@ -5126,7 +5082,8 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
       ? `<div class="sk-grid">${cards}</div>`
       : `<div class="sk-empty"><p>${emptyText}</p></div>`;
 
-    const title = `${name} — ${countLabel} | ${getConfig().display_name}`;
+    // «gårdsutsalg» is searched for as often as «gårdsbutikk», and is the same page.
+    const title = lang === "no" && slug === "gardsbutikk" ? `Gårdsutsalg og gårdsbutikker i Norge — ${countLabel}` : `${name} — ${countLabel} | ${getConfig().display_name}`;
     const metaDesc = `${intro} ${countLabel}.`;
 
     const jsonLd = {
@@ -6003,7 +5960,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
 
     recordAiPageDelivery(req, res, "ai_page_list", cityAgents.map((a: any) => a.id));
     res.send(shell(
-      t(lang, "city.title", { city: cityName }),
+      cityPageTitle(lang, cityName, cityAgents),
       t(lang, "city.description", { count: cityAgents.length, city: cityName }),
       content,
       { canonical: cityCanonicalUrl, jsonLd: jsonLdItems, extraCss: (newLook ? rfbListerV2Css() : CITY_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : "")) + (links ? pageLinksCss(newLook) : ""), lang, pathForAlternate: "/" + citySlug, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
@@ -6736,6 +6693,13 @@ export function buildBreadcrumbJsonLd(items: Array<{ name: string; url: string }
   };
 }
 
+/** Title of a place page: the words people search for. «gårdsutsalg» only where the name or text the page shows for a producer says it. */
+function cityPageTitle(lang: Lang, city: string, producers: readonly any[]): string {
+  if (lang !== "no") return t(lang, "city.title", { city });
+  const shop = producers.some((a) => saysOwnFarmShop(String(a.name || "")) || saysOwnFarmShop(cardDescription(a, "no")));
+  return `${shop ? "Lokalmat og gårdsutsalg" : "Lokalmat"} i ${city}${producers.length >= 3 ? ` — ${producers.length} produsenter` : ""}`;
+}
+
 // ─── dev-request 2026-07-19-en-produsentsider-engelsk-innhold ──────────────
 // /en/produsent/<slug> pages were reusing the NB <title> and meta-description
 // almost verbatim (Google flags them as thin duplicates of /produsent/<slug>).
@@ -6748,6 +6712,29 @@ export function buildBreadcrumbJsonLd(items: Array<{ name: string; url: string }
 // the dev-request spec.
 
 /**
+ * What a producer page shows that people search for next to the name, in the
+ * title's words: «åpningstider, adresse og varer». "" with fewer than two.
+ */
+export function titleFacts(has: { hours: boolean; address: boolean; products: boolean; phone: boolean }): string {
+  const words = [has.hours && "åpningstider", has.address && "adresse", has.products && "varer", has.phone && "telefon"].filter(Boolean).slice(0, 3) as string[];
+  return words.length < 2 ? "" : `${words.slice(0, -1).join(", ")} og ${words[words.length - 1]}`;
+}
+
+/** True when an address says where to go: a house number, not only the town and postcode or a PO box. */
+export function hasStreetAddress(address: unknown): boolean {
+  return typeof address === "string" && /\d/.test(address.replace(/\b(postboks|p\.?\s?b\.?)\s*\d+/gi, "").replace(/\b\d{4}(?=\s+\p{L}|\s*$)/gu, ""));
+}
+
+/**
+ * Half of the producer pages carry titleFacts() in the title, by their slug
+ * (A2A dev-request 2026-12-25-rfb-titler-etter-sok): the other half is what the
+ * clicks are compared with. A2A scripts/title-test-report.py splits the same way.
+ */
+export function inTitleTest(slug: string): boolean {
+  return createHash("sha256").update(slug).digest()[0] % 2 === 1;
+}
+
+/**
  * Producer-page <title>. NB output is unchanged. EN output gets a distinct
  * fallback suffix when cityName is empty, so an English page for a cityless
  * agent no longer renders a title byte-identical to the NB page's title.
@@ -6757,8 +6744,15 @@ export function buildProducerPageTitle(
   cityName: string,
   lang: Lang,
   updatedAtDate: Date | null,
-  now: Date = new Date()
+  now: Date = new Date(),
+  facts: string = ""
 ): string {
+  if (facts && lang === "no") {
+    const name = cityName ? nameForPlaceSentence(agentName, cityName) : agentName;
+    // «Bakeriet i Lom», not «Bakeriet i Lom i Lom».
+    const saysTown = !cityName || ` ${name.toLowerCase()}`.endsWith(` ${cityName.toLowerCase()}`);
+    return `${name}${saysTown ? "" : ` i ${cityName}`}: ${facts}`;
+  }
   let suffix: string;
   if (cityName) {
     suffix = t(lang, "producer.title_suffix", { city: cityName });
@@ -8919,7 +8913,9 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // try-block's scope — keeps this slice's diff isolated from the
     // unrelated related-producers try/catch.
     const primaryCategory = ((agent.categories as string[] | undefined) || [])[0] || "";
-    const pageTitle = buildProducerPageTitle(agent.name, cityName, lang, updatedAtDate);
+    const pageTitle = buildProducerPageTitle(agent.name, cityName, lang, updatedAtDate, new Date(), !inTitleTest(slugify(agent.name)) ? "" : titleFacts({
+      hours: hoursList.length > 0 || hoursText !== "", address: hasStreetAddress(k.address), products: productsList.length >= 3, phone: isDisplayablePhone(k.phone),
+    }));
     const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription || aboutAsMetaDescription(safeAbout), primaryCategory, productsList.length);
 
     recordAiPageDelivery(req, res, "ai_page_profile", [agent.id]);

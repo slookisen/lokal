@@ -141,12 +141,17 @@ export class MapLayer {
       });
     }, { passive: true, signal });
     let finger = false;
-    addEventListener("pointerdown", (e) => { finger = e.pointerType !== "mouse"; }, { passive: true, capture: true, signal });
+    let pressed;
+    addEventListener("pointerdown", (e) => {
+      finger = e.pointerType !== "mouse";
+      pressed = this.#under(e);
+    }, { passive: true, capture: true, signal });
     addEventListener("click", (e) => {
-      if (this.explorer?.justDragged()) return;
-      let thing = this.#under(e);
-      if (thing === undefined) return;
-      if (!finger) thing = this.pointed ?? thing; // the map glides a little: one gets the name one reads
+      const aimed = finger ? pressed : this.pointed; // the map may be moving: one gets the name one reads
+      pressed = null;
+      const under = this.explorer?.justDragged() ? undefined : this.#under(e);
+      if (under === undefined) return;
+      const thing = aimed ?? under;
       if (!thing) this.closeCard();
       else if (thing.at) this.explorer.goTo(thing.at);
       else if (thing !== this.card?.point) {
@@ -236,7 +241,7 @@ export class MapLayer {
     const r = clamp((nearestOf(point, this.placed, 3).at(-1)?.km ?? 0) * 0.03, this.explorer ? 0.24 : 0.3, 0.6);
     if (!narrow.matches) { // beside the light
       element.style.setProperty("--kx", `${Math.min(innerWidth - 372, innerWidth * spot[0] + 46)}px`);
-      element.style.setProperty("--ky", `${Math.max(80, innerHeight * spot[1] - 170)}px`);
+      element.style.setProperty("--ky", `${Math.max(24, innerHeight * (1 - spot[1]) - 200)}px`);
     }
     world.go({
       near: point, farm: point.id, light: { ids: [point.id], hit: 1.7, rest: 0.62 },
@@ -329,7 +334,7 @@ export class MapLayer {
     const { world } = this;
     const wanted = new Map();
     const r = world.shown?.r ?? 9;
-    if ((this.busy || this.townNames) && world.flying > 0.8) {
+    if ((this.busy || this.townNames) && (world.flying > 0.8 || (this.busy && world.close))) {
       const taken = [];
       for (const element of document.querySelectorAll(this.taken && !this.busy ? `${TAKEN},${this.taken}` : TAKEN)) {
         const b = element.getBoundingClientRect();
@@ -382,7 +387,15 @@ export class MapLayer {
     }
     for (const [key, n] of wanted) {
       const there = this.names.get(key);
-      if (there) { clearTimeout(there.leaving); there.leaving = 0; there.shown = true; continue; }
+      if (there) {
+        clearTimeout(there.leaving);
+        Object.assign(there, { leaving: 0, shown: true });
+        if (there.className !== n.className) { // the card is another farm's now
+          there.element.classList.toggle("kl-valgt", !!n.className);
+          Object.assign(there, { className: n.className, width: there.element.offsetWidth });
+        }
+        continue;
+      }
       const element = this.box.appendChild(make("span", `kl-navn ${n.className}`, n.text));
       element.translate = false;
       const made = { ...n, element, width: element.offsetWidth, shown: false, leaving: 0 };

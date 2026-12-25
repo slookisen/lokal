@@ -196,6 +196,19 @@ function hasCleanOccurrence(haystack: string, keyword: string): boolean {
   return idxs.some((i) => !hasNegationNear(haystack, i, keyword.length));
 }
 
+/**
+ * True when a text a page shows says the producer has a farm shop of its own:
+ * «gårdsbutikk» or «gårdsutsalg» in the singular («selger til gårdsbutikker» is
+ * someone else's), in a sentence that does not deny it, plan it, or name the
+ * shop as the place that sells the goods. Stricter than the category below,
+ * which also reads tags nobody sees: absent beats wrong in a page title.
+ */
+export function saysOwnFarmShop(shown: string): boolean {
+  return shown.normalize("NFC").toLowerCase().split(/[.!?…\n]+/).some((s) =>
+    /g[åa]rds?-?(butikk|utsalg)(?!er)/.test(s)
+    && !/(^|[^a-zæøå])(ikke|aldri|ingen|uten|bygger|planlegger|planer|snart|tidligere|nedlagt|stengt|hos|via|gjennom|leverer til|selger til|forhandle[a-zæøå]*)([^a-zæøå]|$)/.test(s));
+}
+
 /** True if any keyword from `aKeys` occurs within `window` characters of any
  * keyword from `bKeys` in `haystack`. */
 function withinProximity(haystack: string, aKeys: string[], bKeys: string[], window: number): boolean {
