@@ -50,7 +50,7 @@ export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
   const script = kart3dEntryUrl("produsenter");
   const forScript = {
     tekst: {
-      loading: SJEKK.loading, cardLead: SJEKK.cardLead, cardFailed: SJEKK.cardFailed, views: SJEKK.views, aiSearch: SJEKK.aiSearch,
+      loading: SJEKK.loading, cardLead: SJEKK.cardLead, cardFailed: SJEKK.cardFailed, noCard: SJEKK.noCard, views: SJEKK.views, aiSearch: SJEKK.aiSearch,
       missingLead: SJEKK.missingLead, missing: SJEKK.missing, notFound: SJEKK.notFound,
       B16: B.B16, K23: KJOPER_TEKST.K23, K24: KJOPER_TEKST.K24,
     },

@@ -3,6 +3,13 @@
 
 const MARKS = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*/g;
 
+/**
+ * What the page says when there is no card. 404: AI assistants get none for this profile, so trying again would not help.
+ * Anything else (the hourly limit, an error) may pass. `name` is missing on a page left before this was built.
+ */
+export const noCardText = (texts, status, name) =>
+  status === 404 && name ? texts.noCard.replace("{navn}", () => name) : texts.cardFailed;
+
 /** «a [b](https://c) **d**» as [{ text: "a " }, { text: "b", href: "https://c" }, …]. */
 export function readLine(line) {
   const parts = [];

@@ -322,6 +322,7 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
         if (payload !== null) { headers["content-type"] = o.form ? "application/x-www-form-urlencoded" : "application/json"; headers["content-length"] = String(Buffer.byteLength(payload)); }
         const req = http.request({ host: "127.0.0.1", port, path: p, method, headers }, (res) => {
           let data = "";
+          res.setEncoding("utf8"); // a letter can be split between two packets
           res.on("data", (c) => (data += c));
           res.on("end", () => { let json: any; try { json = JSON.parse(data); } catch { json = undefined; } resolve({ status: res.statusCode || 0, text: data, location: String(res.headers.location || ""), json }); });
         });
@@ -639,7 +640,7 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
     const phrases = newTexts.flatMap((t) => t.split("{navn}")).map((t) => t.replace(/^[\s.:]+|[\s.:]+$/g, "")).filter((t) => t.includes(" "));
     const alreadyThere = ["Med i AI-søk", "Vi fant ikke"]; // on main: a label in the owner's dashboard, and the start of another sentence («Vi fant ikke noe å fylle ut automatisk»)
     same([newTexts.length, phrases.filter((t) => !alreadyThere.includes(t)).filter((t) => raw.includes(t)), ["Sidevisninger", "Se kortet", "Henter …", "Ta over profilen", "Registrer deg selv", "tar to minutter", "tar et par minutter", "Prøv en annen skrivemåte"].filter((t) => raw.includes(t))],
-      [19, [], []], "s-02b (review S1): selger.html itself holds none of the texts of the check or of the link to the form");
+      [20, [], []], "s-02b (review S1): selger.html itself holds none of the texts of the check or of the link to the form");
     ok(phrases.includes("Se hva AI-assistenter får vite om gården din") && phrases.includes("Dette får en AI-assistent når noen spør om") && phrases.includes("Prøv en annen skrivemåte. Finner vi deg ikke da heller, står du trolig ikke oppført ennå")
       && phrases.includes("La oss lage profilen for deg") && phrases.includes("Det er gratis og tar et par minutter"), "s-02c: the texts that are looked for are the approved ones (P4-02, P4-03: approved 2026-12-18)");
     const line = sjekk.selgerFlagsScript({ ...bothOn });
@@ -728,6 +729,18 @@ export async function runProdusentloftetP4Tests(opts: { log?: boolean } = {}): P
         same(visibleText(page.el("aiSjekkSlot").innerHTML), "Vi fikk ikke hentet kortet akkurat nå. Prøv igjen om litt.", `s-30: ${label} from the check: a line says the card could not be fetched`);
         same(page.context.aiSjekkClaimSource(bare, "organic"), "organic", `s-30b: ${label}: no card was shown, so a take-over is not counted as the check`);
       }
+    }
+    {
+      // AI assistants get no card for the profile (the owner's choice): trying again would not help, so the page says what is so.
+      const named = matches.map((m: any) => ({ ...m, name: "$& <b>Gård</b>" }));
+      const page = runPage(flagsOn + script, async (url: string) => (String(url).includes("/find-match") ? jsonResponse({ success: true, matches: named }) : jsonResponse({ success: false, error: "Agent ikke funnet" }, 404)), { pathname: "/selger" });
+      page.el("findName").value = "Testgården";
+      page.el("btnFind").click();
+      await settle();
+      const panel = page.el("aiSjekkSlot").innerHTML;
+      ok(panel.includes(">AI-assistenter får ikke kortet til $&amp; &lt;b&gt;Gård&lt;/b&gt; fra oss nå. Enten er det slått av under «Mine valg», eller så er profilen ny og ikke gjennomgått ennå.</p>") && !panel.includes("Prøv igjen"),
+        `s-31: 404 from the check: the page says so, with the name as text (${panel})`);
+      same(page.context.aiSjekkClaimSource(bare, "organic"), "organic", "s-31b: 404: no card was shown, so a take-over is not counted as the check");
     }
     {
       const page = runPage(`var __SELGER_FLAGS = ${JSON.stringify(sjekk.selgerFlags(sjekkOn))};\n` + script, pageFetch([], cardBody), { pathname: "/selger" });

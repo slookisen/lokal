@@ -174,6 +174,16 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
     for (const judged of [0.01, 1, 0.01]) for (const gap of [1, 1, 1, 1, 1, 1, 1, judged]) blinking.frame(gap);
     ok(gaveUp === 0, "m4k: a sign that the browser holds back wipes out an earlier sign of a slow machine", gaveUp);
 
+    // ── m5b: what the farm check says without a card ──
+    {
+      const { noCardText } = require("./kortet.js") as { noCardText: (texts: Record<string, string>, status: number | undefined, name?: string) => string };
+      const texts = { noCard: "Ikke {navn}.", cardFailed: "Prøv igjen." };
+      ok(noCardText(texts, 404, "$& Gård") === "Ikke $& Gård.", "m5b: 404: the profile's own name, as it is written");
+      ok([429, 500, undefined].every((status) => noCardText(texts, status, "Gård") === "Prøv igjen.") && noCardText(texts, 404) === "Prøv igjen.", "m5b: anything else may pass, and a 404 without a name says no more than before");
+      const page = fs.readFileSync(path.join(__dirname, "produsenter.js"), "utf8");
+      ok(page.includes("if (!ok) { message.textContent = noCardText(T, status, name); return; }"), "m5b: the page asks it");
+    }
+
     // ── m6 ──
     const { randomFrom, straw } = require("./aker.js");
     const row = (seed: number) => { const r = randomFrom(seed); return Array.from({ length: 500 }, r); };

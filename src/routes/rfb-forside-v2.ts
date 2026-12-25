@@ -457,7 +457,7 @@ export function renderRfbForsideV2(i: RfbForsideV2Input): string {
               navigator.geolocation.getCurrentPosition(function(pos){
                 var sel = document.getElementById('homeRadius');
                 var r = (sel && sel.value) || '30';
-                window.location.href = ${JSON.stringify(i.searchAction)} + '?lat=' + pos.coords.latitude + '&lng=' + pos.coords.longitude + '&radius=' + encodeURIComponent(r);
+                window.location.href = ${JSON.stringify(i.searchAction)} + '?lat=' + pos.coords.latitude.toFixed(3) + '&lng=' + pos.coords.longitude.toFixed(3) + '&radius=' + encodeURIComponent(r);
               }, function(){
                 b.textContent = ${JSON.stringify(T.denied)};
                 b.disabled = false;

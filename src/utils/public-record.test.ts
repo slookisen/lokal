@@ -7,6 +7,7 @@
  *   p1  the functions alone
  *   p2  what is stored: no position in the log, whoever writes
  *   p3  what is shown of rows stored before: every open reader
+ *   p4  the one-time clean-up of what was stored before (services/stored-positions.ts)
  *   p5  an A2A search near a position, all the way
  */
 import http from "http";
@@ -18,7 +19,9 @@ const LAT = 59.91234, LNG = 10.75678;
 const BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Secret/1.0";
 const MAIL = "kari@example.org", PHONE = "91234567";
 /** Nothing of the asker: the position to any precision that means a place, the browser, the e-mail address, the phone number. */
-const LEAK = /59\.9|10\.75|Mozilla|Secret\/|kari@example\.org|91234567(?!-)|77\.123456|near-gard/;
+// Not a clock: 15:59:10.756 is a time, "lng":10.75 is a position.
+const POSITION = /(?<!\d\d:\d\d:)(?:59\.9|10\.75)/;
+const LEAK = /(?<!\d\d:\d\d:)(?:59\.9|10\.75)|Mozilla|Secret\/|kari@example\.org|91234567(?!-)|77\.123456|near-gard/;
 
 export async function runPublicRecordTests(): Promise<Summary> {
   const failures: string[] = [];
@@ -87,11 +90,11 @@ export async function runPublicRecordTests(): Promise<Summary> {
     interactionLogger.log("discover", { query: JSON.stringify(parsed), metadata: { query: parsed }, matchedAgentIds: ids, resultCount: 2 });
     const rows = db.prepare("SELECT query, metadata, matched_agent_ids AS ids, result_count AS n FROM interactions ORDER BY rowid DESC LIMIT 2").all() as Array<{ query: string; metadata: string; ids: string; n: number }>;
     ok(rows.every((r) => r.ids === "[]" && r.n === 2), "p2d: how many producers matched near it, not which", rows);
-    ok(rows.length === 2 && rows.every((r) => !/59\.9|10\.75/.test(r.query + r.metadata)) && rows.some((r) => r.metadata.includes('"geoSource":"browser"')), "p2a: the log keeps that a position was given, never the position", rows);
+    ok(rows.length === 2 && rows.every((r) => !POSITION.test(r.query + r.metadata)) && rows.some((r) => r.metadata.includes('"geoSource":"browser"')), "p2a: the log keeps that a position was given, never the position", rows);
     ok(live.length === 2 && !live.some((line) => LEAK.test(line)), "p2b: nor does the live event", live);
     const started = conversationService.startConversation({ sellerAgentId: "pr-gard", queryText: JSON.stringify(parsed), source: "a2a", autoRespond: false });
     const kept = JSON.stringify([db.prepare("SELECT * FROM conversations WHERE id = ?").get(started.id), db.prepare("SELECT * FROM messages WHERE conversation_id = ?").all(started.id)]);
-    ok(kept.includes("honey") && !/59\.9|10\.75/.test(kept), "p2c: a conversation started by a structured query keeps the query without the position", kept);
+    ok(kept.includes("honey") && !POSITION.test(kept), "p2c: a conversation started by a structured query keeps the query without the position", kept);
 
     // ── p3 ──
     const structured = JSON.stringify(parsed);
@@ -168,7 +171,35 @@ export async function runPublicRecordTests(): Promise<Summary> {
     const seen = JSON.parse((await read("POST", "/a2a", { jsonrpc: "2.0", id: 2, method: "tasks/get", params: { id: reply.task.id } })).text).result.task;
     ok(seen.status?.state === "completed" && !("params" in seen) && JSON.stringify(seen.result) === '{"type":"discovery","count":1}', "p5b: a stranger with the task's id gets how it went and how many", seen);
     const stored = JSON.stringify([db.prepare("SELECT * FROM tasks WHERE id = ?").get(reply.task.id), db.prepare("SELECT * FROM interactions WHERE type = 'search' AND metadata LIKE ?").all(`%${reply.task.id}%`)]);
-    ok(!/59\.9|10\.75|distanceKm|near-gard/.test(stored) && stored.includes("honey"), "p5c: and no more than that is stored", stored);
+    ok(!POSITION.test(stored) && !/distanceKm|near-gard/.test(stored) && stored.includes("honey"), "p5c: and no more than that is stored", stored);
+
+    // ── p4 ──
+    const { clearStoredPositions } = require("../services/stored-positions") as typeof import("../services/stored-positions");
+    const all = () => ["interactions", "conversations", "messages", "tasks"].map((table) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as Array<Record<string, unknown>>);
+    oldLog.run("old-3", "ost i Voss", '{"note":"latin","latest":1,"near":"Voss"}', '["far-gard"]', now);
+    oldLog.run("old-4", "x", '{"lat":59.9', '["near-gard"]', now);
+    oldLog.run("old-6", "x", JSON.stringify({ query: { userLat: LAT, Location: [LAT, LNG] } }), '["near-gard"]', now);
+    oldLog.run("old-5", "x", JSON.stringify({ query: { bounds: { north: LAT, east: LNG } } }), '["near-gard"]', now);
+    db.prepare("INSERT INTO interactions (id, type, query, ip_hash, created_at) VALUES ('hash-1', 'search', 'ost', 'aaaa', '2026-09-24T18:00:00.000Z'), ('hash-2', 'search', 'ost', 'bbbb', '2026-09-26T18:00:00.000Z')").run();
+    db.prepare("INSERT INTO contact_clicks (agent_id, kind, session_id, created_at) VALUES ('pr-gard', 'tel', 'aaaa:Mozilla/5.0', '2026-09-24 18:00:00'), ('pr-gard', 'tel', 'bbbb:cccc', '2026-09-26 18:00:00')").run();
+    db.prepare("INSERT INTO tasks (id, method, params, result, status, created_at, updated_at) VALUES ('task-2', 'message/send', ?, '{\"agents\":[{\"id\":\"near-gard\"', 'completed', ?, ?), ('task-3', 'message/send', '{\"message\":{\"text\":\"ost\"}}', '{\"count\":1,\"agents\":[{\"id\":\"far-gard\"}]}', 'completed', ?, ?)").run(JSON.stringify({ message: { text: structured } }), now, now, now, now);
+    db.prepare("UPDATE agents SET lat = ?, lng = ? WHERE id = 'pr-gard'").run(LAT, LNG);
+    const was = all();
+    same(clearStoredPositions(db as any), { interactions: 4, conversations: 1, messages: 1, tasks: 2, addressHashes: 2 }, "p4a: only the rows that hold a position are changed, and the hashes from before the salt");
+    const is = all(), text = JSON.stringify(is);
+    const of = (id: string) => is.flat().find((row) => row.id === id)!;
+    ok(!POSITION.test(text) && !text.includes("77.123456"), "p4b: no position is left, a cut row and a text inside a task included, nor a distance from one", /.{120}(?:(?<!\d\d:\d\d:)(?:59\.9|10\.75)|77\.123456)/.exec(text)?.[0]);
+    const without = (rows: typeof was, columns: string[]) => rows.map((table) => table.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !columns.includes(key)))));
+    const touched = ["query", "metadata", "matched_agent_ids", "ip_hash", "query_text", "content", "params", "result"];
+    same(without(is, touched), without(was, touched), "p4c: no row is lost, and nothing else in them is changed");
+    ok(JSON.stringify(is[2]).includes("Secret/1.0") && JSON.stringify(is[3]).includes(MAIL) && JSON.stringify(is[1]).includes("honey"), "p4d: the words of a search and our own traffic class are as they were");
+    same(db.prepare("SELECT lat, lng FROM agents WHERE id = 'pr-gard'").get(), { lat: LAT, lng: LNG }, "p4e: a producer's own position is left alone");
+    same(clearStoredPositions(db as any), { interactions: 0, conversations: 0, messages: 0, tasks: 0, addressHashes: 0 }, "p4f: a second run finds nothing");
+    ok(!!db.prepare("SELECT 1 FROM migrations WHERE name = 'clear_stored_search_positions_v1'").get(), "p4g: it is run once, when the database is opened");
+    same(["old-1", "old-4", "old-5", "old-6", "old-2", "old-3"].map((id) => of(id).matched_agent_ids), ["[]", "[]", "[]", "[]", '["far-gard"]', '["far-gard"]'], "p4h: near a position: not which producers matched; any other search keeps them");
+    same([task, "task-2", "task-3"].map((id) => of(id).result), ['{"type":"discovery","count":1}', null, '{"count":1,"agents":[{"id":"far-gard"}]}'], "p4i: nor in the answer that was stored");
+    same(["hash-1", "hash-2"].map((id) => of(id).ip_hash), [null, "bbbb"], "p4j: a hash made with the salt stays");
+    same(db.prepare("SELECT kind, session_id AS s FROM contact_clicks ORDER BY id").all(), [{ kind: "tel", s: null }, { kind: "tel", s: "bbbb:cccc" }], "p4k: so with the contact clicks, and no click is lost");
   } catch (e) {
     ok(false, "the public-record tests threw", (e as Error).stack);
   } finally {

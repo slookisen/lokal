@@ -3141,7 +3141,7 @@
       return html + '</div>';
     }
 
-    async function showAiSjekk(agentId, isClaimed) {
+    async function showAiSjekk(agentId, isClaimed, agentName) {
       var slot = document.getElementById('aiSjekkSlot');
       if (!slot) return;
       var failed = '<p id="aiSjekkFailed" role="status" style="color:var(--gray-500);font-size:0.9rem;margin-top:1rem;">' + escHtml(SELGER_T.cardFailed) + '</p>';
@@ -3151,6 +3151,10 @@
         var d = null;
         try { d = await resp.json(); } catch (e) { d = null; }
         // The check answered no (the hourly limit, a profile that is not shown, an error): say so instead of an empty space.
+        if (resp.status === 404 && SELGER_T.noCard && agentName) {
+          slot.innerHTML = '<p id="aiSjekkNoCard" role="status" style="color:var(--gray-700);font-size:0.95rem;margin-top:1rem;">' + escHtml(String(SELGER_T.noCard).replace('{navn}', function() { return agentName; })) + '</p>';
+          return;
+        }
         if (!resp.ok || !d || !d.success) { slot.innerHTML = failed; return; }
         aiSjekkShown[d.agentId] = true;
         // «Eid» in the list means somebody has taken the profile over: no take-over button then.
@@ -3204,7 +3208,7 @@
               : '<button class="btn btn-primary" style="padding:6px 16px;font-size:0.85rem;" data-claim-id="' + escHtml(m.id) + '" data-claim-name="' + escHtml(m.name || '') + '">Dette er min butikk</button>';
             // P4: a button that opens the check for this profile (only while the check is switched on).
             if (SELGER_FLAGS.aiSjekk) {
-              claimBtn += '<button class="btn btn-secondary" style="padding:6px 16px;font-size:0.85rem;margin-top:6px;display:block;" data-sjekk-id="' + escHtml(m.id) + '" data-sjekk-claimed="' + (m.isClaimed ? '1' : '') + '">' + escHtml(SELGER_T.showCard) + '</button>';
+              claimBtn += '<button class="btn btn-secondary" style="padding:6px 16px;font-size:0.85rem;margin-top:6px;display:block;" data-sjekk-id="' + escHtml(m.id) + '" data-sjekk-name="' + escHtml(m.name || '') + '" data-sjekk-claimed="' + (m.isClaimed ? '1' : '') + '">' + escHtml(SELGER_T.showCard) + '</button>';
             }
 
             matchList.innerHTML += '<div style="display:flex;align-items:center;justify-content:space-between;padding:1rem;background:var(--gray-50);border-radius:12px;margin-bottom:0.5rem;border:1px solid var(--gray-200);">'
@@ -3227,10 +3231,10 @@
             matchList.innerHTML += '<div id="aiSjekkSlot"></div>';
             matchList.querySelectorAll('[data-sjekk-id]').forEach(function(btn) {
               btn.addEventListener('click', function() {
-                showAiSjekk(this.getAttribute('data-sjekk-id'), this.getAttribute('data-sjekk-claimed') === '1');
+                showAiSjekk(this.getAttribute('data-sjekk-id'), this.getAttribute('data-sjekk-claimed') === '1', this.getAttribute('data-sjekk-name'));
               });
             });
-            if (data.matches.length === 1) showAiSjekk(data.matches[0].id, !!data.matches[0].isClaimed);
+            if (data.matches.length === 1) showAiSjekk(data.matches[0].id, !!data.matches[0].isClaimed, data.matches[0].name);
           }
 
           // Claim button handlers (using addEventListener, not onclick)
