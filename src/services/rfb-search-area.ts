@@ -17,7 +17,7 @@
  */
 
 import { NORWEGIAN_SEARCH_AREAS } from "../config/norway-search-areas";
-import { RFB_SEARCH_DISTRICTS, type RfbSearchDistrict } from "../config/rfb-search-districts";
+import { RFB_SEARCH_DISTRICTS, RFB_TOWN_PARTS, type RfbSearchDistrict } from "../config/rfb-search-districts";
 import { FYLKE_BOUNDS } from "./fylke-bounds";
 import { officialPoststedFylker } from "./norway-postnummer";
 import {
@@ -38,13 +38,36 @@ export interface SearchAreaHit {
 
 let gazetteer: PlaceGazetteer | null = null;
 
-/** Every place name the food search knows: the official ones, the parts of the country and the districts. */
+/** Every place name the food search knows: the official ones, the parts of the country, the districts and the parts of a town. */
 export function rfbPlaceGazetteer(): PlaceGazetteer {
   // «Oppland» is the old fylke in a search, not the poststed of that name in Trøndelag.
   return (gazetteer ??= buildNorwegianGazetteer([...officialPoststedFylker().keys()].filter((p) => placeKey(p) !== "oppland"), {
     landsdeler: NORWEGIAN_SEARCH_AREAS.landsdeler,
-    byomrader: RFB_SEARCH_DISTRICTS.map((d) => ({ name: d.name, aliases: d.aliases ?? [], places: [d.name], source: "config/rfb-search-districts.ts" })),
+    byomrader: [...RFB_SEARCH_DISTRICTS, ...RFB_TOWN_PARTS].map((d) => ({ name: d.name, aliases: d.aliases ?? [], places: [d.name], source: "config/rfb-search-districts.ts" })),
   }));
+}
+
+const townPartKeys: ReadonlySet<string> = new Set(RFB_TOWN_PARTS.flatMap((d) => [d.name, ...(d.aliases ?? [])].map(placeKey)));
+
+/** True for a part of a town that is no poststed or kommune too: «Tøyen», but not «Heimdal». */
+export function isOnlyTownPart(word: string): boolean {
+  const k = placeKey(word);
+  const g = rfbPlaceGazetteer();
+  return townPartKeys.has(k) && !g.poststeder.has(k) && !g.kommuner.has(k);
+}
+
+/** A name search for a part of a town looks this far: «Grønland» finds the shops named after it that stand a few km away. */
+const TOWN_PART_NAME_KM = 30;
+
+/** The radius of a search around the place its text names; `nameQuery` is the parser's `_nameQuery`. */
+export function searchRadiusKm(place: { radiusKm: number }, nameQuery: unknown): number {
+  return typeof nameQuery === "string" && nameQuery.split(" ").some(isOnlyTownPart) ? Math.max(place.radiusKm, TOWN_PART_NAME_KM) : place.radiusKm;
+}
+
+/** The poststeder and kommuner `text` names, in its order: «Oppdal» in «Bjørndal Oppdal». */
+export function officialPlacesIn(text: string): string[] {
+  return detectPlaces(tokenize(text), rfbPlaceGazetteer(), { notAlone: FILLER_WORDS })
+    .filter((m) => m.kind === "poststed" || m.kind === "kommune").sort((a, b) => a.start - b.start).map((m) => m.phrase);
 }
 
 const districtByName: ReadonlyMap<string, RfbSearchDistrict> = new Map(RFB_SEARCH_DISTRICTS.map((d) => [d.name, d]));
@@ -63,9 +86,9 @@ function around(fylker: readonly string[]): { lat: number; lng: number; radiusKm
 }
 
 /**
- * The area `text` names, or null: none, or a town, kommune or region in it is
- * the closer answer («Hønefoss, Buskerud») and the place lookup decides as
- * before. Several fylker are read together («Agder og Rogaland»); a district
+ * The area `text` names, or null: none, or a town, a part of one, a kommune or
+ * a region in it is the closer answer («Hønefoss, Buskerud») and the place
+ * lookup decides as before. Several fylker are read together («Agder og Rogaland»); a district
  * goes before a fylke («Toten, Innlandet»).
  */
 export function searchAreaIn(text: string): SearchAreaHit | null {

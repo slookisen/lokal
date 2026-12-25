@@ -67,6 +67,7 @@ import { buildRequestMeta } from "../services/conversation-service";
 import { isMcpInitializeRequestBody, sendMcpSessionNotFound } from "../services/mcp-session-protocol";
 import { serveMcpRequestWithoutSession, shouldServeUnknownMcpIdStateless, TerminatedMcpIds } from "../services/mcp-stale-id-recovery";
 import { foreignPlaceIn } from "../services/outside-norway";
+import { searchRadiusKm } from "../services/rfb-search-area";
 import { recordMcpDelivery } from "../services/profile-ai-deliveries";
 import { searchCountable } from "../services/search-tracking";
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
@@ -977,7 +978,7 @@ export async function enrichParsedWithGeo(
     const geo = await placeInSearch(parsed, query);
     if (geo) {
       parsed.location = { lat: geo.lat, lng: geo.lng };
-      parsed.maxDistanceKm = geo.radiusKm;
+      parsed.maxDistanceKm = searchRadiusKm(geo, (parsed as any)._nameQuery);
       if (geo.fylker) (parsed as any)._fylker = geo.fylker;
       return formatPlaceLabel(geo.name);
     }

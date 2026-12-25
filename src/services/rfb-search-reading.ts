@@ -31,6 +31,7 @@
 import { foldProducerName, marketplaceRegistry, type DiscoverMeta, type NamedProducers } from "./marketplace-registry";
 import { geocodingService, isHamletType, type GeoResult } from "./geocoding-service";
 import { foreignPlaceIn } from "./outside-norway";
+import { searchRadiusKm } from "./rfb-search-area";
 import { DiscoveryQuerySchema, type DiscoveryQuery } from "../models/marketplace";
 
 /** parseNaturalQuery's reading of a search. */
@@ -85,7 +86,7 @@ export async function geocodeSearchPlace(parsed: ParsedSearch, text: string): Pr
   }
   if (place) {
     parsed.location = { lat: place.lat, lng: place.lng };
-    parsed.maxDistanceKm = place.radiusKm;
+    parsed.maxDistanceKm = searchRadiusKm(place, (parsed as Record<string, unknown>)._nameQuery);
     if (place.fylker) (parsed as Record<string, unknown>)._fylker = place.fylker;
   }
   return place;
