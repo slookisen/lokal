@@ -112,6 +112,7 @@ import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
 import {
   SALGSKANAL_CATEGORY_SLUGS,
   SALGSKANAL_CATEGORY_NAMES,
+  saysOwnFarmShop,
   type SalgskanalCategorySlug,
 } from "../services/salgskanal-matcher";
 import { addUtmParams, withRequestQuery } from "../utils/url-utm";
@@ -6005,7 +6006,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
 
     recordAiPageDelivery(req, res, "ai_page_list", cityAgents.map((a: any) => a.id));
     res.send(shell(
-      cityPageTitle(lang, cityName, cityAgents.map((a: any) => a.id)),
+      cityPageTitle(lang, cityName, cityAgents),
       t(lang, "city.description", { count: cityAgents.length, city: cityName }),
       content,
       { canonical: cityCanonicalUrl, jsonLd: jsonLdItems, extraCss: (newLook ? rfbListerV2Css() : CITY_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : "")) + (links ? pageLinksCss(newLook) : ""), lang, pathForAlternate: "/" + citySlug, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
@@ -6738,11 +6739,11 @@ export function buildBreadcrumbJsonLd(items: Array<{ name: string; url: string }
   };
 }
 
-/** Title of a place page: the words people search for. «gårdsutsalg» only where a producer there has one. */
-function cityPageTitle(lang: Lang, city: string, ids: readonly string[]): string {
+/** Title of a place page: the words people search for. «gårdsutsalg» only where the name or text the page shows for a producer says it. */
+function cityPageTitle(lang: Lang, city: string, producers: readonly any[]): string {
   if (lang !== "no") return t(lang, "city.title", { city });
-  const what = matLandingChannels(ids).gardsbutikk > 0 ? "Lokalmat og gårdsutsalg" : "Lokalmat";
-  return `${what} i ${city}${ids.length >= 3 ? ` — ${ids.length} produsenter` : ""}`;
+  const shop = producers.some((a) => saysOwnFarmShop(String(a.name || "")) || saysOwnFarmShop(cardDescription(a, "no")));
+  return `${shop ? "Lokalmat og gårdsutsalg" : "Lokalmat"} i ${city}${producers.length >= 3 ? ` — ${producers.length} produsenter` : ""}`;
 }
 
 // ─── dev-request 2026-07-19-en-produsentsider-engelsk-innhold ──────────────
@@ -6763,6 +6764,11 @@ function cityPageTitle(lang: Lang, city: string, ids: readonly string[]): string
 export function titleFacts(has: { hours: boolean; address: boolean; products: boolean; phone: boolean }): string {
   const words = [has.hours && "åpningstider", has.address && "adresse", has.products && "varer", has.phone && "telefon"].filter(Boolean).slice(0, 3) as string[];
   return words.length < 2 ? "" : `${words.slice(0, -1).join(", ")} og ${words[words.length - 1]}`;
+}
+
+/** True when an address says where to go: a house number, not only the town and postcode or a PO box. */
+export function hasStreetAddress(address: unknown): boolean {
+  return typeof address === "string" && /\d/.test(address.replace(/\b(postboks|p\.?\s?b\.?)\s*\d+/gi, "").replace(/\b\d{4}(?=\s+\p{L}|\s*$)/gu, ""));
 }
 
 /**
@@ -6787,7 +6793,12 @@ export function buildProducerPageTitle(
   now: Date = new Date(),
   facts: string = ""
 ): string {
-  if (facts && lang === "no") return `${cityName ? `${nameForPlaceSentence(agentName, cityName)} i ${cityName}` : agentName}: ${facts}`;
+  if (facts && lang === "no") {
+    const name = cityName ? nameForPlaceSentence(agentName, cityName) : agentName;
+    // «Bakeriet i Lom», not «Bakeriet i Lom i Lom».
+    const saysTown = !cityName || ` ${name.toLowerCase()}`.endsWith(` ${cityName.toLowerCase()}`);
+    return `${name}${saysTown ? "" : ` i ${cityName}`}: ${facts}`;
+  }
   let suffix: string;
   if (cityName) {
     suffix = t(lang, "producer.title_suffix", { city: cityName });
@@ -8936,7 +8947,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // unrelated related-producers try/catch.
     const primaryCategory = ((agent.categories as string[] | undefined) || [])[0] || "";
     const pageTitle = buildProducerPageTitle(agent.name, cityName, lang, updatedAtDate, new Date(), !inTitleTest(slugify(agent.name)) ? "" : titleFacts({
-      hours: hoursList.length > 0 || hoursText !== "", address: Boolean(k.address), products: productsList.length >= 3, phone: isDisplayablePhone(k.phone),
+      hours: hoursList.length > 0 || hoursText !== "", address: hasStreetAddress(k.address), products: productsList.length >= 3, phone: isDisplayablePhone(k.phone),
     }));
     const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription, primaryCategory, productsList.length);
 
