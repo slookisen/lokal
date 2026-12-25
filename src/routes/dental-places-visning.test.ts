@@ -49,6 +49,8 @@
  * Wired into tests/test.ts via runDentalPlacesVisningTests().
  */
 
+import { isNorwegianHolidayOrEve } from "../utils/norwegian-holidays";
+
 export interface TestSummary {
   passed: number;
   failed: number;
@@ -187,7 +189,7 @@ export async function runDentalPlacesVisningTests(opts: { log?: boolean } = {}):
     // ── Fixture ───────────────────────────────────────────────────────────
     const add = (row: Record<string, unknown>, extra: Record<string, unknown>): string => {
       const id = store.createDentalAgent({ poststed: "OSLO", fylke: "Oslo", postnummer: "0150", ...row } as any);
-      const cols: Record<string, unknown> = { catalog_class: "klinikk", lat: 59.9133, lng: 10.7389, geocode_source: "kartverket", ...extra };
+      const cols: Record<string, unknown> = { catalog_class: "klinikk", organisasjonsform: "AS", lat: 59.9133, lng: 10.7389, geocode_source: "kartverket", ...extra };
       const json = (v: unknown) => (v !== null && typeof v === "object" ? JSON.stringify(v) : v);
       db.prepare(`UPDATE dental_agents SET ${Object.keys(cols).map((c) => `${c} = @${c}`).join(", ")} WHERE id = @id`)
         .run({ ...Object.fromEntries(Object.entries(cols).map(([k, v]) => [k, json(v)])), id });
@@ -354,7 +356,8 @@ export async function runDentalPlacesVisningTests(opts: { log?: boolean } = {}):
           ok(card !== "" && !card.includes("tel:") && !card.includes("Åpent nå") && !card.includes("Stengt nå"), `W1 ${path} ${label}: the card has no phone and no open-now badge`);
         }
         const cardC = cardOf(html, C.navn);
-        ok(cardC.includes(`tel:${C.telefon}`) && /badge-(?:open|closed)/.test(cardC), `W2 ${path} C: the corroborated card keeps phone and open-now badge`);
+        // On a public holiday the hours claim nothing, so no card has the badge (dental-aapent-naa-oslo.test.ts, H).
+        ok(cardC.includes(`tel:${C.telefon}`) && /badge-(?:open|closed)/.test(cardC) === !isNorwegianHolidayOrEve(new Date()), `W2 ${path} C: the corroborated card keeps phone and open-now badge`);
         ok(cardOf(html, D.navn).includes("tel:22110044") && !/badge-(?:open|closed)/.test(cardOf(html, D.navn)), `W3 ${path} D: phone shown, hours marked wrong have no badge`);
       }
       const related = htmlC.slice(htmlC.indexOf("Flere tannleger i"));

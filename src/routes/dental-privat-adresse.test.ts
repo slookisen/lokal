@@ -49,6 +49,13 @@
  *       address; public REST keeps field_provenance less its entries; the
  *       REST answers that show such a clinic are Cache-Control: private,
  *       Vary: Origin, X-Admin-Key, and the others as on main.
+ *   L   positions (A2A dev-request
+ *       2026-12-25-finn-tannlege-porselen-ny-nettside, Daniel 2026-12-25): no
+ *       surface gives a sole proprietorship's coordinates, whether its address
+ *       is shown or not, nor those of N3, which has no organisasjonsform and
+ *       can be one. The Google Maps link stays where the page shows the
+ *       address, as a search for it; there is none when the address is hidden.
+ *       A company's coordinates and link are as before.
  *   N   no DB write: the stored rows are unchanged after every surface.
  *
  * Harness as dental-places-visning.test.ts (in-memory dental DB, MCP over a
@@ -402,6 +409,9 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
     const C1 = { navn: "Tannlege Stolleiesen", org_nr: "918770010", organisasjonsform: "ENK", telefon: "+4722330010", adresse: "c/o Byprøve Tannklinikk AS, Klinikkgata 10" };
     const idC1 = add(C1, { field_provenance: { address: [src("brreg", C1.adresse)] } });
     const ids = [idE1, idE2, idE3, idE4, idE5, idN1, idN2, idN3, idC1, idG];
+    // L: a point of its own for each, so a leak names the clinic.
+    const point = (id: string): [number, number] => [59.91 + ids.indexOf(id) / 1000 + 0.00037, 10.73 + ids.indexOf(id) / 1000 + 0.00041].map((x) => Number(x.toFixed(5))) as [number, number];
+    for (const id of ids) db.prepare("UPDATE dental_agents SET lat = ?, lng = ?, geocode_source = 'kartverket', geocode_confidence = 'high' WHERE id = ?").run(...point(id), id);
     const hiddenClinics = [E1, E2, E3, E4, E5, G];
     /** The clinics shown as stored: an ordinary address, not ENK, no organisasjonsform, and «c/o» a clinic. */
     const storedClinics = [N1, N2, N3, C1];
@@ -431,7 +441,9 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
       eq([idE2, idE3, idE4, idE5].map((id) => display.shownDentalAgent(row(id)).adresse), [null, null, null, null], "D4: E2, E3, E4 and E5 — the address null");
       for (const [label, id] of [["N1", idN1], ["N2", idN2], ["N3", idN3], ["C1", idC1]] as const) {
         const r = row(id);
-        ok(display.shownDentalAgent(r) === r, `D5 ${label}: nothing hidden -> the same row object`);
+        // N1 and C1 are sole proprietorships and N3 can be one: only their position is hidden (L).
+        if (label !== "N2") eq(display.shownDentalAgent(r), { ...r, lat: null, lng: null }, `D5 ${label}: only the position hidden`);
+        else ok(display.shownDentalAgent(r) === r, `D5 ${label}: nothing hidden -> the same row object`);
         ok(display.shownDentalFieldProvenance(r) === r.field_provenance, `D5b ${label}: ... and field_provenance as stored`);
       }
       eq(display.shownDentalAgent(stored, false).adresse, null, "D6: the Places switch off -> E1's address is still hidden");
@@ -571,6 +583,55 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
       eq(wrongKey.adresse, null, "R8: a wrong X-Admin-Key gets the public answer");
     }
 
+    // ── L: positions ──────────────────────────────────────────────────────
+    // N3 has no organisasjonsform, so it can be one.
+    const soleProprietors = [[E1, idE1], [E2, idE2], [E3, idE3], [E4, idE4], [E5, idE5], [N1, idN1], [N3, idN3], [C1, idC1], [G, idG]] as const;
+    const companies = [[N2, idN2]] as const;
+    const mapLinks = (h: string) => [...h.matchAll(/href="(https:\/\/www\.google\.com\/maps[^"]*)"/g)].map((x) => x[1]!.replace(/&amp;/g, "&"));
+    const search = (query: string) => `https://www.google.com/maps/search/?api=1&query=${query}`;
+    const checkPositions = (pages: Record<string, string>, rest: Awaited<ReturnType<typeof restSurfaces>>, tag: string) => {
+      const answers: Array<[string, string]> = [["REST", JSON.stringify(rest)], ["MCP", JSON.stringify(m)], ["A2A", JSON.stringify(a2aSurfaces())]];
+      for (const [c, id] of soleProprietors) {
+        const [lat, lng] = point(id);
+        const said = (text: string) => text.includes(String(lat)) || text.includes(String(lng));
+        eq(answers.concat(Object.entries(pages)).filter(([, text]) => said(text)).map(([where]) => where), [], `L1${tag} ${c.navn}: its position is in no page and in no REST, MCP or A2A answer`);
+        ok(!("geo" in dentist(pages[c.navn]!)), `L2${tag} ${c.navn}: no geo in its JSON-LD`);
+        const x = rest.one[id];
+        eq([x.lat, x.lng, "lat" in x], [null, null, true], `L3${tag} ${c.navn}: /agents/:id has lat and lng, both null`);
+        // The link says what the page says: the address when it is shown, else there is none.
+        const shown = c === N1 || c === N3 || c === C1 ? `${c.adresse}, 0150 OSLO` : null;
+        eq(mapLinks(pages[c.navn]!), shown === null ? [] : [search(encodeURIComponent(shown))], `L4${tag} ${c.navn}: ${shown === null ? "no Google Maps link" : "the Google Maps link searches for the address on the page"}`);
+      }
+      for (const [c, id] of companies) {
+        const [lat, lng] = point(id);
+        const { geo } = dentist(pages[c.navn]!);
+        eq([geo?.latitude, geo?.longitude, rest.one[id].lat, rest.one[id].lng], [lat, lng, lat, lng], `L5${tag} ${c.navn}: not a sole proprietorship: its position in JSON-LD and REST as before`);
+        eq(mapLinks(pages[c.navn]!), [search(`${lat},${lng}`)], `L6${tag} ${c.navn}: ... and its Google Maps link`);
+      }
+    };
+    checkPositions(html, restPublic, "");
+    for (const [c, id] of soleProprietors) eq([restAdmin.one[id].lat, restAdmin.one[id].lng], point(id), `L7 ${c.navn}: X-Admin-Key: the stored position`);
+    {
+      const flag = process.env.DENTAL_DESIGN_V2_ENABLED;
+      process.env.DENTAL_DESIGN_V2_ENABLED = "1";
+      try {
+        const pages = Object.fromEntries(await Promise.all(allClinics.map(async (c) => [c.navn, await page(c)] as const)));
+        ok(pages[N1.navn]!.includes('id="innhold" class="pr"'), "L8: (the new design is on for the checks below)");
+        checkPositions(pages, restPublic, " (new design)");
+      } finally {
+        if (flag === undefined) delete process.env.DENTAL_DESIGN_V2_ENABLED;
+        else process.env.DENTAL_DESIGN_V2_ENABLED = flag;
+      }
+    }
+    // The address is not said twice when it already ends with postnummer and place, and a quote cannot end the attribute.
+    {
+      const href = (over: Record<string, unknown>) => { const s = { ...row(idN1), ...over } as any; return display.dentalMapsHref(s, display.shownDentalAgent(s)); };
+      eq(href({ adresse: "Vanliggata 44, 0150 Oslo" }), search(encodeURIComponent("Vanliggata 44, 0150 Oslo")), "L9: an address that has the place is not given it again");
+      eq(href({ adresse: null }), null, "L9b: no address -> no link");
+      eq(href({ adresse: 'A" onclick="x' }), search(encodeURIComponent('A" onclick="x, 0150 OSLO')), "L9c: the address is encoded");
+      eq(href({ lat: null, lng: null }), null, "L9d: a clinic that never had a position gets no new link");
+    }
+
     // ── P: the provenance summary on /agents/:id ──────────────────────────
     // Keyed by clinic, not id, so a failure reads the same on every run.
     const summaries = async (headers?: Record<string, string>) => Object.fromEntries(await Promise.all([["E1", idE1], ["N2", idN2]].map(async ([label, id]) => {
@@ -628,11 +689,11 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
     const withPrivate = {
       "/agents/:id E1": `/api/tannlege/agents/${idE1}`,
       "/agents/<org.nr> E1": `/api/tannlege/agents/${E1.org_nr}`,
+      "/agents/:id C1 (ENK, its position)": `/api/tannlege/agents/${idC1}`,
       "/agents?fylke=Oslo": "/api/tannlege/agents?fylke=Oslo",
     };
     const withoutPrivate = {
       "/agents/:id N2": `/api/tannlege/agents/${idN2}`,
-      "/agents/:id C1 (ENK, «c/o» a clinic)": `/api/tannlege/agents/${idC1}`,
       "/agents?fylke=Viken (no clinic)": "/api/tannlege/agents?fylke=Viken",
     };
     for (const [label, h] of Object.entries(await restHeaders({ ...withPrivate, ...withoutPrivate }))) {
@@ -661,15 +722,17 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
       eq(offPublic.one[idG].field_provenance, { phone: [src("brreg", G.telefon)] }, "K4b: ... G too (its Places address entry goes)");
       // Compared without printing the rows (their ids differ per run).
       const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+      /** The stored answer less the position of a clinic that is, or can be, a sole proprietorship (L). */
+      const lessPosition = (x: any) => (x.organisasjonsform === "AS" ? x : { ...x, lat: null, lng: null });
       for (const [label, id] of [["N1", idN1], ["N2", idN2], ["N3", idN3], ["C1", idC1]] as const) {
-        ok(same(offPublic.one[id], offAdmin.one[id]), `K5 ${label}: switch off -> the public answer is the stored one (as on main)`);
+        ok(same(offPublic.one[id], lessPosition(offAdmin.one[id])), `K5 ${label}: switch off -> the public answer is the stored one, less a sole proprietorship's position`);
       }
-      const others = (list: any[]) => list.filter((x) => ![idE1, idE2, idE3, idE4, idE5, idG].includes(x.id));
+      const others = (list: any[]) => list.filter((x) => ![idE1, idE2, idE3, idE4, idE5, idG].includes(x.id)).map(lessPosition);
       ok(others(offPublic.list).length === 4 && same(others(offPublic.list), others(offAdmin.list)), "K5b: switch off -> /agents: every other clinic as stored");
       eq(sitemapOrgnrs(), allButE2, "K6: switch off -> E2 is still out of the sitemap");
       // The answer depends on X-Admin-Key only where it shows such a clinic.
       for (const [label, h] of Object.entries(await restHeaders(withPrivate))) {
-        eq(h, privateHeaders, `K7 ${label}: switch off, a private address in the answer -> Cache-Control: private, Vary: Origin, X-Admin-Key`);
+        eq(h, privateHeaders, `K7 ${label}: switch off, a private address or position in the answer -> Cache-Control: private, Vary: Origin, X-Admin-Key`);
       }
       for (const [label, h] of Object.entries(await restHeaders(withoutPrivate))) {
         eq(h, { status: 200, vary: "Origin" }, `K8 ${label}: switch off, none in the answer -> no Cache-Control, Vary: Origin only (as on main)`);

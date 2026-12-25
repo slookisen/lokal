@@ -156,6 +156,7 @@ import resendWebhookRoutes from "./routes/resend-webhook";
 import { createAgentplatformHostGate } from "./routes/agentplatform-site";
 import { paraplyArrival } from "./services/paraply-overgang";
 import { rfbForhandsvisning } from "./middleware/rfb-forhandsvisning";
+import { dentalForhandsvisning } from "./middleware/dental-forhandsvisning";
 import { googleConnectedAppsVerification } from "./routes/google-connected-apps";
 import adminAgentAuditRoutes from "./routes/admin-agent-audit";
 import adminVerifierReviewQueueRoutes from "./routes/admin-verifier-review-queue";
@@ -430,6 +431,11 @@ app.use(paraplyArrival);
 // the address of the link holds the key. RFB_FORHANDSVISNING_KEY unset
 // (default) → every request passes through untouched.
 app.use(rfbForhandsvisning);
+
+// The same for Finn-tannlege's new pages (A2A dev-request
+// 2026-12-25-finn-tannlege-porselen-ny-nettside), on finn-tannlege.com only.
+// DENTAL_FORHANDSVISNING_KEY unset (default) → untouched.
+app.use(dentalForhandsvisning);
 
 // Analytics middleware (before routes, after security)
 app.use(analyticsService.middleware());
@@ -876,6 +882,12 @@ app.use("/", rfbWebMcpRoutes);
 // forsider-kjopere-og-produsenter, S1): its points, its search and the packed
 // 3D files. Every page with the map off (isRfbKartEnabled), or another site's host → falls through to 404. See routes/rfb-kart.ts.
 app.use("/", rfbKartRoutes);
+// Finn-tannlege's porcelain map (A2A dev-request 2026-12-25-finn-tannlege-porselen-ny-nettside): its search and its
+// points. The new pages off (isDentalKartEnabled), or another site's host → falls through to 404. See routes/dental-kart.ts.
+if (process.env.ENABLE_DENTAL === "1") {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  app.use("/", require("./routes/dental-kart").default);
+}
 // The two pages' anonymous report (same dev-request, S5 part 3). RFB_SIDEMAALING_ENABLED off (default) → 404.
 app.use("/", rfbSidemaalingRoutes);
 // dev-request 2026-07-13-pilot-ordre-loop: tokenized producer order confirm

@@ -539,7 +539,8 @@ export interface ClientIpStatsLine extends ClientIpCounters {
  * so a key is rated per limiter, not per path (review B1 of PR #1130):
  *   general  generalLimiter 300 (security.ts): /api except /api/tannlege*,
  *            /ut and /reise (index.ts), /sok (seo.ts, experiences-seo.ts,
- *            dental-seo.ts), /reise, /for-tilbydere/finn and the gårdssalg
+ *            dental-seo.ts), /for-klinikker/finn (dental-for-klinikker.ts),
+ *            /reise, /for-tilbydere/finn and the gårdssalg
  *            self-registration form /for-tilbydere/registrer (experiences-
  *            seo.ts / gardssalg-self-register.ts) and the gårdssalg
  *            booking form post (experiences-seo.ts; I-T of
@@ -587,7 +588,7 @@ const under = (path: string, mount: string): boolean => path === mount || path.s
  * generalLimiter's own case-sensitive /api/tannlege skip.
  * The host gates are not mirrored (this runs before them), so a path that
  * reaches a limiter on some host counts against it on every host: /ut,
- * /reise, /sok, /for-tilbydere/finn, /kategori/gardssalg/book/<slug> and
+ * /reise, /sok, /for-tilbydere/finn, /for-klinikker/finn, /kategori/gardssalg/book/<slug> and
  * everything under /kategori/gardssalg/eier as general (the booking path for
  * any method, though only its POST is limited, and the claim paths on every
  * host, though only opplevagent.no serves them — the path is all this sees),
@@ -615,6 +616,8 @@ export function ac2LimitersFor(path: string, sessionKeyed: () => boolean = () =>
     lower === "/sok/" ||
     lower === "/for-tilbydere/finn" ||
     lower === "/for-tilbydere/finn/" ||
+    lower === "/for-klinikker/finn" ||
+    lower === "/for-klinikker/finn/" ||
     lower === "/for-tilbydere/registrer" ||
     lower === "/for-tilbydere/registrer/" ||
     /^\/kategori\/gardssalg\/book\/[^/]+\/?$/.test(lower) ||
