@@ -153,13 +153,16 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
     "the page carries the approved contact-form forwarding paragraph (klinikk)");
   assertTrue(/<strong>Meldinger via kontaktskjema på en profil:<\/strong>/.test(html), "the paragraph lead-in is bold");
 
-  // 9. Del B: Anthropic's two roles, Google Places and Brave Search, retention, the right to complain.
-  assertTrue(/places\.googleapis\.com\/v1\/places:searchText/.test(read("dental.ts")) && /[bB]rave/.test(read("admin-dental-hjemmeside-discovery.ts")),
-    "ground truth: dental looks clinics up in Google Places and Brave Search");
+  // 9. Del B: Anthropic's two roles, Brave Search, retention, the right to complain.
+  const places = require("../services/places-match") as typeof import("../services/places-match");
+  assertTrue(places.DENTAL_PLACES_CONTACT_FIELDS_FETCH_ENABLED === false && places.PLACES_ADDRESS_FETCH_ENABLED === false && !/Google \(Places\)/.test(text),
+    "Google Places lookups are off for dental, and the page does not name them (name Places on /personvern if a switch is turned on)");
+  assertTrue(/braveSearch\(query, braveKey/.test(read("admin-dental-hjemmeside-discovery.ts")), "ground truth: Brave Search looks for the clinic website");
   assertTrue(/på våre vegne, som databehandler/.test(text) && /Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig/.test(text),
     "the page states Anthropic's two roles");
-  assertTrue(/Google \(Places\) og Brave Search/.test(text), "Google Places and Brave Search are named");
-  assertTrue(/Hvor lenge vi lagrer opplysningene/.test(text) && /De slettes ikke automatisk i dag/.test(text), "retention is stated, with no automatic deletion promised");
+  assertTrue(/Brave Search - nettsøk etter klinikkens nettside\. Søket inneholder klinikkens navn og sted/.test(text), "Brave Search is named with what the search holds");
+  assertTrue(/Hvor lenge vi lagrer opplysningene/.test(text) && /så lenge de er relevante for katalogen\. De slettes ikke automatisk i dag\./.test(text) &&
+    /Henvendelser og e-post - slettes ikke automatisk i dag\. Vi sletter manuelt når du ber om det\./.test(text), "retention is stated for the catalogue and for enquiries, with no automatic deletion promised");
   assertTrue(!/24 måneder|24 months/i.test(text), "no 24-month deletion is promised");
   assertTrue(/Klage - du kan klage til Datatilsynet/.test(text), "the right to complain to Datatilsynet is stated");
 
@@ -181,7 +184,9 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
         "guard off: «bare» stands and the guard paragraph is absent");
       const on = page("1");
       assertTrue(on.includes("Serveren teller hvor mange klinikkers e-postadresse som er vist til samme IP-adresse den siste timen.") &&
-        on.includes("viser vi ingen e-postadresser til den IP-adressen i 24 timer") && on.includes("skriver vi koden og inntil fem av klinikkene det gjaldt i serverloggen"),
+        on.includes("Telleren ligger i minnet og lagrer ikke IP-adressen, bare en kode laget av den.") &&
+        on.includes("viser vi normalt ingen e-postadresser til den IP-adressen i inntil 24 timer") &&
+        on.includes("Når noen åpner den skjulte siden, eller en adresse holdes tilbake, skriver vi koden i serverloggen. Holdes en adresse tilbake, skriver vi også inntil fem av klinikkene det gjaldt."),
         "guard on: the paragraph describes the count, the 24-hour block and the log line");
       assertTrue(!/besøker siden bare besøks- og søkestatistikken/.test(on), "guard on: «bare» is gone");
     } finally {

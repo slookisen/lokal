@@ -3686,7 +3686,7 @@ router.get("/personvern", (_req: Request, res: Response) => {
   // AI-answer marker (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6). 2026-11-11:
   // clicks on to the clinic (dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, S4). 2026-12-12:
   // offsite Tigris backups + retention disclosed (dev-request 2026-12-04-dental-personvern-nevner-backup-og-guidebook-ferskhet, S1).
-  // 2026-12-25: del B of the first dev-request above — Anthropic's two roles, Google Places,
+  // 2026-12-25: del B of the first dev-request above — Anthropic's two roles,
   // Brave Search, retention, the right to complain, and the e-mail guard. The guard paragraph
   // follows EMAIL_REVEAL_GUARD_DENTAL, so the page is true with the switch off and on.
   const updatedDate = "2026-12-25";
@@ -3721,7 +3721,7 @@ router.get("/personvern", (_req: Request, res: Response) => {
     <p>Når du klikker på en lenke på en klinikkside videre til klinikken (timebestilling, nettside, telefon eller e-post), teller vi klikket uten cookies og uten navn eller kontaktopplysninger om deg &mdash; bare hvilken klinikk, hvilken lenke, tidspunktet og den samme pseudonyme besøks-ID-en som sidebesøkene (med en saltet, forkortet hash av IP-adressen, aldri hele IP-adressen), og klikkene slettes ikke automatisk i dag.</p>
 
 ${emailGuard ? `    <h2>Vern mot masseinnhenting av e-postadresser</h2>
-    <p>Serveren teller hvor mange klinikkers e-postadresse som er vist til samme IP-adresse den siste timen. Telleren ligger i minnet og lagrer ikke IP-adressen, bare en kode laget av den. Åpner noen en skjult side som roboter er bedt om å holde seg unna, viser vi ingen e-postadresser til den IP-adressen i 24 timer. Når en adresse holdes tilbake, skriver vi koden og inntil fem av klinikkene det gjaldt i serverloggen. Grunnlaget er vår berettigede interesse i å verne klinikkene mot spam og misbruk.</p>
+    <p>Serveren teller hvor mange klinikkers e-postadresse som er vist til samme IP-adresse den siste timen. Telleren ligger i minnet og lagrer ikke IP-adressen, bare en kode laget av den. Åpner noen en skjult side som roboter er bedt om å holde seg unna, viser vi normalt ingen e-postadresser til den IP-adressen i inntil 24 timer. Når noen åpner den skjulte siden, eller en adresse holdes tilbake, skriver vi koden i serverloggen. Holdes en adresse tilbake, skriver vi også inntil fem av klinikkene det gjaldt. Grunnlaget er vår berettigede interesse i å verne klinikkene mot spam og misbruk.</p>
 
 ` : ""}    <h2>Navngitte personer</h2>
     <p>Tannleger og annet helsepersonell kan fremgå av profilene med navn og tittel/spesialitet. Dette er offentlig tilgjengelig informasjon knyttet til yrkesutøvelse og autorisasjon &mdash; ikke privat informasjon. Grunnlaget er at offentligheten har rett og behov for å kjenne til autorisert helsepersonells spesialkompetanse.</p>
@@ -3757,7 +3757,7 @@ ${emailGuard ? `    <h2>Vern mot masseinnhenting av e-postadresser</h2>
       <li><strong>Cloudflare (Turnstile)</strong> &mdash; spamsjekk på kontaktskjemaet. Når du åpner kontaktsiden, lastes skriptet fra Cloudflare, og nettleserinformasjon og IP-adresse kan bli behandlet av Cloudflare, et amerikansk selskap.</li>
       <li><strong>Anthropic (API)</strong> &mdash; en språkmodell brukes til å vurdere om en oppføring i katalogen faktisk er en tannlegeklinikk. Modellen mottar opplysninger fra Brreg (foretaksnavn, næringskode, organisasjonsform og nettadresse); for enkeltpersonforetak kan foretaksnavnet være personens navn. Da behandler Anthropic opplysningene på våre vegne, som databehandler. Anthropic er et amerikansk selskap.</li>
       <li><strong>Anthropic (Claude)</strong> &mdash; når vi selv arbeider i Claude med å kontrollere profiler og lese og besvare e-post, kan profilopplysninger og innholdet i e-poster gå til Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig for det de mottar, og som kan overføre det videre til USA. Grunnlaget for å dele opplysningene er vår berettigede interesse i riktige profiler og i å kunne svare på henvendelser.</li>
-      <li><strong>Google (Places) og Brave Search</strong> &mdash; oppslag for å finne og kontrollere klinikkens adresse, telefon og nettside. Oppslaget inneholder klinikkens navn og sted; for enkeltpersonforetak kan navnet være personens navn. Begge er amerikanske selskaper.</li>
+      <li><strong>Brave Search</strong> &mdash; nettsøk etter klinikkens nettside. Søket inneholder klinikkens navn og sted; for enkeltpersonforetak kan navnet være personens navn. Brave er et amerikansk selskap.</li>
       <li><strong>Tigris</strong> &mdash; lagring av sikkerhetskopier av databasen, levert via Fly.io. Tigris er et amerikansk selskap.</li>
       <li><strong>Google (Gmail) og Resend</strong> &mdash; e-postkorrespondanse, blant annet henvendelser til og svar fra kontakt@finn-tannlege.com. Begge er amerikanske selskaper.</li>
     </ul>

@@ -331,12 +331,13 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
     assertTrue(/fonts\.googleapis\.com/.test(html), "ground truth: the page itself loads Google Fonts");
     assertTrue(/Cloudflare \(Turnstile\) sjekker at det ikke er en robot/.test(noT) && /Cloudflare \(Turnstile\) checks that the contact form/.test(enT), "both parts name Cloudflare Turnstile");
     assertTrue(/Google Fonts\. Nettsiden henter en skrifttype fra Google\. Da får Google IP-adressen din/.test(noT) && /Google Fonts\. The website loads a font from Google\. Google then receives your IP address/.test(enT), "both parts say Google Fonts gives Google the IP address");
+    assertTrue(/tile\.openstreetmap\.org/.test(expSeo) && /henter kartbildene fra OpenStreetMap/.test(noT) && /load the map images from OpenStreetMap/.test(enT), "map pages load tiles from OpenStreetMap, and both parts say so");
     assertTrue(/Meldinger i kontaktskjemaet vårt: navn, e-postadresse, emne og meldingen/.test(noT) && /Messages in our contact form: the name, email address, subject and message/.test(enT), "both parts describe our own contact form");
     assertTrue(/på våre vegne, som databehandler/.test(noT) && /Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig/.test(noT) &&
       /on our behalf, as a data processor/.test(enT) && /Anthropic Ireland, Limited, which is an independent data controller/.test(enT), "both parts state Anthropic's two roles");
     assertTrue(/Meldinger via kontaktskjema på en profil:/.test(noT) && /Messages through the contact form on a profile:/.test(enT), "both parts have the paragraph on messages to a provider");
 
-    assertTrue(/const gsLive = process\.env\.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE === "true"/.test(indexSrc),
+    assertTrue(/const gsLive = process\.env\.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE === "true"/.test(indexSrc) && /sweepExpiredGardssalgGuestContact\([^;]*!gsLive\s*\)/.test(indexSrc),
       "ground truth: the nightly job deletes only when GARDSSALG_GUEST_CONTACT_SWEEP_LIVE is exactly \"true\"");
     const prev = process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE;
     const rows = (v: string | undefined): string[] => {
@@ -351,8 +352,8 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
           `sweep switch ${off ?? "unset"}: neither part promises automatic deletion of visit requests`);
       }
       const [n = "", e = ""] = rows("true");
-      assertTrue(/slettes automatisk 30 dager etter/.test(n) && /avlysning, slettes ikke automatisk i dag/.test(n) &&
-        /deleted automatically 30 days after/.test(e) && /cancelling is not deleted automatically today/.test(e),
+      assertTrue(/slettes automatisk 30 dager etter/.test(n) && /ved avlysning: den slettes ikke automatisk i dag/.test(n) &&
+        /deleted automatically 30 days after/.test(e) && /when cancelling: it is not deleted automatically today/.test(e),
         "sweep switch true: both parts state 30 days, and that the cancel reason is kept");
       assertTrue(!/cancel_reason\s*=/.test(src("..", "services", "gardssalg-guest-contact-sweep.ts")),
         "ground truth: the sweep does not clear cancel_reason (update /personvern when it does)");
