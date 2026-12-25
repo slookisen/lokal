@@ -7,6 +7,7 @@ import { companyFooterLineHtml } from "../services/company-legal";
 import { bankpaaBase, bankpaaManifest, hasBankpaaFile } from "../services/opplevagent-bankpaa-filer";
 import {
   isBankpaaPreview, isOpplevagentForProdusenterEnabled, isOpplevagentForsideV3Enabled, isOpplevagentHandverksfilmEnabled,
+  isOpplevagentProfilV2Enabled,
 } from "../services/opplevagent-bankpaa-flags";
 import { SLIK_RANGERER_VI_PATH, isProdusentloftetEnabled } from "../services/produsentloftet";
 import { serializeJsonForScript } from "../services/safe-script-json";
@@ -120,7 +121,8 @@ export function brev(til: string, withEmail = false): string {
 /**
  * From a door in the list to the door on the profile, the picture grows to fill the screen (browsers
  * that know how; the names of the parts are in the styles). In the head itself: from a style file,
- * Chrome finds the rule too late for a page that is still coming in.
+ * Chrome finds the rule too late for a page that is still coming in. Only when both pages are open: it
+ * takes two.
  */
 const OVERGANG = "\n<style id=\"overgang\">@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style>";
 
@@ -133,7 +135,7 @@ export function hodeFiler(page: "forside" | "produsenter" | "eksempel" | "profil
     `<link rel="preload" as="image" href="${fil(`bilder/${name}.avif`)}" type="image/avif" media="${media}" fetchpriority="high">`;
   return `<link rel="preload" href="${fil("font/bricolage.woff2")}" as="font" type="font/woff2" crossorigin>
 ${pre(`${hero}-b`, "(min-aspect-ratio:4/5)")}${pre(`${hero}-h`, TALL)}
-<link rel="stylesheet" href="${fil(`css/${page}.css`)}">${page === "forside" || page === "profil" ? OVERGANG : ""}`;
+<link rel="stylesheet" href="${fil(`css/${page}.css`)}">${(page === "forside" || page === "profil") && isOpplevagentForsideV3Enabled() && isOpplevagentProfilV2Enabled() ? OVERGANG : ""}`;
 }
 
 /** The page's script, with the words it is to say and the clips there are. */

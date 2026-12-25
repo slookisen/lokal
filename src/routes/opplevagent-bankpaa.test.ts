@@ -15,7 +15,7 @@
  *   b4  names from the catalogue are text wherever they stand, also over the
  *       door, in the address and in the page's data; hidden producers are not
  *       there; an unknown name is not put over the door.
- *   b5  (AK8) a page with a real name shows a closed door and no equipment, and
+ *   b5  (AK8) a page with a real name shows a door and no equipment, and
  *       says the picture is made on a computer; no list of products.
  *   b6  every file a page points at is packed; AK7: the films are no bigger
  *       than 8 MB, are fetched by a press only and have a switch of their own.
@@ -24,6 +24,7 @@
  *   b8  the secret preview: the cookie opens these pages for one browser, is
  *       good on this site only, and leaves everybody else's pages alone.
  *   b9  the doors: kinds, words to search by, position, and who takes requests.
+ *   b10 a click on a door is never lost, and never wins over a later choice.
  *
  * Own :memory: database, files packed into a folder of its own, a loopback
  * server. Sets and restores the switches.
@@ -37,6 +38,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import { mock } from "node:test";
 import { headOf } from "../../tests/rfb-ai-surfaces";
 import { FORBUDT } from "./opplevagent-bankpaa-tekster.test";
 
@@ -322,6 +324,12 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     setEnv(FILM, null);
     ok(!(await ask("/")).body.includes("data-film=") && !(await ask("/for-produsenter")).body.includes(esc(T.PRODUSENT.filmH2)) && (await ask(`/bankpaa/${built.version}/film/ol-h.mp4`)).status === 404, "b6f: with their own switch off they are not there");
     setEnv(FILM, "1");
+    const grows = async () => (await Promise.all([ask("/"), ask(profil("apen-dor"))])).map((r) => r.body.includes('id="overgang"')).join();
+    const together = await grows();
+    setEnv(PROFIL, null);
+    const alone = await grows();
+    setEnv(PROFIL, "1");
+    ok(together === "true,true" && alone === "false,false", "b6h: the picture grows from page to page only when both pages are open", [together, alone]);
     const scripts = (h: string) => h.match(/<script[\s\S]*?<\/script>/g) ?? [];
     const known = new Set([old.front, old.profile, old.other].flatMap((r) => scripts(r.body)));
     const fresh = pages.map((r) => scripts(r.body).filter((s) => !known.has(s)).map((s) => s.slice(0, 60).replace(built.version, "v")));
@@ -378,6 +386,30 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     ok(!dorer.listDorer((p) => ({ title: p.navn, sted: "" })).some((d) => d.tar), "b9d: nobody while requests are off for the site");
     const many = dorer.velgDorer(Array.from({ length: 221 }, (_, i) => ["b", "d", "s", "f"][i % 4]));
     ok(many.every((d) => d >= 0 && d < 10) && many.every((d, i) => i === 0 || d !== many[i - 1]) && many.every((d, i) => i < 7 || d !== many[i - 7]) && new Set(many).size === 10, "b9e: neighbours have different doors, and all ten are used");
+
+    // ── b10: the door that goes up (src/bankpaa/js/dor.js) ──
+    const { dorvakt, UP, GIVE_UP, BACK } = await import("../bankpaa/js/dor.js" as string);
+    const story = (tell: (v: any, wait: (ms: number) => void) => void): string => {
+      const said: string[] = [];
+      mock.timers.enable({ apis: ["setTimeout"] });
+      try {
+        tell(dorvakt({ opne: (a: string) => { if (a === "C") throw new Error("no clip"); said.push(`+${a}`); }, lukk: (a: string) => said.push(`-${a}`), ga: (a: string) => said.push(`go ${a}`), stopp: () => said.push("stop") }), (ms) => mock.timers.tick(ms));
+      } finally { mock.timers.reset(); }
+      return said.join(" ");
+    };
+    const says = (label: string, want: string, tell: Parameters<typeof story>[0]) => { const got = story(tell); ok(got === want, `b10: ${label}`, got); };
+    says("a door goes up, and then the profile is asked for", "+A go A", (v, wait) => { v.trykk("A"); wait(UP - 1); wait(1); });
+    says("a second click on the same door changes nothing", "+A go A", (v, wait) => { v.trykk("A"); wait(200); v.trykk("A"); wait(UP); v.trykk("A"); wait(1000); });
+    says("another door wins while the first goes up", "+A -A +B go B", (v, wait) => { v.trykk("A"); wait(250); v.trykk("B"); wait(UP); });
+    says("and at once when the first profile is on its way", "+A go A -A +B go B", (v, wait) => { v.trykk("A"); wait(1200); v.trykk("B"); wait(0); });
+    says("a link, a filter or a search wins over the door", "+A -A", (v, wait) => { v.trykk("A"); wait(250); v.avbryt(); wait(9000); });
+    says("also over a profile that is on its way", "+A go A stop -A", (v, wait) => { v.trykk("A"); wait(1200); v.avbryt(); wait(9000); });
+    says("which are nothing to it when no door is open", "", (v) => { v.avbryt(); v.tilbake(); v.borte(); });
+    says("a profile that never comes: the door closes, and can be opened again", "+A go A -A +A go A", (v, wait) => { v.trykk("A"); wait(GIVE_UP); v.trykk("A"); wait(UP); });
+    says("a page that is left asks for nothing", "+A -A", (v, wait) => { v.trykk("A"); wait(100); v.borte(); wait(9000); v.tilbake(); wait(BACK); });
+    says("after Back another door opens at once, and the old one closes by itself", "+A go A +B -A go B", (v, wait) => { v.trykk("A"); wait(UP); v.borte(); v.tilbake(); wait(100); v.trykk("B"); wait(UP); });
+    says("after Back the same door opens again, and stays open", "+A go A +A go A", (v, wait) => { v.trykk("A"); wait(UP); v.borte(); v.tilbake(); wait(100); v.trykk("A"); wait(UP); });
+    says("a door that cannot show its clip still leads to the profile", "go C", (v, wait) => { try { v.trykk("C"); } catch { /* the door stays shut, the profile comes */ } wait(UP); });
   } catch (e) {
     ok(false, "the tests threw", (e as Error).stack);
   } finally {
