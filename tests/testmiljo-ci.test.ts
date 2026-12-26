@@ -83,7 +83,8 @@ const MAIN_PAGES: Record<string, string[]> = {
     "/opplevelser",
     "/sok",
     "/sok?q=sider",
-    "/kategori/gardssalg",
+    // The list itself leads to the doors on the front page here (OPPLEVAGENT_GAMLE_SIDER_VIDERE_ENABLED); the pages per type stay.
+    "/kategori/gardssalg/bryggeri",
     "/for-tilbydere",
     "/slik-fungerer-det",
     "/personvern",
