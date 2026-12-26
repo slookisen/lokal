@@ -25,6 +25,7 @@
 
 import fs from "fs";
 import path from "path";
+import os from "os";
 
 export interface TestSummary {
   passed: number;
@@ -403,9 +404,9 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
           `sweep switch ${off ?? "unset"}: neither part promises automatic deletion of visit requests`);
       }
       const [n = "", e = ""] = rows("true");
-      assertTrue(/slettes automatisk 30 dager etter/.test(n) && /Skrev du eller produsenten en grunn ved avlysning, beholdes den også\. Den slettes ikke automatisk i dag\./.test(n) && /hvis forespørselen ble avslått eller aldri ble avgjort/.test(n) &&
-        /deleted automatically 30 days after/.test(e) && /wrote a reason when cancelling, it is kept too\. It is not deleted automatically today\./.test(e) && /if the request was declined or never resolved/.test(e),
-        "sweep switch true: both parts state 30 days, and that the cancel reason is kept");
+      assertTrue(/Navn, e-post, telefon, kommentar og en eventuell grunn til avlysning slettes automatisk 30 dager etter/.test(n) && /eller 30 dager etter besøksdatoen hvis forespørselen ble avslått eller aldri ble avgjort/.test(n) && !/grunn ved avlysning, beholdes/.test(n) &&
+        /Name, email, phone, comment and any reason given for cancelling are deleted automatically 30 days after/.test(e) && /or 30 days after the visit date if the request was declined or never resolved/.test(e) && !/reason when cancelling, it is kept/.test(e),
+        "sweep switch true: both parts state 30 days, and that the cancel reason is deleted too");
       assertTrue(/E-postadressen din kan fortsatt ligge i utsendingsloggen vår, som ikke slettes automatisk i dag\./.test(n) && /Your email address can still be in our send log, which is not deleted automatically today\./.test(e),
         "sweep switch true: both parts say the guest's e-mail address stays in the send log");
       assertTrue(/blir liggende i forespørselen, uten navnet ditt og kontaktopplysningene dine/.test(n) && /stay in the request, without your name and contact details/.test(e) && !/kansellert/.test(n),
@@ -420,11 +421,11 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
         /INTO resend_webhook_events \(svix_id, event_type, email,/.test(hook) && /INTO email_delivery_events \(svix_id, resend_email_id, email,/.test(hook) &&
         !/resend_webhook_events|email_delivery_events/.test(sweepSrc) && resolvePrivacyRetentionMode(retentionMode ?? "") !== "apply",
         "ground truth: a delivered guest mail leaves the address in the send log, and nothing deletes it automatically today");
-      assertTrue(!/cancel_reason\s*=/.test(src("..", "services", "gardssalg-guest-contact-sweep.ts")),
-        "ground truth: the sweep does not clear cancel_reason (update /personvern when it does)");
+      assertTrue(/SET guest_name = \?, guest_email = \?, guest_phone = NULL, notes = NULL, cancel_reason = NULL/.test(sweepSrc),
+        "ground truth: the sweep clears the four guest fields and cancel_reason, as the page says");
       assertTrue(/SET pre_status = 'provider_declined', respond_token_used_at/.test(src("..", "services", "booking-store.ts")) &&
         /RESOLVED_STATUSES: ReadonlySet<string> = new Set\(\["confirmed_attended", "no_show", "cancelled"\]\)/.test(src("..", "services", "gardssalg-guest-contact-sweep.ts")),
-        "ground truth: a declined request keeps status «reserved», so its 30 days run from the requested visit date, as the page says");
+        "ground truth: a declined request keeps status «reserved», so its 30 days run from the visit date, as the page says");
     } finally {
       if (prev === undefined) delete process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE;
       else process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE = prev;
@@ -460,6 +461,32 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
     assertTrue(/Posisjonen din: nettsiden bruker posisjonen din bare hvis du sier ja når nettleseren spør\./.test(noT) && /Vi lagrer ikke posisjonen\. Den står i adressen til siden, så deler du lenken, deler du også hvor du er\./.test(noT) &&
       /Your location: the website uses your location only if you say yes when your browser asks\./.test(enT) && /We do not store the location\. It is part of the page address, so if you share the link, you also share where you are\./.test(enT),
       "both parts explain «nær meg»: only on yes, not stored, part of the page address");
+    // The front page of OPPLEVAGENT_FORSIDE_V3_ENABLED sorts the doors in the browser; the other pages still use the address.
+    const doors = src("..", "bankpaa", "js", "forside.js");
+    assertTrue(/here = \[coords\.latitude, coords\.longitude\]/.test(doors) && !/fetch\(|sendBeacon|XMLHttpRequest|location\.(href|search|assign|replace)/.test(doors.slice(doors.indexOf('$("#naer").onclick'), doors.indexOf("const street"))) &&
+      doors.split("coords.").length === 3 && !/fetch\(|sendBeacon|XMLHttpRequest/.test(doors),
+      "ground truth: «Nærmest meg» on the new front page reads the position in one place and sends it nowhere");
+    const { __setBankpaaDirForTesting } = require("../services/opplevagent-bankpaa-filer") as typeof import("../services/opplevagent-bankpaa-filer");
+    const built = fs.mkdtempSync(path.join(os.tmpdir(), "bankpaa-privacy-"));
+    fs.writeFileSync(path.join(built, "manifest.json"), JSON.stringify({ version: "0000000000", files: {} }));
+    const prevV3 = process.env.OPPLEVAGENT_FORSIDE_V3_ENABLED;
+    try {
+      for (const [on, dir] of [[false, built], [true, path.join(built, "none")], [true, built]] as const) {
+        __setBankpaaDirForTesting(dir);
+        if (on) process.env.OPPLEVAGENT_FORSIDE_V3_ENABLED = "1";
+        else delete process.env.OPPLEVAGENT_FORSIDE_V3_ENABLED;
+        const body = text(invokeGet(expRouter, "/personvern").body);
+        const inBrowser = on && dir === built; // not built: «/» stays the old page
+        assertTrue(body.includes(`Vi lagrer ikke posisjonen. ${inBrowser ? "På forsiden blir den i nettleseren din. Ellers står den" : "Den står"} i adressen til siden, så deler du lenken, deler du også hvor du er.`) &&
+          body.includes(`We do not store the location. ${inBrowser ? "On the Norwegian front page it stays in your browser. Elsewhere it" : "It"} is part of the page address, so if you share the link, you also share where you are.`),
+          `new front page ${on ? "on" : "off"}${dir === built ? "" : ", not built"}: both parts say where the position goes`);
+      }
+    } finally {
+      if (prevV3 === undefined) delete process.env.OPPLEVAGENT_FORSIDE_V3_ENABLED;
+      else process.env.OPPLEVAGENT_FORSIDE_V3_ENABLED = prevV3;
+      __setBankpaaDirForTesting(null);
+      fs.rmSync(built, { recursive: true, force: true });
+    }
 
     const claim = src("..", "services", "gardssalg-claim.ts");
     const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
