@@ -10973,7 +10973,7 @@ function forTilbydereSearchForm(currentQ: string, waysIn: boolean = true): strin
     <form action="/for-tilbydere/finn" method="GET" role="search" aria-label="Finn bedriften din">
       <span class="field">${SEARCH_SVG}
         <label for="ft-q" class="skip-link">Søk etter bedriften din</label>
-        <input id="ft-q" name="q" type="search" autocomplete="off" placeholder="Søk: bedriftsnavn, sted eller produkt …" value="${escapeHtml(currentQ)}">
+        <input id="ft-q" name="q" type="search" autocomplete="off" placeholder="Navn eller sted" value="${escapeHtml(currentQ)}">
       </span>
       <button type="submit">Finn bedriften</button>
     </form>
@@ -11284,17 +11284,25 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
   ]
     .map((o) => jsonLdScriptTag(o))
     .join("\n");
+  // The examples are on «/for-produsenter», which answers only while its own
+  // switch is on (the sitemap has the same condition), so the sentence goes
+  // with it. The eight texts changed 2026-12-26 are approved word for word by
+  // Daniel and locked in for-tilbydere.test.ts (h*).
+  const examplesHtml = isOpplevagentForProdusenterEnabled() && bankpaaManifest()
+    ? ` Vil du vite hvordan siden din kan se ut? <a href="${FOR_PRODUSENTER_PATH}#eksempel">Se tre eksempler</a>.`
+    : "";
   const main = `
   <nav class="breadcrumb" aria-label="Brødsmulesti"><a href="/">Forsiden</a> · For tilbydere</nav>${forTilbydereLoftetTop()}
   <header class="head ft-hero">
     <${forTilbydereTitleTag()}>For tilbydere</${forTilbydereTitleTag()}>
-    <p class="lede">Driver du et gårdsutsalg, bryggeri, sideri eller annet besøkssted som allerede står på Opplevagent? Profilen din er trolig her — ta eierskap til den, gratis, og hold informasjonen oppdatert selv.</p>
-    <p style="font-size:.9rem;color:var(--ink-soft)">Lurer du på hva Opplevagent er og hvordan AI-assistenter bruker profilen din? Les <a href="/slik-fungerer-det">slik fungerer det</a>.</p>
+    <p class="lede">Driver du et bryggeri, destilleri, sideri eller et annet sted som lager drikke? Da står du kanskje her allerede. Ta over profilen gratis, og hold opplysningene oppdatert selv.</p>
+    <p style="font-size:.9rem;color:var(--ink-soft)">Lurer du på hva Opplevagent er og hvordan AI-assistenter bruker profilen din? Les <a href="/slik-fungerer-det">slik fungerer det</a>.${examplesHtml}</p>
+    <p style="font-size:.9rem;color:var(--ink-soft);margin-top:14px">Tilbyr du andre opplevelser, og er noe feil om deg her? Skriv til <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>, så retter vi det.</p>
   </header>
 
   <section class="ft-section" aria-labelledby="ft-finn-h">
     <h2 id="ft-finn-h">Finn bedriften din</h2>
-    <p>Søk på bedriftsnavn eller sted, eller bla i <a href="/kategori/gardssalg">katalogen over gårdssalg og smaking</a>.</p>
+    <p>Søk på bedriftsnavn eller sted, eller bla i <a href="/kategori/gardssalg">katalogen over lokale drikkeprodusenter</a>.</p>
     ${forTilbydereSearchForm("")}
   </section>
 
@@ -11310,8 +11318,8 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
     <ul class="ft-edit-list">
       <li>Om-teksten og beskrivelsen av besøket</li>
       <li>Åpningstider og praktisk informasjon</li>
-      <li>Produkter og hva gjestene kan smake</li>
-      <li>Reservasjonsforespørsler fra besøkende</li>
+      <li>Nettsiden din, der gjestene finner produktene</li>
+      <li>Om du vil ta imot forespørsler om besøk</li>
     </ul>
   </section>
 
@@ -11329,7 +11337,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
   res.setHeader("Cache-Control", "public, max-age=3600");
   res.send(forTilbyderePage({
     title: "For tilbydere — ta eierskap til profilen din | Opplevagent",
-    metaDesc: "Driver du et gårdsutsalg, bryggeri eller sideri som står på Opplevagent? Slik tar du eierskap til profilen din: finn bedriften, be om tilgangslenke på e-post, og rediger informasjon, produkter og reservasjoner selv.",
+    metaDesc: "Driver du et bryggeri, destilleri eller sideri? Finn bedriften din på Opplevagent, få en lenke på e-post, og skriv selv om stedet, besøket og åpningstidene.",
     robotsMeta: `<meta name="robots" content="index, follow">`,
     canonical: `<link rel="canonical" href="${canonical}">`,
     jsonLd,
