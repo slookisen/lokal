@@ -25,6 +25,7 @@
 
 import fs from "fs";
 import path from "path";
+import os from "os";
 
 export interface TestSummary {
   passed: number;
@@ -189,7 +190,7 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
   assertTrue(/utsendingslogg/.test(noT) && /send log/.test(enT) && /korrespondansen/.test(noT) && /correspondence/.test(enT),
     "both parts say the send log and the correspondence are stored");
   assertTrue(/kontakt@opplevagent\.no/.test(noT) && /kontakt@opplevagent\.no/.test(enT), "deletion/objection contact address is on the page in both parts");
-  assertTrue(/11\. november 2026/.test(noT) && /11 November 2026/.test(enT), "both parts show today's updated date, 11 November 2026");
+  assertTrue(/26\. desember 2026/.test(noT) && /26 December 2026/.test(enT), "both parts show the updated date, 26 December 2026");
 
   // 1b. AI-answer marker (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6).
   {
@@ -252,7 +253,7 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
   assertTrue(/RFB_AUTO_PRUNE_DAYS \|\| "60"/.test(indexSrc) &&
     /rollupAndPrunePageViews/.test(analyticsSvc) && /rollupAndPruneQueries/.test(analyticsSvc) && /pruneAnalyticsMcpCalls/.test(analyticsSvc),
     "ground truth: the nightly prune deletes page views, searches and the MCP/A2A log after 60 days by default");
-  const statsRow = /<tr><td>(Besøks- og søkestatistikk og teknisk MCP\/A2A-logg|Visit and search statistics and the technical MCP\/A2A log)<\/td><td>[^<]*<\/td><\/tr>/g;
+  const statsRow = /<tr><td>(Besøks- og søkestatistikk(?:, agent-forespørsler)? og teknisk MCP\/A2A-logg|Visit and search statistics(?:, agent requests)? and the technical MCP\/A2A log)<\/td><td>[^<]*<\/td><\/tr>/g;
   assertTrue((html.match(statsRow) ?? []).length === 4, "both parts have the statistics rows (legal basis and retention)");
   // The visit-request rows are the second sanctioned auto-deletion (dev-request
   // 2026-10-23-opplevagent-besoksforesporsler-automatisk-sletting): backed by
@@ -273,7 +274,9 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
     for (const row of rows) {
       assertTrue(part.includes(`<tr><td>${row}</td><td>${basis}</td></tr>`), `(${label}) legal-basis table: "${row}" is on ${basis}`);
     }
-    assertTrue(!/Samtykke/.test(part) && !/<td>Consent<\/td>/.test(part), `(${label}) legal-basis table has no consent row for outreach`);
+    // The voluntary API key is the one row that rests on consent.
+    const others = part.replace(/<tr><td>(?:API-nøkler<\/td><td>Samtykke|API keys<\/td><td>Consent): [^<]*<\/td><\/tr>/, "");
+    assertTrue(others.length < part.length && !/Samtykke/.test(others) && !/<td>Consent\b/.test(others), `(${label}) legal-basis table has no consent row for outreach, only for API keys`);
   }
 
   // 3. Old ownership-only claim gone.
@@ -320,6 +323,209 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
     "every vendor in the vendor list is one that is verified in code"
   );
   assertTrue(JSON.stringify(namedNo) === JSON.stringify(namedEn), "the vendor list is identical in NO and EN");
+
+  // 5a. The log of agent requests and the voluntary API key (review of lokal#1942, 2026-12-26).
+  {
+    const conv = src("..", "services", "conversation-service.ts");
+    const mcp = src("experiences-mcp.ts");
+    const a2a = src("experiences-a2a.ts");
+    assertTrue(/queryText: Object\.keys\(logged\)\.length \? JSON\.stringify\(logged\) : undefined/.test(mcp) && /text_terms_count: loggedTerms\.length/.test(mcp) &&
+      /skill: "opplevelser_discover", queryText: messageText/.test(a2a) && /skill: "get_experience",\s+queryText: id,/.test(mcp) && /queryText: opts\.queryText \|\| opts\.skill/.test(mcp),
+      "code: the agent log holds the filters (MCP) or the text that was sent (A2A), else the experience or the tool");
+    assertTrue(/ctx\.logInteraction\(booking\.booking_ref\)/.test(mcp) && /queryText: bookingRef/.test(mcp) && /queryText: bookingRef/.test(a2a),
+      "code: a visit request through an assistant leaves its reference number in the agent log");
+    assertTrue(/ua: opts\.requestMeta\.userAgent/.test(conv) && /clientIdentity: opts\.clientIdentity/.test(conv) && !/\bip\b|ip_hash|hashIP/i.test((conv.match(/startConversation\(opts[\s\S]*?\n  \}\n/) || ["ip"])[0]),
+      "code: the agent log holds the client name and the full client string, and no IP address");
+    const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(path.join(d, e.name)) : (e.name.endsWith(".ts") && !e.name.endsWith(".test.ts") ? [path.join(d, e.name)] : []));
+    const files = walk(path.join(__dirname, "..")).map((f) => fs.readFileSync(f, "utf8"));
+    assertTrue(!files.some((f) => /DELETE FROM conversations WHERE (?!task_id IN)/.test(f)), "code: nothing deletes the agent log by age");
+    assertTrue(noT.includes("Agent-forespørsler: når en AI-agent bruker tjenesten, lagrer vi filtrene eller søketeksten som ble sendt (eller hvilket verktøy eller hvilken opplevelse det gjaldt, når det ikke er noe søk), navnet på AI-klienten og hele klientstrengen. Sender du en besøksforespørsel gjennom en AI-assistent, lagrer vi også referansenummeret til forespørselen.") &&
+      enT.includes("Agent requests: when an AI agent uses the service, we store the filters or the search text that was sent (or which tool or experience it was about, when there is no search), the name of the AI client and the full client string. If you send a visit request through an AI assistant, we also store the reference number of the request."),
+      "both parts say what the agent log holds");
+    assertTrue(noT.includes("med mindre de står i selve søketeksten.") && enT.includes("unless they are in the search text itself.") && !/uten personopplysninger, slettes|without personal data, is not/.test(noT + enT),
+      "neither part calls the agent log free of personal data");
+    assertTrue(no.includes("<tr><td>Agent-forespørsler</td><td>Søketekst, filtre, klientstreng og referansenummer til besøksforespørsler slettes ikke automatisk i dag. Vi sletter på forespørsel.</td></tr>") &&
+      en.includes("<tr><td>Agent requests</td><td>Search text, filters, client string and reference numbers of visit requests are not deleted automatically today. We delete them on request.</td></tr>") &&
+      /<td>Besøks- og søkestatistikk, agent-forespørsler og teknisk MCP\/A2A-logg<\/td><td>Berettiget interesse/.test(no) && /<td>Visit and search statistics, agent requests and the technical MCP\/A2A log<\/td><td>Legitimate interest/.test(en),
+      "both parts give the agent log its retention and its basis");
+    // The key routes are shared by the three sites: index.ts lets /api/ through on this host.
+    const keyRoutes = src("consumer-keys.ts");
+    const identity = src("..", "middleware", "consumer-identity.ts");
+    assertTrue(/INSERT INTO consumer_api_keys \(key_hash, label, contact_email, rate_tier\)/.test(keyRoutes) && /INSERT INTO consumer_usage_ledger \(key_id, endpoint_or_tool, day, call_count\)/.test(identity) &&
+      /SET label = NULL, contact_email = NULL, deleted_at = datetime\('now'\)/.test(keyRoutes) && !files.some((f) => /DELETE FROM consumer_(api_keys|usage_ledger)/.test(f)),
+      "code: a key stores a hash, a name and an email address; an erase removes the name and the address, and nothing deletes the hash or the count");
+    assertTrue(noT.includes("API-nøkkel (frivillig): henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver nettadresse nøkkelen brukes på.") &&
+      enT.includes("API key (optional): if you get a free API key, we store a hash of the key and the name and email address you may give. We also count calls per day for each tool or web address the key is used on.") &&
+      no.includes("Du kan slette dem selv med <code>POST /api/keys/erase</code>, eller be oss om det. Hashen av nøkkelen og tellingen av kall blir liggende.") &&
+      en.includes("You can delete them yourself with <code>POST /api/keys/erase</code>, or ask us to. The hash of the key and the count of calls stay."),
+      "both parts say what an API key stores, how the name and address are deleted, and what stays");
+  }
+
+  // 5b. Del B (dev-request 2026-10-06-personvernerklaeringer-del-a-na-del-b-pa-t): Turnstile, Google
+  // Fonts, our contact form, Anthropic's two roles, and visit-request deletion that follows its switch.
+  {
+    const expSeo = src("experiences-seo.ts");
+    const contactSrc = src("contact.ts");
+    assertTrue(/challenges\.cloudflare\.com\/turnstile/.test(expSeo) && /verifyTurnstile\(cfToken\)/.test(contactSrc) && /createContactThread\(\{ name, email, subject, message, platform \}\)/.test(contactSrc) && /sendAdminContactFormCopy/.test(contactSrc),
+      "ground truth: /kontakt loads Turnstile, and the message is stored in the CRM and copied by e-mail");
+    assertTrue(/fonts\.googleapis\.com/.test(html), "ground truth: the page itself loads Google Fonts");
+    assertTrue(/Cloudflare \(Turnstile\) sjekker at det ikke er en robot/.test(noT) && /Cloudflare \(Turnstile\) checks that the contact form/.test(enT), "both parts name Cloudflare Turnstile");
+    assertTrue(/Google Fonts\. Nettsiden henter en skrifttype fra Google\. Da får Google IP-adressen din/.test(noT) && /Google Fonts\. The website loads a font from Google\. Google then receives your IP address/.test(enT), "both parts say Google Fonts gives Google the IP address");
+    assertTrue(/tile\.openstreetmap\.org/.test(expSeo) && /henter kartbildene fra OpenStreetMap/.test(noT) && /load the map images from OpenStreetMap/.test(enT), "map pages load tiles from OpenStreetMap, and both parts say so");
+    assertTrue(/Meldinger i kontaktskjemaet vårt: navn, e-postadresse, emne og meldingen/.test(noT) && /Messages in our contact form: the name, email address, subject and message/.test(enT), "both parts describe our own contact form");
+    assertTrue(/på våre vegne, som databehandler/.test(noT) && /Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig/.test(noT) &&
+      /on our behalf, as a data processor/.test(enT) && /Anthropic Ireland, Limited, which is an independent data controller/.test(enT), "both parts state Anthropic's two roles");
+    // Profile text is translated in Claude, not through the API (fly.toml: Daniel 2026-09-03).
+    assertTrue(/PROFILE_TRANSLATIONS_ENABLED = 'false'/.test(flyToml) && /PROFILE_TRANSLATIONS_WORKER_ENABLED = 'false'/.test(flyToml) &&
+      /arbeider i Claude med å kontrollere og oversette profiler og lese og besvare henvendelser/.test(noT) && /work in Claude ourselves to check and translate profiles and to read and answer enquiries/.test(enT),
+      "the API translates no profile text, and both parts say we translate profiles in Claude");
+    // The contact form lands in the same customer-service system as the e-mail, so what is read in Claude includes it.
+    assertTrue(/kan profilopplysninger og innholdet i e-poster og skjemaer gå til Anthropic Ireland, Limited/.test(noT) && /profile data and the content of emails and forms can go to Anthropic Ireland, Limited/.test(enT) &&
+      /håndtering av e-post og skjemaer hos Anthropic \(USA\)/.test(noT) && /handling of emails and forms at Anthropic \(USA\)/.test(enT),
+      "both parts say that the content of forms, not only e-mail, can go to Anthropic");
+    assertTrue(/<td>E-post og meldinger i kontaktskjemaet du sender oss, og svarene våre<\/td><td>Berettiget interesse<\/td>/.test(no) && /<td>Email and contact-form messages you send us, and our replies<\/td><td>Legitimate interest<\/td>/.test(en) &&
+      /<td>E-postkorrespondanse, meldinger i kontaktskjemaet og utsendingslogg<\/td><td>Ingen automatisk sletting i dag/.test(no) && /<td>Email correspondence, contact-form messages and send log<\/td><td>No automatic deletion today/.test(en),
+      "both tables (basis and retention) name the contact-form messages");
+    assertTrue(/Meldinger via kontaktskjema på en profil:/.test(noT) && /Messages through the contact form on a profile:/.test(enT), "both parts have the paragraph on messages to a provider");
+
+    assertTrue(/const gsLive = process\.env\.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE === "true"/.test(indexSrc) && /sweepExpiredGardssalgGuestContact\([^;]*!gsLive\s*\)/.test(indexSrc),
+      "ground truth: the nightly job deletes only when GARDSSALG_GUEST_CONTACT_SWEEP_LIVE is exactly \"true\"");
+    const prev = process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE;
+    const rows = (v: string | undefined): string[] => {
+      if (v === undefined) delete process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE;
+      else process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE = v;
+      return (invokeGet(expRouter, "/personvern").body.match(visitRow) ?? []).filter((m) => !/<td>(Avtale|Contract)</.test(m));
+    };
+    try {
+      for (const off of [undefined, "false", "1"]) {
+        const [n = "", e = ""] = rows(off);
+        assertTrue(/Slettes ikke automatisk i dag/.test(n) && !/30 dager/.test(n) && /Not deleted automatically today/.test(e) && !/30 days/.test(e),
+          `sweep switch ${off ?? "unset"}: neither part promises automatic deletion of visit requests`);
+      }
+      const [n = "", e = ""] = rows("true");
+      assertTrue(/Navn, e-post, telefon, kommentar og en eventuell grunn til avlysning slettes automatisk 30 dager etter/.test(n) && /eller 30 dager etter besøksdatoen hvis forespørselen ble avslått eller aldri ble avgjort/.test(n) && !/grunn ved avlysning, beholdes/.test(n) &&
+        /Name, email, phone, comment and any reason given for cancelling are deleted automatically 30 days after/.test(e) && /or 30 days after the visit date if the request was declined or never resolved/.test(e) && !/reason when cancelling, it is kept/.test(e),
+        "sweep switch true: both parts state 30 days, and that the cancel reason is deleted too");
+      assertTrue(/E-postadressen din kan fortsatt ligge i utsendingsloggen vår, som ikke slettes automatisk i dag\./.test(n) && /Your email address can still be in our send log, which is not deleted automatically today\./.test(e),
+        "sweep switch true: both parts say the guest's e-mail address stays in the send log");
+      assertTrue(/blir liggende i forespørselen, uten navnet ditt og kontaktopplysningene dine/.test(n) && /stay in the request, without your name and contact details/.test(e) && !/kansellert/.test(n),
+        "sweep switch true: «without your contact details» is said about the request only");
+      // Ground truth for the send log: guest mail goes to guest_email, a delivery stores the recipient, and
+      // the visit-request job reaches neither table. The one job that can delete from them only counts today.
+      const hook = src("..", "services", "resend-webhook.ts");
+      const sweepSrc = src("..", "services", "gardssalg-guest-contact-sweep.ts");
+      const { resolvePrivacyRetentionMode } = require("../services/privacy-retention") as typeof import("../services/privacy-retention");
+      const retentionMode = (flyToml.match(/^\s*PRIVACY_RETENTION_MODE\s*=\s*['"]([^'"]*)['"]/m) || [])[1];
+      assertTrue(/to: booking\.guest_email/.test(src("..", "services", "booking-store.ts")) &&
+        /INTO resend_webhook_events \(svix_id, event_type, email,/.test(hook) && /INTO email_delivery_events \(svix_id, resend_email_id, email,/.test(hook) &&
+        !/resend_webhook_events|email_delivery_events/.test(sweepSrc) && resolvePrivacyRetentionMode(retentionMode ?? "") !== "apply",
+        "ground truth: a delivered guest mail leaves the address in the send log, and nothing deletes it automatically today");
+      assertTrue(/SET guest_name = \?, guest_email = \?, guest_phone = NULL, notes = NULL, cancel_reason = NULL/.test(sweepSrc),
+        "ground truth: the sweep clears the four guest fields and cancel_reason, as the page says");
+      assertTrue(/SET pre_status = 'provider_declined', respond_token_used_at/.test(src("..", "services", "booking-store.ts")) &&
+        /RESOLVED_STATUSES: ReadonlySet<string> = new Set\(\["confirmed_attended", "no_show", "cancelled"\]\)/.test(src("..", "services", "gardssalg-guest-contact-sweep.ts")),
+        "ground truth: a declined request keeps status «reserved», so its 30 days run from the visit date, as the page says");
+    } finally {
+      if (prev === undefined) delete process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE;
+      else process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE = prev;
+    }
+  }
+
+  // 5c. Route search, «nær meg», producer sign-in, the robot check and the rights (review of lokal#1942, 2026-12-26).
+  {
+    const expSeo = src("experiences-seo.ts");
+    const corridor = src("..", "services", "route-corridor-service.ts");
+    const geocoding = src("..", "services", "geocoding-service.ts");
+    assertTrue(/api\.mapbox\.com\/directions\/v5\/mapbox\/driving\//.test(corridor) && /geocodingService\.geocode\(opts\.from\)/.test(corridor) && /geocodingService\.geocode\(opts\.to\)/.test(corridor) &&
+      /await this\.lookupKartverket\(key\)/.test(geocoding) && /geocodingService\.geocode\(typedPlace\)/.test(expSeo),
+      "ground truth: a route search asks Mapbox from the server, and place names we do not know are looked up at Kartverket");
+    assertTrue(!/api\.mapbox\.com/.test(expSeo), "ground truth: no page asks the visitor's browser to call Mapbox");
+    const prevVeien = process.env.VEIEN_DIT_OPPLEVAGENT_ENABLED;
+    try {
+      delete process.env.VEIEN_DIT_OPPLEVAGENT_ENABLED;
+      const body = text(invokeGet(expRouter, "/personvern").body);
+      assertTrue(body.includes("Når du søker langs en reiserute, kan Kartverket få stedsnavnene du skriver, og Mapbox (USA) får koordinatene til stedene for å regne ut kjøreruta. Søket går fra serveren vår, så de får ikke IP-adressen din.") &&
+        body.includes("When you search along a route, Kartverket (the Norwegian Mapping Authority) may get the place names you type, and Mapbox (USA) gets the coordinates of the places to work out the driving route. The search goes from our server, so they do not get your IP address."),
+        "both parts name Kartverket and Mapbox for the route search, with every switch off");
+      assertTrue(/utenfor EU\/EØS:[^.]*beregning av kjøreruter hos Mapbox \(USA\)/.test(body) && /outside the EU\/EEA:[^.]*working out driving routes at Mapbox \(USA\)/.test(body),
+        "both parts list Mapbox among what is processed outside the EEA");
+      assertTrue(/nær et sted du skriver inn, kan Kartverket få stedsnavnet/.test(body) && /near a place you type in, Kartverket may get the place name/.test(body),
+        "both parts say a typed place in the ordinary search can go to Kartverket");
+    } finally {
+      if (prevVeien !== undefined) process.env.VEIEN_DIT_OPPLEVAGENT_ENABLED = prevVeien;
+    }
+
+    assertTrue(/params\.set\('lat', String\(pos\.coords\.latitude\)\)/.test(expSeo) && /\|\| "\[nær meg\]"/.test(expSeo),
+      "ground truth: «nær meg» puts the whole position in the page address, and the search log gets «[nær meg]»");
+    assertTrue(/Posisjonen din: nettsiden bruker posisjonen din bare hvis du sier ja når nettleseren spør\./.test(noT) && /Vi lagrer ikke posisjonen\. Den står i adressen til siden, så deler du lenken, deler du også hvor du er\./.test(noT) &&
+      /Your location: the website uses your location only if you say yes when your browser asks\./.test(enT) && /We do not store the location\. It is part of the page address, so if you share the link, you also share where you are\./.test(enT),
+      "both parts explain «nær meg»: only on yes, not stored, part of the page address");
+    // The front page of OPPLEVAGENT_FORSIDE_V3_ENABLED sorts the doors in the browser; the other pages still use the address.
+    const doors = src("..", "bankpaa", "js", "forside.js");
+    assertTrue(/here = \[coords\.latitude, coords\.longitude\]/.test(doors) && !/fetch\(|sendBeacon|XMLHttpRequest|location\.(href|search|assign|replace)/.test(doors.slice(doors.indexOf('$("#naer").onclick'), doors.indexOf("const street"))) &&
+      doors.split("coords.").length === 3 && !/fetch\(|sendBeacon|XMLHttpRequest/.test(doors),
+      "ground truth: «Nærmest meg» on the new front page reads the position in one place and sends it nowhere");
+    const { __setBankpaaDirForTesting } = require("../services/opplevagent-bankpaa-filer") as typeof import("../services/opplevagent-bankpaa-filer");
+    const built = fs.mkdtempSync(path.join(os.tmpdir(), "bankpaa-privacy-"));
+    fs.writeFileSync(path.join(built, "manifest.json"), JSON.stringify({ version: "0000000000", files: {} }));
+    const prevV3 = process.env.OPPLEVAGENT_FORSIDE_V3_ENABLED;
+    try {
+      for (const [on, dir] of [[false, built], [true, path.join(built, "none")], [true, built]] as const) {
+        __setBankpaaDirForTesting(dir);
+        if (on) process.env.OPPLEVAGENT_FORSIDE_V3_ENABLED = "1";
+        else delete process.env.OPPLEVAGENT_FORSIDE_V3_ENABLED;
+        const body = text(invokeGet(expRouter, "/personvern").body);
+        const inBrowser = on && dir === built; // not built: «/» stays the old page
+        assertTrue(body.includes(`Vi lagrer ikke posisjonen. ${inBrowser ? "På forsiden blir den i nettleseren din. Ellers står den" : "Den står"} i adressen til siden, så deler du lenken, deler du også hvor du er.`) &&
+          body.includes(`We do not store the location. ${inBrowser ? "On the Norwegian front page it stays in your browser. Elsewhere it" : "It"} is part of the page address, so if you share the link, you also share where you are.`),
+          `new front page ${on ? "on" : "off"}${dir === built ? "" : ", not built"}: both parts say where the position goes`);
+      }
+    } finally {
+      if (prevV3 === undefined) delete process.env.OPPLEVAGENT_FORSIDE_V3_ENABLED;
+      else process.env.OPPLEVAGENT_FORSIDE_V3_ENABLED = prevV3;
+      __setBankpaaDirForTesting(null);
+      fs.rmSync(built, { recursive: true, force: true });
+    }
+
+    const claim = src("..", "services", "gardssalg-claim.ts");
+    const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(path.join(d, e.name)) : (e.name.endsWith(".ts") && !e.name.endsWith(".test.ts") ? [path.join(d, e.name)] : []));
+    assertTrue(/CLAIM_MAGIC_LINK_VALID_HOURS = 7 \* 24;/.test(claim) && /INSERT INTO gardssalg_claims \(id, provider_id, email, email_source, token, used, created_at, expires_at, is_test\)/.test(claim) &&
+      !walk(path.join(__dirname, "..")).some((f) => /DELETE\s+FROM\s+gardssalg_claims/i.test(fs.readFileSync(f, "utf8"))),
+      "ground truth: a sign-in link works for 7 days, its row holds the e-mail address, and no code deletes the row");
+    assertTrue(/Innlogging for produsenter: [^<]*Vi lagrer hvilken profil lenken gjelder, e-postadressen, hvor vi har adressen fra, og når lenken ble laget og brukt\. Lenken virker i 7 dager\./.test(noT) &&
+      /Sign-in for producers: [^<]*We store which profile the link is for, the email address, where we got the address from, and when the link was created and used\. The link works for 7 days\./.test(enT) &&
+      /<tr><td>Innlogging for produsenter<\/td><td>Opplysningene om innloggingslenken, også e-postadressen, slettes ikke automatisk i dag\./.test(no) && /<tr><td>Sign-in for producers<\/td><td>The details of the sign-in link, including the email address, are not deleted automatically today\./.test(en),
+      "both parts say what a producer sign-in stores, and that it is not deleted automatically");
+    // Every cookie an Opplevagent page can set: the producer sign-in, and the draft of the self-registration, which is off.
+    const setters = walk(path.join(__dirname, "..")).filter((f) => /(gardssalg|experiences|opplev)/.test(path.basename(f)) && /\bres\.cookie\(/.test(fs.readFileSync(f, "utf8"))).map((f) => path.basename(f)).sort();
+    assertTrue(JSON.stringify(setters) === JSON.stringify(["gardssalg-claim.ts", "gardssalg-self-register.ts"]) && !/GARDSSALG_SELF_REGISTER_ENABLED\s*=\s*['"](1|true)['"]/.test(flyToml),
+      `ground truth: the producer sign-in is the only cookie in use (found: ${setters.join(", ")}) — update /personvern when another is set`);
+    assertTrue(/Ingen sporingscookies\. Vi setter bare en informasjonskapsel når en produsent logger inn\./.test(noT) && /No tracking cookies\. We set a cookie only when a producer signs in\./.test(enT),
+      "both parts name the one cookie");
+    const prevSliding = process.env.GARDSSALG_OWNER_SESSION_SLIDING_ENABLED;
+    try {
+      delete process.env.GARDSSALG_OWNER_SESSION_SLIDING_ENABLED;
+      const fixed = invokeGet(expRouter, "/personvern").body;
+      assertTrue(/Den virker i høyst 7 dager, og den slettes når du logger ut\./.test(fixed) && /It works for at most 7 days, and it is deleted when you sign out\./.test(fixed) && !/dager uten bruk/.test(fixed),
+        "sliding sign-in off: both parts say at most 7 days");
+      process.env.GARDSSALG_OWNER_SESSION_SLIDING_ENABLED = "1";
+      const slides = invokeGet(expRouter, "/personvern").body;
+      assertTrue(/Den utløper etter 30 dager uten bruk og senest etter 90 dager/.test(slides) && /It expires after 30 days without use and after 90 days at the latest/.test(slides) && !/høyst 7 dager/.test(slides),
+        "sliding sign-in on: both parts say 30 days without use and at most 90 days");
+    } finally {
+      if (prevSliding === undefined) delete process.env.GARDSSALG_OWNER_SESSION_SLIDING_ENABLED;
+      else process.env.GARDSSALG_OWNER_SESSION_SLIDING_ENABLED = prevSliding;
+    }
+
+    assertTrue(/<tr><td>Robotsjekk på kontaktskjemaet<\/td><td>Berettiget interesse: å hindre spam og misbruk av skjemaet<\/td><\/tr>/.test(no) && /<tr><td>Robot check on the contact form<\/td><td>Legitimate interest: preventing spam and misuse of the form<\/td><\/tr>/.test(en),
+      "both parts give the basis of the robot check");
+    assertTrue(/<strong>Begrense bruken<\/strong>/.test(no) && /<strong>Få med deg opplysningene \(dataportabilitet\)<\/strong>/.test(no) && /<strong>Restrict the use<\/strong>/.test(en) && /<strong>Take your data with you \(data portability\)<\/strong>/.test(en),
+      "both parts state the right to restriction (art. 18) and to data portability (art. 20)");
+    assertTrue(/<strong>Trekke tilbake samtykke<\/strong>[^\n]*når som helst trekke samtykket tilbake[^\n]*POST \/api\/keys\/erase/.test(no) && /<strong>Withdraw consent<\/strong>[^\n]*withdraw your consent at any time[^\n]*POST \/api\/keys\/erase/.test(en),
+      "both parts say that consent for the API key details can be withdrawn (art. 13(2)(c))");
+  }
 
   // 6. Same structure NO / EN.
   assertTrue(count(no, /<h2>/g) === count(en, /<h2>/g) && count(no, /<h2>/g) >= 9,
