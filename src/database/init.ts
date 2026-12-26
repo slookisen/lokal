@@ -3579,6 +3579,43 @@ function initSchema(db: Database.Database): void {
     console.error("Migration idx_crm_outbox_result_id_norm failed:", err);
   }
 
+  // ─── inbound_email_attachments (dev-request 2026-12-26-skriv-til-oss-paa-
+  // eiersidene, S1): one row per file on an inbound e-mail, also a file that
+  // was refused or could not be fetched (reason). The file itself lies on disk
+  // under stored_name (services/inbound-attachments.ts). crm_message_id is the
+  // id the message has or will get in crm_messages (a parked mail is filed
+  // later), so it is no foreign key; the trigger lets the row go with its
+  // message whichever job deletes that, and the daily sweep removes the file.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS inbound_email_attachments (
+        id TEXT PRIMARY KEY,
+        inbound_log_id TEXT NOT NULL,
+        crm_message_id TEXT NOT NULL,
+        from_email TEXT,
+        filename TEXT NOT NULL,
+        declared_type TEXT,
+        kind TEXT,
+        content_type TEXT,
+        size_bytes INTEGER,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','stored','rejected','failed')),
+        reason TEXT,
+        stored_name TEXT UNIQUE,
+        sha256 TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_inbound_email_attachments_message ON inbound_email_attachments(crm_message_id);
+      CREATE INDEX IF NOT EXISTS idx_inbound_email_attachments_log ON inbound_email_attachments(inbound_log_id);
+      CREATE TRIGGER IF NOT EXISTS trg_crm_messages_delete_attachments AFTER DELETE ON crm_messages
+      BEGIN
+        DELETE FROM inbound_email_attachments WHERE crm_message_id = OLD.id;
+      END;
+    `);
+  } catch (err) {
+    console.error("Migration inbound_email_attachments failed:", err);
+  }
+
   // ─── dmarc_aggregate_reports (dev-request 2026-11-26-innsyn-i-levering-
   // dmarc-leveringsstatus-og-kontrollkopier, point 1) ───────────────────────
   // One row per DMARC aggregate report about rettfrabonden.com /

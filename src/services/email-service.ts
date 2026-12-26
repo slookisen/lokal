@@ -106,7 +106,7 @@ const logger = {
 
 export interface EmailAttachment {
   filename: string;
-  content: string;
+  content: string | Buffer;
   contentType: string;
 }
 

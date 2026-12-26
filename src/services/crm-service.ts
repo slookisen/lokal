@@ -1,4 +1,5 @@
 import { deliveryForMessages } from "./crm-delivery-status";
+import { attachmentsByMessage, type AttachmentView } from "./inbound-attachments";
 import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
 import { getDb as getVerticalDb } from "../database/db-factory";
@@ -1365,6 +1366,18 @@ class CrmService {
 
     // S3 (CS på serveren): Resend's verdict per outbound message, keyed by message id.
     const deliveries = deliveryForMessages((messages as Array<{ id: string; direction: string }>).filter((m) => m.direction === "out").map((m) => m.id));
+
+    // S1 (skriv til oss): files the customer sent, on the message they came with.
+    // A missing table must not take the thread view down.
+    try {
+      const files = attachmentsByMessage(threadId);
+      for (const m of messages as Array<{ id: string; attachments?: AttachmentView[] }>) {
+        const f = files.get(m.id);
+        if (f) m.attachments = f;
+      }
+    } catch (e) {
+      console.error("[crm] attachments not read:", e);
+    }
 
     return { thread, messages, actions, deliveries };
   }

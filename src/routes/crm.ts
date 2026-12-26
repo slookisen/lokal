@@ -58,6 +58,7 @@ import {
 } from "../services/cs-reply-proposals";
 import { unwrapGoogleRedirectLinks } from "../utils/unwrap-google-redirect";
 import { isPilotForwardCopy } from "../services/inbound-email-webhook";
+import { countLostAttachments, inboundAttachmentsEnabled, readStoredAttachment } from "../services/inbound-attachments";
 
 // ─── Admin auth (matches the fleet-wide admin-route pattern, e.g.
 // admin-affiliations.ts / admin-hanen.ts: ADMIN_KEY primary,
@@ -1669,10 +1670,51 @@ router.get("/needs-reply", (req, res) => {
         watchdog: csWatchdogEnabled(),
         daily_digest: csDailyDigestEnabled(),
         contact_receipt: contactReceiptEnabled(),
+        inbound_attachments: inboundAttachmentsEnabled(),
       },
     });
   } catch (err: any) {
     res.status(500).json({ error: String(err?.message ?? "needs-reply failed") });
+  }
+});
+
+// ─── GET /admin/crm/attachments/:id/file ─────────────────────
+// S1 (skriv til oss): one file a customer sent. Always a download, never
+// shown in the browser on our own domain: the content is from outside.
+router.get("/attachments/:id/file", (req, res) => {
+  const file = readStoredAttachment(String(req.params.id));
+  if (!file) return res.status(404).json({ error: "not found" });
+  const ascii = file.filename.replace(/[^\x20-\x7e]/g, "_").replace(/["\\%]/g, "_");
+  const utf8 = encodeURIComponent(file.filename).replace(/['()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+  res.setHeader("Content-Type", file.contentType);
+  res.setHeader("Content-Disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${utf8}`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+  res.setHeader("Cache-Control", "no-store");
+  res.end(file.content);
+});
+
+// ─── GET /admin/crm/attachments/lost-count?since=2026-10-01 ──
+// S1 point 7, read-only: how many received e-mails had files that never
+// reached the CRM, as far back as Resend still lists them. Counts and thread
+// ids only — no addresses, subjects or file names.
+let lostCountRunning = false;
+router.get("/attachments/lost-count", async (req, res) => {
+  const since = String(req.query.since ?? "2026-10-01");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(since) || !Number.isFinite(Date.parse(since))) {
+    return res.status(400).json({ error: "since må være YYYY-MM-DD" });
+  }
+  const resendKey = process.env.RESEND_API_KEY;
+  if (!resendKey) return res.status(503).json({ error: "RESEND_API_KEY mangler" });
+  if (lostCountRunning) return res.status(409).json({ error: "busy" });
+  lostCountRunning = true;
+  try {
+    res.json(await countLostAttachments({ since, resendKey }));
+  } catch (err: any) {
+    console.error("[crm] lost-count failed:", err);
+    res.status(500).json({ error: "tellingen feilet" });
+  } finally {
+    lostCountRunning = false;
   }
 });
 

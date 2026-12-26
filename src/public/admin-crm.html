@@ -885,6 +885,30 @@ async function selectThread(id) {
 }
 
 const DELIVERY_LABEL = { delivered: 'levert', bounced: 'kom ikke fram (bounce)', complained: 'merket som spam', soft_bounced: 'midlertidig avvist' };
+// Files a customer sent (S1, skriv til oss). Names are data from outside: always escaped.
+function fmtBytes(n) { return n == null ? '' : n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1024)) + ' kB'; }
+function renderAttachments(files) {
+  if (!files || !files.length) return '';
+  return `<div class="meta" style="margin-top:8px"><strong>Vedlegg:</strong> ${files.map(f => {
+    const size = f.size_bytes == null ? '' : ` (${fmtBytes(f.size_bytes)})`;
+    return f.file_url
+      ? `<button class="btn-secondary" data-action="downloadAttachment" data-id="${escapeHtml(f.id)}" data-name="${escapeHtml(f.filename)}">${escapeHtml(f.filename)}${size}</button>`
+      : `<span class="pill p0">${escapeHtml(f.filename)}${size}: ${escapeHtml(f.reason || 'ikke hentet')}</span>`;
+  }).join(' ')}</div>`;
+}
+async function downloadAttachment(id, name) {
+  try {
+    const r = await fetch(API + '/attachments/' + encodeURIComponent(id) + '/file', { headers: { 'X-Admin-Key': adminKey } });
+    if (!r.ok) throw new Error('Filen kunne ikke hentes (HTTP ' + r.status + ')');
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name || 'vedlegg';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (e) { toast(e.message, true); }
+}
+
 function renderMessage(m, delivery) {
   const initial = (m.from_email || '?').charAt(0).toUpperCase();
   const dTag = delivery
@@ -902,6 +926,7 @@ function renderMessage(m, delivery) {
         </div>
         <div class="body${long ? ' collapsed' : ''}" id="msg-${m.id}">${escapeHtml(body)}</div>
         ${long ? `<span class="show-more" data-action="toggleMsg" data-id="${m.id}">Vis mer ▾</span>` : ''}
+        ${renderAttachments(m.attachments)}
       </div>
     </div>
   `;
@@ -1137,6 +1162,7 @@ async function openNeedsReply() {
             ${lvl}
             <span style="color:var(--text-dim)">Status: ${escapeHtml(t.status)}</span>
             ${t.proposal ? `<span class="pill" title="${escapeHtml(t.proposal.block_reason || '')}">Svarforslag: ${escapeHtml(PROPOSAL_STATUS_LABEL[t.proposal.status] || t.proposal.status)}</span>` : ''}
+            ${t.attachments ? `<span class="pill">Vedlegg: ${t.attachments.length}</span>` : ''}
           </div>
           <div class="actions">
             <button class="btn-secondary" data-action="markNoReplyNeeded" data-id="${escapeHtml(t.thread_id)}" title="Marker at tråden ikke trenger svar (begrunnelse kreves)">Trenger ikke svar</button>
@@ -1153,6 +1179,7 @@ async function openNeedsReply() {
           </div>
           <div class="from"><span class="name">${escapeHtml(u.from_email)}</span></div>
           <div class="meta"><span class="pill">Ikke fordelt til plattform</span>${u.level === 'p0' ? '<span class="pill p0">&gt;24 t</span>' : ''}</div>
+          ${renderAttachments(u.attachments)}
         </div>`);
     }
     if (nr.counts.forward_failed > 0) {
@@ -1480,6 +1507,7 @@ const ACTIONS = {
   selectContact: id => selectContact(id),
   selectThread: id => selectThread(id),
   toggleMsg: id => document.getElementById('msg-' + id)?.classList.toggle('collapsed'),
+  downloadAttachment: (id, _val, el) => downloadAttachment(id, el?.dataset?.name),
   sendReply: id => sendReply(id),
   reclassifyContact: (id, val) => reclassifyContact(id, val),
   setContactStatus: (id, val) => setContactStatus(id, val),
