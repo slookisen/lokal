@@ -59,7 +59,7 @@ const MERKE = `<a class="merke" href="/" aria-label="${esc(FELLES.tilForsiden)}"
 /** Where those who make something are sent: the new page when it is open, otherwise the page every provider has today. */
 export const produsentsiden = (): string => (isOpplevagentForProdusenterEnabled() ? FOR_PRODUSENTER_PATH : "/for-tilbydere");
 
-type Side = "forside" | "produsenter" | "profil";
+type Side = "forside" | "produsenter" | "profil" | "enkel";
 
 export function topp(side: Side): string {
   const doors = isOpplevagentForsideV3Enabled() ? "/#dorer" : "/kategori/gardssalg";

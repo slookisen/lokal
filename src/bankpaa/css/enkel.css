@@ -1,0 +1,50 @@
+/* De enkle sidene: kvittering, svar, status, «Ta over profilen», søket etter egen bedrift og 404. Innholdet er sidenes egen HTML, og her tegnes klassene den bruker. */
+body{--mist:var(--jord);--ink-soft:#3b322b;--ink:var(--blekk);--fjord-800:#173b35;--linje:#1a141026;--line:#1a141066;--surface:#fff;--gronn:#0f5a50}
+.topp{position:relative;inset:auto}
+.enkel{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);background:var(--krem);color:var(--blekk);min-height:calc(100svh - var(--topp))}
+.enkel:focus{outline:0}
+.dorside{position:relative;background:var(--natt)}.dorside picture{position:sticky;top:0;display:block;height:100svh;max-height:100%}.dorside img{width:100%;height:100%;object-fit:cover;object-position:48% 50%}
+.ark{padding:clamp(36px,6vw,92px) clamp(20px,5vw,84px) 96px;max-width:760px;width:100%;min-width:0;overflow-wrap:anywhere}
+.ark h1{font-size:clamp(36px,3.9vw,60px);margin-bottom:22px}.ark h2{font-size:clamp(24px,2vw,30px);letter-spacing:-.02em;line-height:1.1;margin:0 0 10px}
+.ark p{max-width:56ch}.ark p+p{margin-top:12px}.ark a{color:var(--gronn)}
+.breadcrumb{font-size:16px;color:var(--jord);margin-bottom:26px}.breadcrumb a{display:inline-block;padding:10px 0;color:inherit}
+.lede{font-size:clamp(19px,1.5vw,22px);line-height:1.45}
+/* kvittering, svar og status */
+.ref{display:inline-block;font:600 19px/1.3 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.02em;margin:2px 0 14px;padding:9px 16px;background:var(--krem2);border-radius:3px}
+.confirm-panel h1+p{font-size:20px;margin-bottom:12px}.confirm-panel h1+p+p{margin-bottom:18px}
+.qr{width:208px;height:208px;margin:22px 0 16px;padding:14px;background:#fff}.qr svg{display:block;width:100%;height:100%}
+.status-line{font-size:20px;margin:6px 0 4px}
+.recap{margin:22px 0;border-top:1px solid var(--linje)}.recap div{padding:13px 0;border-bottom:1px solid var(--linje)}.recap strong{font-weight:650}
+.hint,.gc-hint{font-size:16px;color:var(--jord)}.ark .hint{margin-top:16px}
+.bekreft-banner,.gc-alert{margin:16px 0;padding:15px 18px;border-left:5px solid var(--gronn);background:#dfeae3;color:#123a2c}.bekreft-banner.warn,.gc-alert-error{border-color:#b3541e;background:#f7e2cc;color:#5a2a0c}.gc-alert a,.bekreft-banner a{color:inherit}
+/* knapper: samme skilt som på resten av sidene */
+.act-btn,.ics-link,.book-form button,.gc-btn,.ft-hit .claim a,.ark .searchbar button{display:inline-flex;align-items:center;justify-content:center;min-height:54px;padding:12px 30px;font-weight:650;font-size:17px;line-height:1.2;text-align:center;text-decoration:none;cursor:pointer;border:0;border-radius:3px;color:var(--krem);background:radial-gradient(circle at 11px 50%,#0009 0 2.4px,transparent 3px),radial-gradient(circle at calc(100% - 11px) 50%,#0009 0 2.4px,transparent 3px),#173b35;transition:filter .16s,transform .16s}
+.act-btn:hover,.ics-link:hover,.book-form button:hover,.gc-btn:hover,.ft-hit .claim a:hover,.ark .searchbar button:hover{filter:brightness(1.18)}.act-btn:active,.gc-btn:active,.book-form button:active{transform:translateY(2px)}
+.ark a.ics-link,.ark a.gc-btn-primary,.ark .ft-hit .claim a{color:var(--krem)}
+.act-secondary,.act-undo,.gc-btn-secondary,.gc-btn-ghost{background:none;color:var(--blekk);box-shadow:0 0 0 1.5px currentColor inset}.ark a.gc-btn-secondary{color:var(--blekk)}.act-undo,.gc-btn-ghost{color:var(--jord);box-shadow:0 0 0 1.5px var(--linje) inset}
+.act-btn{width:100%;margin-top:12px}.ark a.act-btn{color:var(--blekk)}.ark a.act-primary{color:var(--krem)}.ics-link{margin-top:22px}
+button:disabled{opacity:.6;cursor:default}
+/* skjemaer */
+.ark input:not([type=radio],[type=checkbox],[type=hidden]),.ark textarea,.ark select{width:100%;min-height:54px;padding:12px 14px;font-size:18px;color:var(--blekk);background:#fff;border:1.5px solid #1a141066;border-radius:3px}.ark textarea{min-height:104px;resize:vertical}
+.ark label{display:block;font-weight:600;font-size:16px;margin:18px 0 6px}
+.suggest-box{margin-top:24px;padding:20px;background:var(--krem2)}.suggest-box label{margin-top:0}
+.book-panel .sted{color:var(--jord)}.microcopy,.notice-paused,.bekreft-wait{padding:15px 18px;background:var(--krem2);margin:16px 0}.notice-paused strong{display:block;margin-bottom:4px}.book-form button{width:100%;margin-top:24px}.book-form .hint{min-height:1.5em}
+/* «Ta over profilen» */
+.ark form+p{margin-top:18px}.gc-card{padding-bottom:30px}.gc-alert+.gc-card{padding-top:14px}.gc-card+.gc-card{padding-top:28px;border-top:1px solid var(--linje)}.gc-card+.gc-alert{margin-top:0}
+.gc-form-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:26px}
+.gc-field label:has(input[type=radio]){min-height:44px;margin:0!important;font-size:18px}.gc-field input[type=radio]{width:22px!important;height:22px;flex:none;accent-color:#173b35}
+.gc-field{margin-bottom:14px}
+.book-panel [role=alert]{margin:0 0 20px!important;padding:15px 18px!important;border:0!important;border-left:5px solid #b3541e!important;border-radius:0!important;background:#f7e2cc!important;color:#5a2a0c!important;font-size:17px!important}
+.book-panel span[style*="text-transform"]{padding:4px 11px!important;border:0!important;border-radius:2px!important;font-size:14px!important;letter-spacing:.02em!important;text-transform:none!important;background:var(--krem2)!important;color:var(--blekk)!important}
+/* finn bedriften */
+.searchbar form{display:flex;margin:26px 0 8px}.searchbar .field{flex:1;min-width:0;position:relative}.searchbar .field svg{display:none}.searchbar input{border-radius:3px 0 0 3px!important}.ark .searchbar button{border-radius:0 3px 3px 0;padding-inline:26px}
+.searchbar .skip-link{position:absolute!important;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ft-hint{margin-top:26px}.count{margin-top:26px}
+.ft-hits{margin-top:14px;border-top:1px solid var(--linje)}.ft-hit{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 18px;align-items:center;padding:16px 0;border-bottom:1px solid var(--linje)}.ft-hit>*{grid-column:1}.ft-hit .name{font:650 22px/1.15 var(--stor);letter-spacing:-.02em}.ft-hit .place{color:var(--jord);font-size:16px}.ft-hit .claim{grid-column:2;grid-row:1/4}.ft-hit>a{font-size:16px!important;padding:10px 0;justify-self:start}.ft-hit .claim a{padding-inline:24px}
+.head[style]{text-align:left!important;padding:0!important}.head p+p a{display:inline-block;padding:10px 0}
+@media(max-width:860px){
+.enkel{grid-template-columns:minmax(0,1fr);grid-template-rows:min(34svh,300px) 1fr}.dorside picture{position:static;height:100%}.dorside img{object-position:50% 56%}.dorside img[src*="/ring-"]{object-position:50% 38%}
+.ark{padding:30px var(--kant) 64px;max-width:none}.ark h1{font-size:clamp(23px,7.3vw,46px);line-height:1.02;margin-bottom:16px}.gc-btn,.gc-form-actions{width:100%}
+.ft-hit{grid-template-columns:minmax(0,1fr)}.ft-hit .claim{grid-column:1;grid-row:auto}.ft-hit .claim a{width:100%}.searchbar form{flex-wrap:nowrap}
+}
+@media(prefers-reduced-motion:reduce){.ark *{transition:none!important}}

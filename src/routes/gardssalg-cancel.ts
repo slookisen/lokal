@@ -52,7 +52,8 @@ import {
   WRITE_GUARD_CONTACT_OPPLEVAGENT,
 } from "../middleware/same-origin-write";
 
-export type PageShell = (title: string, inner: string) => string;
+/** `booking`: the visit the page is about, when it is about one (its state decides the picture beside it). */
+export type PageShell = (title: string, inner: string, booking?: GardssalgBooking) => string;
 
 function esc(s: unknown): string {
   return String(s ?? "")
@@ -150,11 +151,11 @@ export function svarCancelView(booking: GardssalgBooking, respondToken: string, 
 
 // ─── Routes ─────────────────────────────────────────────────────────────────
 
-function sendPage(res: Response, page: PageShell, title: string, inner: string, status = 200): void {
+function sendPage(res: Response, page: PageShell, title: string, inner: string, status = 200, booking?: GardssalgBooking): void {
   res.status(status);
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
-  res.send(page(title, inner));
+  res.send(page(title, inner, booking));
 }
 
 function refuseCrossSite(req: Request, res: Response, page: PageShell, backHref: string): boolean {
@@ -221,7 +222,7 @@ export function createGardssalgCancelRouter(page: PageShell): Router {
       <button type="submit" class="act-btn act-primary">${esc(cancelText(pending ? "cancel.guest.submitPending" : "cancel.guest.submit"))}</button>
     </form>
     <a class="act-btn act-secondary" style="${BACK_LINK_STYLE}" href="${esc(statusUrl)}">${esc(cancelText("cancel.back"))}</a>`;
-    sendPage(res, page, `${heading} — ${booking.booking_ref}`, inner);
+    sendPage(res, page, `${heading} — ${booking.booking_ref}`, inner, 200, booking);
   });
 
   router.post(GUEST_PATH, express.urlencoded({ extended: false }), (req: Request, res: Response, next: NextFunction) => {
@@ -266,7 +267,7 @@ export function createGardssalgCancelRouter(page: PageShell): Router {
       <button type="submit" class="act-btn act-primary">${esc(cancelText("cancel.producer.submit"))}</button>
     </form>
     <a class="act-btn act-secondary" style="${BACK_LINK_STYLE}" href="${esc(backTo)}">${esc(cancelText("cancel.back"))}</a>`;
-    sendPage(res, page, `${cancelText("cancel.producer.button")} — ${booking.booking_ref}`, inner);
+    sendPage(res, page, `${cancelText("cancel.producer.button")} — ${booking.booking_ref}`, inner, 200, booking);
   });
 
   router.post(PRODUCER_PATH, express.urlencoded({ extended: false }), (req: Request, res: Response, next: NextFunction) => {

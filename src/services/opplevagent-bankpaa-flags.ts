@@ -10,6 +10,9 @@
  *  OPPLEVAGENT_HANDVERKSFILM_ENABLED     the three films about the craft; shows nothing by itself, and a film's file is
  *                                        a 404 while it is off
  *
+ *  OPPLEVAGENT_ENKLE_SIDER_V2_ENABLED    the small pages around a visit, «Ta over profilen», the search for one's own business
+ *                                        and the 404 page (routes/opplevagent-enkle-sider.ts)
+ *
  * A request inside runBankpaaPreview() (middleware/opplevagent-forhandsvisning.ts:
  * a browser with the secret preview link) gets all of it while the switches are
  * off for everybody else.
@@ -20,8 +23,10 @@ export const OPPLEVAGENT_FORSIDE_V3_FLAG = "OPPLEVAGENT_FORSIDE_V3_ENABLED";
 export const OPPLEVAGENT_FOR_PRODUSENTER_FLAG = "OPPLEVAGENT_FOR_PRODUSENTER_ENABLED";
 export const OPPLEVAGENT_PROFIL_V2_FLAG = "OPPLEVAGENT_PROFIL_V2_ENABLED";
 export const OPPLEVAGENT_HANDVERKSFILM_FLAG = "OPPLEVAGENT_HANDVERKSFILM_ENABLED";
+export const OPPLEVAGENT_ENKLE_SIDER_V2_FLAG = "OPPLEVAGENT_ENKLE_SIDER_V2_ENABLED";
 export const BANKPAA_FLAGS = [
   OPPLEVAGENT_FORSIDE_V3_FLAG, OPPLEVAGENT_FOR_PRODUSENTER_FLAG, OPPLEVAGENT_PROFIL_V2_FLAG, OPPLEVAGENT_HANDVERKSFILM_FLAG,
+  OPPLEVAGENT_ENKLE_SIDER_V2_FLAG,
 ] as const;
 
 const previewStore = new AsyncLocalStorage<true>();
@@ -51,6 +56,10 @@ export function isOpplevagentProfilV2Enabled(env: NodeJS.ProcessEnv = process.en
   return on(env, OPPLEVAGENT_PROFIL_V2_FLAG);
 }
 
+export function isOpplevagentEnkleSiderV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return on(env, OPPLEVAGENT_ENKLE_SIDER_V2_FLAG);
+}
+
 /** The three films about the craft, on the pages that are on. */
 export function isOpplevagentHandverksfilmEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return on(env, OPPLEVAGENT_HANDVERKSFILM_FLAG);
@@ -58,5 +67,6 @@ export function isOpplevagentHandverksfilmEnabled(env: NodeJS.ProcessEnv = proce
 
 /** The pictures, clips, scripts and styles answer only while a page that uses them is on. */
 export function isAnyBankpaaPageEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return isOpplevagentForsideV3Enabled(env) || isOpplevagentForProdusenterEnabled(env) || isOpplevagentProfilV2Enabled(env);
+  return isOpplevagentForsideV3Enabled(env) || isOpplevagentForProdusenterEnabled(env) || isOpplevagentProfilV2Enabled(env)
+    || isOpplevagentEnkleSiderV2Enabled(env);
 }
