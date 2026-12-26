@@ -114,6 +114,8 @@ export interface InboundEmailDeps {
   serverIngest?: boolean;
   /** Test seam: overrides INBOUND_ATTACHMENTS_ENABLED. */
   attachments?: boolean;
+  /** Test seam: waits between tries for an attachment. */
+  retryDelaysMs?: readonly number[];
 }
 
 /** True when this email_id was already seen (and records it otherwise). */
@@ -246,6 +248,7 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
     const headers = readInboundHeaders(data, fetched);
     const automated = classifyAutomated({ subject, fromEmail, headers });
     const routing = deriveInboundVertical([...toEmails, ...ccEmails]);
+    let inCrmThread = false;
     if (logId) {
       try {
         updateInboundLog(logId, {
@@ -279,6 +282,7 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
             sentAt: createdAt,
             headers,
           });
+          inCrmThread = true;
           if (reg.status === "registered") {
             updateInboundLog(logId, { crm_status: "registered", crm_thread_id: reg.threadId, crm_linked_by: reg.linkedBy });
             console.log(
@@ -320,14 +324,14 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
 
     // ── Attachments (S1) ────────────────────────────────────────────
     // After the registration, before the forward. Its own try: never affects
-    // either. Machine reports are handled above; a bounce carries our own mail.
+    // either. Machine reports are handled above.
     let files: ProcessedAttachment[] = [];
-    let pilotFiles: string[] = [];
+    let unfetchedFiles: string[] = [];
     if (deps.attachments ?? inboundAttachmentsEnabled()) {
       try {
-        if (pilot) {
-          pilotFiles = attachmentNames(fetched, data);
-        } else if (logId && automated.kind !== "report" && automated.kind !== "bounce") {
+        if (pilot || (!logId && automated.kind !== "report")) {
+          unfetchedFiles = attachmentNames(fetched, data);
+        } else if (logId && automated.kind !== "report") {
           files = await processInboundAttachments({
             inboundLogId: logId,
             crmMessageId: `rsnd-${(typeof emailId === "string" && emailId) || logId}`,
@@ -338,6 +342,8 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
             resendKey,
             fetchImpl,
             timeoutMs: deps.timeoutMs ?? INBOUND_FETCH_TIMEOUT_MS,
+            bounce: automated.kind === "bounce",
+            retryDelaysMs: deps.retryDelaysMs,
           });
           if (files.length) {
             console.log(`[Inbound] Attachments: ${files.filter((f) => f.status === "stored").length} stored, ${files.filter((f) => f.status !== "stored").length} not`);
@@ -346,7 +352,7 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
       } catch (attErr) {
         console.error("[Inbound] attachment handling failed:", attErr);
         // Still say that there were files.
-        try { pilotFiles = attachmentNames(fetched, data); } catch { /* nothing to name */ }
+        try { unfetchedFiles = attachmentNames(fetched, data); } catch { /* nothing to name */ }
       }
     }
 
@@ -376,8 +382,8 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
     const fwdFrom = oneLine(from);
     const fwdTo = oneLine(Array.isArray(to) ? to.join(", ") : to);
     const fwdSubject = oneLine(subject);
-    const plan = forwardAttachmentPlan(files);
-    const unfetched = pilotFiles.map((n) => `- ${n}: ikke hentet`);
+    const plan = forwardAttachmentPlan(files, inCrmThread);
+    const unfetched = unfetchedFiles.map((n) => `- ${n}: ikke hentet`);
     const listText = (lines: string[]): string => (lines.length ? `\n\nVedlegg:\n${lines.join("\n")}` : "");
     const listHtml = (lines: string[]): string =>
       lines.length ? `<div style="border-top:1px solid #ccc;margin-top:16px;padding-top:8px;color:#666;font-size:13px;"><strong>Vedlegg:</strong><br>${lines.map(escapeHtml).join("<br>")}</div>` : "";

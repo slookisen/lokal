@@ -17,6 +17,8 @@
  *   ia38-ia42  download route: admin key, headers, 404; untriaged
  *   ia43-ia47  deletion: erasure, message deletion, daily sweep
  *   ia48-ia50  lost-count: counts only
+ *   ia51-ia56  bounce-classified customer mail, time budget, answered files,
+ *              24-month limit, no thread to point to
  *
  * Standalone: npx tsx src/services/inbound-attachments.test.ts
  */
@@ -126,9 +128,9 @@ export async function runInboundAttachmentsTests(opts: { log?: boolean } = {}): 
       Array(6).fill("content_mismatch"), "ia2: a renamed file is refused");
     eq([t(Buffer.from("MZ"), "a.exe"), t(PDF, "a.exe"), t(Buffer.from("<html>"), "a.html"), t(zip(["x"]), "a.zip"), t(Buffer.from("x"), "uten")], Array(5).fill("wrong_type"), "ia3: types we do not take");
     eq(t(zip(["[Content_Types].xml", "xl/workbook.xml", "xl/vbaProject.bin"]), "a.xlsx"), "content_mismatch", "ia4: a workbook with macros is refused");
-    eq([t(ole("WordDocument"), "a.xls"), t(ole("EncryptedPackage"), "a.xlsx"), t(ole("WordDocument"), "a.doc")], ["content_mismatch", "content_mismatch", "wrong_type"], "ia5: .doc and password-protected workbooks are refused");
+    eq([t(ole("WordDocument"), "a.xls"), t(ole("EncryptedPackage"), "a.xlsx"), t(ole("WordDocument"), "a.doc")], ["content_mismatch", "protected", "wrong_type"], "ia5: .doc and password-protected workbooks are refused");
     eq([t(JPG, "a.heic"), t(HEIC, "a.jpg")], ["jpg", "heic"], "ia6: photos renamed between image types are taken as what they are");
-    eq([t(PDF, "prisliste"), t(Buffer.from("hei"), "notat", "text/plain; charset=utf-8")], ["pdf", "txt"], "ia7: no extension — the content decides");
+    eq([t(PDF, "prisliste"), t(Buffer.from("hei"), "notat", "text/plain; charset=utf-8"), t(PDF, "Prisliste v2.1")], ["pdf", "txt", "pdf"], "ia7: no extension — the content decides");
     eq(t(Buffer.alloc(0), "a.pdf"), "empty", "ia8: an empty file");
     eq([ia.cleanFilename("../../etc/pas\r\nswd.pdf"), ia.cleanFilename("C:\\x\\liste.pdf"), ia.cleanFilename("a\u202efdp.exe"), ia.cleanFilename(null), ia.cleanFilename("x".repeat(400) + ".pdf").length],
       ["pas swd.pdf", "liste.pdf", "afdp.exe", "(uten navn)", 150], "ia9: file names on one line, no path, no bidi marks, bounded, extension kept");
@@ -174,7 +176,7 @@ export async function runInboundAttachmentsTests(opts: { log?: boolean } = {}): 
       await wh.handleInboundEmailWebhook(
         { body: { type: "email.received", data: { email_id: emailId, from: o.from ?? "Kari <kari@testgard.no>", to: [o.to ?? "kontakt@rettfrabonden.com"], subject: o.subject ?? `Prisliste ${n}`, attachments: attList() } } } as any,
         res,
-        { serverIngest: true, attachments: o.attachments ?? true, fetchImpl, sendEmail: async (m: any) => { sent.push(m); return sendOk ? { success: true } : { success: false, error: "nei" }; } },
+        { serverIngest: true, attachments: o.attachments ?? true, retryDelaysMs: [1, 1, 1], fetchImpl, sendEmail: async (m: any) => { sent.push(m); return sendOk ? { success: true } : { success: false, error: "nei" }; } },
       );
       const row = db.prepare("SELECT * FROM inbound_email_log WHERE email_id = ?").get(emailId) as any;
       const atts = db.prepare("SELECT * FROM inbound_email_attachments WHERE inbound_log_id = ? ORDER BY rowid").all(row.id) as any[];
@@ -252,6 +254,25 @@ export async function runInboundAttachmentsTests(opts: { log?: boolean } = {}): 
     db.exec("ALTER TABLE gone RENAME TO inbound_email_attachments");
     eq([rx.crm_status, rx.forward_status, sent[sent.length - 1].textContent.includes("- 1.pdf: ikke hentet"), stillReads], ["registered", "ok", true, 1], "ia34: a fault in the attachment part stops neither registration nor forward");
 
+    // Review of #1964 (B2 and the test gaps).
+    const g1 = await mail({ a: { name: "bilde.jpg", body: JPG }, r: { name: "original.eml", type: "message/rfc822", body: Buffer.from("x") }, s: { name: "status.dat", type: "message/delivery-status", body: Buffer.from("x") } }, { subject: "Varene ble ikke levert, se bilde" });
+    eq([g1.row.automated_kind, g1.res, g1.fwd.attachments?.length], ["bounce", [["bilde.jpg", "stored", null]], 1], "ia51: a customer's mail classified as a bounce keeps its file; only the mail server's own parts are left out");
+    const g2 = await mail({ r: { name: "videresendt.eml", type: "message/rfc822", body: Buffer.from("x") } });
+    eq(g2.res, [["videresendt.eml", "rejected", "wrong_type"]], "ia52: on ordinary mail such a part is listed as refused");
+    let clock = 0;
+    files = { a: { name: "1.pdf", body: PDF }, b: { name: "2.pdf", body: PDF } };
+    const late = await ia.processInboundAttachments({ inboundLogId: "inb-late", crmMessageId: "rsnd-late", emailId: "e", fromEmail: "a@b.no", data: { attachments: attList() }, fetched: null, resendKey: "k", fetchImpl, timeoutMs: 1000, retryDelaysMs: [], now: () => (clock += 13_000) });
+    eq(late.map((x) => x.reason), [null, "timeout"], "ia53: past the time budget the rest is listed, not waited for");
+    const h1 = await mail({ a: { name: "gammel.pdf", body: PDF } }, { from: "to@ganger.no", subject: "Samme tråd her" });
+    db.prepare("UPDATE crm_messages SET received_at = datetime('now', '-3 hours'), sent_at = NULL WHERE id = ?").run(`rsnd-${h1.emailId}`);
+    db.prepare("INSERT INTO crm_messages (id, thread_id, direction, from_email, to_emails, sent_at, delivery_status) VALUES ('svar1', ?, 'out', 'kontakt@rettfrabonden.com', '[]', ?, 'sent')").run(h1.row.crm_thread_id, new Date(Date.now() - 2 * 3600_000).toISOString());
+    const h2 = await mail({ a: { name: "ny.pdf", body: PDF } }, { from: "to@ganger.no", subject: "Re: Samme tråd her" });
+    eq([h2.row.crm_thread_id === h1.row.crm_thread_id, needs().threads.find((x) => x.thread_id === h1.row.crm_thread_id)?.attachments?.map((a) => a.filename)], [true, ["ny.pdf"]], "ia54: needs-reply lists only files nobody has answered");
+    db.prepare("INSERT INTO inbound_email_attachments (id, inbound_log_id, crm_message_id, filename, created_at) VALUES ('att-old', 'inb-old', 'rsnd-old', 'x', datetime('now', '-731 days')), ('att-new', 'inb-new', 'rsnd-new', 'x', datetime('now', '-729 days'))").run();
+    ia.sweepInboundAttachments();
+    eq((db.prepare("SELECT id FROM inbound_email_attachments WHERE id IN ('att-old', 'att-new')").all() as any[]).map((r) => r.id), ["att-new"], "ia55: a row that never got a CRM message goes after 24 months");
+    eq(ia.forwardAttachmentPlan(late, false).linesWithoutFiles[0], "- 1.pdf: lagret på serveren, men e-posten har ingen tråd i CRM", "ia56: the copy does not point to a thread that does not exist");
+
     // ── flag off ────────────────────────────────────────────────────
     eq([ia.inboundAttachmentsEnabled({} as any), ia.inboundAttachmentsEnabled({ INBOUND_ATTACHMENTS_ENABLED: "0" } as any), ia.inboundAttachmentsEnabled({ INBOUND_ATTACHMENTS_ENABLED: "1" } as any)], [false, false, true], "ia35: off by default");
     const d1 = await mail({ a: { name: "1.pdf", body: PDF } }, { attachments: false });
@@ -309,7 +330,7 @@ export async function runInboundAttachmentsTests(opts: { log?: boolean } = {}): 
     eq([lc.complete, lc.scanned, lc.mails_with_files, lc.files, lc.mails_with_inline_images_only, lc.by_vertical, lc.producer_threads],
       [true, 4, 1, 1, 1, { rfb: 1 }, [{ thread_id: lost.row.crm_thread_id, vertical: "rfb", files: 1 }]], "ia48: counts what never arrived; reports, arrived files and older mail are not counted");
     ok(seen[1]?.endsWith("&after=r1") && !/@|tapt\.pdf/.test(JSON.stringify(lc)), "ia49: pages with the last id; no address or file name in the answer");
-    const lf = await ia.countLostAttachments({ since: "2026-10-01", resendKey: "k", pauseMs: 0, fetchImpl: (async () => ({ ok: false, status: 401 })) as any });
+    const lf = await ia.countLostAttachments({ since: "2026-10-01", resendKey: "k", pauseMs: 0, retryDelaysMs: [], fetchImpl: (async () => ({ ok: false, status: 401 })) as any });
     eq([lf.complete, !!lf.error], [false, true], "ia50: an error is reported as an incomplete count, not as zero");
   } catch (err: any) {
     failed++;

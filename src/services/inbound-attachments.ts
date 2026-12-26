@@ -74,6 +74,7 @@ export const ATTACHMENT_REASON_TEXT: Record<string, string> = {
   too_many: "flere enn 20 filer i samme e-post",
   wrong_type: "filtypen tas ikke imot",
   content_mismatch: "innholdet stemmer ikke med filtypen",
+  protected: "filen er beskyttet med passord",
   empty: "filen er tom",
   fetch_failed: "kunne ikke hentes",
   timeout: "hentingen tok for lang tid",
@@ -105,7 +106,8 @@ export function cleanFilename(v: unknown): string {
 }
 
 function extensionOf(filename: string): string | null {
-  return /\.([A-Za-z0-9]{1,8})$/.exec(filename)?.[1]?.toLowerCase() ?? null;
+  const ext = /\.([A-Za-z0-9]{1,8})$/.exec(filename)?.[1]?.toLowerCase() ?? null;
+  return ext && /[a-z]/.test(ext) ? ext : null; // «Prisliste v2.1» has no extension
 }
 
 /** Entry names in a zip's central directory (bounded); null when it is not a readable zip. */
@@ -138,7 +140,7 @@ function looksLikeText(buf: Buffer): boolean {
 }
 
 /** The binary type the content itself shows, "other" for a known type we do not take, or null (maybe text). */
-function sniffBinary(buf: Buffer): AttachmentKind | "other" | null {
+function sniffBinary(buf: Buffer): AttachmentKind | "other" | "protected" | null {
   if (buf.subarray(0, 1024).includes("%PDF-")) return "pdf";
   if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "jpg";
   if (buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "png";
@@ -156,7 +158,8 @@ function sniffBinary(buf: Buffer): AttachmentKind | "other" | null {
   if (buf.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))) {
     // OLE container: .xls, but also .doc, .msg and password-protected .xlsx.
     const has = (name: string) => buf.includes(Buffer.from(name + "\0", "utf16le"));
-    if (has("EncryptedPackage") || has("WordDocument")) return "other";
+    if (has("EncryptedPackage")) return "protected";
+    if (has("WordDocument")) return "other";
     return has("Workbook") || has("Book") ? "xls" : "other";
   }
   return null;
@@ -167,12 +170,13 @@ export function detectAttachmentType(
   buf: Buffer,
   filename: string,
   declaredType?: string | null,
-): { ok: true; kind: AttachmentKind; contentType: string } | { ok: false; reason: "empty" | "wrong_type" | "content_mismatch" } {
+): { ok: true; kind: AttachmentKind; contentType: string } | { ok: false; reason: "empty" | "wrong_type" | "content_mismatch" | "protected" } {
   if (buf.length === 0) return { ok: false, reason: "empty" };
   const ext = extensionOf(filename);
   const byName = ext ? EXT_KIND[ext] ?? null : null;
   if (ext && !byName) return { ok: false, reason: "wrong_type" };
   const found = sniffBinary(buf);
+  if (found === "protected") return { ok: false, reason: "protected" };
   if (found === "other") return { ok: false, reason: byName ? "content_mismatch" : "wrong_type" };
   if (found) {
     const image = (k: AttachmentKind) => k === "jpg" || k === "png" || k === "heic";
@@ -357,6 +361,15 @@ function isInlineImage(a: ResendAttachment): boolean {
   return image && (String(a.content_disposition ?? "").toLowerCase().startsWith("inline") || (a.content_disposition == null && !!a.content_id));
 }
 
+/**
+ * The parts a mail server adds to a bounce. Everything else on a mail that is
+ * classified as a bounce is still listed: a customer's «Varene ble ikke
+ * levert, se bilde» gets that classification too.
+ */
+function isBouncePart(a: ResendAttachment): boolean {
+  return /^(message\/|text\/rfc822-headers)/i.test(String(a.content_type ?? "").trim());
+}
+
 const sizeOf = (a: { size?: unknown }): number | null => (typeof a.size === "number" && Number.isFinite(a.size) && a.size >= 0 ? a.size : null);
 
 export interface ProcessedAttachment {
@@ -379,6 +392,10 @@ export interface ProcessAttachmentsInput {
   resendKey: string | undefined;
   fetchImpl: typeof fetch;
   timeoutMs: number;
+  /** The mail was classified as a bounce: the returned mail itself is not a file from the customer. */
+  bounce?: boolean;
+  /** Test seam: waits between tries. */
+  retryDelaysMs?: readonly number[];
   freeBytes?: (dir: string) => number | null;
   now?: () => number;
 }
@@ -389,17 +406,19 @@ class AttachmentError extends Error {
   }
 }
 
-/** One retry on a network error, a 429 or a 5xx: a file that is lost here is lost for the customer. */
-async function getWithRetry(fetchImpl: typeof fetch, url: string, init: () => RequestInit): Promise<any> {
+const RETRY_DELAYS_MS: readonly number[] = [500, 1500, 3000];
+
+/** Tries again on a network error, a 429 or a 5xx (Resend limits calls per second): a file that is lost here is lost for the customer. */
+async function getWithRetry(fetchImpl: typeof fetch, url: string, init: () => RequestInit, delays: readonly number[] = RETRY_DELAYS_MS): Promise<any> {
   for (let attempt = 0; ; attempt++) {
     try {
       const r: any = await fetchImpl(url, init());
       if (r?.ok) return r;
-      if (attempt > 0 || !(r?.status === 429 || r?.status >= 500)) throw new AttachmentError("fetch_failed", "failed");
+      if (attempt >= delays.length || !(r?.status === 429 || r?.status >= 500)) throw new AttachmentError("fetch_failed", "failed");
     } catch (e) {
-      if (attempt > 0 || e instanceof AttachmentError) throw e;
+      if (attempt >= delays.length || e instanceof AttachmentError) throw e;
     }
-    await new Promise((res) => setTimeout(res, 300));
+    await new Promise((res) => setTimeout(res, delays[attempt]));
   }
 }
 
@@ -412,6 +431,7 @@ export async function processInboundAttachments(input: ProcessAttachmentsInput):
   const clock = input.now ?? Date.now;
   const deadline = clock() + ATTACHMENTS_TIME_BUDGET_MS;
   const list = listFrom(input.fetched, input.data).filter((a) => {
+    if (input.bounce && isBouncePart(a)) return false;
     const size = sizeOf(a);
     return !(isInlineImage(a) && size !== null && size <= SIGNATURE_IMAGE_MAX_BYTES);
   });
@@ -512,6 +532,7 @@ async function fetchOne(
     input.fetchImpl,
     `https://api.resend.com/emails/receiving/${encodeURIComponent(input.emailId)}/attachments/${encodeURIComponent(a.id)}`,
     () => ({ headers: { Authorization: `Bearer ${input.resendKey}` }, signal: signal() }),
+    input.retryDelaysMs,
   );
   const meta: any = await metaRes.json();
   const size = sizeOf(meta ?? {});
@@ -521,7 +542,7 @@ async function fetchOne(
   const url = typeof meta?.download_url === "string" ? meta.download_url : "";
   if (!/^https:\/\//i.test(url)) throw new AttachmentError("fetch_failed", "failed");
   // The signed download URL carries its own authorization; our API key is not sent there.
-  const fileRes = await getWithRetry(input.fetchImpl, url, () => ({ signal: signal(3) }));
+  const fileRes = await getWithRetry(input.fetchImpl, url, () => ({ signal: signal(3) }), input.retryDelaysMs);
   const content = await readCapped(fileRes, ATTACHMENT_MAX_BYTES);
   if (!content) throw new AttachmentError("too_large", "rejected", size);
   if (inline && content.length <= SIGNATURE_IMAGE_MAX_BYTES) return "signature";
@@ -538,7 +559,7 @@ async function fetchOne(
  * where it is. `linesWithoutFiles` is for the retry copy, which is stored as
  * text in the database and therefore never carries the files themselves.
  */
-export function forwardAttachmentPlan(files: readonly ProcessedAttachment[]): {
+export function forwardAttachmentPlan(files: readonly ProcessedAttachment[], inCrmThread = true): {
   attachments: Array<{ filename: string; content: Buffer; contentType: string }>;
   lines: string[];
   linesWithoutFiles: string[];
@@ -554,7 +575,7 @@ export function forwardAttachmentPlan(files: readonly ProcessedAttachment[]): {
       linesWithoutFiles.push(line);
       continue;
     }
-    const inCrm = `- ${f.filename}: ligger på tråden i CRM`;
+    const inCrm = `- ${f.filename}: ${inCrmThread ? "ligger på tråden i CRM" : "lagret på serveren, men e-posten har ingen tråd i CRM"}`;
     linesWithoutFiles.push(inCrm);
     if (total + f.content.length <= ATTACHMENTS_MAX_FORWARD_BYTES) {
       total += f.content.length;
@@ -598,6 +619,7 @@ export async function countLostAttachments(opts: {
   resendKey: string;
   fetchImpl?: typeof fetch;
   pauseMs?: number;
+  retryDelaysMs?: readonly number[];
 }): Promise<LostAttachmentCount> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const db: Database.Database = getDb();
@@ -621,6 +643,7 @@ export async function countLostAttachments(opts: {
         fetchImpl,
         `https://api.resend.com/emails/receiving?limit=100${after ? `&after=${encodeURIComponent(after)}` : ""}`,
         () => ({ headers: { Authorization: `Bearer ${opts.resendKey}` }, signal: AbortSignal.timeout(10_000) }),
+        opts.retryDelaysMs,
       );
       body = await res.json();
     } catch {
@@ -638,8 +661,8 @@ export async function countLostAttachments(opts: {
       if (Number.isFinite(at)) out.oldest_at = new Date(at).toISOString();
       const fromEmail = addressesOf(m?.from)[0] ?? "";
       const kind = classifyAutomated({ subject: m?.subject ?? null, fromEmail, headers: readInboundHeaders(m) }).kind;
-      if (kind === "report" || kind === "bounce") continue;
-      const list = listFrom(m, null);
+      if (kind === "report") continue;
+      const list = listFrom(m, null).filter((a) => !(kind === "bounce" && isBouncePart(a)));
       if (list.length === 0 || arrived.get(`rsnd-${m.id}`)) continue;
       const files = list.filter((a) => !isInlineImage(a)).length;
       if (files === 0) {
