@@ -35,6 +35,7 @@ import { ordersShell, esc, itemsSummary, messageThreadHtml, messageErrorCode, me
 import {
   isCrossSiteWrite, writeGuardRefusedBody, WRITE_GUARD_REFUSED_TITLE, WRITE_GUARD_CONTACT_RFB,
 } from "../middleware/same-origin-write";
+import { ordresideV2, ordresideV2On } from "./rfb-ordreside-v2";
 
 const router = Router();
 
@@ -70,9 +71,13 @@ function cardHeaders(res: Response): void {
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
 }
 
-function notFound(res: Response): void {
+/** The page's frame: ordersShell(), or the site's new look while RFB_HANDEL_V2_ENABLED is on. */
+type Frame = (title: string, body: string) => string;
+const frameFor = (req: Request): Frame => (ordresideV2On(req) ? ordresideV2 : ordersShell);
+
+function notFound(req: Request, res: Response): void {
   cardHeaders(res);
-  res.status(404).send(ordersShell("Ikke funnet", `<h1>Siden finnes ikke</h1>`));
+  res.status(404).send(frameFor(req)("Ikke funnet", `<h1>Siden finnes ikke</h1>`));
 }
 
 function paymentsClientFor(req: Request): PaymentsStripeClient | null {
@@ -137,7 +142,7 @@ const TIMELINE_LABEL: Record<string, string> = {
   pending: "Sendt", confirmed: "Bekreftet", ready: "Bekreftet", declined: "Avslått", completed: "Avsluttet", cancelled: "Kansellert",
 };
 
-export function renderBuyerOrderCard(orderId: string, ref: string, done: string, error: string): string | null {
+export function renderBuyerOrderCard(orderId: string, ref: string, done: string, error: string, frame: Frame = ordersShell): string | null {
   const db = cartServiceDb();
   const o = getBuyerOrderRow(orderId, ref, db);
   if (!o) return null;
@@ -201,7 +206,7 @@ export function renderBuyerOrderCard(orderId: string, ref: string, done: string,
         `<li>${esc(formatPickupTimeOslo(e.created_at))}: ${esc(TIMELINE_LABEL[e.to_status] || e.to_status)}</li>`).join("")}</ul></div>`
     : "";
 
-  return ordersShell(`Bestilling ${o.id.slice(0, 8)}`, `
+  return frame(`Bestilling ${o.id.slice(0, 8)}`, `
 <h1>Bestillingen din hos ${esc(o.producer_name)}</h1>
 <p class="mo-sub">Ordre ${esc(o.id.slice(0, 8))}</p>
 ${bannerHtml(done, error)}
@@ -225,14 +230,14 @@ ${bannerHtml(done, error)}
 
 router.get("/ordre/:id", buyerOrderCardLimiter, (req: Request, res: Response) => {
   try {
-    const html = renderBuyerOrderCard(param(req, "id"), q(req, "ref"), q(req, "done"), q(req, "error"));
-    if (!html) return notFound(res);
+    const html = renderBuyerOrderCard(param(req, "id"), q(req, "ref"), q(req, "done"), q(req, "error"), frameFor(req));
+    if (!html) return notFound(req, res);
     cardHeaders(res);
     return res.send(html);
   } catch (err) {
     console.error("[buyer-order-card] GET failed:", err instanceof Error ? err.message : "error");
     cardHeaders(res);
-    return res.status(500).send(ordersShell("Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
+    return res.status(500).send(frameFor(req)("Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
   }
 });
 
@@ -241,11 +246,11 @@ router.post("/ordre/:id", buyerOrderCardLimiter, express.urlencoded({ extended: 
   const body = (req.body || {}) as Record<string, unknown>;
   const ref = typeof body["ref"] === "string" ? (body["ref"] as string) : "";
   try {
-    if (!getBuyerOrderRow(orderId, ref)) return notFound(res);
+    if (!getBuyerOrderRow(orderId, ref)) return notFound(req, res);
     // A browser form post from another site is refused — the shared check in src/middleware/same-origin-write.ts.
     if (isCrossSiteWrite(req, "/ordre/:id")) {
       cardHeaders(res);
-      return res.status(403).send(ordersShell(WRITE_GUARD_REFUSED_TITLE, writeGuardRefusedBody({
+      return res.status(403).send(frameFor(req)(WRITE_GUARD_REFUSED_TITLE, writeGuardRefusedBody({
         contact: WRITE_GUARD_CONTACT_RFB, backHref: cardPath(orderId, ref), backLabel: "Tilbake til ordren",
       })));
     }
@@ -276,7 +281,7 @@ router.post("/ordre/:id", buyerOrderCardLimiter, express.urlencoded({ extended: 
   } catch (err) {
     console.error("[buyer-order-card] POST failed:", err instanceof Error ? err.message : "error");
     cardHeaders(res);
-    return res.status(500).send(ordersShell("Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
+    return res.status(500).send(frameFor(req)("Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
   }
 });
 

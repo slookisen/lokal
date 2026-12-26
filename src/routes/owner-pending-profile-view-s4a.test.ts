@@ -250,6 +250,27 @@ export async function runOwnerPendingProfileViewS4aTests(opts: { log?: boolean }
       assertTrue(enHtml.includes(`Under review — ${NAMES[PENDING_ID]}`) && enHtml.includes("Your profile is under review") && enHtml.includes(EN_TEXT), "on-18: English texts");
     }
 
+    // ═══ The look of the new pages (A2A dev-request 2026-12-26-rfb-gamle-sider-nytt-design, N2) ═══
+    {
+      const LOOK = ["RFB_SIDER_V2_ENABLED", "RFB_SMASIDER_V2_ENABLED"];
+      const was = LOOK.map((k) => process.env[k]);
+      const { isNew, links, middle, told } = require("./rfb-smasider-v2.test") as typeof import("./rfb-smasider-v2.test");
+      const seen = async (sider: string, small: string, lang?: "en") => { process.env[LOOK[0]] = sider; process.env[LOOK[1]] = small; const r = await page(PENDING_ID, { cookieToken: tok(PENDING_ID), ...(lang ? { lang } : {}) }); return { html: String(r.body ?? ""), status: r.status, headers: r.headers }; };
+      try {
+        const [plain, before, after, enBefore, enAfter] = [await seen("0", "0"), await seen("1", "0"), await seen("1", "1"), await seen("1", "0", "en"), await seen("1", "1", "en")];
+        assertTrue(before.html === plain.html && !isNew(before.html), "look-1: its own switch off → the page as before");
+        assertTrue(isNew(after.html) && after.status === 200, "look-2: on → the new look");
+        assertEq(after.headers, before.headers, "look-3: …with the same headers");
+        // The view of a page with nothing on it has a search field and a button that stops the map: the words those have everywhere.
+        assertEq(told(after.html).replace(/SøkGåtileiersidendin→Stansbevegelsen$/, "Gåtileiersidendin→"), told(before.html), "look-4: …the same words in the same order");
+        assertEq(links(middle(after.html)), links(middle(before.html)), "look-5: …and the same link");
+        assertTrue(/<meta name="robots" content="noindex/.test(after.html) && !after.html.includes("application/ld+json"), "look-6: …still noindex, no JSON-LD");
+        assertTrue(enAfter.html === enBefore.html, "look-7: English as before");
+      } finally {
+        LOOK.forEach((k, i) => { if (was[i] === undefined) delete process.env[k]; else process.env[k] = was[i]; });
+      }
+    }
+
     // ═══ Flag on: everyone else keeps the 404 ══════════════════════════════
     {
       const anon = await page(PENDING_ID);

@@ -18,7 +18,6 @@
 import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import express from "express";
-import { createHash } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { __setDbForTesting, __initSchemaForTesting, __peekDbForTesting } from "../database/init";
@@ -40,16 +39,21 @@ interface Answer { status: number; html: string; head: http.IncomingHttpHeaders 
 
 const LETTERS: Record<string, string> = { lt: "<", gt: ">", quot: '"', nbsp: " ", mdash: "—", ndash: "–", middot: "·", hellip: "…", laquo: "«", raquo: "»", copy: "©", amp: "&" };
 const letters = (s: string): string => s.replace(/&#(x?)([\da-f]+);/gi, (_, x, n) => String.fromCodePoint(parseInt(n, x ? 16 : 10))).replace(/&(\w+);/g, (m, k) => LETTERS[k] ?? m);
-const tight = (s: string): string => letters(s).replace(/\s+/g, "");
+export const tight = (s: string): string => letters(s).replace(/\s+/g, "");
 /** What a reader sees of it, and that without the menu and the foot, which are the site's own. */
-const whole = (h: string): string => h.replace(/<head[\s\S]*?<\/head>|<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<!--[\s\S]*?-->/g, " ");
-const middle = (h: string): string => whole(h).replace(/<nav class="nav"[\s\S]*?<\/nav>|<footer[\s\S]*<\/footer>/g, " ");
-const sentences = (part: string): string[] => part.split(/<[^>]+>/).map((s) => letters(s).replace(/\s+/g, " ").trim()).filter(Boolean);
-const links = (part: string): string[] => [...part.matchAll(/<a [^>]*href="([^"]+)"/g)].map((m) => letters(m[1]));
+export const whole = (h: string): string => h.replace(/<head[\s\S]*?<\/head>|<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<!--[\s\S]*?-->/g, " ");
+export const middle = (h: string): string => whole(h).replace(/<nav class="nav"[\s\S]*?<\/nav>|<footer[\s\S]*<\/footer>/g, " ");
+export const sentences = (part: string): string[] => part.split(/<[^>]+>/).map((s) => letters(s).replace(/\s+/g, " ").trim()).filter(Boolean);
+export const links = (part: string): string[] => [...part.matchAll(/<a [^>]*href="([^"]+)"/g)].map((m) => letters(m[1]));
 /** Forms, fields and buttons, but not how they look, and without the key of a claim: it is new every time. */
-const forms = (h: string): string => (middle(h).match(/<(?:form|input|button|textarea)\b[^>]*>/g) ?? []).filter((t) => !/id="v3-/.test(t)).map((t) => t.replace(/ (?:class|style)="[^"]*"/g, "")).join("");
-const inHead = (h: string, tag: RegExp): string => (/<head>[\s\S]*?<\/head>/.exec(h)?.[0].match(tag) ?? []).join();
-const isNew = (h: string): boolean => (h.match(/id="v3"/g) ?? []).length === 1 && /sd2-/.test(h);
+export const forms = (h: string): string => (middle(h).match(/<(?:form|input|button|textarea)\b[^>]*>/g) ?? []).filter((t) => !/id="v3-/.test(t)).map((t) => t.replace(/ (?:class|style)="[^"]*"/g, "")).join("");
+export const inHead = (h: string, tag: RegExp): string => (/<head>[\s\S]*?<\/head>/.exec(h)?.[0].match(tag) ?? []).join();
+export const isNew = (h: string): boolean => (h.match(/id="v3"/g) ?? []).length === 1 && /sd2-/.test(h);
+/** What a page with a key in its address must not have in the head. */
+export const TOLD = /<link rel="(?:canonical|alternate|manifest)"|property="og:|name="twitter:|application\/ld\+json|serviceWorker|install-prompt/;
+/** The page's own words, once each and in order: without the mark at the top of the old one, and what the new frame says itself. */
+const FRAME = ["Rett fra", "Bonden", "Rett fra Bonden", "Hjem", "/", "Høydedata: U.S. Geological Survey og NOAA, via Terrain Tiles. Kyst og grenser: Natural Earth."];
+export const told = (h: string): string => tight(sentences(middle(h)).filter((s) => !FRAME.includes(s)).join(""));
 
 export async function runRfbSmasiderV2Tests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
@@ -158,9 +162,10 @@ export async function runRfbSmasiderV2Tests(opts: { log?: boolean } = {}): Promi
     ok(ALL.every((p) => !/id="v3"|sd2-|kart3d/.test(off[p].html)), "m1c: off: nothing of the new look", ALL.filter((p) => /id="v3"|sd2-|kart3d/.test(off[p].html)));
     ok(ALL.filter((p) => !krever.includes(p)).every((p) => off[p].html === again[p].html), "m1d: off again: the same page to the last letter");
 
-    // The tags, styles and scripts of the old /vilkar, without its words, which may be edited: changed on purpose? Then this is the new number.
-    const shape = createHash("sha256").update(off["/vilkar"].html.replace(/\r/g, "").replace(/>[^<>]+(?=<)/g, (m, at: number, all: string) => (/<(?:style|script)[^>]*$/.test(all.slice(0, at)) ? m : ">"))).digest("hex").slice(0, 16);
-    ok(shape === "af06ad1e33f442ad", "m1e: off: /vilkar is built as before", shape);
+    // The old /vilkar around the terms: its head, styles, scripts and foot. The terms are the same text in both looks, and may be edited. Changed on purpose? Then this is the new number.
+    const around = off["/vilkar"].html.replace(/\r/g, "").replace(/<h1>Vilkår[\s\S]*(?=<footer>)/, "");
+    const shape = crypto.createHash("sha256").update(around).digest("hex").slice(0, 16);
+    ok(around.length < off["/vilkar"].html.length / 2 && shape === "a5bb6ef358f62055", "m1e: off: /vilkar is built as before", [around.length, shape]);
 
     // ── m2 ──
     ok(ALL.every((p) => isNew(on[p].html)), "m2a: on: every one of them has the new look", ALL.filter((p) => !isNew(on[p].html)));
@@ -169,7 +174,6 @@ export async function runRfbSmasiderV2Tests(opts: { log?: boolean } = {}): Promi
       ok(ALL.every((p) => letters(inHead(on[p].html, tag)) === letters(inHead(off[p].html, tag))), `m2c: the same ${name}`, ALL.filter((p) => letters(inHead(on[p].html, tag)) !== letters(inHead(off[p].html, tag))).map((p) => [p, inHead(off[p].html, tag), inHead(on[p].html, tag)]));
     const HEADERS = ["cache-control", "referrer-policy", "x-robots-tag", "content-type"];
     ok(ALL.every((p) => HEADERS.every((h) => on[p].head[h] === off[p].head[h])), "m2d: the same headers", ALL.filter((p) => HEADERS.some((h) => on[p].head[h] !== off[p].head[h])));
-    const TOLD = /<link rel="(?:canonical|alternate|manifest)"|property="og:|name="twitter:|application\/ld\+json|serviceWorker|install-prompt/;
     ok(ALL.filter((p) => !PAID.includes(p)).every((p) => !TOLD.test(on[p].html)), "m2e: no address, nothing to share and no app to install in the head", ALL.filter((p) => !PAID.includes(p) && TOLD.test(on[p].html)));
 
     // ── m3 ──
@@ -180,10 +184,10 @@ export async function runRfbSmasiderV2Tests(opts: { log?: boolean } = {}): Promi
     const OURS = tight("Stans bevegelsen Hjem / Høydedata: U.S. Geological Survey og NOAA, via Terrain Tiles. Kyst og grenser: Natural Earth. På denne siden");
     const added = ALL.flatMap((p) => { const was = text(off[p].html) + OURS; return sentences(middle(on[p].html)).filter((s) => !was.includes(tight(s))).map((s) => [p.slice(0, 24), s]); });
     ok(added.length === 0, "m3b: and no word is new", added.slice(0, 8));
-    // Taken out of the page: the mark at the top of the old one, and what the new frame says itself. What is left is one text, said once and in the same order.
-    const FRAME = ["Rett fra", "Bonden", "Rett fra Bonden", "Hjem", "/", "Høydedata: U.S. Geological Survey og NOAA, via Terrain Tiles. Kyst og grenser: Natural Earth."];
-    const told = (h: string): string => tight(sentences(middle(h)).filter((s) => !FRAME.includes(s)).join(""));
     ok(SMALL.every((p) => told(on[p].html) === told(off[p].html)), "m3h: once each, and in the same order", SMALL.filter((p) => told(on[p].html) !== told(off[p].html)).map((p) => [p.slice(0, 24), told(off[p].html), told(on[p].html)]));
+    // The new /vilkar says its headings in a list too, over the terms: from the first line of them to the last they are the same.
+    const terms = (h: string): string => { const t = told(h); return t.slice(t.indexOf("VelkommentilRettfraBonden"), t.lastIndexOf("Operator:")); };
+    ok(terms(off["/vilkar"].html).length > 4000 && terms(on["/vilkar"].html) === terms(off["/vilkar"].html), "m3i: and so are the terms", [terms(off["/vilkar"].html).length, terms(on["/vilkar"].html).length]);
     const lostLinks = ALL.flatMap((p) => { const now = links(whole(on[p].html)); return links(whole(off[p].html)).filter((l) => !now.includes(l)).map((l) => [p.slice(0, 24), l]); });
     ok(lostLinks.length === 0, "m3c: every link too", lostLinks.slice(0, 8));
     const same = (p: string): boolean => { const cut = (s: string) => (krever.includes(p) ? s.replace(/value="[^"]{40,}"/g, "T") : s); return cut(forms(on[p].html)) === cut(forms(off[p].html)); };
