@@ -3707,8 +3707,9 @@ router.get("/personvern", (_req: Request, res: Response) => {
       <li><strong>Helsepersonellregisteret (HPR)</strong> &mdash; for tannleger lagrer vi <strong>navn, HPR-nummer, spesialitet(er) og kobling til klinikk</strong>, og i noen tilfeller personens eget organisasjonsnummer og bostedsfylke. Autorisasjon og spesialisttittel er offentlig informasjon etter helsepersonelloven.</li>
       <li><strong>Klinikkenes egne offentlige nettsider</strong> &mdash; åpningstider, behandlingstilbud og presentasjonstekst</li>
       <li><strong>Henvendelser via kontaktskjemaet</strong> &mdash; navn, e-postadresse, emne og melding du selv sender oss. Meldingen lagres for å behandle forespørselen din.</li>
+      <li><strong>API-nøkkel (frivillig)</strong> &mdash; henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver adresse nøkkelen brukes på.</li>
     </ul>
-    <p>Vi behandler <strong>ingen pasientdata</strong> og <strong>ingen helseopplysninger om enkeltpersoner</strong>. Opplysningene om helsepersonell gjelder utelukkende deres yrkesutøvelse og autorisasjon. Utover henvendelser du selv sender oss, ${emailGuard ? "lagrer vi om deg som besøker siden besøks- og søkestatistikken beskrevet under, og det som står under «Vern mot masseinnhenting av e-postadresser»" : "lagrer vi om deg som besøker siden bare besøks- og søkestatistikken beskrevet under"}.</p>
+    <p>Vi behandler <strong>ingen pasientdata</strong> og <strong>ingen helseopplysninger om enkeltpersoner</strong>. Opplysningene om helsepersonell gjelder utelukkende deres yrkesutøvelse og autorisasjon. Utover henvendelser du selv sender oss, og en API-nøkkel du eventuelt henter, ${emailGuard ? "lagrer vi om deg som besøker siden besøks- og søkestatistikken beskrevet under, og det som står under «Vern mot masseinnhenting av e-postadresser»" : "lagrer vi om deg som besøker siden bare besøks- og søkestatistikken beskrevet under"}.</p>
 
     <p><strong>Meldinger via kontaktskjema på en profil:</strong> Når du sender en melding via skjemaet på en klinikks profil, videresender vi navnet ditt, e-postadressen din og meldingen til klinikkens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.</p>
 
@@ -3727,12 +3728,13 @@ ${emailGuard ? `    <h2>Vern mot masseinnhenting av e-postadresser</h2>
     <p>Tannleger og annet helsepersonell kan fremgå av profilene med navn og tittel/spesialitet. Dette er offentlig tilgjengelig informasjon knyttet til yrkesutøvelse og autorisasjon &mdash; ikke privat informasjon. Grunnlaget er at offentligheten har rett og behov for å kjenne til autorisert helsepersonells spesialkompetanse.</p>
 
     <h2>Behandlingsgrunnlag</h2>
-    <p>Behandlingen er basert på <strong>berettiget interesse</strong>, jf. GDPR artikkel 6 (1) bokstav f. Det er et legitimt behov for at befolkningen enkelt kan finne og sammenligne tannlegeklinikker og verifisere helsepersonells autorisasjon. Behandlingen er begrenset til offentlig tilgjengelige data og medfører lav personvernrisiko. Besøks- og søkestatistikken behandles også på grunnlag av berettiget interesse: å forstå hvordan tjenesten brukes og forbedre den. Det samme gjelder robotsjekken på kontaktskjemaet, som skal hindre spam og misbruk av skjemaet.</p>
+    <p>Behandlingen er basert på <strong>berettiget interesse</strong>, jf. GDPR artikkel 6 (1) bokstav f. Det er et legitimt behov for at befolkningen enkelt kan finne og sammenligne tannlegeklinikker og verifisere helsepersonells autorisasjon. Behandlingen er begrenset til offentlig tilgjengelige data og medfører lav personvernrisiko. Besøks- og søkestatistikken behandles også på grunnlag av berettiget interesse: å forstå hvordan tjenesten brukes og forbedre den. Det samme gjelder robotsjekken på kontaktskjemaet, som skal hindre spam og misbruk av skjemaet. For API-nøkler er grunnlaget samtykke: nøkkelen er frivillig, og du velger selv om du oppgir navn og e-postadresse.</p>
 
     <h2>Hvor lenge vi lagrer opplysningene</h2>
     <ul>
       <li><strong>Opplysninger om klinikker og helsepersonell</strong> &mdash; så lenge de er relevante for katalogen. De slettes ikke automatisk i dag.</li>
       <li><strong>Henvendelser og e-post</strong> &mdash; slettes ikke automatisk i dag. Vi sletter manuelt når du ber om det.</li>
+      <li><strong>API-nøkler</strong> &mdash; navnet og e-postadressen du eventuelt oppga, slettes ikke automatisk i dag. Du kan slette dem selv med <code>POST /api/keys/erase</code>, eller be oss om det. Hashen av nøkkelen og tellingen av kall blir liggende.</li>
       <li><strong>Statistikk og sikkerhetskopier</strong> &mdash; se avsnittene om dem på denne siden.</li>
     </ul>
 
@@ -3766,7 +3768,7 @@ ${emailGuard ? `    <h2>Vern mot masseinnhenting av e-postadresser</h2>
     <p>Bruken av Cloudflare, Anthropic, Tigris, Google, Brave Search og Resend innebærer at personopplysninger kan bli overført til og behandlet i <strong>USA, utenfor EU/EØS</strong>. Slike overføringer krever et overføringsgrunnlag etter GDPR kapittel V. Ta kontakt på <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a> hvis du vil vite mer om grunnlaget for overføringen.</p>
 
     <h2>Sikkerhetskopier</h2>
-    <p>Databasen sikkerhetskopieres daglig til lagringstjenesten Tigris. Daglige kopier hos Tigris beholdes i 7 dager, og én kopi per uke i 4 uker til. En slettet opplysning kan derfor ligge i en sikkerhetskopi en stund etter at den er slettet.</p>
+    <p>Databasen sikkerhetskopieres daglig til lagringstjenesten Tigris. Daglige kopier hos Tigris beholdes i 7 dager, og én kopi per uke i 4 uker til. Før større endringer tar vi av og til også en manuell kopi på serveren av databasen med henvendelser, API-nøkler og statistikk. Den lever ikke lenger enn 30 dager. En slettet opplysning kan derfor ligge i en sikkerhetskopi en stund etter at den er slettet.</p>
 
     <h2>Endringer i erklæringen</h2>
     <p>Vesentlige endringer vil bli varslet på denne siden med oppdatert dato. Sist oppdatert: ${updatedDate}.</p>

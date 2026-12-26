@@ -252,7 +252,7 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
   assertTrue(/RFB_AUTO_PRUNE_DAYS \|\| "60"/.test(indexSrc) &&
     /rollupAndPrunePageViews/.test(analyticsSvc) && /rollupAndPruneQueries/.test(analyticsSvc) && /pruneAnalyticsMcpCalls/.test(analyticsSvc),
     "ground truth: the nightly prune deletes page views, searches and the MCP/A2A log after 60 days by default");
-  const statsRow = /<tr><td>(Besøks- og søkestatistikk og teknisk MCP\/A2A-logg|Visit and search statistics and the technical MCP\/A2A log)<\/td><td>[^<]*<\/td><\/tr>/g;
+  const statsRow = /<tr><td>(Besøks- og søkestatistikk(?:, agent-forespørsler)? og teknisk MCP\/A2A-logg|Visit and search statistics(?:, agent requests)? and the technical MCP\/A2A log)<\/td><td>[^<]*<\/td><\/tr>/g;
   assertTrue((html.match(statsRow) ?? []).length === 4, "both parts have the statistics rows (legal basis and retention)");
   // The visit-request rows are the second sanctioned auto-deletion (dev-request
   // 2026-10-23-opplevagent-besoksforesporsler-automatisk-sletting): backed by
@@ -273,7 +273,9 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
     for (const row of rows) {
       assertTrue(part.includes(`<tr><td>${row}</td><td>${basis}</td></tr>`), `(${label}) legal-basis table: "${row}" is on ${basis}`);
     }
-    assertTrue(!/Samtykke/.test(part) && !/<td>Consent<\/td>/.test(part), `(${label}) legal-basis table has no consent row for outreach`);
+    // The voluntary API key is the one row that rests on consent.
+    const others = part.replace(/<tr><td>(?:API-nøkler<\/td><td>Samtykke|API keys<\/td><td>Consent): [^<]*<\/td><\/tr>/, "");
+    assertTrue(others.length < part.length && !/Samtykke/.test(others) && !/<td>Consent\b/.test(others), `(${label}) legal-basis table has no consent row for outreach, only for API keys`);
   }
 
   // 3. Old ownership-only claim gone.
@@ -320,6 +322,44 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
     "every vendor in the vendor list is one that is verified in code"
   );
   assertTrue(JSON.stringify(namedNo) === JSON.stringify(namedEn), "the vendor list is identical in NO and EN");
+
+  // 5a. The log of agent requests and the voluntary API key (review of lokal#1942, 2026-12-26).
+  {
+    const conv = src("..", "services", "conversation-service.ts");
+    const mcp = src("experiences-mcp.ts");
+    const a2a = src("experiences-a2a.ts");
+    assertTrue(/queryText: Object\.keys\(logged\)\.length \? JSON\.stringify\(logged\) : undefined/.test(mcp) && /text_terms_count: loggedTerms\.length/.test(mcp) &&
+      /skill: "opplevelser_discover", queryText: messageText/.test(a2a) && /skill: "get_experience",\s+queryText: id,/.test(mcp) && /queryText: opts\.queryText \|\| opts\.skill/.test(mcp),
+      "code: the agent log holds the filters (MCP) or the text that was sent (A2A), else the experience or the tool");
+    assertTrue(/ctx\.logInteraction\(booking\.booking_ref\)/.test(mcp) && /queryText: bookingRef/.test(mcp) && /queryText: bookingRef/.test(a2a),
+      "code: a visit request through an assistant leaves its reference number in the agent log");
+    assertTrue(/ua: opts\.requestMeta\.userAgent/.test(conv) && /clientIdentity: opts\.clientIdentity/.test(conv) && !/\bip\b|ip_hash|hashIP/i.test((conv.match(/startConversation\(opts[\s\S]*?\n  \}\n/) || ["ip"])[0]),
+      "code: the agent log holds the client name and the full client string, and no IP address");
+    const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(path.join(d, e.name)) : (e.name.endsWith(".ts") && !e.name.endsWith(".test.ts") ? [path.join(d, e.name)] : []));
+    const files = walk(path.join(__dirname, "..")).map((f) => fs.readFileSync(f, "utf8"));
+    assertTrue(!files.some((f) => /DELETE FROM conversations WHERE (?!task_id IN)/.test(f)), "code: nothing deletes the agent log by age");
+    assertTrue(noT.includes("Agent-forespørsler: når en AI-agent bruker tjenesten, lagrer vi filtrene eller søketeksten som ble sendt (eller hvilket verktøy eller hvilken opplevelse det gjaldt, når det ikke er noe søk), navnet på AI-klienten og hele klientstrengen. Sender du en besøksforespørsel gjennom en AI-assistent, lagrer vi også referansenummeret til forespørselen.") &&
+      enT.includes("Agent requests: when an AI agent uses the service, we store the filters or the search text that was sent (or which tool or experience it was about, when there is no search), the name of the AI client and the full client string. If you send a visit request through an AI assistant, we also store the reference number of the request."),
+      "both parts say what the agent log holds");
+    assertTrue(noT.includes("med mindre de står i selve søketeksten.") && enT.includes("unless they are in the search text itself.") && !/uten personopplysninger, slettes|without personal data, is not/.test(noT + enT),
+      "neither part calls the agent log free of personal data");
+    assertTrue(no.includes("<tr><td>Agent-forespørsler</td><td>Søketekst, filtre, klientstreng og referansenummer til besøksforespørsler slettes ikke automatisk i dag. Vi sletter på forespørsel.</td></tr>") &&
+      en.includes("<tr><td>Agent requests</td><td>Search text, filters, client string and reference numbers of visit requests are not deleted automatically today. We delete them on request.</td></tr>") &&
+      /<td>Besøks- og søkestatistikk, agent-forespørsler og teknisk MCP\/A2A-logg<\/td><td>Berettiget interesse/.test(no) && /<td>Visit and search statistics, agent requests and the technical MCP\/A2A log<\/td><td>Legitimate interest/.test(en),
+      "both parts give the agent log its retention and its basis");
+    // The key routes are shared by the three sites: index.ts lets /api/ through on this host.
+    const keyRoutes = src("consumer-keys.ts");
+    const identity = src("..", "middleware", "consumer-identity.ts");
+    assertTrue(/INSERT INTO consumer_api_keys \(key_hash, label, contact_email, rate_tier\)/.test(keyRoutes) && /INSERT INTO consumer_usage_ledger \(key_id, endpoint_or_tool, day, call_count\)/.test(identity) &&
+      /SET label = NULL, contact_email = NULL, deleted_at = datetime\('now'\)/.test(keyRoutes) && !files.some((f) => /DELETE FROM consumer_(api_keys|usage_ledger)/.test(f)),
+      "code: a key stores a hash, a name and an email address; an erase removes the name and the address, and nothing deletes the hash or the count");
+    assertTrue(noT.includes("API-nøkkel (frivillig): henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver adresse nøkkelen brukes på.") &&
+      enT.includes("API key (optional): if you get a free API key, we store a hash of the key and the name and email address you may give. We also count calls per day for each tool or address the key is used on.") &&
+      no.includes("Du kan slette dem selv med <code>POST /api/keys/erase</code>, eller be oss om det. Hashen av nøkkelen og tellingen av kall blir liggende.") &&
+      en.includes("You can delete them yourself with <code>POST /api/keys/erase</code>, or ask us to. The hash of the key and the count of calls stay."),
+      "both parts say what an API key stores, how the name and address are deleted, and what stays");
+  }
 
   // 5b. Del B (dev-request 2026-10-06-personvernerklaeringer-del-a-na-del-b-pa-t): Turnstile, Google
   // Fonts, our contact form, Anthropic's two roles, and visit-request deletion that follows its switch.

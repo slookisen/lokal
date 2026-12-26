@@ -170,6 +170,29 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
   assertTrue(/Begrensning - be oss om å begrense bruken/.test(text) && /Dataportabilitet - få utlevert opplysninger du selv har gitt oss/.test(text), "the rights to restriction (art. 18) and data portability (art. 20) are stated");
   assertTrue(/Det samme gjelder robotsjekken på kontaktskjemaet, som skal hindre spam og misbruk av skjemaet\./.test(text), "the basis of the robot check is stated");
 
+  // 9b. The manual copies on the server hold the shared database (enquiries, API keys, statistics), not dental.db.
+  const { backupMaxAgeDays } = require("./admin-db-backup") as typeof import("./admin-db-backup");
+  const backupSrc = read("admin-db-backup.ts");
+  const mainDb = read("..", "database", "init.ts");
+  const flyDays = (flyToml.match(/^\s*DB_BACKUP_MAX_AGE_DAYS\s*=\s*['"]([^'"]*)['"]/m) || [])[1];
+  assertTrue(backupMaxAgeDays(flyDays === undefined ? {} : { DB_BACKUP_MAX_AGE_DAYS: flyDays }) === 30 && /type DbKey = "lokal" \| "experiences";/.test(backupSrc) &&
+    /trackJob\("db-backup-age-sweep", createBackupAgeSweepTick\(\)\)/.test(read("..", "index.ts")),
+    "ground truth: a nightly job deletes manual copies older than 30 days, and the copies are of the shared database, not of dental.db");
+  assertTrue(["crm_threads", "consumer_api_keys", "analytics_page_views", "analytics_queries"].every((t) => mainDb.includes(`CREATE TABLE IF NOT EXISTS ${t} (`)),
+    "ground truth: enquiries, API keys and statistics are in the shared database");
+  assertTrue(/Før større endringer tar vi av og til også en manuell kopi på serveren av databasen med henvendelser, API-nøkler og statistikk\. Den lever ikke lenger enn 30 dager\./.test(text),
+    "the page discloses the manual copies, what they hold and the 30-day limit");
+
+  // 9c. The voluntary API key.
+  const keyRoutes = read("consumer-keys.ts");
+  assertTrue(/INSERT INTO consumer_api_keys \(key_hash, label, contact_email, rate_tier\)/.test(keyRoutes) && /SET label = NULL, contact_email = NULL, deleted_at = datetime\('now'\)/.test(keyRoutes) &&
+    /INSERT INTO consumer_usage_ledger \(key_id, endpoint_or_tool, day, call_count\)/.test(read("..", "middleware", "consumer-identity.ts")),
+    "ground truth: a key stores a hash, a name and an email address, calls are counted per day, and an erase removes the name and the address");
+  assertTrue(/API-nøkkel \(frivillig\) - henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir\. Vi teller også kall per dag for hvert verktøy eller hver adresse nøkkelen brukes på\./.test(text) &&
+    /API-nøkler - navnet og e-postadressen du eventuelt oppga, slettes ikke automatisk i dag\. Du kan slette dem selv med POST \/api\/keys\/erase ?, eller be oss om det\. Hashen av nøkkelen og tellingen av kall blir liggende\./.test(text) &&
+    /For API-nøkler er grunnlaget samtykke: nøkkelen er frivillig/.test(text) && /Utover henvendelser du selv sender oss, og en API-nøkkel du eventuelt henter,/.test(text),
+    "the page says what an API key stores, how the name and address are deleted, what stays, and the basis");
+
   // 10. The e-mail guard paragraph follows EMAIL_REVEAL_GUARD_DENTAL.
   {
     const guard = require("../services/email-reveal-guard") as typeof import("../services/email-reveal-guard");
