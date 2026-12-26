@@ -193,7 +193,7 @@ import { bankpaaRouter } from "./opplevagent-bankpaa";
 import { FOR_PRODUSENTER_PATH, medNyKropp } from "./opplevagent-bankpaa-grunn";
 import { dorForBesok, medEnkelKropp, type Dor } from "./opplevagent-enkle-sider";
 import { gaaUtListe, gaaUtReise, gaaUtSok, slagNavn, type GaaUtValg, type Lenke } from "./opplevagent-gaa-ut";
-import { erBestilling, gaaUtOpplevelse } from "./opplevagent-opplevelse";
+import { erBestilling, gaaUtOpplevelse, sammeSide } from "./opplevagent-opplevelse";
 import { STEDSTYPE as BANKPAA_STEDSTYPE } from "./opplevagent-bankpaa-tekster";
 import { forsideHode, forsideKropp } from "./opplevagent-forside-v3";
 import { profilHode, profilKropp } from "./opplevagent-profil-v2";
@@ -4431,7 +4431,7 @@ ${oaSiteFooter({ lang: uiLang })}
     tilbyder: provName ? { navn: provName, side: `/tilbyder/${encodeURIComponent(String(provider!.slug || provider!.id))}`, verifisert: brregVerified, orgNr } : null,
     ut: bookingUrl ? { href: profileLinkHref("opplevelse", expId, "booking"), bestill: exp.booking_type !== "none" && erBestilling(bookingUrl) }
       : provSite ? { href: profileLinkHref("opplevelse", expId, "website"), bestill: false } : null,
-    nettsted: provSite ? profileLinkHref("opplevelse", expId, "website") : null,
+    nettsted: provSite && !(bookingUrl && sammeSide(bookingUrl, provSite)) ? profileLinkHref("opplevelse", expId, "website") : null, // one page, one name
     telefon: provTel ? `<a href="tel:${escapeHtml(provTel.replace(/\s+/g, ""))}"${profileLinkBeaconAttrs("opplevelse", expId, "phone")}>${escapeHtml(provTel)}</a>${profileClickBeaconScript()}` : "",
     kart: harPunkt && presentation !== "no-point" ? mapBlock : "", kartStil: MINI_MAP_CSS,
     ki: [aiDeliveriesLineFor("experiences", expId), aiClicksLineFor("experiences", expId)],

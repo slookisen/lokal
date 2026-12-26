@@ -212,7 +212,8 @@ export async function runOpplevagentOpplevelseTests(opts: { log?: boolean } = {}
         return !(navn === "Sted" ? verdi.split(", ") : [verdi]).every((v) => ord.includes(v.toLowerCase()));
       });
       ok(borte.length === 0, `o3: ${r.slug}: every fact is there (${fakta.length})`, borte);
-      const vei = hrefs(main(was).replace(/<section class="related"[\s\S]*?<\/section>/, "")).filter((h) => h !== "/" && !h.includes("openstreetmap") && !(r.kommune === r.fylke && h.startsWith("/fylke/"))); // Oslo is linked once
+      const vei = hrefs(main(was).replace(/<section class="related"[\s\S]*?<\/section>/, "")).filter((h) => h !== "/" && !h.includes("openstreetmap") && !(r.kommune === r.fylke && h.startsWith("/fylke/")) // Oslo is linked once
+        && !(h.endsWith("/website") && r.provider_id === "alt" && r.booking_url === "https://turlaget.example.no/")); // the same page as «booking»: one name (o4)
       ok(vei.every((h) => hrefs(main(now)).includes(h)), `o3: ${r.slug}: every way out is there (${vei.length})`, vei.filter((h) => !hrefs(main(now)).includes(h)));
       const beskrivelse = String(r.description ?? "").replace(/\s+/g, " ").toLowerCase();
       ok(ord.includes(beskrivelse) && ord.includes(plainText(String(r.title_no ?? r.title)).toLowerCase()) && !ord.includes("publiseres fortløpende"), `o3: ${r.slug}: the title and the description are there`);
@@ -227,6 +228,9 @@ export async function runOpplevagentOpplevelseTests(opts: { log?: boolean } = {}
     ok(knapp("farlig").join() === "/ut/opplevelse/e-farlig/booking,Bestill hos Turlaget <Test>" && (side("farlig").match(/\/booking"/g) ?? []).length === 3 && side("farlig").includes("Gå til bestillingen"), "o4: an address for booking: «Bestill»", knapp("farlig"));
     ok(knapp("tur-1").join() === "/ut/opplevelse/e-tur-1/booking,Gå til nettsiden" && !side("tur-1").includes("Gå til bestillingen"), "o4: a front page: «Gå til nettsiden»", knapp("tur-1"));
     ok(knapp("tur-5").join() === "/ut/opplevelse/e-tur-5/website,Gå til nettsiden" && (side("tur-5").match(/\/website"/g) ?? []).length === 3 && !side("tur-5").includes("Tilbyderens nettside"), "o4: only a website: the button, the bar and the list lead there, by one name", knapp("tur-5"));
+    ok(!side("tur-1").includes("Tilbyderens nettside") && !side("tur-1").includes("/website"), "o4: an address for booking that is the provider's website is there once");
+    ok(side("farlig").includes("/ut/opplevelse/e-farlig/website") && side("farlig").includes("Tilbyderens nettside"), "o4: two pages have two names");
+    for (const [a, b, skal] of [["https://a.no", "https://www.a.no/", true], ["https://a.no/tur/?utm_source=x", "http://a.no/tur", true], ["https://a.no/tur", "https://a.no/", false], ["https://a.no/?id=1", "https://a.no/?id=2", false], ["https://a.no/", "ikke en adresse", false]] as const) ok(ny.sammeSide(a, b) === skal, `o4: ${a} and ${b} are ${skal ? "one page" : "two"}`);
     ok(!side("nord").includes('class="knapper"') && !side("nord").includes('class="fast'), "o4: no address, no button");
     ok(side("tur-1").includes('class="fast nede"') && side("tur-1").includes('href="tel:+4755001122" data-track-'), "o4: the bar on a phone, and the phone number is counted as today");
     for (const [url, skal] of [["https://a.no/book", true], ["https://booking.a.no/", true], ["https://a.no/nn/bestilling?x=1", true], ["https://a.no/billetter", true], ["https://www.facebook.com/a", false], ["https://a.no/", false], ["https://a.no/no/handbook", false], ["https://ticketmaster.no/x", true]] as const) ok(ny.erBestilling(url) === skal, `o4: ${url} is ${skal ? "" : "not "}for booking`);

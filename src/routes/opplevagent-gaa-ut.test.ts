@@ -282,8 +282,8 @@ export async function runOpplevagentGaaUtTests(opts: { log?: boolean } = {}): Pr
       ok(deler.length > 0 && deler.every((d) => d.titler.length > 0 && d.titler.join("|") === [...d.titler].sort((a, b) => a.localeCompare(b, "nb")).join("|")), `u10: ${name}: each group stands by name`, deler.map((d) => d.titler.slice(0, 4)));
       if (name === "a category") ok(deler.length === 4 && deler[deler.length - 1]?.navn === "Andre steder" && deler.slice(0, -1).map((d) => d.navn).join() === [...deler.slice(0, -1)].map((d) => d.navn).sort((a, b) => a.localeCompare(b, "nb")).join(), "u10: a category: the counties stand by name", deler.map((d) => d.navn));
     }
-    // A page about a place has the road: a view of a kind could pass for the place.
-    for (const [sted, bilde] of [["/kommune/Andøy", "port-annet"], ["/fylke/Nordland", "port-annet"], ["/kategori/dyreliv_safari", "ut-dyr"]] as const) {
+    // A page about all kinds in one place has the road: a view of a kind could pass for the place. A page about one kind has its view, also in one kommune.
+    for (const [sted, bilde] of [["/kommune/Andøy", "port-annet"], ["/fylke/Nordland", "port-annet"], ["/kategori/dyreliv_safari", "ut-dyr"], ["/kategori/natur_friluft/Voss", "ut-natur"]] as const) {
       const r = (await ask(sted)).body;
       ok(new RegExp(`class="utsyn">[^>]*>?[\\s\\S]{0,400}?/${bilde}[.-]`).test(r) && new RegExp(`rel="preload"[^>]*/${bilde}[.-]`).test(r), `u10: ${sted}: the picture through the gate is ${bilde}, and it is the one that is fetched first`, [/class="utsyn">[\s\S]{0,260}/.exec(r)?.[0], /<link rel="preload"[^>]*>/.exec(r)?.[0]]);
     }

@@ -211,7 +211,7 @@ const ingress = (hele: readonly GaaUtRow[], total: number, side: Side): string =
   return total === 1 ? T.en : fill(kommuner > 1 ? T.antallKommuner : T.antall, { antall: num(total), kommuner: num(kommuner) });
 };
 
-/** The picture through the gate: the kind of the page, or what a provider has most of; a page about a place has the road. */
+/** The picture through the gate: the kind of the page, or what a provider has most of; a page about all kinds in one place has the road. */
 function bildeFor(d: GaaUtListe, rows: readonly GaaUtRow[]): string {
   if (d.side !== "tilbyder") return slagBilde(d.filter.category);
   const antall = new Map<string | null, number>();

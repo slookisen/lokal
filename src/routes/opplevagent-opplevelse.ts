@@ -48,6 +48,16 @@ export const erBestilling = (url: string): boolean =>
   /(?:^|[^a-z])(?:book|bestill|billett|ticket|reserv)/i.test(url)
   && !/vilk(?:å|a|%C3%A5)r|condition|terms|betingelse|policy|personvern|pri[sc]|(?:å|a|%C3%A5)pningstid|opening|log(?:g|-)?-?inn?\b|min-side|bedrift|faq/i.test(url);
 
+/** The two addresses open the same page: with or without «www.», the last «/», and what only tells where a visitor came from. */
+export function sammeSide(a: string, b: string): boolean {
+  const kort = (url: string): string => {
+    const u = new URL(url);
+    for (const k of [...u.searchParams.keys()]) if (k.startsWith("utm_")) u.searchParams.delete(k);
+    return `${u.host.replace(/^www\./, "")}${u.pathname.replace(/\/+$/, "")}${u.search}`;
+  };
+  try { return kort(a) === kort(b); } catch { return false; }
+}
+
 /** «Nordland Adventures (Nordland Turselskap AS)» → «Nordland Adventures»: the name as one says it, for a button. */
 export function kortNavn(navn: string): string {
   const kort = navn.split(/\s+[—–/|]\s+|\s*\(/)[0].replace(/\s+(?:AS|ASA|SA|ANS|DA|BA|KS|NUF)$/, "").trim();
