@@ -294,7 +294,8 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
       // 2026-10-11: legal basis, sources, recipients, AI, backups and the right to object (Daniel live «fiks personvernsiden»).
       // 2026-11-08: AI-answer marker and contact clicks (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6).
       // 2026-12-23: open searches, place names, position and what the browser remembers (dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter).
-      lang === "no" ? /Sist oppdatert: 23\. desember 2026/.test(body) : /Last updated: 23 December 2026/.test(body),
+      // 2026-12-26: part B (dev-request 2026-10-06-personvernerklaeringer-del-a-na-del-b-pa-t).
+      lang === "no" ? /Sist oppdatert: 26\. desember 2026/.test(body) : /Last updated: 26 December 2026/.test(body),
       `/personvern (${lang}): "last updated" date reflects this change`
     );
 
@@ -401,8 +402,8 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     );
     assertTrue(
       !/profilen og tilknyttet data/.test(body) && !/your profile and associated data removed/.test(body) &&
-        (lang === "no" ? /<td>E-postkorrespondanse og utsendingslogg<\/td><td>Ingen automatisk sletting i dag/.test(body)
-          : /<td>Email correspondence and send log<\/td><td>No automatic deletion today/.test(body)),
+        (lang === "no" ? /<td>E-postkorrespondanse, meldinger i kontaktskjemaet og utsendingslogg<\/td><td>Ingen automatisk sletting i dag/.test(body)
+          : /<td>Email correspondence, contact-form messages and send log<\/td><td>No automatic deletion today/.test(body)),
       `/personvern (${lang}): says e-mail correspondence and the send log are not deleted with the profile`
     );
     assertTrue(
@@ -509,7 +510,7 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
       "code: a contact click stores producer, button, visit ID and source (as the page says)");
   }
 
-  // ── Contact-form forwarding paragraph (Daniel-approved wording 2026-12-14), Norwegian page only ──
+  // ── Contact-form forwarding paragraph (Daniel-approved wording 2026-12-14; English since 2026-12-26) ──
   {
     const r = invokeGet(seoRouter, "/personvern", "no");
     const plainNo = r.body.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/\s+/g, " ");
@@ -517,7 +518,86 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
       "/personvern (no): carries the approved contact-form forwarding paragraph (produsent)");
     assertTrue(/<strong>Meldinger via kontaktskjema på en profil:<\/strong>/.test(r.body), "/personvern (no): the paragraph lead-in is bold");
     const en = invokeGet(seoRouter, "/personvern", "en");
-    assertTrue(!en.body.includes("Meldinger via kontaktskjema"), "/personvern (en): unchanged, no Norwegian paragraph");
+    assertTrue(!en.body.includes("Meldinger via kontaktskjema"), "/personvern (en): no Norwegian paragraph");
+    const plainEn = en.body.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+    assertTrue(plainEn.includes("Messages through the contact form on a profile: When you send a message through the form on a producer's profile, we forward your name, your email address and the message to the producer's email address via Resend (USA). We do not store the message itself. We keep a technical log without names, email addresses or message text. The basis is our legitimate interest in passing on the enquiry you ask us to send."),
+      "/personvern (en): carries the same paragraph in English");
+  }
+
+  // ── 11. Part B: Anthropic's two roles, Turnstile, the forms, Brave Search ──
+  {
+    const root = path.join(__dirname, "..");
+    const read = (...p: string[]) => fs.readFileSync(path.join(root, ...p), "utf8");
+    const flyToml = fs.readFileSync(path.join(root, "..", "fly.toml"), "utf8");
+    const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(path.join(d, e.name)) : (e.name.endsWith(".ts") && !e.name.endsWith(".test.ts") ? [path.join(d, e.name)] : []));
+    const prodSrc = walk(root).map((f) => fs.readFileSync(f, "utf8")).join("\n");
+
+    // What the code does.
+    const requests = read("services", "profile-requests.ts");
+    const requestPages = read("routes", "profile-requests.ts");
+    const contact = read("routes", "contact.ts");
+    const seo = read("routes", "seo.ts");
+    const turnstile = /<script src="https:\/\/challenges\.cloudflare\.com\/turnstile\/v0\/api\.js" async defer><\/script>/g;
+    assertTrue((seo.match(turnstile) ?? []).length === 1 && (requestPages.match(turnstile) ?? []).length === 1 && /RFB_PROFILE_REQUESTS_ENABLED = '1'/.test(flyToml),
+      "code: Turnstile loads on the contact page and on the two profile-request forms, which are on");
+    assertTrue(/INSERT INTO crm_contacts/.test(contact) && /INSERT INTO crm_messages/.test(contact) && /sendAdminContactFormCopy\(/.test(contact) && !/DELETE\s+FROM\s+crm_(messages|contacts)/i.test(prodSrc),
+      "code: a contact-form message is stored in the customer-service system and copied by e-mail, and nothing deletes it automatically");
+    assertTrue(/INSERT INTO profile_requests \(id, platform, kind, name, place, link_or_phone, reply_email, status, created_at\)/.test(requests) &&
+      /kind === "lag_profil" \? input\.linkOrPhone : null, kind === "lag_profil" \? input\.email : null/.test(requests),
+      "code: a tip holds a name and a place only; a profile request also a link or phone number and an e-mail address");
+    assertTrue(/SET status = 'closed'[^`]*reply_email = NULL/.test(requests) && /CHECK \(status = 'open' OR reply_email IS NULL\)/.test(requests) && !/DELETE\s+FROM\s+profile_requests/i.test(prodSrc),
+      "code: closing a request deletes the e-mail address, and nothing deletes the rest automatically");
+    assertTrue(/https:\/\/api\.search\.brave\.com\/res\/v1\/web\/search/.test(read("services", "search-enrich.ts")) && /braveSearch\(query, braveKey/.test(read("routes", "admin-rfb-website-discovery.ts")) &&
+      /const query = `"\$\{t\.name\}" \$\{geo\}`\.trim\(\)/.test(read("services", "search-enrich-sweep.ts")),
+      "code: Brave Search is asked with the name and place of the business");
+    assertTrue(/https:\/\/api\.anthropic\.com\/v1\/messages/.test(read("services", "second-line-profile-judge.ts")) && /https:\/\/api\.anthropic\.com\/v1\/messages/.test(read("routes", "admin-agents.ts")),
+      "code: AI checks and short descriptions go through the API of Anthropic");
+    assertTrue(/PROFILE_TRANSLATIONS_ENABLED = 'false'/.test(flyToml) && /PROFILE_TRANSLATIONS_WORKER_ENABLED = 'false'/.test(flyToml),
+      "code: the API translates no profile text (we do it in Claude, as the page says)");
+    const places = require("../services/places-match") as typeof import("../services/places-match");
+    assertTrue(places.GOOGLE_RATING_FETCH_ENABLED === false && places.PLACES_ADDRESS_FETCH_ENABLED === false,
+      "code: no lookups at Google Places today (name it as a recipient on /personvern if a switch is turned on)");
+    const pageSrc = fs.readdirSync(path.join(root, "routes")).filter((f) => (f === "seo.ts" || f.startsWith("rfb-")) && f.endsWith(".ts") && !f.endsWith(".test.ts")).map((f) => read("routes", f)).join("\n");
+    assertTrue(!/tile\.openstreetmap|api\.mapbox\.com|fonts\.(googleapis|gstatic)|unpkg\.com/.test(pageSrc),
+      "code: the pages load no map images or fonts from others (name them on /personvern if they do)");
+
+    // What the page says.
+    const say = (lang: "no" | "en") => {
+      const html = invokeGet(seoRouter, "/personvern", lang).body;
+      return { html, text: html.replace(/<[^>]+>/g, "").replace(/\s+/g, " ") };
+    };
+    const [no, en] = [say("no"), say("en")];
+    for (const [lang, page, sentences] of [
+      ["no", no, [
+        "Anthropic i to roller. KI-kontroll og korte beskrivelser på serveren vår går via API-et til Anthropic. Da behandler Anthropic opplysningene på våre vegne, som databehandler. Når vi selv arbeider i Claude med å kontrollere og oversette profiler og lese og besvare henvendelser, kan profilopplysninger og innholdet i e-poster og skjemaer gå til Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig for det de mottar, og som kan overføre det videre til USA.",
+        "Cloudflare (Turnstile) sjekker at det ikke er en robot som bruker kontaktskjemaet, tipsskjemaet eller skjemaet der du ber oss lage en profil.",
+        "Kontaktskjemaet vårt: navn, e-postadresse, emne og meldingen du skriver på kontaktsiden. Vi lagrer dem i kundeservicesystemet vårt og får en kopi på e-post, slik at vi kan svare deg.",
+        "Tips om en produsent: navnet og stedet du skriver. Vi lagrer ingenting om deg sammen med tipset.",
+        "Vi bruker e-postadressen bare til å svare deg, og sletter den fra forespørselen når den er ferdig behandlet. Har vi svart deg på e-post, kan adressen fortsatt ligge i utsendingsloggen.",
+        "Brave Search (nettsøk etter produsentens nettside; søket inneholder virksomhetens navn og sted)",
+        "Nettsøk etter produsentens nettside går via Brave Search (USA)", "Robotsjekken på skjemaene leveres av Cloudflare, som er et amerikansk selskap",
+      ]],
+      ["en", en, [
+        "Anthropic in two roles. AI checks and short descriptions on our server go through the API of Anthropic. Anthropic then processes the data on our behalf, as a data processor. When we work in Claude ourselves to check and translate profiles and to read and answer enquiries, profile data and the content of emails and forms can go to Anthropic Ireland, Limited, which is an independent data controller for what it receives and may transfer it on to the USA.",
+        "Cloudflare (Turnstile) checks that the contact form, the tip form or the form for asking us to create a profile is not being used by a robot.",
+        "Our contact form: the name, email address, subject and message you write on the contact page. We store them in our customer-service system and get a copy by email, so that we can answer you.",
+        "Tips about a producer: the name and the place you write. We store nothing about you together with the tip.",
+        "We use the email address only to answer you, and delete it from the request when the request has been dealt with. If we have answered you by email, the address can still be in the send log.",
+        "Brave Search (web search for the producer's website; the query contains the name and place of the business)",
+        "Web searches for the producer's website go through Brave Search (USA)", "The robot check on the forms is provided by Cloudflare, which is a US company",
+      ]],
+    ] as Array<["no" | "en", { html: string; text: string }, string[]]>) {
+      for (const said of sentences) assertTrue(page.text.includes(said), `/personvern (${lang}): says «${said.slice(0, 60)}…»`);
+      assertTrue(!/24 måneder|24 months/i.test(page.text), `/personvern (${lang}): promises no deletion after 24 months`);
+      const providers = (page.html.match(/<strong>(?:Leverandører vi bruker|Providers we use):<\/strong>[\s\S]*?<\/li>/) || [""])[0];
+      assertTrue(providers.length > 0 && !/Google Places|OpenStreetMap|Google Fonts/.test(providers), `/personvern (${lang}): the provider list names no lookups or map images we do not use`);
+    }
+    assertTrue(/<td>E-post og skjemaer du sender oss, og svarene våre<\/td><td>Berettiget interesse<\/td>/.test(no.html) && /<td>Emails and forms you send us, and our replies<\/td><td>Legitimate interest<\/td>/.test(en.html),
+      "/personvern: both languages state the basis for forms sent to us");
+    assertTrue(/<td>Tips om produsenter og forespørsler om å lage en profil<\/td><td>E-postadressen din slettes fra forespørselen når den er ferdig behandlet\. Resten slettes ikke automatisk i dag\./.test(no.html) &&
+      /<td>Tips about producers and requests to create a profile<\/td><td>Your email address is deleted from the request when the request has been dealt with\. The rest is not deleted automatically today\./.test(en.html),
+      "/personvern: both languages state how long tips and requests are kept");
   }
 
   return { passed, failed, failures };
