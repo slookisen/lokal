@@ -281,6 +281,15 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
     const lines = new Set<string>();
     for (let round = 0; round < 3; round++) for (const h of (await conversationOfTheDayIn("en", Date.now() + round * CONVERSATION_EXAMPLES.length * 86_400_000))?.hits ?? []) lines.add(hitGoods(h).split(" · ")[0]);
     ok([...lines].sort().join() === Object.values(SAID).sort().join(), "n7e: and one with no English name says that it is Norwegian", [...lines]);
+    ok(hitGoods({ products: ["<b>Ost</b>", "Ost & kjeks"], productsNb: ["<b>Ost</b>"], place: "<i>Hamar</i>" }) === '<span lang="nb">&lt;b&gt;Ost&lt;/b&gt;</span>, Ost &amp; kjeks · &lt;i&gt;Hamar&lt;/i&gt;', "n7f: what a producer has written is text there, never markup");
+    // The approval is looked up when the page is made, not when the day's conversation was.
+    const goodsOn = async (at: number): Promise<string[]> => ((await conversationOfTheDayIn("en", at))?.hits ?? []).flatMap((h) => h.products);
+    let at = Date.now();
+    for (let round = 0; round < 3 && !(await goodsOn(at)).includes("Organic summer honey"); round++) at += CONVERSATION_EXAMPLES.length * 86_400_000;
+    const whileApproved = await goodsOn(at);
+    db.prepare("UPDATE agents SET debio_verified = 0 WHERE id = ?").run(ids["Ringsaker Bier"]);
+    const then = await goodsOn(at);
+    ok(whileApproved.includes("Organic summer honey") && then.length === whileApproved.length && !then.some((g) => /organic/i.test(g)), "n7g: «organic» is said of nobody who is no longer approved", [whileApproved, then]);
     ok(links(talk).filter((l) => /produsent/.test(l)).join() === links(nbTalk).filter((l) => /produsent/.test(l)).map((l) => `/en${l}`).join() && links(nbTalk).some((l) => /produsent/.test(l)), "n7c: with the same producers as the Norwegian one, and the way to their English profiles", [links(talk), links(nbTalk)]);
 
     // ── n8 ── with the films and the panel's script built, whatever this machine has
