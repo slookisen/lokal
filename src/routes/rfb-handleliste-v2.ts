@@ -43,7 +43,8 @@ const CSS = `
   .hl-step { padding: clamp(22px, 2.6vw, 38px); border-radius: 26px; background: var(--papir); color: var(--blekk); box-shadow: 0 40px 90px -40px rgba(0,10,15,.9); scroll-margin-top: 72px; } #hl-s1 { scroll-margin-top: 200vh; }
   .hl2 h2 { margin: 0 0 18px; font-size: 25px; line-height: 1.2; color: var(--gran); } .hl2 h3 { margin: 28px 0 12px; font-size: 20px; line-height: 1.3; color: var(--gran); } .hl2 h2 + div h3:first-child { margin-top: 0; }
 
-  /* Fields and buttons. */
+  /* Fields and buttons. Going back with the keyboard, the one it stops at stays clear of the menu. */
+  .hl-step :focus-visible { outline-color: var(--blad); } .hl-step :is(a, button, input, textarea) { scroll-margin-block: 84px 24px; }
   .hl-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin-bottom: 16px; } .hl-row label { display: flex; flex: 1 1 200px; flex-direction: column; gap: 6px; min-width: 0; font-size: 16px; font-weight: 600; } .hl-row label.hl-qty { flex: 0 0 96px; }
   .hl2 input:not([type=radio], [type=checkbox]), .hl2 textarea { width: 100%; min-height: 52px; padding: 12px 14px; border: 1px solid #7f8a6c; border-radius: 13px; background: #fffef9; color: var(--blekk); font: inherit; font-size: 18px; font-weight: 400; } .hl2 textarea { display: block; min-height: 96px; margin-top: 6px; resize: vertical; } .hl2 ::placeholder { color: #5d6655; opacity: 1; }
   .hl2 #hl-s3 > label:not(.hl-check) { font-size: 16px !important; font-weight: 600; }
@@ -57,7 +58,7 @@ const CSS = `
   .hl-offer { position: relative; display: block; margin-bottom: 12px; padding: 16px 16px 16px 56px; border: 1px solid #a9af98; border-radius: 16px; background: #fffef9; cursor: pointer; } .hl-offer:hover { border-color: var(--blad); } .hl-offer.sel { border-color: var(--blad); background: #eef5e6; box-shadow: inset 0 0 0 1px var(--blad); }
   .hl-offer input { position: absolute; top: 16px; left: 16px; width: 24px; height: 24px; margin: 0; accent-color: var(--blad); } .hl-offer > div:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; } .hl-name { font-size: 18px; font-weight: 600; line-height: 1.35; }
   .hl-badge { padding: 4px 11px; border-radius: 999px; background: #e1edd9; color: var(--gran); font-size: 14px; font-weight: 600; } .hl-badge.warn { background: #fbeccf; color: #5e3d0c; }
-  .hl-meta, .hl-hint { font-size: 16px; line-height: 1.5; color: var(--dus); } .hl-meta { margin-top: 5px; } .hl-hint { margin: 0 0 12px; }
+  .hl-meta, .hl-hint { font-size: 16px; line-height: 1.5; color: var(--dus); } .hl-meta { margin-top: 5px; } .hl2 .hl-hint { margin: 0 0 12px; }
   .hl-hint a, .hl-handoff .hl-meta a { display: inline-block; padding-block: 11px; margin-block: -11px; color: var(--blad); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
   .hl-msg { margin: 16px 0; padding: 14px 16px; border-radius: 14px; background: #fbeccf; color: #5e3d0c; font-size: 17px; line-height: 1.45; } .hl-ok { background: #e1edd9; color: var(--gran); }
   .hl-handoff { margin: 0 0 16px; padding: 18px; border: 1px solid var(--strek); border-radius: 16px; background: #fffef9; font-size: 17px; } .hl-handoff .hl-btn { margin-top: 12px; } .hl-handoff .hl-meta a { display: inline-flex; align-items: center; min-height: 44px; margin: 0 18px 0 0; padding: 0; }

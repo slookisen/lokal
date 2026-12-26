@@ -169,6 +169,8 @@ export async function runRfbOrdresideV2Tests(opts: { log?: boolean } = {}): Prom
     cartSvc.__setCartTestDb(db as any);
     console.error = prevError;
     ok(alike(brokenOff, broken, 500) && alike(brokenPostOff, brokenPost, 500), "o5f: and so is the page for something that went wrong", [brokenOff.status, broken.status, told(brokenOff.html), told(broken.html)]);
+    const RULES = ["#meldinger { scroll-margin-top: 84px; }", ".mo-items li { display: flex; flex-wrap: wrap;", ".mo-items li > span + span { margin-left: auto; text-align: right; }", ".sd2-lite h1 { max-width: min(12em, 100%); overflow-wrap: break-word;", ".sd2-kort :focus-visible"];
+    ok(RULES.every((r) => broken.html.includes(r)), "o2e: the styles a phone and a keyboard depend on", RULES.filter((r) => !broken.html.includes(r)));
     const none = await ask("GET", "/ordre/finnes-ikke?ref=feil");
     ok(none.status === 404 && !none.html.includes('class="sd2-kort"'), "o5g: a page with only a heading has no empty card");
     sent = 0;

@@ -117,6 +117,9 @@ export async function runRfbHandlelisteV2Tests(opts: { log?: boolean } = {}): Pr
     const missing = [...names(list.HANDELISTE_CSS)].filter((n) => n !== ".hl-wrap" && !names(css).has(n));
     ok(names(list.HANDELISTE_CSS).size > 15 && missing.length === 0, "h4a: every name the old styles knew has a style in the new ones", missing);
     ok(/\.hl2 \[hidden\] \{ display: none !important; \}/.test(css) && /\.hl-hp \{ position: absolute; left: -9999px;/.test(css), "h4b: a step that is not shown stays hidden, and so does the field no person fills in");
+    const RULES = [".v3-film", ".hl-step :focus-visible { outline-color: var(--blad); }", "scroll-margin-block: 84px 24px;", "scroll-margin-top: 72px;", ".hl-offer.sel {", ".hl2 .hl-hint { margin: 0 0 12px; }", ".hl-hint a, .hl-handoff .hl-meta a {", "min-height: 44px; margin: 20px 0;"];
+    ok(RULES.every((r) => css.includes(r)), "h4c: the frame's styles, and those a phone and a keyboard depend on", RULES.filter((r) => !css.includes(r)));
+    ok(handlelisteV2Shell().preloads.length > 0 && !/noscript[^{}]*\{[^}]*(?:display: none|visibility: hidden)/.test(css), "h4d: the picture and the font are asked for at once, and the line for who has no script is not hidden");
 
     const farm = { producer_name: "Ost & <b>Venner</b> $&", offers: [{ product_id: "p1", product_name: "</script><h1>x</h1> $'", producer: { agent_id: "a", name: "Ost & <b>Venner</b>", can_order: true } }] } as any;
     const before = list.buildHandelistePage("no", farm).content;
