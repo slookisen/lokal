@@ -49,6 +49,7 @@ import { getDb as getVerticalDb } from "../database/db-factory";
 import { getDb as getMainDb } from "../database/init";
 import { isClaimBannerClick, recordClaimBannerClick } from "../services/claim-banner-clicks";
 import crypto from "crypto";
+import { medEnkelKropp, type Dor } from "./opplevagent-enkle-sider";
 import { isGardssalgSelfRegisterEnabled, confirmGardssalgVisitAddress } from "../services/gardssalg-self-register";
 import { visitAddressConfirmCardHtml } from "./gardssalg-self-register";
 
@@ -313,8 +314,13 @@ const SHELL_CSS = `
   @media (max-width: 480px) { .gc-card { padding: 18px 14px; } .gc-card h1 { font-size: 1.25rem; } }
 `;
 
-function shell(title: string, body: string): string {
-  return `<!DOCTYPE html>
+/**
+ * `dor`: the door beside the page in the new look (opplevagent-enkle-sider.ts). Only the pages up
+ * to the sign-in name one. Without it the page stays as it is: the signed-in owner's pages, also
+ * those that get this function handed over (gardssalg-owner-features.ts), are G4.
+ */
+function shell(title: string, body: string, dor: Dor | null = null): string {
+  const html = `<!DOCTYPE html>
 <html lang="nb">
 <head>
   <meta charset="UTF-8">
@@ -333,13 +339,14 @@ function shell(title: string, body: string): string {
   </div>
 </body>
 </html>`;
+  return dor ? medEnkelKropp(html, dor, body) : html;
 }
 
 function notFoundPage(): string {
   return shell("Fant ikke produsent", `<div class="gc-card">
     <h1>Fant ikke produsent</h1>
     <p>Vi finner ingen gårdssalg-produsent med denne lenken. Gå tilbake til <a href="/kategori/gardssalg">Gårdssalg og smaking</a>.</p>
-  </div>`);
+  </div>`, "lukket");
 }
 
 function manualFallbackBlock(): string {
@@ -382,7 +389,7 @@ function claimInvalidPage(token: string): string {
       </div>
     </form>
     ${claimHelpHtml()}
-  </div>`);
+  </div>`, "lukket");
 }
 
 function claimResendAnswerPage(outcome: "done" | "too_many"): string {
@@ -393,7 +400,7 @@ function claimResendAnswerPage(outcome: "done" | "too_many"): string {
     <h1>${escapeHtml(T["claim.invalid.button"])}</h1>
     <div class="${cls}" role="status">${escapeHtml(text)}</div>
     ${claimHelpHtml()}
-  </div>`);
+  </div>`, "lukket");
 }
 
 function sendClaimLinkPage(res: Response, html: string) {
@@ -583,7 +590,7 @@ function claimConfirmPage(token: string, produsent: string): string {
       </div>
     </form>
     ${claimHelpHtml()}
-  </div>`);
+  </div>`, "lukket");
 }
 
 function claimNotMePage(): string {
@@ -591,7 +598,7 @@ function claimNotMePage(): string {
   return shell(T["claim.confirm.notMe"], `<div class="gc-card" data-gc-claim-not-me="1">
     <h1>${escapeHtml(T["claim.confirm.notMe"])}</h1>
     <p>${escapeHtml(T["claim.confirm.notMe.done"])}</p>
-  </div>`);
+  </div>`, "lukket");
 }
 
 router.post(
@@ -691,7 +698,7 @@ router.get("/kategori/gardssalg/eier/:providerSlug", generalLimiter, async (req:
     if (candidates.length === 0) {
       const manualForm = isManualClaimQueueEnabled() && !isGardssalgProviderClaimed(provider.id) ? manualClaimFormHtml(provider) : "";
       return res.send(shell("Er dette din bedrift?", `${alert}${manualFallbackBlock()}${manualForm}
-        <div class="gc-card"><a href="${escapeHtml(backUrl)}" class="gc-btn gc-btn-secondary">Tilbake til profilen</a></div>`));
+        <div class="gc-card"><a href="${escapeHtml(backUrl)}" class="gc-btn gc-btn-secondary">Tilbake til profilen</a></div>`, "lukket"));
     }
 
     // Exactly one candidate: unchanged from before this dev-request — same
@@ -761,10 +768,10 @@ router.get("/kategori/gardssalg/eier/:providerSlug", generalLimiter, async (req:
       })();
       </script>
     `;
-    return res.send(shell("Er dette din bedrift?", body));
+    return res.send(shell("Er dette din bedrift?", body, "lukket"));
   } catch (err) {
     console.error("[gardssalg-claim] GET /kategori/gardssalg/eier/:providerSlug error:", err);
-    return res.status(500).send(shell("Feil", `<div class="gc-card"><h1>Noe gikk galt</h1><p>Prøv igjen senere.</p></div>`));
+    return res.status(500).send(shell("Feil", `<div class="gc-card"><h1>Noe gikk galt</h1><p>Prøv igjen senere.</p></div>`, "lukket"));
   }
 });
 
@@ -893,18 +900,18 @@ router.post("/kategori/gardssalg/eier/:providerId/manuelt-krav", generalLimiter,
       result = await submitManualClaim(String((req.params as any).providerId || ""), (req.body ?? {}) as Record<string, unknown>);
     } catch (err) {
       console.error("[gardssalg-claim] POST manuelt-krav error:", err instanceof Error ? err.message : "error");
-      return wantsJson ? res.status(500).json({ success: false, error: "internal_error" }) : res.status(500).send(shell("Feil", `<div class="gc-card"><h1>Noe gikk galt</h1><p>Prøv igjen senere.</p></div>`));
+      return wantsJson ? res.status(500).json({ success: false, error: "internal_error" }) : res.status(500).send(shell("Feil", `<div class="gc-card"><h1>Noe gikk galt</h1><p>Prøv igjen senere.</p></div>`, "lukket"));
     }
     if (!result.ok) {
       const status = { provider_not_found: 404, invalid_input: 400, already_claimed: 409, self_service_available: 409, too_many: 429 }[result.error];
       if (wantsJson) return res.status(status).json({ success: false, error: result.error });
       if (result.error === "provider_not_found") return res.status(404).send(notFoundPage());
       const msg = result.error === "invalid_input" ? T.invalid : T.failed;
-      return res.status(status).send(shell(T.heading, `<div class="gc-card"><div class="gc-alert gc-alert-error" role="alert">${escapeHtml(msg)}</div></div>`));
+      return res.status(status).send(shell(T.heading, `<div class="gc-card"><div class="gc-alert gc-alert-error" role="alert">${escapeHtml(msg)}</div></div>`, "lukket"));
     }
     if (result.created && isManualClaimReceiptEnabled()) sendManualClaimMail("receipt", result.id, result.email, result.provider.navn || "din profil");
     if (wantsJson) return res.json({ success: true });
-    return res.send(shell(T.heading, `<div class="gc-card"><div class="gc-alert gc-alert-ok" role="status">${fillProdusent(MANUAL_CLAIM_TEXTS["claim.manual.receipt.page"], result.provider.navn)}</div></div>`));
+    return res.send(shell(T.heading, `<div class="gc-card"><div class="gc-alert gc-alert-ok" role="status">${fillProdusent(MANUAL_CLAIM_TEXTS["claim.manual.receipt.page"], result.provider.navn)}</div></div>`, "lukket"));
   },
 );
 
