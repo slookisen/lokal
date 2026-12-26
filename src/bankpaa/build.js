@@ -19,14 +19,14 @@ const TYPES = {
 };
 const COMPRESSED = new Set([".js", ".css"]);
 // Each page and its styles: the shared rules first, the page's own last.
-const PAGES = { forside: ["felles", "forside"], produsenter: ["felles", "produsenter"], eksempel: ["felles", "eksempel"], profil: ["felles", "eksempel", "profil"] };
+const PAGES = { forside: ["felles", "forside"], produsenter: ["felles", "produsenter"], eksempel: ["felles", "eksempel"], profil: ["felles", "eksempel", "profil"], enkel: ["felles", "enkel"] };
 const FOLDERS = ["bilder", "dorer", "font", "klipp", "klipp/bit", "film"];
 
 function buildBankpaa(outdir = path.join(__dirname, "ut")) {
   const at = (file) => path.join(__dirname, file);
   const out = new Map();
   const js = esbuild.buildSync({
-    entryPoints: Object.keys(PAGES).map((p) => at(`js/${p}.js`)), bundle: true, splitting: true, format: "esm", target: ["es2022"],
+    entryPoints: Object.keys(PAGES).map((p) => at(`js/${p}.js`)).filter((f) => fs.existsSync(f)), bundle: true, splitting: true, format: "esm", target: ["es2022"],
     platform: "browser", minify: true, charset: "utf8", outdir: "/ut/js", write: false, chunkNames: "del-[hash]", logLevel: "warning",
   });
   for (const f of js.outputFiles) out.set(`js/${path.basename(f.path)}`, Buffer.from(f.contents));

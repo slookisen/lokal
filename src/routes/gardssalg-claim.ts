@@ -49,6 +49,7 @@ import { getDb as getVerticalDb } from "../database/db-factory";
 import { getDb as getMainDb } from "../database/init";
 import { isClaimBannerClick, recordClaimBannerClick } from "../services/claim-banner-clicks";
 import crypto from "crypto";
+import { medEnkelKropp, type Dor } from "./opplevagent-enkle-sider";
 import { isGardssalgSelfRegisterEnabled, confirmGardssalgVisitAddress } from "../services/gardssalg-self-register";
 import { visitAddressConfirmCardHtml } from "./gardssalg-self-register";
 
@@ -313,8 +314,9 @@ const SHELL_CSS = `
   @media (max-width: 480px) { .gc-card { padding: 18px 14px; } .gc-card h1 { font-size: 1.25rem; } }
 `;
 
-function shell(title: string, body: string): string {
-  return `<!DOCTYPE html>
+/** `dor`: the door beside it in the new look (opplevagent-enkle-sider.ts); null keeps the page of the signed-in owner as it is (G4). */
+function shell(title: string, body: string, dor: Dor | null = "lukket"): string {
+  const html = `<!DOCTYPE html>
 <html lang="nb">
 <head>
   <meta charset="UTF-8">
@@ -333,6 +335,7 @@ function shell(title: string, body: string): string {
   </div>
 </body>
 </html>`;
+  return dor ? medEnkelKropp(html, dor, body) : html;
 }
 
 function notFoundPage(): string {
@@ -1125,9 +1128,9 @@ router.get("/kategori/gardssalg/eier/:providerSlug/portal", generalLimiter, (req
     // inside the shell, sent no-store. Off = the response exactly as before.
     if (dashboardOn) {
       res.setHeader("Cache-Control", "no-store");
-      return res.send(shell(`Eierportal · ${provider.navn}`, wrapGardssalgDashboard(slug, "oversikt", body, CLAIM_MANUAL_FALLBACK_EMAIL)));
+      return res.send(shell(`Eierportal · ${provider.navn}`, wrapGardssalgDashboard(slug, "oversikt", body, CLAIM_MANUAL_FALLBACK_EMAIL), null));
     }
-    return res.send(shell(`Eierportal · ${provider.navn}`, body));
+    return res.send(shell(`Eierportal · ${provider.navn}`, body, null));
   } catch (err) {
     console.error("[gardssalg-claim] GET portal error:", err);
     return res.status(500).send(shell("Feil", `<div class="gc-card"><h1>Noe gikk galt</h1><p>Prøv igjen senere.</p></div>`));

@@ -187,6 +187,7 @@ import {
 import { dorTypeOf, listDorer, tarImotBesok } from "../services/opplevagent-dorer";
 import { bankpaaRouter } from "./opplevagent-bankpaa";
 import { FOR_PRODUSENTER_PATH, medNyKropp } from "./opplevagent-bankpaa-grunn";
+import { dorForBesok, medEnkelKropp, type Dor } from "./opplevagent-enkle-sider";
 import { STEDSTYPE as BANKPAA_STEDSTYPE } from "./opplevagent-bankpaa-tekster";
 import { forsideHode, forsideKropp } from "./opplevagent-forside-v3";
 import { profilHode, profilKropp } from "./opplevagent-profil-v2";
@@ -7728,7 +7729,7 @@ ${BROWSE_CSS}
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
-    res.send(html);
+    res.send(medEnkelKropp(html, "lukket"));
   },
 );
 
@@ -7980,7 +7981,7 @@ ${guestView ? `      <div><strong>Navn:</strong> ${escapeOrDeleted(booking.guest
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
-    res.send(html);
+    res.send(medEnkelKropp(html, dorForBesok(booking)));
   },
 );
 
@@ -8130,7 +8131,7 @@ ${BROWSE_CSS}
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
-    res.send(html);
+    res.send(medEnkelKropp(html, dorForBesok(booking)));
   },
 );
 
@@ -8225,8 +8226,8 @@ function previsitSlotNb(slot: string | null): string {
 
 // Shared shell for the small pre-visit pages (svar/gjestesvar/status) — same
 // look as the bekreft page above.
-function previsitPage(title: string, inner: string): string {
-  return `<!doctype html>
+function previsitPage(title: string, inner: string, dor: Dor = "lukket"): string {
+  return medEnkelKropp(`<!doctype html>
 <html lang="nb">
 <head>
 <meta charset="utf-8">
@@ -8268,7 +8269,7 @@ ${inner}
   </div>
 </main>
 </body>
-</html>`;
+</html>`, dor);
 }
 
 function previsitRecapHtml(booking: GardssalgBooking, forProducer: boolean): string {
@@ -8376,7 +8377,7 @@ router.get(
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
-    res.send(previsitPage(`Svar på forespørsel — ${booking.booking_ref}`, inner));
+    res.send(previsitPage(`Svar på forespørsel — ${booking.booking_ref}`, inner, dorForBesok(booking)));
   },
 );
 
@@ -8518,7 +8519,7 @@ router.get(
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
-    res.send(previsitPage(`Nytt tidspunkt — ${booking.booking_ref}`, inner));
+    res.send(previsitPage(`Nytt tidspunkt — ${booking.booking_ref}`, inner, dorForBesok(booking)));
   },
 );
 
@@ -8627,7 +8628,7 @@ router.get(
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
-    res.send(previsitPage(`Status — ${booking.booking_ref}`, inner));
+    res.send(previsitPage(`Status — ${booking.booking_ref}`, inner, dorForBesok(booking)));
   },
 );
 
@@ -11569,14 +11570,14 @@ ${hitCards}
   ${forTilbydereSearchForm(q, false)}
   ${resultBlock}`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.send(forTilbyderePage({
+  res.send(medEnkelKropp(forTilbyderePage({
     title: q ? `Finn bedriften din: «${q}» | Opplevagent` : "Finn bedriften din | Opplevagent",
     metaDesc: "Søk opp bedriften din på Opplevagent og ta eierskap til profilen.",
     robotsMeta: `<meta name="robots" content="noindex, follow">`,
     canonical: "",
     jsonLd: "",
     main,
-  }));
+  }), "lukket"));
 });
 
 // GET|POST /for-tilbydere/registrer — gårdssalg self-registration (dev-request
@@ -12331,7 +12332,7 @@ router.use((_req: Request, res: Response) => {
     <p class="lede">Vi fant ikke siden du leter etter. Gå til forsiden eller prøv discovery-API-et.</p>
     <p><a href="/">Til forsiden</a> &middot; <a href="/api/opplevelser/discover">Discovery-API</a></p>
   </div>`;
-  res.send(`<!doctype html>
+  res.send(medEnkelKropp(`<!doctype html>
 <html lang="no">
 <head>
 <meta charset="utf-8">
@@ -12348,7 +12349,7 @@ ${oaSiteNav({})}
 <main id="main" class="container">${main}</main>
 ${oaSiteFooter({})}
 </body>
-</html>`);
+</html>`, "ring"));
 });
 
 export default router;
