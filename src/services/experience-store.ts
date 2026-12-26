@@ -21,6 +21,7 @@ import { fylkeEquivalents, normaliseFylke } from "./norway-fylke";
 import { drinkWordProducerTypes } from "./drink-taxonomy";
 import { fillFylkeFromKommune } from "./gardssalg-fylke-from-kommune";
 import { gardssalgVisibleSql, type GardssalgSurface } from "./gardssalg-visibility";
+import { utenDobleSql } from "./opplevagent-gamle-sider";
 import {
   publicExperienceRow, publicProviderRow, storedSlugsForPublicSlug, withheldExperienceIds, withheldProviderIds,
 } from "./experience-organic-public";
@@ -742,7 +743,7 @@ export function getPublishedExperienceById(
     .prepare(
       `SELECT e.* FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
-       WHERE e.id = @id AND ${PUBLISH_GATE_SQL}`
+       WHERE e.id = @id AND ${shownSql()}`
     )
     .get({ id }) as Record<string, unknown> | undefined;
   if (!row) return null;
@@ -805,6 +806,15 @@ const PUBLISH_GATE_OTHER_CLAUSES = [
 ];
 export const PUBLISH_GATE_SQL = [PUBLISH_GATE_STATUS_CLAUSE, ...PUBLISH_GATE_OTHER_CLAUSES].join(" AND ");
 
+/**
+ * What this store shows on a page, in a list, in a count or to an assistant:
+ * the published rows, less those whose provider has a profile of its own
+ * (services/opplevagent-gamle-sider.ts). The same string as PUBLISH_GATE_SQL
+ * while that switch is off. The jobs that check and fill in rows, the click
+ * links and «Veien dit» go by PUBLISH_GATE_SQL.
+ */
+const shownSql = (): string => PUBLISH_GATE_SQL + utenDobleSql();
+
 // Every PUBLISH_GATE_SQL clause EXCEPT verification_status — "would this row
 // be published right now if its verification_status alone were 'verified'".
 // Used by POST /admin/experiences-requarantine-rejudge (routes/opplevelser.ts,
@@ -835,7 +845,7 @@ export function getPublishedExperienceBySlug(
   const bySlug = db.prepare(
     `SELECT e.* FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
-       WHERE e.slug = @slug AND ${PUBLISH_GATE_SQL}`
+       WHERE e.slug = @slug AND ${shownSql()}`
   );
   let row = bySlug.get({ slug }) as Record<string, unknown> | undefined;
   // A slug without its organic word is not stored (experience-organic-public.ts).
@@ -887,7 +897,7 @@ export function listPublishedExperienceSlugs(): PublishedSlugRow[] {
       `SELECT e.id AS id, e.provider_id AS provider_id, e.slug AS slug, e.updated_at AS updated_at, e.description AS description
        FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
-       WHERE e.slug IS NOT NULL AND ${PUBLISH_GATE_SQL}
+       WHERE e.slug IS NOT NULL AND ${shownSql()}
        ORDER BY e.updated_at DESC, e.title ASC`
     )
     .all() as Array<PublishedSlugRow & { provider_id: string | null }>;
@@ -918,7 +928,7 @@ export function getRelatedPublishedExperiences(
        FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
        WHERE e.category = @category AND e.id != @excludeId
-         AND e.slug IS NOT NULL AND ${PUBLISH_GATE_SQL}
+         AND e.slug IS NOT NULL AND ${shownSql()}
        ORDER BY CASE e.confidence WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, e.title ASC
        LIMIT @limit`
     )
@@ -1037,7 +1047,7 @@ export type BrowseFilter = {
 };
 
 function browseWhere(filter: BrowseFilter): { sql: string; params: Record<string, unknown> } {
-  const where: string[] = [`e.slug IS NOT NULL`, PUBLISH_GATE_SQL];
+  const where: string[] = [`e.slug IS NOT NULL`, shownSql()];
   const params: Record<string, unknown> = {};
   if (filter.category) { where.push("e.category = @category"); params.category = filter.category; }
   if (filter.fylke) { where.push("e.fylke = @fylke"); params.fylke = filter.fylke; }
@@ -1187,7 +1197,7 @@ export function listPublishedCategories(): Array<{ category: string; count: numb
     .prepare(
       `SELECT e.category AS category, COUNT(*) AS count, MAX(e.updated_at) AS lastmod FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
-       WHERE e.category IS NOT NULL AND e.category != '' AND ${PUBLISH_GATE_SQL}
+       WHERE e.category IS NOT NULL AND e.category != '' AND ${shownSql()}
        GROUP BY e.category ORDER BY count DESC, e.category ASC`
     )
     .all() as Array<{ category: string; count: number; lastmod: string | null }>;
@@ -1201,7 +1211,7 @@ export function listPublishedFylker(): Array<{ fylke: string; count: number; las
     .prepare(
       `SELECT e.fylke AS fylke, COUNT(*) AS count, MAX(e.updated_at) AS lastmod FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
-       WHERE e.fylke IS NOT NULL AND e.fylke != '' AND ${PUBLISH_GATE_SQL}
+       WHERE e.fylke IS NOT NULL AND e.fylke != '' AND ${shownSql()}
        GROUP BY e.fylke ORDER BY count DESC, e.fylke ASC`
     )
     .all() as Array<{ fylke: string; count: number; lastmod: string | null }>;
@@ -1220,7 +1230,7 @@ export function listPublishedKommuner(): Array<{ kommune: string; fylke: string 
     .prepare(
       `SELECT e.kommune AS kommune, MAX(e.fylke) AS fylke, COUNT(*) AS count, MAX(e.updated_at) AS lastmod FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
-       WHERE e.kommune IS NOT NULL AND e.kommune != '' AND ${PUBLISH_GATE_SQL}
+       WHERE e.kommune IS NOT NULL AND e.kommune != '' AND ${shownSql()}
        GROUP BY e.kommune ORDER BY count DESC, e.kommune ASC`
     )
     .all() as Array<{ kommune: string; fylke: string | null; count: number; lastmod: string | null }>;
@@ -1478,7 +1488,7 @@ export function listProduktByCombos(): ProduktByComboRow[] {
   const cellWhere = `e.slug IS NOT NULL
          AND e.category IS NOT NULL AND e.category != ''
          AND e.kommune IS NOT NULL AND e.kommune != ''
-         AND ${PUBLISH_GATE_SQL}`;
+         AND ${shownSql()}`;
   const rows = db
     .prepare(
       `SELECT e.category AS category, e.kommune AS kommune,
@@ -1533,7 +1543,7 @@ export function listPublishedProviders(): PublishedProviderRow[] {
               COUNT(*) AS count, MAX(e.updated_at) AS lastmod
        FROM experiences e
        JOIN experience_providers p ON p.id = e.provider_id
-       WHERE e.slug IS NOT NULL AND ${PUBLISH_GATE_SQL}
+       WHERE e.slug IS NOT NULL AND ${shownSql()}
        GROUP BY p.id ORDER BY count DESC, p.navn ASC`
     )
     .all() as PublishedProviderRow[];
@@ -1552,7 +1562,7 @@ export function countPublishedProviders(): number {
       `SELECT COUNT(DISTINCT p.id) AS c
        FROM experiences e
        JOIN experience_providers p ON p.id = e.provider_id
-       WHERE e.slug IS NOT NULL AND ${PUBLISH_GATE_SQL}`
+       WHERE e.slug IS NOT NULL AND ${shownSql()}`
     )
     .get() as { c: number };
   return row.c;
@@ -1568,7 +1578,7 @@ export function countPublishedKommuner(): number {
     .prepare(
       `SELECT COUNT(DISTINCT e.kommune) AS c FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
-       WHERE e.kommune IS NOT NULL AND e.kommune != '' AND ${PUBLISH_GATE_SQL}`
+       WHERE e.kommune IS NOT NULL AND e.kommune != '' AND ${shownSql()}`
     )
     .get() as { c: number };
   return row.c;
@@ -1584,7 +1594,7 @@ export function getPublishedProviderById(id: string): Record<string, unknown> | 
       `SELECT p.* FROM experience_providers p
        WHERE p.id = @id AND EXISTS (
          SELECT 1 FROM experiences e
-         WHERE e.provider_id = p.id AND e.slug IS NOT NULL AND ${PUBLISH_GATE_SQL}
+         WHERE e.provider_id = p.id AND e.slug IS NOT NULL AND ${shownSql()}
        )`
     )
     .get({ id }) as Record<string, unknown> | undefined;
@@ -1601,7 +1611,7 @@ export function getPublishedProviderBySlug(slug: string): Record<string, unknown
       `SELECT p.* FROM experience_providers p
        WHERE p.slug = @slug AND EXISTS (
          SELECT 1 FROM experiences e
-         WHERE e.provider_id = p.id AND e.slug IS NOT NULL AND ${PUBLISH_GATE_SQL}
+         WHERE e.provider_id = p.id AND e.slug IS NOT NULL AND ${shownSql()}
        )`
     )
     .get({ slug }) as Record<string, unknown> | undefined;
@@ -1748,7 +1758,7 @@ export function searchPublishedExperiences(query: string, limit = 30): Experienc
     .prepare(
       `SELECT ${CARD_COLS} FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
-       WHERE e.slug IS NOT NULL AND ${PUBLISH_GATE_SQL}
+       WHERE e.slug IS NOT NULL AND ${shownSql()}
          AND ${termClauses.join(" AND ")}
          AND e.id NOT IN (SELECT value FROM json_each(@withheld))
        ${CARD_ORDER}
@@ -1931,7 +1941,7 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
   // experiences-skrivepause-catalog-hidden-og-rapportspraak, del 2). This
   // used to be an inline copy of the same clauses; one constant now, so the
   // set /discover surfaces can never drift from the detail page / sitemap.
-  const where: string[] = [PUBLISH_GATE_SQL];
+  const where: string[] = [shownSql()];
   const params: Record<string, unknown> = {};
 
   // near-me geo filter (dev-request 2026-07-04-opplevagent-naer-meg-geosok,
@@ -2144,7 +2154,7 @@ export function publishedKommuneSet(): ReadonlySet<string> {
     .prepare(
       `SELECT DISTINCT e.kommune AS kommune FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
-       WHERE ${PUBLISH_GATE_SQL} AND e.kommune IS NOT NULL AND TRIM(e.kommune) != ''`
+       WHERE ${shownSql()} AND e.kommune IS NOT NULL AND TRIM(e.kommune) != ''`
     )
     .all() as Array<{ kommune: string }>;
   const set: ReadonlySet<string> = new Set(rows.map((r) => r.kommune));
@@ -2177,7 +2187,7 @@ export function unfilterableDiscoverFields(
          SUM(CASE WHEN e.languages IS NOT NULL AND TRIM(e.languages) NOT IN ('', '[]', 'null') THEN 1 ELSE 0 END) AS l
        FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
-       WHERE ${PUBLISH_GATE_SQL}`
+       WHERE ${shownSql()}`
     )
     .get() as { g: number | null; a: number | null; l: number | null } | undefined;
   const out: Array<"group_size" | "age" | "language"> = [];
@@ -2543,7 +2553,7 @@ export function listCategories(): Array<{ category: string; count: number }> {
   return db.prepare(`
     SELECT category, COUNT(*) as count FROM experiences
     WHERE category IS NOT NULL AND verification_status = 'verified' AND canonical_id IS NULL
-      AND (catalog_hidden IS NULL OR catalog_hidden != 1)
+      AND (catalog_hidden IS NULL OR catalog_hidden != 1)${utenDobleSql("experiences.provider_id")}
     GROUP BY category ORDER BY count DESC
   `).all() as Array<{ category: string; count: number }>;
 }

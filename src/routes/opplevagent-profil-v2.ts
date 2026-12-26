@@ -19,6 +19,8 @@
  * stays on the page; both end in the same request with the same rules.
  */
 import { GUEST_TOKEN_PARAM } from "../services/gardssalg-attendance-guard";
+import { isOpplevagentForsideV3Enabled } from "../services/opplevagent-bankpaa-flags";
+import { isGamleSiderVidereEnabled } from "../services/opplevagent-gamle-sider";
 import {
   bilde, bunn, eierPath, esc, ettBilde, fil, fillHtml, harKlipp, hodeFiler, skript, topp,
 } from "./opplevagent-bankpaa-grunn";
@@ -96,7 +98,7 @@ export function profilKropp(p: ProfilDeler): string {
 <section class="sted eget"><div class="scene"><div class="lerret">${bilde("navnedor", T.altBjelke, 'fetchpriority="high" width="1920" height="1080"')}<video muted playsinline preload="none" tabindex="-1" aria-hidden="true"></video><output class="skilt" aria-hidden="true" id="skilt"><span>${esc(p.navn)}</span></output></div></div>
 <div class="ord"><div class="ramme"><h1>${esc(p.navn)}</h1>${under ? `<p class="under">${under}</p>` : ""}<p class="stat${p.tar ? " tar" : ""}">${esc(status)}</p><div class="rad"><a class="knapp" href="#bank">${esc(p.tar ? T.sporBesok : T.taKontakt)}</a></div><p class="bilde">${esc(T.bilde)}</p></div></div></section>
 <section class="lys kropp" id="om"><div class="ramme"><div class="tekst">
-<nav class="breadcrumb" aria-label="${esc(T.brodsmuler)}"><a href="/">${esc(T.forsiden)}</a> · <a href="/kategori/gardssalg">${esc(T.gardssalg)}</a> · ${esc(p.navn)}</nav>
+<nav class="breadcrumb" aria-label="${esc(T.brodsmuler)}"><a href="/">${esc(T.forsiden)}</a> · <a href="${isGamleSiderVidereEnabled() && isOpplevagentForsideV3Enabled() ? "/#dorer" : "/kategori/gardssalg"}">${esc(T.gardssalg)}</a> · ${esc(p.navn)}</nav>
 <h2>${p.omTittel}</h2><div class="om">${p.om}${products}</div>
 <h2>${p.besokTittel}</h2><div class="om">${p.besok}</div>
 ${p.fakta.length ? `<h2>${p.praktiskTittel}</h2><dl class="fakta">${p.fakta.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join("")}</dl>` : ""}${p.klikkskript}

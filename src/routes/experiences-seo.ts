@@ -185,6 +185,7 @@ import {
   isOpplevagentForProdusenterEnabled, isOpplevagentForsideV3Enabled, isOpplevagentProfilV2Enabled,
 } from "../services/opplevagent-bankpaa-flags";
 import { dorTypeOf, listDorer, tarImotBesok } from "../services/opplevagent-dorer";
+import { isGamleSiderVidereEnabled, profilForKommune, profilForOpplevelse, profilForTilbyder } from "../services/opplevagent-gamle-sider";
 import { bankpaaRouter } from "./opplevagent-bankpaa";
 import { FOR_PRODUSENTER_PATH, medNyKropp } from "./opplevagent-bankpaa-grunn";
 import { STEDSTYPE as BANKPAA_STEDSTYPE } from "./opplevagent-bankpaa-tekster";
@@ -3077,7 +3078,7 @@ function buildExperiencesSitemapXml(): string {
       for (const p of gardssalgProvidersForSitemap) {
         if (p.updated_at && p.updated_at > gardssalgLastmod) gardssalgLastmod = p.updated_at;
       }
-      xml += `\n  <url><loc>${url}/kategori/gardssalg</loc><changefreq>weekly</changefreq><priority>0.7</priority><lastmod>${(gardssalgLastmod || today).slice(0, 10)}</lastmod></url>`;
+      if (!gardssalgListeErDorene()) xml += `\n  <url><loc>${url}/kategori/gardssalg</loc><changefreq>weekly</changefreq><priority>0.7</priority><lastmod>${(gardssalgLastmod || today).slice(0, 10)}</lastmod></url>`;
       // S3 (dev-request 2026-08-06-opplevagent-ux-loft-drikkested-lansering):
       // one entry per canonical /kategori/gardssalg/<typeSlug> page that has
       // ≥1 matching provider — computed from the SAME already-fetched row set
@@ -6375,7 +6376,35 @@ ${oaSiteFooter({})}
 </html>`;
 }
 
+// A2A dev-request 2026-12-26-opplevagent-gamle-sider-nytt-design-og-videresending, G1
+// (services/opplevagent-gamle-sider.ts): old addresses lead to the new page.
+
+/** The old list of producers leads to the doors on the front page: in Norwegian, and only while they are there. */
+function gardssalgListeErDorene(lang: Lang | undefined = "no"): boolean {
+  return lang !== "en" && isGamleSiderVidereEnabled() && isOpplevagentForsideV3Enabled() && bankpaaManifest() !== null;
+}
+
+/** 301 to `to` with the request's own query. Never kept by a browser: the switch can be turned off again. */
+function videre(req: Request, res: Response, to: string): void {
+  const [path, anchor] = to.split("#");
+  const own = localizedPath(path, isOpplevagentLangSwitcherEnabled() ? req.lang : "no");
+  res.setHeader("Cache-Control", "no-cache");
+  res.redirect(301, withRequestQuery(own, req.originalUrl) + (anchor ? `#${anchor}` : ""));
+}
+
+/** Where /kommune/<kommune> leads when every experience it had belongs to a producer with a profile. */
+function kommuneTilProfil(req: Request, kommune: string, category?: string): string | null {
+  return profilForKommune(kommune, gardssalgListeErDorene(req.lang) ? "/#dorer" : "/kategori/gardssalg", foldPlaceSlug, category);
+}
+
+/** The profile, or null also when the database is not open. */
+function trygtOppslag(find: () => string | null): string | null {
+  try { return find(); } catch { return null; }
+}
+
 router.get("/kategori/gardssalg", (req: Request, res: Response) => {
+  // An admin's «Vis som offentlig» still reads the list itself.
+  if (gardssalgListeErDorene(req.lang) && !isAsPublicView()) return videre(req, res, "/#dorer");
   // Base catalog never returns null (no typeSlug → neither null path applies).
   const ids: string[] = [];
   const html = renderGardssalgCatalogPage({ page: parsePage(req.query.page), ids }) as string;
@@ -7551,11 +7580,18 @@ router.get(
     }
     if (!provider) return next();
 
+    const errorParam = String(req.query.error || "");
+    // The form is on the new profile. What went wrong with a form sent without
+    // JavaScript is still told here.
+    if (!errorParam && isGamleSiderVidereEnabled() && isOpplevagentProfilV2Enabled() && bankpaaManifest()) {
+      res.setHeader("Cache-Control", "no-cache");
+      return res.redirect(301, `${withRequestQuery(`/kategori/gardssalg/produsent/${encodeURIComponent(slug)}`, req.originalUrl)}#skjema`);
+    }
+
     const sted = gardssalgPlaceLabel(provider);
     const badge = drinkBadge(provider.producer_type);
     const url = baseUrl();
     const canonical = `${url}/kategori/gardssalg/book/${encodeURIComponent(slug)}`;
-    const errorParam = String(req.query.error || "");
     // Slice 1 ("myk åpningstidsvalidering"): outside_hours carries the
     // provider's raw hours text as a separate query param so the banner can
     // quote it back — bookingErrorMessage(code) alone has no room for that.
@@ -9358,6 +9394,8 @@ router.get("/kommune/:kommune", (req: Request, res: Response, next: NextFunction
       if (matches.length === 1 && matches[0].kommune !== kommune) {
         return res.redirect(301, `/kommune/${encodeURIComponent(matches[0].kommune)}`);
       }
+      const profil = kommuneTilProfil(req, kommune);
+      if (profil) return videre(req, res, profil);
       return next(); // unknown/empty kommune -> 404 (no orphan page)
     }
     rows = listPublishedExperiences({ kommune }, BROWSE_PAGE_SIZE, (page - 1) * BROWSE_PAGE_SIZE);
@@ -9477,7 +9515,11 @@ router.get("/kategori/:category/:kommune", (req: Request, res: Response, next: N
   const page = parsePage(req.query.page);
   try {
     total = countPublishedExperiences({ category, kommune });
-    if (total === 0) return next(); // unknown/empty combo -> 404 (no orphan page)
+    if (total === 0) {
+      const profil = kommuneTilProfil(req, kommune, category);
+      if (profil) return videre(req, res, countPublishedExperiences({ kommune }) > 0 ? `/kommune/${encodeURIComponent(kommune)}` : profil);
+      return next(); // unknown/empty combo -> 404 (no orphan page)
+    }
   } catch {
     return next();
   }
@@ -9642,6 +9684,8 @@ router.get("/tilbyder/:providerSlugOrId", (req: Request, res: Response, next: Ne
   const param = String(req.params.providerSlugOrId || "");
   if (!param) return next();
   ensureProviderSlugs();
+  const profil = trygtOppslag(() => profilForTilbyder(param));
+  if (profil) return videre(req, res, profil);
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   let provider: Record<string, unknown> | null = null;
   if (UUID_RE.test(param)) {
@@ -10362,6 +10406,11 @@ router.get("/ut/:surface/:id/:kind", generalLimiter, profileLinkRedirectHandler(
 
 router.get("/opplevelse/:slug", (req: Request, res: Response, next: NextFunction) => {
   const slug = String(req.params.slug || "");
+  if (isGamleSiderVidereEnabled()) {
+    // A row merged into another goes by the one it was merged into.
+    const profil = trygtOppslag(() => profilForOpplevelse(resolveCanonicalSlugForDuplicate(slug) ?? slug));
+    if (profil) return videre(req, res, profil);
+  }
   let exp: ReturnType<typeof getPublishedExperienceBySlug> = null;
   try {
     exp = getPublishedExperienceBySlug(slug);
