@@ -27,7 +27,7 @@ import { handlePreview } from "./rfb-forhandsvisning";
 export const BANKPAA_DEKKET = new RegExp("^/(?:" + [
   "for-produsenter(?:/eksempel|/navn\\.json)?", "kategori/gardssalg/produsent/[^/]+", "bankpaa/.+",
   "kategori/gardssalg/(?:book/[^/]+(?:/confirm/[^/]+)?|status/[^/]+/[^/]+(?:/avlys)?|svar/[^/]+(?:/avlys)?|(?:gjestesvar|bekreft|eier)/[^/]+)",
-  "for-tilbydere/finn",
+  "for-tilbydere/finn", "kategori/gardssalg/[^/]+",
   "opplevelser", "(?:kategori|fylke|kommune)/[^/]+", "kategori/(?!gardssalg/)[^/]+/[^/]+", "sok", "reise", "(?:opplevelse|tilbyder)/[^/]+",
 ].join("|") + ")?$");
 
