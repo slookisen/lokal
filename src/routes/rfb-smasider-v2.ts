@@ -54,8 +54,8 @@ function page(head: PageHead, main: string, css: string): string {
   return `${whole.slice(0, start)}\n  ${[...kept.slice(0, 2), ...own, ...kept.slice(2)].join("\n  ")}\n${whole.slice(end)}`;
 }
 
-/** A small page whose file writes the whole of it. */
-export const smasideV2 = (head: PageHead, written: string): string => page(head, smasideMain(written), LITE_CSS);
+/** A small page whose file writes the whole of it. `css`: what only that page has on its card. */
+export const smasideV2 = (head: PageHead, written: string, css = ""): string => page(head, smasideMain(written), LITE_CSS + css);
 
 /** For a page that goes through shell() already, and keeps the head it has (payments.ts). */
 export const smasideInShell = () => ({ extraCss: rfbSiderV2Css() + LITE_CSS, preloads: nyeForsiderPreloads() });
@@ -73,7 +73,7 @@ export function smasideMain(written: string): string {
       </div>
       <section class="sd2-topp">
         ${h1 ? `<h1>${h1[1]}</h1>` : ""}
-        <div class="sd2-kort">${rest}</div>
+        ${rest.trim() ? `<div class="sd2-kort">${rest}</div>` : ""}
       </section>
       <div class="sd2-fot">${sideSource()}</div>
     </div>

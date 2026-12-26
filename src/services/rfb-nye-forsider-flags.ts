@@ -18,8 +18,10 @@
  *  RFB_SIDER_V2_ENABLED            the other pages in the same look: the pages one reads, the forms, /reise, the networks,
  *                                  /samtaler, /selger and the pages for what is not there (the same dev-request, S5;
  *                                  routes/rfb-sider-v2.ts, rfb-samtaler-v2.ts and rfb-selger-v2.ts)
- *  RFB_SMASIDER_V2_ENABLED         the small pages reached from an e-mail, and /vilkar, in the same look (A2A dev-request
+ *  RFB_SMASIDER_V2_ENABLED         the small pages reached from an e-mail, /vilkar and «Under godkjenning» on a new profile, in the same look (A2A dev-request
  *                                  2026-12-26-rfb-gamle-sider-nytt-design, N2; routes/rfb-smasider-v2.ts)
+ *  RFB_HANDEL_V2_ENABLED           the shopping list and the buyer's order page, in the same look (the same dev-request, N1;
+ *                                  routes/rfb-handleliste-v2.ts, routes/rfb-ordreside-v2.ts)
  *
  * The first two may hold a share of the visitors (S5 part 2): «10», «50» or
  * «100» per cent. «1» and «true» are everybody, as for every other switch;
@@ -62,6 +64,7 @@ export const RFB_PROFIL_V2_FLAG = "RFB_PROFIL_V2_ENABLED";
 export const RFB_LISTER_V2_FLAG = "RFB_LISTER_V2_ENABLED";
 export const RFB_SIDER_V2_FLAG = "RFB_SIDER_V2_ENABLED";
 export const RFB_SMASIDER_V2_FLAG = "RFB_SMASIDER_V2_ENABLED";
+export const RFB_HANDEL_V2_FLAG = "RFB_HANDEL_V2_ENABLED";
 
 function on(env: NodeJS.ProcessEnv, name: string): boolean {
   const v = (env[name] || "").trim().toLowerCase();
@@ -108,9 +111,14 @@ export function isRfbSmasiderV2Enabled(env: NodeJS.ProcessEnv = process.env): bo
   return on(env, RFB_SMASIDER_V2_FLAG) || isNyeForsiderPreview();
 }
 
+/** The shopping list and the buyer's order page. Off, they are byte for byte the ones from before. */
+export function isRfbHandelV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return on(env, RFB_HANDEL_V2_FLAG) || isNyeForsiderPreview();
+}
+
 /** The map's routes and files: on while a page that draws the map is on for anybody. */
 export function isRfbKartEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return newPageShare(RFB_FORSIDE_V3_FLAG, env) > 0 || newPageShare(RFB_FOR_PRODUSENTER_V2_FLAG, env) > 0 || isRfbProfilV2Enabled(env) || isRfbListerV2Enabled(env) || isRfbSiderV2Enabled(env) || isRfbSmasiderV2Enabled(env);
+  return newPageShare(RFB_FORSIDE_V3_FLAG, env) > 0 || newPageShare(RFB_FOR_PRODUSENTER_V2_FLAG, env) > 0 || isRfbProfilV2Enabled(env) || isRfbListerV2Enabled(env) || isRfbSiderV2Enabled(env) || isRfbSmasiderV2Enabled(env) || isRfbHandelV2Enabled(env);
 }
 
 /** The pages' own report. Not in the preview: those visits are ours. */
