@@ -30,6 +30,7 @@ import { isEligibleForRealOrder, orderCapNewPerBuyerPerDay, orderCapNewPerDay, o
 import { orderReminderHours, listAutoCompleteDue } from "../services/order-followups";
 import { isOrderCapNoticeEnabled, isOrderCapV2Enabled, isOwnerDailyCapEnabled, listOrderCapStats, ORDER_CAP_CEILING_PREWARN_AT } from "../services/order-cap-notice";
 import { isOrderAutocompleteEnabled, orderAutocompleteSinceMs } from "../services/order-lifecycle";
+import { autoConfirmStats } from "../services/order-auto-confirm-guard";
 import { getCartContactSweepStatus } from "../services/cart-contact-sweep";
 import { countRfbOrdersByStatus, combineRfbStatusCounts, sqliteDaysAgo } from "../services/admin-order-stats";
 
@@ -179,6 +180,8 @@ router.get("/inbox", (req: Request, res: Response) => {
 //   verified_count   : owner-verified producers (the pool the pilot draws from)
 //   orders_30d       : orders created in the last 30 days, per status; completed
 //                      split into completed_auto / completed_confirmed (Fase A1)
+//   auto_confirm     : automatically confirmed orders in the last 30 days, and how
+//                      many of them were cancelled and by whom (T18b-3a)
 //   unanswered       : pay-at-pickup orders still pending after ORDER_REMINDER_HOURS (24)
 router.get("/pilot-status", (req: Request, res: Response) => {
   if (!requirePilotAdmin(req, res)) return;
@@ -231,6 +234,7 @@ router.get("/pilot-status", (req: Request, res: Response) => {
         would_auto_complete: dueNow.length,
         order_ids: dueNow.slice(0, 50),
       },
+      auto_confirm: autoConfirmStats({ db }),
       // Buyer-contact deletion job: live or count-only. Flags/counts only.
       cart_contact_sweep: getCartContactSweepStatus(),
       unanswered: { over_hours: hours, count: unanswered.length, orders: unanswered },

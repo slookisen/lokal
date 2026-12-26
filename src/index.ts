@@ -3487,10 +3487,10 @@ if (process.env.RFB_DISABLE_ORDER_FOLLOWUPS !== "1") {
     try {
       const { processOrderFollowups } = await import("./services/order-followups");
       const r = await processOrderFollowups();
-      if (r.retried || r.reminders_sent || r.cancelled || r.auto_completed || r.errors) {
+      if (r.retried || r.receipts_retried || r.reminders_sent || r.cancelled || r.auto_completed || r.guard_alerts || r.errors) {
         console.log(
-          `[order-followups] tick examined=${r.examined} retried=${r.retried} reminders=${r.reminders_sent} ` +
-          `cancelled=${r.cancelled} auto_completed=${r.auto_completed} errors=${r.errors}`
+          `[order-followups] tick examined=${r.examined} retried=${r.retried} receipts_retried=${r.receipts_retried} reminders=${r.reminders_sent} ` +
+          `cancelled=${r.cancelled} auto_completed=${r.auto_completed} guard_alerts=${r.guard_alerts} errors=${r.errors}`
         );
       }
     } catch (err) {
