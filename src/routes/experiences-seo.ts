@@ -39,13 +39,13 @@ import * as path from "path";
 import { analyticsService } from "../services/analytics-service";
 import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
-import { aiDeliveriesCountFor, aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
+import { aiDeliveriesCountFor, aiDeliveriesLineFor, aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
 import {
   CLAIM_BANNER_REF, claimBannerPeriod, claimBannerText, fillClaimBannerCount, fillLoftetStats, isProdusentloftetEnabled, opplevagentTakeOverButtonName,
   LOFTET_GREETING_CSS, loftetGreetingHtml, loftetTopText, OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET, SLIK_RANGERER_VI_PATH,
 } from "../services/produsentloftet";
 import { renderSlikRangererViOpplevagent, slikRangererViMeta } from "./slik-rangerer-vi";
-import { aiClicksTileFor } from "../services/profile-ai-clicks-tile";
+import { aiClicksLineFor, aiClicksTileFor } from "../services/profile-ai-clicks-tile";
 import { TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYear, type TrafficYearKey } from "../services/traffic-year-compute";
 import { filterQueryText } from "../services/search-tracking";
 import { getExperiencesAgentCard, OPPLEVAGENT_CHATGPT_APP_URL } from "../services/experiences-agent-card";
@@ -185,13 +185,15 @@ import { EXPERIENCE_TAGS, type ExperienceTag } from "../services/experience-tags
 import { opplevagentWebMcpScriptTags } from "../services/webmcp-flags";
 import { bankpaaManifest } from "../services/opplevagent-bankpaa-filer";
 import {
-  isOpplevagentForProdusenterEnabled, isOpplevagentForsideV3Enabled, isOpplevagentProfilV2Enabled,
+  isOpplevagentForProdusenterEnabled, isOpplevagentForsideV3Enabled, isOpplevagentGaaUtEnabled, isOpplevagentOpplevelseV2Enabled, isOpplevagentProfilV2Enabled,
 } from "../services/opplevagent-bankpaa-flags";
 import { dorTypeOf, listDorer, tarImotBesok } from "../services/opplevagent-dorer";
 import { isGamleSiderVidereEnabled, profilForKommune, profilForOpplevelse, profilForTilbyder } from "../services/opplevagent-gamle-sider";
 import { bankpaaRouter } from "./opplevagent-bankpaa";
 import { FOR_PRODUSENTER_PATH, medNyKropp } from "./opplevagent-bankpaa-grunn";
 import { dorForBesok, medEnkelKropp, type Dor } from "./opplevagent-enkle-sider";
+import { gaaUtListe, gaaUtReise, gaaUtSok, slagNavn, type GaaUtValg, type Lenke } from "./opplevagent-gaa-ut";
+import { erBestilling, gaaUtOpplevelse, sammeSide } from "./opplevagent-opplevelse";
 import { STEDSTYPE as BANKPAA_STEDSTYPE } from "./opplevagent-bankpaa-tekster";
 import { forsideHode, forsideKropp } from "./opplevagent-forside-v3";
 import { profilHode, profilKropp } from "./opplevagent-profil-v2";
@@ -4246,7 +4248,7 @@ function renderOpplevelseDetail(
   const ogImage = ogImageUrl(url, cat);
   const ogImageAlt = `${displayTitle}${cat ? " — " + catLabel(cat) : ""} | Opplevagent`;
 
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="${htmlLangAttr(uiLang)}">
 <head>
 <meta charset="utf-8">
@@ -4418,6 +4420,23 @@ ${oaSiteNav({ lang: uiLang, path: noPath, switcher: switcherOn })}
 ${oaSiteFooter({ lang: uiLang })}
 </body>
 </html>`;
+  if (lang !== "no") return html;
+  // «Gå ut» (routes/opplevagent-opplevelse.ts): the same row in the new look, while its switch is on.
+  const harPunkt = lat !== null && lon !== null && isPlausibleNorwayCoord(lat, lon);
+  return gaaUtOpplevelse(html, () => ({
+    slug, navn: displayTitle, category: cat, kommune: exp.kommune ?? null, fylke: exp.fylke ?? null,
+    varighet: [exp.duration_min ?? null, exp.duration_max ?? null], season: exp.season || [],
+    pris: { fra: exp.price_from ?? null, enhet: exp.price_unit ?? null }, fakta: pageFacts, bestilling: exp.booking_type ?? null,
+    beskrivelse: safeExpDescription, automatisk: exp.description_kind === "faktalinje",
+    tilbyder: provName ? { navn: provName, side: `/tilbyder/${encodeURIComponent(String(provider!.slug || provider!.id))}`, verifisert: brregVerified, orgNr } : null,
+    ut: bookingUrl ? { href: profileLinkHref("opplevelse", expId, "booking"), bestill: exp.booking_type !== "none" && erBestilling(bookingUrl) }
+      : provSite ? { href: profileLinkHref("opplevelse", expId, "website"), bestill: false } : null,
+    nettsted: provSite && !(bookingUrl && sammeSide(bookingUrl, provSite)) ? profileLinkHref("opplevelse", expId, "website") : null, // one page, one name
+    telefon: provTel ? `<a href="tel:${escapeHtml(provTel.replace(/\s+/g, ""))}"${profileLinkBeaconAttrs("opplevelse", expId, "phone")}>${escapeHtml(provTel)}</a>${profileClickBeaconScript()}` : "",
+    kart: harPunkt && presentation !== "no-point" ? mapBlock : "", kartStil: MINI_MAP_CSS,
+    ki: [aiDeliveriesLineFor("experiences", expId), aiClicksLineFor("experiences", expId)],
+    kilde: evUrl ? { href: evUrl, vert: hostOf(evUrl) } : null, oppdatert: kfUpdated,
+  }));
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -5113,6 +5132,8 @@ function renderBrowsePage(opts: {
   // /tilbyder when shouldNoindexAggregatePage() says so; the caller sets the
   // matching X-Robots-Tag header.
   noindex?: boolean;
+  /** «Gå ut» (routes/opplevagent-gaa-ut.ts): what the new body of this page is made from. Without it the page has none. */
+  gaaUt?: GaaUtValg;
 }): string {
   const url = baseUrl();
   const canonical = `${url}${opts.canonicalPath}`;
@@ -5207,7 +5228,8 @@ function renderBrowsePage(opts: {
   const stageOpen = opts.sketchMotif ? `<div class="oa-sketch-stage">\n${stillSketchSvg(opts.sketchMotif)}\n` : "";
   const stageClose = opts.sketchMotif ? `\n</div>` : "";
 
-  return `<!doctype html>
+  const kart = opts.map ? renderFylkeMapSection(opts.map.fylke, opts.map.points, opts.lang) : "";
+  const html = `<!doctype html>
 <html lang="nb">
 <head>
 <meta charset="utf-8">
@@ -5246,12 +5268,19 @@ ${stageOpen}<main id="main" class="container">
   </header>
   ${opts.extraTopHtml || ""}
   ${grid}
-  ${opts.map ? renderFylkeMapSection(opts.map.fylke, opts.map.points, opts.lang) : ""}
+  ${kart}
   ${pager}${faqHtml ? `\n  ${faqHtml}` : ""}
 </main>${stageClose}
 ${footHtml}
 </body>
 </html>`;
+  return opts.gaaUt && opts.lang === "no"
+    ? gaaUtListe(html, {
+        ...opts.gaaUt, h1: opts.h1, crumbs: opts.crumbs, slugs: opts.rows.map((r) => r.slug), total: opts.total, page,
+        pager, kart, kartStil: FYLKE_MAP_CSS, sporsmal: faqHtml, tom: opts.rows.length ? "" : grid,
+        avstand: (r) => { const d = opts.distanceMap?.get(r.slug); return d ? formatDistanceLabel(d.distance_km, d.geo_precision, r.kommune) : null; },
+      })
+    : html;
 }
 
 // The visible half of a FAQPage (dev-request 2026-10-16-opplevagent-
@@ -5330,14 +5359,19 @@ export function __resetProduktByCombosCacheForTesting(): void {
 // largest first. Same chip markup as facetChips()'s category chips, colour
 // dot included. "" when the kommune has no combo page to link; a failed
 // query is logged (not a silent catch) and the page renders without chips.
-function produktByChips(kommune: string): string {
-  let combos: ProduktByComboRow[] = [];
+// produktByLenker() is the same links for «Gå ut».
+function produktByCells(kommune: string): ProduktByComboRow[] {
   try {
-    combos = getCachedProduktByCombos().filter((c) => c.kommune === kommune && !!c.category && isProduktByCellIndexable(c));
+    return getCachedProduktByCombos().filter((c) => c.kommune === kommune && !!c.category && isProduktByCellIndexable(c));
   } catch (e) {
     console.error(`[experiences-seo] /kommune/${kommune} category chips failed:`, e);
-    return "";
+    return [];
   }
+}
+const produktByLenker = (kommune: string): Lenke[] =>
+  produktByCells(kommune).map((c) => ({ navn: slagNavn(c.category), href: `/kategori/${encodeURIComponent(c.category)}/${encodeURIComponent(kommune)}`, antall: c.total }));
+function produktByChips(kommune: string): string {
+  const combos = produktByCells(kommune);
   if (combos.length === 0) return "";
   const chips = combos
     .map((c) => `<a class="chip" href="/kategori/${encodeURIComponent(c.category)}/${encodeURIComponent(kommune)}"><span class="chip-dot" aria-hidden="true" style="background:${categoryColor(c.category)}"></span>${escapeHtml(catLabel(c.category))} <span class="n">${c.total}</span></a>`)
@@ -5490,6 +5524,7 @@ router.get("/opplevelser", (req: Request, res: Response) => {
     // oaSiteNav() item for this page.
     useSharedChrome: true,
     navActive: "opplevelser",
+    gaaUt: { side: "inngang", filter: {} },
   });
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
@@ -9202,6 +9237,7 @@ router.get("/kategori/:category", (req: Request, res: Response, next: NextFuncti
     accentColor: categoryColor(category),
     accentLabel: "Kategori",
     ogCategory: category,
+    gaaUt: { side: "kategori", filter: { category } },
   });
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
@@ -9380,6 +9416,10 @@ router.get("/fylke/:fylke", (req: Request, res: Response, next: NextFunction) =>
     faqVisible: true,
     distanceMap: geoSort.geoActive ? geoSort.distanceMap : undefined,
     map: { fylke, points: mapPoints },
+    gaaUt: {
+      side: "fylke", filter: { fylke }, naer: { aktiv: geoSort.geoActive, radius: geoSort.radiusKm, linjer: geoNoteHtml + sortToggleHtml },
+      lenker: () => ({ navn: `Kommuner ${inPlace(fylke)}`, liste: listPublishedKommuner().filter((k) => k.fylke === fylke).map((k) => ({ navn: k.kommune, href: `/kommune/${encodeURIComponent(k.kommune)}`, antall: k.count })) }),
+    },
     // dev-request 2026-07-19-opplevagent-forside-seksjoner-design, arbeidspunkt 3
     // (delt header/footer): /fylke/:fylke adopts the shared S1 chrome (hamburger
     // nav + full footer incl. "For tilbydere"). "kategorier" is the closest
@@ -9494,6 +9534,10 @@ router.get("/kommune/:kommune", (req: Request, res: Response, next: NextFunction
     useSharedChrome: true,
     navActive: "kategorier",
     noindex: kommuneNoindex,
+    gaaUt: {
+      side: "kommune", filter: { kommune }, naer: { aktiv: geoSort.geoActive, radius: geoSort.radiusKm, linjer: geoNoteHtml + sortToggleHtml },
+      lenker: () => ({ navn: `Kategorier ${inPlace(kommune)}`, liste: produktByLenker(kommune) }),
+    },
   });
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
@@ -9623,6 +9667,7 @@ router.get("/kategori/:category/:kommune", (req: Request, res: Response, next: N
     pageSize: BROWSE_PAGE_SIZE,
     extraTopHtml: searchBox(""),
     extraJsonLd: produktByFaqJsonLd ? [produktByFaqJsonLd] : undefined,
+    gaaUt: { side: "kombo", filter: { category, kommune } },
     faqVisible: true,
     // dev-request 2026-07-19-opplevagent-forside-seksjoner-design, arbeidspunkt 3
     // (delt header/footer): /kategori/:category/:kommune adopts the shared S1
@@ -9772,6 +9817,10 @@ router.get("/tilbyder/:providerSlugOrId", (req: Request, res: Response, next: Ne
     // here would misleadingly imply the visitor is on that marketing page.
     useSharedChrome: true,
     noindex: providerNoindex,
+    gaaUt: {
+      side: "tilbyder", filter: { providerId },
+      tilbyder: { sted: place, nettsted: provSite ? profileLinkHref("tilbyder", providerId, "website") : null, verifisert: brregVerified, kontakt: contact.contactHtml },
+    },
   });
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
@@ -10411,7 +10460,20 @@ ${oaSiteFooter({})}
 </html>`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   recordAiPageDelivery(req, res, "ai_page_list", [...rows.map((r) => r.id), ...producerRows.map((r) => r.id)].filter((i): i is string => !!i), "experiences");
-  res.send(html);
+  const delt = splitBoostedRows(rows, hasBoost ? boostContext : undefined);
+  res.send(req.lang !== "no" ? html : gaaUtSok(html, {
+    h1, q, harSokt: hasQuery, skjult: boostContext ?? {}, radius: radiusKm, linjer: geoNote + sortToggle, tom: cards,
+    merker: EXPERIENCE_TAGS.map((t) => ({ navn: FILTER_TAG_LABELS[t], href: sokFilterUrl(q, activeTags, t), aktiv: activeTags.includes(t) })),
+    medStedet: [...(q ? [["q", q] as [string, string]] : []), ...activeTags.map((t): [string, string] => [t, "1"])],
+    produsenter: producerRows.map((p) => ({ navn: p.navn, href: `/kategori/gardssalg/produsent/${encodeURIComponent(p.slug)}`, fakta: [gardssalgPlaceLabel(p), drinkTypeMeta(p.producer_type)?.label].filter((f): f is string => !!f) })),
+    grupper: hasBoost
+      ? [
+          { navn: boostContext?.category ? `Treff i ${slagNavn(boostContext.category)}` : `Treff ${inPlace(boostContext?.fylke ?? "")}`, slugs: delt.boosted.map((r) => r.slug) },
+          { navn: "Andre treff i Opplevagent", slugs: delt.rest.map((r) => r.slug) },
+        ]
+      : [{ navn: "", slugs: rows.map((r) => r.slug) }],
+    avstand: (r) => { const d = distanceMap.get(r.slug); return d ? formatDistanceLabel(d.distance_km, d.geo_precision, r.kommune) : null; },
+  }));
 });
 
 // ═══════════════════════════════════════════════════════════
@@ -11427,7 +11489,7 @@ router.get(SLIK_RANGERER_VI_PATH, (_req: Request, res: Response, next: NextFunct
   const meta = slikRangererViMeta("opplevagent", "no");
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(process.env, isOpplevagentForsideV3Enabled() && !!bankpaaManifest()), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }));
+  res.send(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(process.env, isOpplevagentForsideV3Enabled() && !!bankpaaManifest(), isOpplevagentGaaUtEnabled() && !!bankpaaManifest(), isOpplevagentOpplevelseV2Enabled() && !!bankpaaManifest()), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }));
 });
 
 // ═══════════════════════════════════════════════════════════
@@ -12278,6 +12340,7 @@ router.get("/reise", generalLimiter, async (req: Request, res: Response) => {
 </form>`;
 
   let body: string;
+  let del = { hode: "", innhold: "" }; // the same words in two parts, for «Gå ut»
   let noStore = false;
 
   if (!from || !to) {
@@ -12290,6 +12353,8 @@ ${form}
   <p>Vi oppgir bare avstand når vi kjenner den nøyaktige adressen. Steder vi bare kan plassere til en
   kommune, lister vi for seg — uten tall. Et oppdiktet tall er verre enn ingen.</p>
 </div>`;
+    const skille = body.indexOf('<div class="reise-empty">');
+    del = { hode: body.slice(0, skille), innhold: body.slice(skille) };
   } else {
     let result;
     try {
@@ -12355,11 +12420,12 @@ ${form}
     }
 
     body = `<h1>${escapeHtml(`${from} → ${to}`)}</h1>${form}${inner}`;
+    del = { hode: `<h1>${escapeHtml(`${from} → ${to}`)}</h1>${form}`, innhold: inner };
   }
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", noStore ? "no-store" : "public, max-age=300");
-  res.send(`<!doctype html>
+  const html = `<!doctype html>
 <html lang="no">
 <head>
 <meta charset="utf-8">
@@ -12381,7 +12447,8 @@ ${BROWSE_NAV}
 <main id="main" class="reise-wrap">${body}</main>
 ${browseFooter()}
 </body>
-</html>`);
+</html>`;
+  res.send(req.lang === "no" ? gaaUtReise(html, del) : html);
 });
 
 // dev-request 2026-07-19-opplevagent-forside-seksjoner-design, arbeidspunkt 3
