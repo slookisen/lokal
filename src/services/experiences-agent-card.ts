@@ -13,6 +13,7 @@
 
 import { signAgentCard } from "./agent-card-signing";
 import { A2A_PROTOCOL_VERSION } from "./a2a-protocol-version";
+import { mcpModernEraText } from "./mcp-protocol-version";
 import { registeredMcpTools } from "./mcp-tool-manifest";
 import { agentCardProvider } from "./company-legal";
 import { distributionFor, OPPLEVAGENT_CHATGPT_APP_URL } from "../config/distribution-channels";
@@ -97,6 +98,7 @@ export function getExperiencesAgentCard(honestCount?: number | null): object {
           "Søk er allerede helt åpent uten nøkkel. Sender du nøkkelen får du en ca. 3x høyere " +
           "rate-grense (200→600 på /a2a og /mcp, 300→900 på REST-søk) og en egen forbrukslogg — " +
           "helt frivillig, aldri påkrevd. " +
+          mcpModernEraText("Unntak: på /mcp med MCP 2026-07-28 er grensen 1000 per IP uten nøkkel og 600 per nøkkel. ") +
           "Voluntary, completely free identity key for AI agents — get one via POST /api/keys " +
           "(optional label/contact_email in the JSON body), no login or account needed. " +
           "The same header name (X-API-Key) may elsewhere also be used for a separate, " +
@@ -104,7 +106,8 @@ export function getExperiencesAgentCard(honestCount?: number | null): object {
           "X-API-Key refers exclusively to this optional consumer key. Search is " +
           "already fully open without a key. Sending it grants roughly a 3x higher rate-limit " +
           "ceiling (200→600 on /a2a and /mcp, 300→900 on REST search) and a per-key usage " +
-          "ledger — always optional, never required.",
+          "ledger — always optional, never required." +
+          mcpModernEraText(" Exception: on /mcp with MCP 2026-07-28 the limit is 1000 per IP without a key and 600 per key."),
       },
     },
     skills: [
