@@ -3686,10 +3686,10 @@ router.get("/personvern", (_req: Request, res: Response) => {
   // AI-answer marker (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6). 2026-11-11:
   // clicks on to the clinic (dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, S4). 2026-12-12:
   // offsite Tigris backups + retention disclosed (dev-request 2026-12-04-dental-personvern-nevner-backup-og-guidebook-ferskhet, S1).
-  // 2026-12-25: del B of the first dev-request above — Anthropic's two roles,
-  // Brave Search, retention, the right to complain, and the e-mail guard. The guard paragraph
+  // 2026-12-26: del B of the first dev-request above — Anthropic's two roles,
+  // Brave Search, retention, the basis of the robot check, the rights, and the e-mail guard. The guard paragraph
   // follows EMAIL_REVEAL_GUARD_DENTAL, so the page is true with the switch off and on.
-  const updatedDate = "2026-12-25";
+  const updatedDate = "2026-12-26";
   const emailGuard = emailRevealGuardEnabled("dental");
   const html = `
 <main>
@@ -3727,7 +3727,7 @@ ${emailGuard ? `    <h2>Vern mot masseinnhenting av e-postadresser</h2>
     <p>Tannleger og annet helsepersonell kan fremgå av profilene med navn og tittel/spesialitet. Dette er offentlig tilgjengelig informasjon knyttet til yrkesutøvelse og autorisasjon &mdash; ikke privat informasjon. Grunnlaget er at offentligheten har rett og behov for å kjenne til autorisert helsepersonells spesialkompetanse.</p>
 
     <h2>Behandlingsgrunnlag</h2>
-    <p>Behandlingen er basert på <strong>berettiget interesse</strong>, jf. GDPR artikkel 6 (1) bokstav f. Det er et legitimt behov for at befolkningen enkelt kan finne og sammenligne tannlegeklinikker og verifisere helsepersonells autorisasjon. Behandlingen er begrenset til offentlig tilgjengelige data og medfører lav personvernrisiko. Besøks- og søkestatistikken behandles også på grunnlag av berettiget interesse: å forstå hvordan tjenesten brukes og forbedre den.</p>
+    <p>Behandlingen er basert på <strong>berettiget interesse</strong>, jf. GDPR artikkel 6 (1) bokstav f. Det er et legitimt behov for at befolkningen enkelt kan finne og sammenligne tannlegeklinikker og verifisere helsepersonells autorisasjon. Behandlingen er begrenset til offentlig tilgjengelige data og medfører lav personvernrisiko. Besøks- og søkestatistikken behandles også på grunnlag av berettiget interesse: å forstå hvordan tjenesten brukes og forbedre den. Det samme gjelder robotsjekken på kontaktskjemaet, som skal hindre spam og misbruk av skjemaet.</p>
 
     <h2>Hvor lenge vi lagrer opplysningene</h2>
     <ul>
@@ -3742,6 +3742,8 @@ ${emailGuard ? `    <h2>Vern mot masseinnhenting av e-postadresser</h2>
       <li><strong>Innsyn</strong> &mdash; be om innsyn i hvilke opplysninger vi har om deg</li>
       <li><strong>Retting</strong> &mdash; be om korrigering av feilaktige opplysninger</li>
       <li><strong>Sletting</strong> &mdash; be om sletting der vilkårene er oppfylt</li>
+      <li><strong>Begrensning</strong> &mdash; be oss om å begrense bruken av opplysninger om deg, for eksempel mens vi sjekker om de er riktige</li>
+      <li><strong>Dataportabilitet</strong> &mdash; få utlevert opplysninger du selv har gitt oss med samtykke eller for en avtale, i et maskinlesbart format</li>
       <li><strong>Innsigelse</strong> &mdash; protestere mot behandling basert på berettiget interesse</li>
       <li><strong>Klage</strong> &mdash; du kan klage til Datatilsynet (datatilsynet.no)</li>
     </ul>
@@ -3756,7 +3758,7 @@ ${emailGuard ? `    <h2>Vern mot masseinnhenting av e-postadresser</h2>
       <li><strong>Fly.io</strong> &mdash; hosting og lagring av databasen. Tjenesten kjører i Fly.ios region <strong>arn (Stockholm, Sverige)</strong>, altså innenfor EØS. Fly.io er et amerikansk selskap.</li>
       <li><strong>Cloudflare (Turnstile)</strong> &mdash; spamsjekk på kontaktskjemaet. Når du åpner kontaktsiden, lastes skriptet fra Cloudflare, og nettleserinformasjon og IP-adresse kan bli behandlet av Cloudflare, et amerikansk selskap.</li>
       <li><strong>Anthropic (API)</strong> &mdash; en språkmodell brukes til å vurdere om en oppføring i katalogen faktisk er en tannlegeklinikk. Modellen mottar opplysninger fra Brreg (foretaksnavn, næringskode, organisasjonsform og nettadresse); for enkeltpersonforetak kan foretaksnavnet være personens navn. Da behandler Anthropic opplysningene på våre vegne, som databehandler. Anthropic er et amerikansk selskap.</li>
-      <li><strong>Anthropic (Claude)</strong> &mdash; når vi selv arbeider i Claude med å kontrollere profiler og lese og besvare e-post, kan profilopplysninger og innholdet i e-poster gå til Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig for det de mottar, og som kan overføre det videre til USA. Grunnlaget for å dele opplysningene er vår berettigede interesse i riktige profiler og i å kunne svare på henvendelser.</li>
+      <li><strong>Anthropic (Claude)</strong> &mdash; når vi selv arbeider i Claude med å kontrollere profiler og lese og besvare henvendelser, kan profilopplysninger og innholdet i e-poster og skjemaer gå til Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig for det de mottar, og som kan overføre det videre til USA. Grunnlaget for å dele opplysningene er vår berettigede interesse i riktige profiler og i å kunne svare på henvendelser.</li>
       <li><strong>Brave Search</strong> &mdash; nettsøk etter klinikkens nettside. Søket inneholder klinikkens navn og sted; for enkeltpersonforetak kan navnet være personens navn. Brave er et amerikansk selskap.</li>
       <li><strong>Tigris</strong> &mdash; lagring av sikkerhetskopier av databasen, levert via Fly.io. Tigris er et amerikansk selskap.</li>
       <li><strong>Google (Gmail) og Resend</strong> &mdash; e-postkorrespondanse, blant annet henvendelser til og svar fra kontakt@finn-tannlege.com. Begge er amerikanske selskaper.</li>

@@ -139,7 +139,7 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
     "the page says clicks on to the clinic are counted with the pseudonymous visit ID, not deleted automatically");
   assertTrue(/profileLinkRedirectHandler\(\["klinikk"\]\)/.test(dentalSrc) && /profileLinkBeaconAttrs\("klinikk"/.test(dentalSrc),
     "code: clinic pages count clicks (redirect + beacon), as the page says");
-  assertTrue(/Sist oppdatert: 2026-12-25/.test(text), "updated date is 2026-12-25");
+  assertTrue(/Sist oppdatert: 2026-12-26/.test(text), "updated date is 2026-12-26");
   // 7. Offsite backups (dev-request 2026-12-04-dental-personvern-nevner-backup-og-guidebook-ferskhet, S1).
   const offsiteSrc = read("..", "services", "offsite-backup.ts");
   assertTrue(/OFFSITE_VERTICALS = \["rfb", "dental", "experiences"\]/.test(offsiteSrc) && /selectBackupsToDelete\(objects: S3Object\[\], keepDays = 7, keepWeeks = 4\)/.test(offsiteSrc),
@@ -160,11 +160,15 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
   assertTrue(/braveSearch\(query, braveKey/.test(read("admin-dental-hjemmeside-discovery.ts")), "ground truth: Brave Search looks for the clinic website");
   assertTrue(/på våre vegne, som databehandler/.test(text) && /Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig/.test(text),
     "the page states Anthropic's two roles");
+  assertTrue(/lese og besvare henvendelser, kan profilopplysninger og innholdet i e-poster og skjemaer gå til Anthropic Ireland, Limited/.test(text),
+    "the page says that the content of forms, not only e-mail, can go to Anthropic");
   assertTrue(/Brave Search - nettsøk etter klinikkens nettside\. Søket inneholder klinikkens navn og sted/.test(text), "Brave Search is named with what the search holds");
   assertTrue(/Hvor lenge vi lagrer opplysningene/.test(text) && /så lenge de er relevante for katalogen\. De slettes ikke automatisk i dag\./.test(text) &&
     /Henvendelser og e-post - slettes ikke automatisk i dag\. Vi sletter manuelt når du ber om det\./.test(text), "retention is stated for the catalogue and for enquiries, with no automatic deletion promised");
   assertTrue(!/24 måneder|24 months/i.test(text), "no 24-month deletion is promised");
   assertTrue(/Klage - du kan klage til Datatilsynet/.test(text), "the right to complain to Datatilsynet is stated");
+  assertTrue(/Begrensning - be oss om å begrense bruken/.test(text) && /Dataportabilitet - få utlevert opplysninger du selv har gitt oss/.test(text), "the rights to restriction (art. 18) and data portability (art. 20) are stated");
+  assertTrue(/Det samme gjelder robotsjekken på kontaktskjemaet, som skal hindre spam og misbruk av skjemaet\./.test(text), "the basis of the robot check is stated");
 
   // 10. The e-mail guard paragraph follows EMAIL_REVEAL_GUARD_DENTAL.
   {
