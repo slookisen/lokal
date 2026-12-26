@@ -544,7 +544,7 @@ function sectionsNo(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
     {
       id: "synlighet", menu: "Synlighet", title: "Slik finner kundene deg",
       intro: `
-      <p>Profilen din vises på rettfrabonden.com, i søket og på sidene for stedet ditt. AI-assistenter kan også lese den. De tekniske detaljene står på <a href="${tech}">Teknologien bak Rett fra Bonden</a>.</p>${pl ? `
+      <p>Profilen din vises på rettfrabonden.com, i søket og på sidene for stedet ditt. AI-assistenter kan også lese den. De tekniske detaljene står på siden <a href="${tech}">Teknologien bak Rett fra Bonden</a>.</p>${pl ? `
       <p>Rekkefølgen i søk og lister er forklart på <a href="${ranking}">Slik rangerer vi</a>.</p>` : ""}`,
       qa: [
         { q: "Hvordan finner AI-assistenter meg?", a: `Vi har åpne grensesnitt ${pl ? "" : "(MCP, A2A og et API) "}som AI-assistenter som ChatGPT og Claude kan bruke når noen spør etter lokal mat. Profilsiden har også strukturerte data som søkemotorer og AI-tjenester kan lese.` },
