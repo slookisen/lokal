@@ -263,20 +263,25 @@ export async function sendOwnerPageReceipt(
 export function stillOwnsProfile(vertical: OwnerPageVertical, targetId: string, ownerEmail: string, registeredEmails: readonly string[]): boolean {
   const email = normEmail(ownerEmail);
   if (!email || !targetId) return false;
-  // Without an own claim, the address only counts as the owner's while it is
-  // the profile's registered address (the login link was sent there).
-  const registered = registeredEmails.map(normEmail).includes(email);
   if (vertical === "rfb") {
     const db = getDb();
     const claim = db.prepare("SELECT 1 FROM agent_claims WHERE agent_id = ? AND status = 'verified' AND LOWER(TRIM(claimant_email)) = ? LIMIT 1").get(targetId, email);
     if (claim) return true;
+    // Without an own claim, the address only counts as the owner's while it is
+    // the profile's registered address (the login link was sent there). Never
+    // when this address had its ownership withdrawn: the profile can still be
+    // owned — by someone else — and still carry the old address.
+    const revoked = db.prepare("SELECT 1 FROM agent_claims WHERE agent_id = ? AND status = 'revoked' AND LOWER(TRIM(claimant_email)) = ? LIMIT 1").get(targetId, email);
+    if (revoked || !registeredEmails.map(normEmail).includes(email)) return false;
     const owned = db.prepare(`SELECT ${customerRuleSql("a")} AS owned FROM agents a WHERE a.id = ?`).get(targetId) as { owned?: number } | undefined;
-    return registered && owned?.owned === 1;
+    return owned?.owned === 1;
   }
+  // Opplevagent: always the address's own live claim, never another owner's.
+  // A logout also withdraws it; then the request goes to Daniel.
   const live = getVerticalDb("experiences")
     .prepare("SELECT LOWER(TRIM(email)) AS email FROM gardssalg_claims WHERE provider_id = ? AND used = 1 AND revoked_at IS NULL AND COALESCE(draft_mode, 0) = 0")
     .all(targetId) as Array<{ email: string | null }>;
-  return live.some((c) => c.email === email) || (registered && live.length > 0);
+  return live.some((c) => c.email === email);
 }
 
 /**
@@ -291,14 +296,16 @@ export function ownerPageAuthority(input: {
   threadId: string;
   messageId: string | null;
 }): { ok: true } | { ok: false; reason: string } {
+  // The exact message must be named: an older one in the thread is no proof of this request.
+  if (!input.messageId) return { ok: false, reason: "melding_fra_eieren_ikke_oppgitt" };
   const row = getDb()
     .prepare(
       `SELECT p.id FROM owner_page_messages p
          JOIN crm_messages m ON m.id = p.crm_message_id AND m.thread_id = p.thread_id AND m.direction = 'in'
         WHERE p.thread_id = ? AND p.vertical = ? AND p.target_id = ? AND p.owner_key = ?
-          AND LOWER(TRIM(m.from_email)) = ? ${input.messageId ? "AND p.crm_message_id = ?" : ""} LIMIT 1`,
+          AND LOWER(TRIM(m.from_email)) = ? AND p.crm_message_id = ? LIMIT 1`,
     )
-    .get(...[input.threadId, input.vertical, input.targetId, ownerKey(input.requesterEmail), normEmail(input.requesterEmail), ...(input.messageId ? [input.messageId] : [])]);
+    .get(input.threadId, input.vertical, input.targetId, ownerKey(input.requesterEmail), normEmail(input.requesterEmail), input.messageId);
   if (!row) return { ok: false, reason: "ingen_melding_fra_innlogget_eier" };
   if (!stillOwnsProfile(input.vertical, input.targetId, input.requesterEmail, input.registeredEmails)) return { ok: false, reason: "ikke_lenger_eier" };
   return { ok: true };
@@ -420,7 +427,7 @@ export interface OwnerPageStats {
   answered: number;
   /** Median hours from the first message to our first reply (answered threads). */
   median_hours_to_first_reply: number | null;
-  /** Answered threads where Daniel neither wrote, approved nor decided anything. */
+  /** Answered threads where Daniel sent, approved and decided nothing. (A status or note call without an actor is logged as his, so those do not count.) */
   answered_without_daniel: number;
   share_without_daniel: number | null;
 }
@@ -438,7 +445,7 @@ export function ownerPageStats(opts: { days?: number; now?: Date } = {}): OwnerP
                 (SELECT MIN(julianday(m.sent_at)) FROM crm_messages m WHERE m.thread_id = f.thread_id AND ${DELIVERED_OUTBOUND_SQL("m")}
                     AND julianday(m.sent_at) >= julianday(f.first_at)) AS reply_jd,
                 julianday(f.first_at) AS first_jd,
-                (EXISTS (SELECT 1 FROM crm_actions a WHERE a.thread_id = f.thread_id AND a.actor = 'daniel')
+                (EXISTS (SELECT 1 FROM crm_actions a WHERE a.thread_id = f.thread_id AND a.actor = 'daniel' AND a.type IN ('sent', 'proposal_approved'))
                  OR EXISTS (SELECT 1 FROM cs_change_requests c WHERE c.thread_id = f.thread_id AND (c.authority = 'approved' OR c.status IN ('approval_needed', 'rejected')))) AS daniel
            FROM (SELECT thread_id, MIN(created_at) AS first_at FROM owner_page_messages WHERE vertical = ? GROUP BY thread_id) f
           WHERE f.first_at > ?`,

@@ -1,5 +1,6 @@
 import express, { Router, Request, Response } from "express";
 import { ownerMessageBoxHref } from "./owner-page-messages";
+import { ownerPageMessagesOnFor } from "../services/owner-page-messages";
 import crypto from "crypto";
 import { getDb as getRfbDb } from "../database/init";
 import { generalLimiter } from "../middleware/security";
@@ -395,7 +396,7 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
     (res: Response) => res.status(status).send(shell(title, `<div class="gc-card">${html}</div>`));
   /** «Skriv til oss» on «Oversikt», when it is on for this owner (else null: the address, as before). */
   const messageBoxHref = (req: Request, providerId: string, slug: string) =>
-    ownerMessageBoxHref("experiences", { id: providerId, pageId: slug }, deps.sessionFromRequest(req), () => isGardssalgProviderClaimed(providerId));
+    !ownerPageMessagesOnFor("experiences", providerId) ? null : ownerMessageBoxHref("experiences", { id: providerId, pageId: slug }, deps.sessionFromRequest(req), () => isGardssalgProviderClaimed(providerId));
   const notFoundPage = simplePage(404, "Fant ikke siden", `<h1>Fant ikke siden</h1>`);
 
   type PageGate =
