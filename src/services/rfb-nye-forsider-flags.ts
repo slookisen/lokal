@@ -20,8 +20,8 @@
  *                                  routes/rfb-sider-v2.ts, rfb-samtaler-v2.ts and rfb-selger-v2.ts)
  *  RFB_SMASIDER_V2_ENABLED         the small pages reached from an e-mail, and /vilkar, in the same look (A2A dev-request
  *                                  2026-12-26-rfb-gamle-sider-nytt-design, N2; routes/rfb-smasider-v2.ts)
- *  RFB_HANDEL_V2_ENABLED           the buyer's order page, in the same look (the same dev-request, N1;
- *                                  routes/rfb-ordreside-v2.ts)
+ *  RFB_HANDEL_V2_ENABLED           the shopping list and the buyer's order page, in the same look (the same dev-request, N1;
+ *                                  routes/rfb-handleliste-v2.ts, routes/rfb-ordreside-v2.ts)
  *
  * The first two may hold a share of the visitors (S5 part 2): «10», «50» or
  * «100» per cent. «1» and «true» are everybody, as for every other switch;
@@ -111,7 +111,7 @@ export function isRfbSmasiderV2Enabled(env: NodeJS.ProcessEnv = process.env): bo
   return on(env, RFB_SMASIDER_V2_FLAG) || isNyeForsiderPreview();
 }
 
-/** The buyer's order page. Off, it is byte for byte the one from before. */
+/** The shopping list and the buyer's order page. Off, they are byte for byte the ones from before. */
 export function isRfbHandelV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return on(env, RFB_HANDEL_V2_FLAG) || isNyeForsiderPreview();
 }

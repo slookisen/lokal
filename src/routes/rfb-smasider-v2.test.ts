@@ -18,7 +18,6 @@
 import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import express from "express";
-import { createHash } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { __setDbForTesting, __initSchemaForTesting, __peekDbForTesting } from "../database/init";
@@ -163,9 +162,10 @@ export async function runRfbSmasiderV2Tests(opts: { log?: boolean } = {}): Promi
     ok(ALL.every((p) => !/id="v3"|sd2-|kart3d/.test(off[p].html)), "m1c: off: nothing of the new look", ALL.filter((p) => /id="v3"|sd2-|kart3d/.test(off[p].html)));
     ok(ALL.filter((p) => !krever.includes(p)).every((p) => off[p].html === again[p].html), "m1d: off again: the same page to the last letter");
 
-    // The tags, styles and scripts of the old /vilkar, without its words, which may be edited: changed on purpose? Then this is the new number.
-    const shape = createHash("sha256").update(off["/vilkar"].html.replace(/\r/g, "").replace(/>[^<>]+(?=<)/g, (m, at: number, all: string) => (/<(?:style|script)[^>]*$/.test(all.slice(0, at)) ? m : ">"))).digest("hex").slice(0, 16);
-    ok(shape === "af06ad1e33f442ad", "m1e: off: /vilkar is built as before", shape);
+    // The old /vilkar around the terms: its head, styles, scripts and foot. The terms are the same text in both looks, and may be edited. Changed on purpose? Then this is the new number.
+    const around = off["/vilkar"].html.replace(/\r/g, "").replace(/<h1>Vilkår[\s\S]*(?=<footer>)/, "");
+    const shape = crypto.createHash("sha256").update(around).digest("hex").slice(0, 16);
+    ok(around.length < off["/vilkar"].html.length / 2 && shape === "a5bb6ef358f62055", "m1e: off: /vilkar is built as before", [around.length, shape]);
 
     // ── m2 ──
     ok(ALL.every((p) => isNew(on[p].html)), "m2a: on: every one of them has the new look", ALL.filter((p) => !isNew(on[p].html)));
@@ -185,6 +185,9 @@ export async function runRfbSmasiderV2Tests(opts: { log?: boolean } = {}): Promi
     const added = ALL.flatMap((p) => { const was = text(off[p].html) + OURS; return sentences(middle(on[p].html)).filter((s) => !was.includes(tight(s))).map((s) => [p.slice(0, 24), s]); });
     ok(added.length === 0, "m3b: and no word is new", added.slice(0, 8));
     ok(SMALL.every((p) => told(on[p].html) === told(off[p].html)), "m3h: once each, and in the same order", SMALL.filter((p) => told(on[p].html) !== told(off[p].html)).map((p) => [p.slice(0, 24), told(off[p].html), told(on[p].html)]));
+    // The new /vilkar says its headings in a list too, over the terms: from the first line of them to the last they are the same.
+    const terms = (h: string): string => { const t = told(h); return t.slice(t.indexOf("VelkommentilRettfraBonden"), t.lastIndexOf("Operator:")); };
+    ok(terms(off["/vilkar"].html).length > 4000 && terms(on["/vilkar"].html) === terms(off["/vilkar"].html), "m3i: and so are the terms", [terms(off["/vilkar"].html).length, terms(on["/vilkar"].html).length]);
     const lostLinks = ALL.flatMap((p) => { const now = links(whole(on[p].html)); return links(whole(off[p].html)).filter((l) => !now.includes(l)).map((l) => [p.slice(0, 24), l]); });
     ok(lostLinks.length === 0, "m3c: every link too", lostLinks.slice(0, 8));
     const same = (p: string): boolean => { const cut = (s: string) => (krever.includes(p) ? s.replace(/value="[^"]{40,}"/g, "T") : s); return cut(forms(on[p].html)) === cut(forms(off[p].html)); };

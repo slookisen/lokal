@@ -221,11 +221,11 @@ produsentene som lys på kartet ved siden av. Tallet på lyset er tallet i lista
   du siden for en ugyldig lenke, for eksempel `/rapport-avmeld/feil`. Noen av dem har sin egen bryter, som er av her:
   `OUTREACH_UNSUBSCRIBE_ENABLED`, `STOCK_CHECK_EMAIL_ENABLED`, `OWNER_PREVIEW_LINKS_ENABLED` og `PAYMENTS_ENABLED`.
 
-### Kjøperens ordreside
+### Handlelista og kjøperens ordreside
 
-`RFB_HANDEL_V2_ENABLED=1` står i `testmiljo.env`. Sett 0 for å se siden som før.
-- Legg en vare i handlelista, send bestillingen, og åpne lenken i kvitteringen på `/testmiljo`. Ordene, knappene og
-  det de gjør, er de samme. Sett `ORDER_MESSAGES_ENABLED=1` for å se meldingene til produsenten.
+`RFB_HANDEL_V2_ENABLED=1` står i `testmiljo.env`. Sett 0 for å se sidene som før.
+- `HANDLELISTE_ENABLED=1` slår på `/handleliste`. Velg varer, send bestillingen, og åpne lenken i kvitteringen på
+  `/testmiljo`. Ordene, knappene og det de gjør, er de samme. Sett `ORDER_MESSAGES_ENABLED=1` for å se meldingene.
 
 ### Den nye toppen på siden for produsenter
 

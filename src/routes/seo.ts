@@ -106,6 +106,7 @@ import { umbrellaHasContent, indexableUmbrellas, shownUmbrellaType } from "../se
 // whether the producer page has Product nodes (S6 del B).
 import { buildRatingJsonLd, buildOfferPolicyJsonLd, formatRatingDisplay, producerPageProductNodes } from "../services/structured-data-policy";
 import { isHandelisteEnabled, buildHandelistePage, HANDELISTE_PATH_NO, HANDELISTE_PATH_EN, HANDELISTE_MAX_ITEMS, handelisteOrderHref, ORDER_BUTTON_LABEL } from "./handleliste-page";
+import { handlelisteV2, handlelisteV2Shell } from "./rfb-handleliste-v2";
 import { findProducerOrderables } from "../services/catalog-offers";
 import { withAutoConfirmNotices } from "../services/order-auto-confirm";
 import { isPaymentsEnabled, isPaymentsLifecycleActive } from "../services/payment-service";
@@ -183,7 +184,7 @@ import { kart3dEntryUrl } from "../services/rfb-kart-filer";
 import { mapNeighbours } from "../services/rfb-kart";
 import { groundUrl } from "../services/rfb-terreng";
 import { conversationOfTheDay } from "../services/rfb-samtale";
-import { isNyeForsiderPreview, isRfbListerV2Enabled, isRfbProfilV2Enabled, isRfbSiderV2Enabled, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
+import { isNyeForsiderPreview, isRfbHandelV2Enabled, isRfbListerV2Enabled, isRfbProfilV2Enabled, isRfbSiderV2Enabled, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
 import { getsNewPage, isPartlyOpen } from "../services/rfb-andel";
 import { RFB_PREVIEW_BADGE } from "../middleware/rfb-forhandsvisning";
 import { isRfbAiSjekkEnabled, isRfbProfileRequestsEnabled } from "../services/veier-inn-flags";
@@ -5796,9 +5797,10 @@ router.get([HANDELISTE_PATH_NO, HANDELISTE_PATH_EN], (req: Request, res: Respons
     const localized = lang === "en" ? "/en" + HANDELISTE_PATH_EN : noPath;
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Robots-Tag", "noindex, follow");
-    res.send(shell(page.title, page.description, page.content, {
+    const moved = lang === "no" && isRfbHandelV2Enabled() ? handlelisteV2(page.content) : null;
+    res.send(shell(page.title, page.description, moved ?? page.content, {
       canonical: BASE_URL + localized,
-      extraCss: page.extraCss,
+      ...(moved ? handlelisteV2Shell() : { extraCss: page.extraCss }),
       lang,
       pathForAlternate: HANDELISTE_PATH_NO,
       alternateUrls: { no: BASE_URL + HANDELISTE_PATH_NO, en: BASE_URL + "/en" + HANDELISTE_PATH_EN },

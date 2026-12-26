@@ -58573,6 +58573,23 @@ runSerial(async () => {
   }
 });
 
+// The shopping list in the new look (the same A2A dev-request, N1), behind the same switch: the words, the fields, the
+// script and its texts are the same, off and on. Own :memory: database and loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The shopping list in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbHandlelisteV2Tests } = require("../src/routes/rfb-handleliste-v2.test") as typeof import("../src/routes/rfb-handleliste-v2.test");
+    const r = await runRfbHandlelisteV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-handleliste-v2: " + f);
+    console.log(`  rfb-handleliste-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-handleliste-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The short film on each of the two new pages (same A2A dev-request, S4), behind RFB_FORKLARINGSFILM_ENABLED: nothing
 // while off, nothing fetched before it is started, sent in parts, and the four films as they are. Loopback server.
 runSerial(async () => {
