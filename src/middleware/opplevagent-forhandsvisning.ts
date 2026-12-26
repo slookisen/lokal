@@ -21,7 +21,7 @@ import { handlePreview } from "./rfb-forhandsvisning";
 /**
  * The new pages, and what they fetch. The rest of the site is not marked as previewed.
  * From kategori/gardssalg/book on: the small pages around a visit (routes/opplevagent-enkle-sider.ts).
- * The last line is «Gå ut» (routes/opplevagent-gaa-ut.ts).
+ * The last two lines are «Gå ut» (routes/opplevagent-gaa-ut.ts) and the pages people read (routes/opplevagent-lesesider.ts).
  * `eier/[^/]+` ends before «/portal» and the owner's other pages, which stay as they are.
  */
 export const BANKPAA_DEKKET = new RegExp("^/(?:" + [
@@ -29,6 +29,7 @@ export const BANKPAA_DEKKET = new RegExp("^/(?:" + [
   "kategori/gardssalg/(?:book/[^/]+(?:/confirm/[^/]+)?|status/[^/]+/[^/]+(?:/avlys)?|svar/[^/]+(?:/avlys)?|(?:gjestesvar|bekreft|eier)/[^/]+)",
   "for-tilbydere/finn",
   "opplevelser", "(?:kategori|fylke|kommune)/[^/]+", "kategori/(?!gardssalg/)[^/]+/[^/]+", "sok", "reise", "(?:opplevelse|tilbyder)/[^/]+",
+  "kontakt", "personvern", "vilkar", "slik-rangerer-vi", "proveniens", "for-tilbydere", "slik-fungerer-det", "guide-bli-funnet-av-ai", "guide-opplevelser-mcp", "avmeld/[^/]+",
 ].join("|") + ")?$");
 
 export function opplevagentForhandsvisning(req: Request, res: Response, next: NextFunction): void {

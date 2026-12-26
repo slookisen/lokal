@@ -1,0 +1,41 @@
+/* Lesesidene: kontakt, personvern, vilkår, «Slik rangerer vi», «For tilbydere», «Slik fungerer det», guidene og avmelding. Innholdet er sidenes egen HTML. Ligger oppå enkel.css. */
+.lese{grid-template-columns:minmax(0,.72fr) minmax(0,1.28fr)}
+.lese .ark{max-width:900px;padding-top:clamp(36px,5vw,76px)}
+.lese h1{max-width:19ch;text-wrap:balance}.lese hr+h1,.lese hr+*+h1{font-size:clamp(32px,3.2vw,48px)}
+.lese h2{font-size:clamp(25px,2.1vw,33px);margin:clamp(38px,3.6vw,56px) 0 12px;max-width:26ch}.lese h3{font-size:21px;line-height:1.2;letter-spacing:-.015em;margin:26px 0 6px;max-width:34ch}
+.lese p,.lese li{max-width:66ch}.lese p+p{margin-top:14px}.lese p[style]{max-width:62ch!important;font-size:16.5px!important}
+.lese .lede,.gom-hero p{font-size:clamp(20px,1.55vw,23px);line-height:1.42;max-width:44ch}
+.lese .head p+p a:not([class]){display:inline;padding:0}.lese .head p+p a[class]{display:inline-flex;padding:12px 30px}.lese header.head+header.head{margin-top:clamp(40px,4vw,64px)}.lese header h2{margin-top:0}
+.lese strong,.lese b{font-weight:650}.lese hr{border:0;border-top:2px solid var(--blekk);margin:72px 0 40px}
+.lese code{font:500 .88em/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}
+/* lister: en liten spiker foran hvert punkt */
+.lese .ark ul:not([class],.ftf-menu ul),.ft-edit-list,.pg-guide ul{margin:14px 0}.lese .ark ul:not([class],.ftf-menu ul)>li,.ft-edit-list li,.pg-guide ul li{position:relative;padding:0 0 0 24px}.lese .ark ul:not([class],.ftf-menu ul)>li+li,.ft-edit-list li+li,.pg-guide ul li+li{margin-top:10px}
+.lese .ark ul:not([class],.ftf-menu ul)>li::before,.ft-edit-list li::before,.pg-guide ul li::before{content:"";position:absolute;left:4px;top:.62em;width:7px;height:7px;border-radius:50%;background:var(--gronn)}
+/* lenker som står alene. Lista «Guider» har egne punkter i taggen, og får de samme som resten */
+.pg-links ul{list-style:none!important;margin:14px 0 0!important}.lese .ark aside.pg-links ul>li+li{margin-top:0}.lese .ark aside.pg-links ul>li::before{top:calc(11px + .62em)}
+.pg-links li a,.pg-about a,.ftf-sec p:not([style])>a:only-child{display:inline-block;padding:11px 0}
+/* steg: tall og en strek, ingen bokser */
+.pl-topp-steps,.sf-flow,.pg-guide ol{counter-reset:s;margin:26px 0;border-top:1px solid var(--linje)}.pl-topp-steps li,.sf-flow li,.pg-guide ol li{counter-increment:s;position:relative;max-width:none;padding:18px 0 18px 58px;border-bottom:1px solid var(--linje)}
+.pl-topp-steps li::before,.pg-guide ol li::before,.sf-flow li::before,.ft-step .n{content:counter(s);position:absolute;left:0;top:13px;font:750 34px/1 var(--stor);letter-spacing:-.04em;color:var(--gronn)}
+.sf-flow li::before{content:"";width:24px;height:24px;top:21px;border:2px solid var(--gronn);border-radius:50% 50% 3px 3px}.sf-flow b,.pl-topp-steps b{display:block;font:650 21px/1.2 var(--stor);letter-spacing:-.015em;margin-bottom:4px}
+.ft-steps{margin:26px 0;border-top:1px solid var(--linje)}.ft-step{position:relative;padding:18px 0 18px 58px;border-bottom:1px solid var(--linje)}.ft-step h3{margin:0 0 6px}
+.pl-topp-price{font:650 24px/1.2 var(--stor);letter-spacing:-.02em;margin-top:24px}.pl-topp-cta,.pg-cta{margin:22px 0}.pl-topp-stats{color:var(--jord);font-size:16.5px}
+.pl-topp-btn,.pg-btn,.gom-cta,.lese .btn,.lese .ark>form>button{display:inline-flex;align-items:center;justify-content:center;min-height:54px;padding:12px 30px;font-weight:650;font-size:17px;line-height:1.2;text-align:center;text-decoration:none;border-radius:3px;background:radial-gradient(circle at 11px 50%,#0009 0 2.4px,transparent 3px),radial-gradient(circle at calc(100% - 11px) 50%,#0009 0 2.4px,transparent 3px),#173b35;transition:filter .16s,transform .16s}
+.lese .ark :is(.pl-topp-btn,.pg-btn,.gom-cta,.btn),.lese .ark>form>button{color:var(--krem)}:is(.pl-topp-btn,.pg-btn,.gom-cta,.lese .btn,.lese .ark>form>button):hover{filter:brightness(1.18)}:is(.pl-topp-btn,.pg-btn,.gom-cta,.lese .btn,.lese .ark>form>button):active{transform:translateY(2px)}
+.ft-badge-sample{display:inline-block;margin:4px 0 14px;padding:8px 14px;font-weight:650;font-size:16.5px;background:#dfeae3;color:#123a2c;border-radius:3px}.ft-badge-sample span{color:var(--gronn)}
+.sf-note,.pl-hilsen,.gom-setup{margin:26px 0;padding:22px 24px;background:var(--krem2)}.sf-note b{display:block;font:650 21px/1.2 var(--stor);letter-spacing:-.015em;margin-bottom:6px}.pl-hilsen h2,.gom-setup h3{margin-top:0}.pl-hilsen-sign{font-weight:650}
+.sf-qa h3:first-child,:is(.pg-faq-item,.gom-faq-item):first-child h3{margin-top:14px}.pg-updated{margin-top:36px;color:var(--jord);font-size:16.5px}
+.lese details{border-bottom:1px solid var(--linje)}.lese summary{min-height:54px;padding:14px 0;font:650 20px/1.25 var(--stor);letter-spacing:-.015em;cursor:pointer}.lese details>:last-child{padding-bottom:18px}
+/* «For tilbydere» med deler og spørsmål (FOR_TILBYDERE_FAQ_ENABLED) */
+.ftf-menu{display:flex;flex-wrap:wrap;gap:0 22px;margin:22px 0;border-block:1px solid var(--linje)}.ftf-menu a{display:inline-block;padding:12px 0}.ftf-menu ul{display:contents}.ftf-sec{scroll-margin-top:20px}.ftf-price{margin:26px 0;padding:22px 24px;background:var(--krem2)}.ftf-faq{border-top:1px solid var(--linje)}.ftf-qa{border-bottom:1px solid var(--linje)}
+/* de juridiske sidene */
+.lang{display:flex;justify-content:flex-end;margin-bottom:6px}.lang a{display:inline-block;padding:11px 0}
+.lese table{width:100%;border-collapse:collapse;margin:20px 0;font-size:16.5px;line-height:1.45}.lese th,.lese td{padding:11px 14px 11px 0;text-align:left;vertical-align:top;border-bottom:1px solid var(--linje)}.lese th{font-weight:650;border-bottom:2px solid var(--blekk)}.lese :is(th,td):last-child{padding-right:0}
+.lese p[style*="border-left"]{background:var(--krem2)!important;border-color:var(--gronn)!important;border-radius:0!important;padding:18px 22px!important}.lese span[style*="inline-flex"]{border:0!important;border-radius:3px!important;background:#dfeae3!important;color:#123a2c!important;font-size:15.5px!important}
+/* kontakt */
+.subtitle{font-size:clamp(20px,1.55vw,23px);line-height:1.42}.lese form{max-width:620px}.lese form:not(.searchbar form){margin-top:30px}.consent{margin:18px 0;color:var(--jord);font-size:16.5px}.co-facts{display:grid;grid-template-columns:minmax(0,.42fr) minmax(0,1fr);border-top:1px solid var(--linje)}.co-facts dt,.co-facts dd{padding:11px 0;border-bottom:1px solid var(--linje)}.co-facts dt{color:var(--jord);padding-right:16px}.co-facts dd a{display:inline-block;padding:9px 0;margin:-9px 0}
+/* guiden for assistenter */
+.gom-tools{border-top:1px solid var(--linje)}.gom-tool{padding:16px 0;border-bottom:1px solid var(--linje)}.gom-tool>code{display:block;font-size:17px;font-weight:650;margin-bottom:4px}
+.gom-code{margin:12px 0;padding:18px 20px;background:var(--natt);color:var(--krem);font:500 15px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-x:auto;overflow-wrap:normal}
+@media(max-width:860px){.lese{grid-template-columns:minmax(0,1fr);grid-template-rows:min(26svh,220px) 1fr}.lese .ark{padding-top:26px}.lese h1{font-size:clamp(27px,8vw,46px)}.pl-topp-btn,.pg-btn,.gom-cta,.lese .btn,.lese .ark>form>button{width:100%}.pl-topp-steps li,.sf-flow li,.pg-guide ol li,.ft-step{padding-left:46px}.sf-note,.pl-hilsen,.gom-setup{padding:18px}.lese table{font-size:16px}}
+@media(max-width:420px){.co-facts{grid-template-columns:minmax(0,1fr)}.co-facts dt{border:0;padding-bottom:0}.co-facts dd{padding-top:2px}}
