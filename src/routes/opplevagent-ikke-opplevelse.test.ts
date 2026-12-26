@@ -175,6 +175,32 @@ export async function runOpplevagentIkkeOpplevelseTests(opts: { log?: boolean } 
     await answers("/tilbyder/tunet-gardsbutikk", 200, "i6: and its provider's");
     await correct("gardsbutikken-pa-tunet", "hide", "https://tunet.example.no/apningstider");
     await leads("/opplevelse/gardsbutikken-pa-tunet", "/opplevelser", "i6: also after one that was taken back");
+    // Hidden with one source, shown, hidden with another, and the last two taken back: the first one stands.
+    await correct("osteutsalg-nord", "unhide", "https://nord-ysteri.example.no/om");
+    const again = await correct("osteutsalg-nord", "hide", `${RFB}et-annet-sted`);
+    await leads("/opplevelse/osteutsalg-nord", `${RFB}et-annet-sted`, "i6: the last source decides");
+    opp.revertExperienceDataCorrections(db as any, { batch_id: again }, { dryRun: false });
+    db.prepare("UPDATE experiences SET catalog_hidden = 1, hidden_reason = 'not_an_experience' WHERE id = 'osteutsalg-nord'").run();
+    await leads("/opplevelse/osteutsalg-nord", `${RFB}nord-ysteri-voss`, "i6: a source that was taken back decides nothing");
+
+    // ── i7: several shops of one provider ──
+    e("hyllebutikken", "Hyllebutikken", UUID, "Bokn");
+    await correct("hyllebutikken", "hide", `${RFB}hyllebutikken`);
+    await leads("/opplevelse/hyllebutikken", `${RFB}hyllebutikken`, "i7: each shop leads to its own page");
+    await leads("/tilbyder/nord-ysteri", "/opplevelser", "i7: and a provider with two of them to the list");
+    db.prepare("UPDATE experiences SET canonical_id = 'osteutsalg-nord' WHERE id = 'hyllebutikken'").run();
+    db.prepare("UPDATE experiences SET canonical_id = 'hyllebutikken' WHERE id = 'osteutsalg-nord'").run();
+    ok((await ask("/opplevelse/hyllebutikken")).status === 301, "i7: two rows merged into each other end somewhere");
+    db.prepare("UPDATE experiences SET canonical_id = NULL WHERE id IN ('hyllebutikken', 'osteutsalg-nord')").run();
+
+    // ── i8: the provider itself is taken down ──
+    for (const [column, value, back] of [["catalog_hidden", 1, 0], ["brreg_active", 0, 1]] as const) {
+      const to = db.prepare(`UPDATE experience_providers SET ${column} = ? WHERE id = ?`);
+      to.run(value, UUID);
+      for (const a of ["/opplevelse/osteutsalg-nord", "/tilbyder/nord-ysteri", `/tilbyder/${UUID}`, "/kommune/Bokn"]) await answers(a, 404, `i8: ${column} = ${value}: ${a} is a 404`);
+      to.run(back, UUID);
+    }
+    await leads("/opplevelse/osteutsalg-nord", `${RFB}nord-ysteri-voss`, "i8: and leads on when it is back");
   } catch (err) {
     ok(false, "the tests threw", (err as Error).stack);
   } finally {

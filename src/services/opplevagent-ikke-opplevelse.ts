@@ -11,7 +11,8 @@
  *
  * Nothing leads anywhere before a row is hidden with that reason, and the page is
  * back at its address when the row is shown again. Rows hidden for another reason
- * answer 404 as before.
+ * answer 404 as before, and so does everything from a provider that is itself
+ * taken down (one that asked to be removed, or is no longer in business).
  */
 import { getDb } from "../database/db-factory";
 import { storedSlugsForPublicSlug } from "./experience-organic-public";
@@ -22,11 +23,12 @@ export const ALLE_OPPLEVELSER = "/opplevelser";
 /** The only pages on another site an old address may lead to. */
 const RFB_PROFILE = /^https:\/\/(?:www\.)?rettfrabonden\.com\/produsent\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-const HIDDEN = `e.catalog_hidden = 1 AND e.hidden_reason = '${NOT_AN_EXPERIENCE}'`;
+const HIDDEN = `e.catalog_hidden = 1 AND e.hidden_reason = '${NOT_AN_EXPERIENCE}'
+   AND NOT EXISTS (SELECT 1 FROM experience_providers o WHERE o.id = e.provider_id AND (COALESCE(o.catalog_hidden, 0) = 1 OR COALESCE(o.brreg_active, 0) <> 1))`;
 
-/** The source given when the row was hidden the last time. */
+/** The source given when the row was hidden the last time; not one that was taken back. */
 const SOURCE = `(SELECT c.source_url FROM experience_data_corrections c
-   WHERE c.experience_id = e.id AND c.field = 'visibility' AND c.action = 'hide'
+   WHERE c.experience_id = e.id AND c.field = 'visibility' AND c.action = 'hide' AND c.reverted_at IS NULL
    ORDER BY c.applied_at DESC, c.rowid DESC LIMIT 1)`;
 
 /** Null when there is no such row; the shop's page when all that have one agree on it; else the list. */

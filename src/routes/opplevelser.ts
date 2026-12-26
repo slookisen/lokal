@@ -39759,7 +39759,11 @@ router.post("/admin/experiences-description-write", requireAdmin, async (req: Re
 //                   `unhide` (expected_current "hidden", no new_value). A
 //                   hidden row fails PUBLISH_GATE_SQL, so it leaves every
 //                   public surface while the row itself is kept; unhide or a
-//                   revert of the hide brings it back unchanged. This is the
+//                   revert of the hide brings it back unchanged. With the
+//                   reason not_an_experience the item's source_url also decides
+//                   where the old address leads: give the shop's page on
+//                   rettfrabonden.com/produsent/ when it has one
+//                   (services/opplevagent-ikke-opplevelse.ts). This is the
 //                   ONE item kind allowed to take a published row off the
 //                   catalog (the never-unpublish rule below exempts exactly
 //                   visibility:hide). Never calls Brreg, never touches a
