@@ -85,8 +85,8 @@ import { FORSIDE } from "./opplevagent-bankpaa-tekster";
 import { publishedDateText, SLIK_RANGERER_VI_OPPDATERT_ENV } from "../services/produsentloftet";
 
 export { SLIK_RANGERER_VI_PATH } from "../services/produsentloftet";
-/** The day the text of each page was last changed (Rett fra Bonden: goods that stand in names, and the markets first, approved by Daniel 2026-12-25). */
-export const SLIK_RANGERER_VI_TEXT_DATE = { rfb: "2026-12-25", opplevagent: "2026-12-15" } as const;
+/** The day the text of each page was last changed (Rett fra Bonden: goods that stand in names, and the markets first, approved by Daniel 2026-12-25; Opplevagent: the list of doors on the front page, «Bank på», approved the same day and on from 2026-12-26). */
+export const SLIK_RANGERER_VI_TEXT_DATE = { rfb: "2026-12-25", opplevagent: "2026-12-26" } as const;
 /** «Sist oppdatert»: the day the flag was turned on when SLIK_RANGERER_VI_OPPDATERT says it, else the day the text was last changed. The later of the two stands. */
 export function slikRangererViLastUpdated(site: keyof typeof SLIK_RANGERER_VI_TEXT_DATE, env: NodeJS.ProcessEnv = process.env): { no: string; en: string } {
   return publishedDateText(SLIK_RANGERER_VI_OPPDATERT_ENV, SLIK_RANGERER_VI_TEXT_DATE[site], env);

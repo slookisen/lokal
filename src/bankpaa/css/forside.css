@@ -12,7 +12,7 @@
 .inngang.banker .lerret{animation:rist .26s 3 linear}@keyframes rist{0%{translate:0 0}12%{translate:0 2px}30%{translate:0 -1px}60%,100%{translate:0 0}}
 .inngang.apen .ord,.inngang.banker .ord{opacity:0;transform:translateY(16px);pointer-events:none;visibility:hidden;transition:opacity .4s,transform .5s,visibility 0s .5s}
 .inngang.apen .ring,.inngang.banker .ring span{opacity:0;pointer-events:none}.inngang.apen .ring{visibility:hidden}.inngang.apen .scene::after{opacity:.35}
-.inne{position:absolute;inset:auto 0 clamp(28px,7svh,84px);z-index:6;opacity:0;visibility:hidden;transition:opacity .8s,visibility 0s .8s}.inngang.fremme .inne{opacity:1;visibility:visible;transition:opacity .8s}
+.inne{position:absolute;inset:auto 0 clamp(28px,7svh,84px);z-index:6;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .8s,visibility 0s .8s}.inngang.fremme .inne{opacity:1;visibility:visible;pointer-events:auto;transition:opacity .8s}
 .inngang.fremme .scene::after{opacity:1;background:linear-gradient(0deg,#0a1312 0,#0a1312c9 26%,#0a131200 62%)}
 .inne p.h{font:800 clamp(44px,6vw,96px)/.92 var(--stor);letter-spacing:-.045em;max-width:12ch;text-wrap:balance}.inne p.h:focus{outline:0}.inne ul{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}.inne .ut{margin-top:14px;padding:12px 0;text-decoration:underline;text-underline-offset:5px}
 @media(max-aspect-ratio:4/5){

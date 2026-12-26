@@ -237,10 +237,7 @@ const APPROVED: Record<string, string> = {
   "ord.pris.medium": "2c7a17cf890053a1",
   "ord.pris.mid": "2c7a17cf890053a1",
   "ord.pris.high": "b921ea86cb60df52",
-};
-
-/** On the list, but not approved yet. */
-const WAITING: Record<string, string> = {
+  // Daniel, live 2026-12-26 (A2A daniel-responses/2026-12-26-live-finn-tannlege-gatekart.md).
   "gatekart.apne": "d02f23d20c573a47",
   "gatekart.tittel": "86457c4d091f9723",
   "gatekart.lukk": "fc23fb1977ee62a3",
@@ -258,6 +255,9 @@ const WAITING: Record<string, string> = {
   "gatekart.feilKart": "4efe167126db6b26",
   "gatekart.personvern": "3436c41e0f8c0d71",
 };
+
+/** On the list, but not approved yet. */
+const WAITING: Record<string, string> = {};
 
 export function runDentalV2TeksterTests(opts: { log?: boolean } = {}): TestSummary {
   const log = opts.log ?? false;

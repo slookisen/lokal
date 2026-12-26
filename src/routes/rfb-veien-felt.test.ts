@@ -239,7 +239,9 @@ export async function runRfbVeienFeltTests(opts: { log?: boolean } = {}): Promis
     ok([`${PROFIL_TEKST.veien}: ${V.personvern}`, V.personvernMottaker, V.personvernUtenfor].every((t) => plain(saysNo).includes(t)), "f6a: on: what is sent, to whom and where");
     setEnv(FLAG, null);
     const [offNo, offEn] = [await page("/personvern"), await page("/en/personvern")];
-    ok(!/Mapbox|Veien dit/.test(offNo) && offEn === saysEn, "f6b: off: not a word");
+    // Mapbox is also asked by the route search, which has no switch, so its name stays when «Veien dit» is off.
+    ok(!offNo.includes("Veien dit") && [V.personvern, V.personvernMottaker, V.personvernUtenfor].every((t) => !plain(offNo).includes(t)) && !/Mapbox[^<]*posisjonen din/.test(plain(offNo).split("Kartverket og Mapbox.")[0]!) && offEn === saysEn, "f6b: off: not a word about «Veien dit»");
+    ok([saysNo, offNo].every((h) => plain(h).includes("Når du søker langs en reiserute, kan Kartverket få stedsnavnene du skriver, og Mapbox (USA) får koordinatene til stedene for å regne ut kjøreruta.")), "f6d: the route search is described with the switch on and off");
     const cut = [`\n    <p><strong>${PROFIL_TEKST.veien}:</strong> ${V.personvern}</p>`, `\n      <li>${V.personvernMottaker.replace("Mapbox", "<strong>Mapbox</strong>")}</li>`, `\n      <li>${V.personvernUtenfor}</li>`]
       .reduce((html, part) => html.replace(part, ""), saysNo);
     ok(cut === offNo, "f6c: and the page is otherwise the same to the last byte");

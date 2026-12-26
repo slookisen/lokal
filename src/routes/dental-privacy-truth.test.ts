@@ -139,7 +139,7 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
     "the page says clicks on to the clinic are counted with the pseudonymous visit ID, not deleted automatically");
   assertTrue(/profileLinkRedirectHandler\(\["klinikk"\]\)/.test(dentalSrc) && /profileLinkBeaconAttrs\("klinikk"/.test(dentalSrc),
     "code: clinic pages count clicks (redirect + beacon), as the page says");
-  assertTrue(/Sist oppdatert: 2026-12-12/.test(text), "updated date is 2026-12-12");
+  assertTrue(/Sist oppdatert: 2026-12-26/.test(text), "updated date is 2026-12-26");
   // 7. Offsite backups (dev-request 2026-12-04-dental-personvern-nevner-backup-og-guidebook-ferskhet, S1).
   const offsiteSrc = read("..", "services", "offsite-backup.ts");
   assertTrue(/OFFSITE_VERTICALS = \["rfb", "dental", "experiences"\]/.test(offsiteSrc) && /selectBackupsToDelete\(objects: S3Object\[\], keepDays = 7, keepWeeks = 4\)/.test(offsiteSrc),
@@ -152,6 +152,76 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
   assertTrue(plain(html).includes('Meldinger via kontaktskjema på en profil: Når du sender en melding via skjemaet på en klinikks profil, videresender vi navnet ditt, e-postadressen din og meldingen til klinikkens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.'),
     "the page carries the approved contact-form forwarding paragraph (klinikk)");
   assertTrue(/<strong>Meldinger via kontaktskjema på en profil:<\/strong>/.test(html), "the paragraph lead-in is bold");
+
+  // 9. Del B: Anthropic's two roles, Brave Search, retention, the right to complain.
+  const places = require("../services/places-match") as typeof import("../services/places-match");
+  assertTrue(places.DENTAL_PLACES_CONTACT_FIELDS_FETCH_ENABLED === false && places.PLACES_ADDRESS_FETCH_ENABLED === false && !/Google \(Places\)/.test(text),
+    "Google Places lookups are off for dental, and the page does not name them (name Places on /personvern if a switch is turned on)");
+  assertTrue(/braveSearch\(query, braveKey/.test(read("admin-dental-hjemmeside-discovery.ts")), "ground truth: Brave Search looks for the clinic website");
+  assertTrue(/på våre vegne, som databehandler/.test(text) && /Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig/.test(text),
+    "the page states Anthropic's two roles");
+  assertTrue(/lese og besvare henvendelser, kan profilopplysninger og innholdet i e-poster og skjemaer gå til Anthropic Ireland, Limited/.test(text),
+    "the page says that the content of forms, not only e-mail, can go to Anthropic");
+  assertTrue(/Brave Search - nettsøk etter klinikkens nettside\. Søket inneholder klinikkens navn og sted/.test(text), "Brave Search is named with what the search holds");
+  assertTrue(/Hvor lenge vi lagrer opplysningene/.test(text) && /så lenge de er relevante for katalogen\. De slettes ikke automatisk i dag\./.test(text) &&
+    /Henvendelser og e-post - slettes ikke automatisk i dag\. Vi sletter manuelt når du ber om det\./.test(text), "retention is stated for the catalogue and for enquiries, with no automatic deletion promised");
+  assertTrue(!/24 måneder|24 months/i.test(text), "no 24-month deletion is promised");
+  assertTrue(/Klage - du kan klage til Datatilsynet/.test(text), "the right to complain to Datatilsynet is stated");
+  assertTrue(/Begrensning - be oss om å begrense bruken/.test(text) && /Dataportabilitet - få utlevert opplysninger du selv har gitt oss/.test(text), "the rights to restriction (art. 18) and data portability (art. 20) are stated");
+  assertTrue(/Trekke tilbake samtykke - har du oppgitt navn eller e-postadresse til en API-nøkkel, kan du når som helst trekke samtykket tilbake\./.test(text), "withdrawing consent for the API key details is explained (art. 13(2)(c))");
+  assertTrue(/Det samme gjelder robotsjekken på kontaktskjemaet, som skal hindre spam og misbruk av skjemaet\./.test(text), "the basis of the robot check is stated");
+
+  // 9b. The manual copies on the server hold the shared database (enquiries, API keys, statistics), not dental.db.
+  const { backupMaxAgeDays } = require("./admin-db-backup") as typeof import("./admin-db-backup");
+  const backupSrc = read("admin-db-backup.ts");
+  const mainDb = read("..", "database", "init.ts");
+  const flyDays = (flyToml.match(/^\s*DB_BACKUP_MAX_AGE_DAYS\s*=\s*['"]([^'"]*)['"]/m) || [])[1];
+  assertTrue(backupMaxAgeDays(flyDays === undefined ? {} : { DB_BACKUP_MAX_AGE_DAYS: flyDays }) === 30 && /type DbKey = "lokal" \| "experiences";/.test(backupSrc) &&
+    /trackJob\("db-backup-age-sweep", createBackupAgeSweepTick\(\)\)/.test(read("..", "index.ts")),
+    "ground truth: a nightly job deletes manual copies older than 30 days, and the copies are of the shared database, not of dental.db");
+  assertTrue(["crm_threads", "consumer_api_keys", "analytics_page_views", "analytics_queries"].every((t) => mainDb.includes(`CREATE TABLE IF NOT EXISTS ${t} (`)),
+    "ground truth: enquiries, API keys and statistics are in the shared database");
+  assertTrue(/Før større endringer tar vi av og til også en manuell kopi på serveren av databasen med henvendelser, API-nøkler og statistikk\. Den lever ikke lenger enn 30 dager\./.test(text),
+    "the page discloses the manual copies, what they hold and the 30-day limit");
+
+  // 9c. The voluntary API key.
+  const keyRoutes = read("consumer-keys.ts");
+  assertTrue(/INSERT INTO consumer_api_keys \(key_hash, label, contact_email, rate_tier\)/.test(keyRoutes) && /SET label = NULL, contact_email = NULL, deleted_at = datetime\('now'\)/.test(keyRoutes) &&
+    /INSERT INTO consumer_usage_ledger \(key_id, endpoint_or_tool, day, call_count\)/.test(read("..", "middleware", "consumer-identity.ts")),
+    "ground truth: a key stores a hash, a name and an email address, calls are counted per day, and an erase removes the name and the address");
+  assertTrue(/API-nøkkel \(frivillig\) - henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir\. Vi teller også kall per dag for hvert verktøy eller hver nettadresse nøkkelen brukes på\./.test(text) &&
+    /API-nøkler - navnet og e-postadressen du eventuelt oppga, slettes ikke automatisk i dag\. Du kan slette dem selv med POST \/api\/keys\/erase ?, eller be oss om det\. Hashen av nøkkelen og tellingen av kall blir liggende\./.test(text) &&
+    /For API-nøkler er grunnlaget samtykke: nøkkelen er frivillig/.test(text) && /Utover henvendelser du selv sender oss, og en API-nøkkel du eventuelt henter,/.test(text),
+    "the page says what an API key stores, how the name and address are deleted, what stays, and the basis");
+
+  // 10. The e-mail guard paragraph follows EMAIL_REVEAL_GUARD_DENTAL.
+  {
+    const guard = require("../services/email-reveal-guard") as typeof import("../services/email-reveal-guard");
+    const guardSrc = read("..", "services", "email-reveal-guard.ts");
+    assertTrue(guard.EMAIL_REVEAL_WINDOW_MS === 3_600_000 && guard.EMAIL_REVEAL_TRAP_BLOCK_MS === 86_400_000 && /const LOGGED_IDS = 5;/.test(guardSrc) && /profile_ids: withheld\.slice\(0, LOGGED_IDS\)/.test(guardSrc),
+      "ground truth: one-hour count, 24-hour trap block, at most five clinics in the log line");
+    const prev = process.env.EMAIL_REVEAL_GUARD_DENTAL;
+    const page = (v: string | undefined): string => {
+      if (v === undefined) delete process.env.EMAIL_REVEAL_GUARD_DENTAL;
+      else process.env.EMAIL_REVEAL_GUARD_DENTAL = v;
+      return plain(invokeGet(router, "/personvern").body);
+    };
+    try {
+      const off = page(undefined);
+      assertTrue(/lagrer vi om deg som besøker siden bare besøks- og søkestatistikken beskrevet under\./.test(off) && !/Vern mot masseinnhenting/.test(off),
+        "guard off: «bare» stands and the guard paragraph is absent");
+      const on = page("1");
+      assertTrue(on.includes("Serveren teller hvor mange klinikkers e-postadresse som er vist til samme IP-adresse den siste timen.") &&
+        on.includes("Telleren ligger i minnet og lagrer ikke IP-adressen, bare en kode laget av den.") &&
+        on.includes("viser vi normalt ingen e-postadresser til den IP-adressen i inntil 24 timer") &&
+        on.includes("Når noen åpner den skjulte siden, eller en adresse holdes tilbake, skriver vi koden i serverloggen. Holdes en adresse tilbake, skriver vi også inntil fem av klinikkene det gjaldt."),
+        "guard on: the paragraph describes the count, the 24-hour block and the log line");
+      assertTrue(!/besøker siden bare besøks- og søkestatistikken/.test(on), "guard on: «bare» is gone");
+    } finally {
+      if (prev === undefined) delete process.env.EMAIL_REVEAL_GUARD_DENTAL;
+      else process.env.EMAIL_REVEAL_GUARD_DENTAL = prev;
+    }
+  }
 
   return { passed, failed, failures };
 }

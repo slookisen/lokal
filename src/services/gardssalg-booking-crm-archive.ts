@@ -40,8 +40,9 @@
 //     the token path segments (/svar/, /bekreft/, /gjestesvar/, /status/<ref>/)
 //     and token-like query parameters. These links act on the producer's
 //     behalf / steer commission, and booking-store never logs confirm_token.
-//   - the guest's name, e-mail, phone and comment (notes) are replaced by
-//     "[skjult]", raw and HTML-escaped, because gardssalg-guest-contact-sweep
+//   - the guest's name, e-mail, phone and comment (notes), and the reason
+//     written on cancellation (cancel_reason, read from the booking row), are
+//     replaced by "[skjult]", raw and HTML-escaped, because gardssalg-guest-contact-sweep
 //     clears those booking fields after 30 days and the privacy notice
 //     promises it; a copy in crm_messages would outlive that.
 // The sent mail itself is untouched. raw_metadata carries no token or guest
@@ -82,6 +83,7 @@ export interface ProducerBookingMailArchiveBooking {
   guest_email?: string | null;
   guest_phone?: string | null;
   notes?: string | null;
+  cancel_reason?: string | null;
 }
 
 export interface ProducerBookingMailArchiveInput {
@@ -95,6 +97,18 @@ export interface ProducerBookingMailArchiveInput {
   htmlContent: string;
   /** What emailService.sendEmail returned. */
   sendResult: { success?: boolean; messageId?: string } | null | undefined | void;
+}
+
+/**
+ * The free text written on cancellation. GardssalgBooking does not carry it, so
+ * it is read from the row. An error here is not caught: the caller then files
+ * nothing, rather than a copy with the reason in clear text.
+ */
+function storedCancelReason(bookingId: string): string | null {
+  const row = getVerticalDb("experiences")
+    .prepare("SELECT cancel_reason FROM gardssalg_bookings WHERE booking_id = ?")
+    .get(bookingId) as { cancel_reason: string | null } | undefined;
+  return row?.cancel_reason ?? null;
 }
 
 function providerName(providerId: string): string | null {
@@ -143,6 +157,7 @@ export function maskProducerBookingMail(text: string, booking: ProducerBookingMa
   const raw = [
     booking.confirm_token, booking.respond_token, booking.guest_decision_token, booking.guest_status_token,
     booking.guest_name, booking.guest_email, booking.guest_email?.toLowerCase(), booking.guest_phone, booking.notes,
+    booking.cancel_reason,
   ];
   const needles = new Set<string>();
   for (const v of raw) {
@@ -183,9 +198,10 @@ export function archiveProducerBookingMail(input: ProducerBookingMailArchiveInpu
 
     const threadId = gardssalgBookingCrmThreadId(input.booking.booking_id);
     const name = providerName(input.booking.provider_id);
-    const subject = maskProducerBookingMail(input.subject, input.booking);
-    const bodyText = maskProducerBookingMail(input.textContent, input.booking);
-    const bodyHtml = maskProducerBookingMail(input.htmlContent, input.booking);
+    const masked = { ...input.booking, cancel_reason: storedCancelReason(input.booking.booking_id) };
+    const subject = maskProducerBookingMail(input.subject, masked);
+    const bodyText = maskProducerBookingMail(input.textContent, masked);
+    const bodyHtml = maskProducerBookingMail(input.htmlContent, masked);
     const db = getDb();
 
     return db.transaction((): string => {
