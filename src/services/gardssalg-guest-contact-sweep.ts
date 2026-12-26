@@ -11,7 +11,9 @@
  *     30 or more days old;
  *   - status reserved (never resolved) and the visit date is 30 or more days
  *     in the past. The visit date is the later of slot_at (the wished date) and
- *     suggested_slot_at (a new time the producer suggested), when there is one.
+ *     suggested_slot_at (a new time the producer suggested) while the guest has
+ *     not answered it (pre_status time_suggested). A suggestion that was
+ *     declined or expired does not count, so it never keeps the data longer.
  * A reserved row whose visit date is in the future, or a resolved row younger
  * than 30 days, is untouched.
  *
@@ -69,10 +71,10 @@ export function isGuestContactSwept(booking: { guest_name?: string | null; guest
   return booking.guest_name === GARDSSALG_SWEPT_SENTINEL && booking.guest_email === GARDSSALG_SWEPT_SENTINEL;
 }
 
-/** The visit date of an unresolved request: the later of the wished and the suggested time. */
-function visitDateMs(slotAt: string, suggestedSlotAt: string | null): number {
-  const slot = parseStoredUtc(slotAt);
-  const suggested = parseStoredUtc(suggestedSlotAt);
+/** The visit date of an unresolved request: the later of the wished time and an open suggestion. */
+function visitDateMs(row: { slot_at: string; suggested_slot_at: string | null; pre_status: string | null }): number {
+  const slot = parseStoredUtc(row.slot_at);
+  const suggested = row.pre_status === "time_suggested" ? parseStoredUtc(row.suggested_slot_at) : NaN;
   if (!Number.isFinite(suggested)) return slot;
   return Number.isFinite(slot) ? Math.max(slot, suggested) : suggested;
 }
@@ -96,23 +98,26 @@ export function sweepExpiredGardssalgGuestContact(
   if (!db) return empty;
   const cutoffMs = now.getTime() - cutoffDays * 24 * 60 * 60 * 1000;
 
-  let candidates: Array<{ booking_id: string; status: string; slot_at: string; suggested_slot_at: string | null; resolved_at: string | null }>;
+  let candidates: Array<{ booking_id: string; status: string; pre_status: string | null; slot_at: string; suggested_slot_at: string | null; resolved_at: string | null }>;
   try {
     candidates = db.prepare(`
-      SELECT booking_id, status, slot_at, suggested_slot_at, resolved_at
+      SELECT booking_id, status, pre_status, slot_at, suggested_slot_at, resolved_at
       FROM gardssalg_bookings
       WHERE NOT (guest_name = ? AND guest_email = ? AND guest_phone IS NULL AND notes IS NULL
                  AND cancel_reason IS NULL)
     `).all(GARDSSALG_SWEPT_SENTINEL, GARDSSALG_SWEPT_SENTINEL);
-  } catch {
-    return empty; // table missing (experiences not initialised)
+  } catch (err) {
+    // Table or column missing (experiences not initialised). Logged, so that a
+    // count of 0 from a failed query is not mistaken for nothing to delete.
+    console.error("[gardssalg-guest-contact-sweep] query failed, nothing swept:", err instanceof Error ? err.message : String(err));
+    return empty;
   }
 
   const ids: string[] = [];
   for (const c of candidates) {
     let clock = NaN;
     if (RESOLVED_STATUSES.has(c.status)) clock = parseStoredUtc(c.resolved_at);
-    else if (c.status === "reserved") clock = visitDateMs(c.slot_at, c.suggested_slot_at);
+    else if (c.status === "reserved") clock = visitDateMs(c);
     if (Number.isFinite(clock) && clock <= cutoffMs) ids.push(c.booking_id);
   }
 

@@ -423,6 +423,20 @@ export function runGardssalgBookingCrmArchiveO45bTests(opts: { log?: boolean } =
           && containsAny(rowsOf(bp.booking_id), "900 00 000").length === 0 && containsAny(rowsOf(bp.booking_id), "Syk hund").length === 0,
           "reason.5: the reason is in no crm_messages column and not in the thread row");
         assertTrue(String(reasonRow[0]?.body_text).includes(`Grunn fra gjesten: ${MASK}`), "reason.6: the stored text shows the mask where the reason stood");
+
+        // The reason cannot be read: nothing is filed, rather than a clear-text copy.
+        const nBefore = msgsOf(bp.booking_id).length;
+        expDb.exec("ALTER TABLE gardssalg_bookings RENAME COLUMN cancel_reason TO cancel_reason_gone");
+        let filed: string | null;
+        try {
+          filed = archive.archiveProducerBookingMail({
+            booking: bp, kind: "guest-withdraw", to: PRODUCER, subject: "s", textContent: REASON, htmlContent: esc(REASON),
+            sendResult: { success: true, messageId: "<stub-reason@o45b.example.test>" },
+          });
+        } finally {
+          expDb.exec("ALTER TABLE gardssalg_bookings RENAME COLUMN cancel_reason_gone TO cancel_reason");
+        }
+        assertEq([filed, msgsOf(bp.booking_id).length], [null, nBefore], "reason.7: the reason cannot be read: nothing is filed");
       }
 
       // ── r1-N1: the trigger's outreach_sent_log row is deleted, only that one ─

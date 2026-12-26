@@ -535,6 +535,23 @@ export function runGardssalgCancelTests(opts: { log?: boolean } = {}): Promise<T
       assertEq(piiCols(sAhead.booking_ref), aheadBefore, "s10 (AK2): suggested new time in five days: untouched");
       assertEq(c.guestCancelMode(rowOf(sAhead.booking_ref)), "withdraw", "s11: (control) an unswept request in the same state can be withdrawn");
 
+      // A closed suggestion never keeps the data longer; an open one only when it is the later date.
+      const sDeclined = book();
+      const sExpired = book();
+      const sEarlier = book();
+      const sJunkSlot = book();
+      const setPre = (ref: string, p: string) => db.prepare("UPDATE gardssalg_bookings SET pre_status = ? WHERE booking_ref = ?").run(p, ref);
+      setTimes(sDeclined.booking_ref, daysAgo(40), daysAgo(-200));
+      setPre(sDeclined.booking_ref, "provider_declined");
+      setTimes(sExpired.booking_ref, daysAgo(40), daysAgo(-200));
+      setPre(sExpired.booking_ref, "expired");
+      setTimes(sEarlier.booking_ref, daysAgo(10), daysAgo(40));
+      setTimes(sJunkSlot.booking_ref, "ukjent", daysAgo(40));
+      assertEq(runSweep().sort(), [sDeclined.booking_id, sExpired.booking_id, sJunkSlot.booking_id].sort(),
+        "s11b: a declined or expired suggestion does not delay the deletion; an earlier suggestion does not bring it forward");
+      assertEq([sweep.isGuestContactSwept({ guest_name: "", guest_email: "x@example.no" }), sweep.isGuestContactSwept({ guest_name: "", guest_email: "" })],
+        [false, true], "s11c: swept only when both name and e-mail are cleared");
+
       sent.length = 0;
       assertEq(c.guestCancelMode(rowOf(sPast.booking_ref)), null, "s12 (AK3): a swept request cannot be withdrawn");
       assertTrue(!(await get(statusPath(sPast))).text.includes("/avlys"), "s13 (AK3): the status page offers no «Trekk»");
