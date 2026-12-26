@@ -3707,7 +3707,7 @@ router.get("/personvern", (_req: Request, res: Response) => {
       <li><strong>Helsepersonellregisteret (HPR)</strong> &mdash; for tannleger lagrer vi <strong>navn, HPR-nummer, spesialitet(er) og kobling til klinikk</strong>, og i noen tilfeller personens eget organisasjonsnummer og bostedsfylke. Autorisasjon og spesialisttittel er offentlig informasjon etter helsepersonelloven.</li>
       <li><strong>Klinikkenes egne offentlige nettsider</strong> &mdash; åpningstider, behandlingstilbud og presentasjonstekst</li>
       <li><strong>Henvendelser via kontaktskjemaet</strong> &mdash; navn, e-postadresse, emne og melding du selv sender oss. Meldingen lagres for å behandle forespørselen din.</li>
-      <li><strong>API-nøkkel (frivillig)</strong> &mdash; henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver adresse nøkkelen brukes på.</li>
+      <li><strong>API-nøkkel (frivillig)</strong> &mdash; henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver nettadresse nøkkelen brukes på.</li>
     </ul>
     <p>Vi behandler <strong>ingen pasientdata</strong> og <strong>ingen helseopplysninger om enkeltpersoner</strong>. Opplysningene om helsepersonell gjelder utelukkende deres yrkesutøvelse og autorisasjon. Utover henvendelser du selv sender oss, og en API-nøkkel du eventuelt henter, ${emailGuard ? "lagrer vi om deg som besøker siden besøks- og søkestatistikken beskrevet under, og det som står under «Vern mot masseinnhenting av e-postadresser»" : "lagrer vi om deg som besøker siden bare besøks- og søkestatistikken beskrevet under"}.</p>
 
@@ -3746,6 +3746,7 @@ ${emailGuard ? `    <h2>Vern mot masseinnhenting av e-postadresser</h2>
       <li><strong>Sletting</strong> &mdash; be om sletting der vilkårene er oppfylt</li>
       <li><strong>Begrensning</strong> &mdash; be oss om å begrense bruken av opplysninger om deg, for eksempel mens vi sjekker om de er riktige</li>
       <li><strong>Dataportabilitet</strong> &mdash; få utlevert opplysninger du selv har gitt oss med samtykke eller for en avtale, i et maskinlesbart format</li>
+      <li><strong>Trekke tilbake samtykke</strong> &mdash; har du oppgitt navn eller e-postadresse til en API-nøkkel, kan du når som helst trekke samtykket tilbake. Slett opplysningene selv med <code>POST /api/keys/erase</code>, eller be oss om det.</li>
       <li><strong>Innsigelse</strong> &mdash; protestere mot behandling basert på berettiget interesse</li>
       <li><strong>Klage</strong> &mdash; du kan klage til Datatilsynet (datatilsynet.no)</li>
     </ul>

@@ -168,6 +168,7 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
   assertTrue(!/24 måneder|24 months/i.test(text), "no 24-month deletion is promised");
   assertTrue(/Klage - du kan klage til Datatilsynet/.test(text), "the right to complain to Datatilsynet is stated");
   assertTrue(/Begrensning - be oss om å begrense bruken/.test(text) && /Dataportabilitet - få utlevert opplysninger du selv har gitt oss/.test(text), "the rights to restriction (art. 18) and data portability (art. 20) are stated");
+  assertTrue(/Trekke tilbake samtykke - har du oppgitt navn eller e-postadresse til en API-nøkkel, kan du når som helst trekke samtykket tilbake\./.test(text), "withdrawing consent for the API key details is explained (art. 13(2)(c))");
   assertTrue(/Det samme gjelder robotsjekken på kontaktskjemaet, som skal hindre spam og misbruk av skjemaet\./.test(text), "the basis of the robot check is stated");
 
   // 9b. The manual copies on the server hold the shared database (enquiries, API keys, statistics), not dental.db.
@@ -188,7 +189,7 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
   assertTrue(/INSERT INTO consumer_api_keys \(key_hash, label, contact_email, rate_tier\)/.test(keyRoutes) && /SET label = NULL, contact_email = NULL, deleted_at = datetime\('now'\)/.test(keyRoutes) &&
     /INSERT INTO consumer_usage_ledger \(key_id, endpoint_or_tool, day, call_count\)/.test(read("..", "middleware", "consumer-identity.ts")),
     "ground truth: a key stores a hash, a name and an email address, calls are counted per day, and an erase removes the name and the address");
-  assertTrue(/API-nøkkel \(frivillig\) - henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir\. Vi teller også kall per dag for hvert verktøy eller hver adresse nøkkelen brukes på\./.test(text) &&
+  assertTrue(/API-nøkkel \(frivillig\) - henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir\. Vi teller også kall per dag for hvert verktøy eller hver nettadresse nøkkelen brukes på\./.test(text) &&
     /API-nøkler - navnet og e-postadressen du eventuelt oppga, slettes ikke automatisk i dag\. Du kan slette dem selv med POST \/api\/keys\/erase ?, eller be oss om det\. Hashen av nøkkelen og tellingen av kall blir liggende\./.test(text) &&
     /For API-nøkler er grunnlaget samtykke: nøkkelen er frivillig/.test(text) && /Utover henvendelser du selv sender oss, og en API-nøkkel du eventuelt henter,/.test(text),
     "the page says what an API key stores, how the name and address are deleted, what stays, and the basis");

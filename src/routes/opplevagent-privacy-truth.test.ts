@@ -354,8 +354,8 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
     assertTrue(/INSERT INTO consumer_api_keys \(key_hash, label, contact_email, rate_tier\)/.test(keyRoutes) && /INSERT INTO consumer_usage_ledger \(key_id, endpoint_or_tool, day, call_count\)/.test(identity) &&
       /SET label = NULL, contact_email = NULL, deleted_at = datetime\('now'\)/.test(keyRoutes) && !files.some((f) => /DELETE FROM consumer_(api_keys|usage_ledger)/.test(f)),
       "code: a key stores a hash, a name and an email address; an erase removes the name and the address, and nothing deletes the hash or the count");
-    assertTrue(noT.includes("API-nøkkel (frivillig): henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver adresse nøkkelen brukes på.") &&
-      enT.includes("API key (optional): if you get a free API key, we store a hash of the key and the name and email address you may give. We also count calls per day for each tool or address the key is used on.") &&
+    assertTrue(noT.includes("API-nøkkel (frivillig): henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver nettadresse nøkkelen brukes på.") &&
+      enT.includes("API key (optional): if you get a free API key, we store a hash of the key and the name and email address you may give. We also count calls per day for each tool or web address the key is used on.") &&
       no.includes("Du kan slette dem selv med <code>POST /api/keys/erase</code>, eller be oss om det. Hashen av nøkkelen og tellingen av kall blir liggende.") &&
       en.includes("You can delete them yourself with <code>POST /api/keys/erase</code>, or ask us to. The hash of the key and the count of calls stay."),
       "both parts say what an API key stores, how the name and address are deleted, and what stays");
@@ -496,6 +496,8 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
       "both parts give the basis of the robot check");
     assertTrue(/<strong>Begrense bruken<\/strong>/.test(no) && /<strong>Få med deg opplysningene \(dataportabilitet\)<\/strong>/.test(no) && /<strong>Restrict the use<\/strong>/.test(en) && /<strong>Take your data with you \(data portability\)<\/strong>/.test(en),
       "both parts state the right to restriction (art. 18) and to data portability (art. 20)");
+    assertTrue(/<strong>Trekke tilbake samtykke<\/strong>[^\n]*når som helst trekke samtykket tilbake[^\n]*POST \/api\/keys\/erase/.test(no) && /<strong>Withdraw consent<\/strong>[^\n]*withdraw your consent at any time[^\n]*POST \/api\/keys\/erase/.test(en),
+      "both parts say that consent for the API key details can be withdrawn (art. 13(2)(c))");
   }
 
   // 6. Same structure NO / EN.
