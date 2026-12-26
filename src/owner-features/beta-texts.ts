@@ -19,8 +19,8 @@
  */
 export const BETA_TERMS_VERSION = "placeholder-d-0";
 
-/** Where the (not yet written) beta terms will live. Placeholder target. */
-export const BETA_TERMS_HREF = "/beta/vilkar";
+/** Where the beta terms live. They are not written yet, so there is no page and the card has no link (beta-card.ts). */
+export const BETA_TERMS_HREF: string | null = null;
 
 /** Per tier-registry feature key: a PLACEHOLDER display name for the card/badge list. */
 export const BETA_FEATURE_PLACEHOLDER_NAMES: Record<string, string> = {
