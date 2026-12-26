@@ -140,7 +140,7 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
   const throws = (fn: () => unknown, re: RegExp, label: string) => {
     try { fn(); check(false, label, "no error"); } catch (e) { check(re.test(String((e as Error).message)), label, String(e)); }
   };
-  const run = (over: { dryRun?: boolean } = {}): Promise<ScrapeResult> => runBmEventsScraper({ correctTimes: false, ...over });
+  const run = (over: { dryRun?: boolean; correctTimes?: boolean } = {}): Promise<ScrapeResult> => runBmEventsScraper({ correctTimes: false, ...over });
   /** One story with its own database. */
   const story = async (fn: () => Promise<void>) => {
     const restore = __pinInMemoryDbForTesting();
@@ -164,6 +164,9 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
     eq([placeSlugFromUrl("https://example.org/markedsplasser/lena"), placeSlugFromUrl(`${HOST}/markeder/lena`), placeSlugFromUrl(undefined)], [null, null, null], "address: another site, another page and no address give nothing");
     check(placeNameKey("BM Sæbø") === placeNameKey("Sæbø") && placeNameKey("Åpen gård på Lista") === placeNameKey("Åpen gård Lista"), "names: two spellings, one key");
     check(placeNameKey("Lyngdal") !== placeNameKey("Lyngdal Dyrskue"), "names: a longer name is another place");
+    check(placeNameKey("Digernes") === placeNameKey("Digerneset") && placeNameKey("Ski") !== placeNameKey("Skien") && placeNameKey("Voll") !== placeNameKey("Vollan"), "names: an ending counts in a short name");
+    eq(parsePlaceListing(placeListingHtml(ALL.slice(0, 2), 2)).length, 2, "listing: a complete list is used");
+    throws(() => parsePlaceListing(placeListingHtml(ALL, 8)), /7 of 8/, "listing: one that lacks more than a few places is refused");
     eq([hasKnownWrongAddress({ address: "Berrvellene 7", postal_code: "6817" }), hasKnownWrongAddress({ address: "Berrvellene 7, 6817 Naustdal", postal_code: null }), hasKnownWrongAddress({ address: "Berrvellene 70", postal_code: "6817" }), hasKnownWrongAddress({ address: "Berrvellene 7", postal_code: "0150" })], [true, true, false, false], "the known wrong address is known, and only that one");
   }
 
@@ -229,6 +232,69 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
     check(r.places!.unresolved.some((u) => u.agent_id === "no" && u.reason === "rejected_without_kept_venue"), "AK2: and the venue is reported for a person to link");
   });
 
+  // A rejected venue only takes the days of its own place.
+  await story(async () => {
+    const lyngdal: Place = { ...LENA, slug: "lyngdal", name: "Lyngdal", city: "LYNGDAL", postal: "4580" };
+    addVenue({ id: "digerneset", name: "Digerneset", type: "bm_venue", status: "confirmed", city: "Skodje", address: "Digernes Næringsområde 9", postal: "6260" });
+    addVenue({ id: "digernes", name: "Digernes", type: "bm_venue", status: "rejected", meta: { locations: ["Digerneset", "Skodje sentrum"] } });
+    addVenue({ id: "vinslottet", name: "Vinslottet på Hasle", type: "bm_venue", status: "confirmed", city: "Oslo", address: "Bøkkerveien 4", postal: "0579" });
+    addVenue({ id: "jul", name: "Julemarked", type: "bm_venue", status: "rejected", meta: { locations: ["Hasle", "Lyngdal"], duplicate_of: "vinslottet" } });
+    serve({ places: [...ALL, lyngdal], days: [
+      { slug: "skodjedagen-2027-05-15", name: "Skodjedagen", location: "Skodje sentrum" },
+      { slug: "digernes-2027-05-16", name: "Digernes", location: "Skodje sentrum" },
+      { slug: "vaar-2027-05-15", name: "Vårmarked", location: "Lyngdal", place: lyngdal },
+      { slug: "jul-2027-12-01", name: "Julemarked", location: "Lyngdal", place: lyngdal },
+      { slug: "jul-2027-12-02", name: "Julemarked", location: "Hasle" },
+    ] });
+    const r = await run();
+    eq(r.errors, [], "rejected: no day is lost");
+    const skodje = agent(venueOf("skodjedagen-2027-05-15")!);
+    eq([skodje.name, skodje.agent_review_status], ["Skodjedagen", "pending_review"], "rejected: one of several stored places does not send a day to the kept venue");
+    eq(venueOf("digernes-2027-05-16"), "digerneset", "rejected: its own name still does");
+    eq(agent(venueOf("vaar-2027-05-15")!).meta.bm_place_slug, "lyngdal", "rejected: a day at a known place goes to that place, not to the kept venue");
+    eq([venueOf("jul-2027-12-01"), venueOf("jul-2027-12-02")], [venueOf("vaar-2027-05-15"), "vinslottet"], "rejected: also when it has the rejected venue's name; without a place the name decides");
+  });
+  await story(async () => {
+    const lyngdal: Place = { ...LENA, slug: "lyngdal", name: "Lyngdal", city: "LYNGDAL", postal: "4580" };
+    addVenue({ id: "vinslottet", name: "Vinslottet på Hasle", type: "bm_venue", status: "confirmed", city: "Oslo", address: "Bøkkerveien 4", postal: "0579" });
+    addVenue({ id: "jul", name: "Julemarked", type: "bm_venue", status: "rejected", meta: { duplicate_of: "vinslottet" } });
+    serve({ places: [...ALL, lyngdal], days: [{ slug: "jul-2027-12-01", name: "Julemarked", location: "Lyngdal", place: lyngdal }] });
+    const r = await run();
+    const at = venueOf("jul-2027-12-01");
+    eq([r.errors, at !== "vinslottet" && agent(at!).meta.bm_place_slug], [[], "lyngdal"], "rejected: the same name at a place known to be another gets its own venue");
+  });
+  // A venue a person confirmed keeps its days, also when it could not be linked.
+  for (const [why, confirmed] of [
+    ["another postcode", [{ postal: "6200" }]],
+    ["two active twins", [{ postal: "6260" }, { postal: "6260" }]],
+    ["a place without a page", [{ city: "Oslo" }]],
+  ] as Array<[string, Partial<Row>[]]>) {
+    await story(async () => {
+      addVenue({ id: "nei", name: "Digernes", type: "bm_venue", status: "rejected", meta: { locations: ["Digerneset"] } });
+      confirmed.forEach((c, i) => addVenue({ id: `ja-${i}`, name: "Digernes", type: "bm_venue", status: "confirmed", ...c }));
+      serve({ days: [{ slug: "digernes-2027-05-15", name: "Digernes", location: "Digerneset", place: DIGERNES }] });
+      const r = await run();
+      eq([venueOf("digernes-2027-05-15"), r.errors], ["ja-0", []], `confirmed: keeps its days beside a rejected one of the same name (${why})`);
+    });
+  }
+
+  // ── A venue that is another place never gets the day ──
+  await story(async () => {
+    const torgA: Place = { ...LENA, slug: "torget-lena", name: "Torget" };
+    const torgB: Place = { ...VINSLOTTET, slug: "torget-oslo", name: "Torget" };
+    const bonde: Place = { ...KAUPANGER, slug: "bondetorget", name: "Bondetorget" };
+    addVenue({ id: "torg-lena", name: "Torget", city: "Lena", meta: { bm_place_slug: "torget-lena" }, address: "x", postal: "2850" });
+    addVenue({ id: "bonde-lena", name: "Bondetorget Lena", city: "Lena", meta: { bm_place_slug: "lena" }, address: "x", postal: "2850" });
+    serve({ places: [torgA, torgB, bonde, LENA], days: [
+      { slug: "torget-2027-05-15", name: "Torget", location: "Torget", place: torgB },
+      { slug: "bonde-2027-05-15", name: "Bondetorget", location: "Bondetorget", place: bonde },
+      { slug: "torget-2027-05-16", name: "Torget", location: "Torget", place: torgA },
+    ] });
+    await run();
+    eq(["torget-2027-05-15", "bonde-2027-05-15"].map((d) => agent(venueOf(d)!).meta.bm_place_slug), ["torget-oslo", "bondetorget"], "another place: the same name, and a name inside its name, are not enough");
+    eq(venueOf("torget-2027-05-16"), "torg-lena", "another place: the venue gets the days of its own");
+  });
+
   // ── AK3: winter ──
   await story(async () => {
     addVenue({ id: "bjerkreim", name: "Bjerkreimsmarken", city: "Vikeså", address: "Vikesågata 57", postal: "4389" });
@@ -278,6 +344,20 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
       ["several_places", "point_is_town_centre", "no_place_found", "postcode_disagrees", "city_disagrees", "several_venues_same_place", "several_venues_same_place"], "the others are reported with their reason");
   });
 
+  await story(async () => {
+    addVenue({ id: "har", name: "Digernes Handelspark", city: "Skodje", address: "Digernes Næringsområde 9", postal: "6260", meta: { bm_place_slug: "digerneset" } });
+    addVenue({ id: "vil-ha", name: "Digerneset", city: "Skodje", address: "Digernes Næringsområde 9", postal: "6260" });
+    addVenue({ id: "ski", name: "Ski", city: "Ski" });
+    addVenue({ id: "lena-1", name: "Lena", city: "Lena", address: "x", postal: "2850", meta: { bm_place_slug: "lena" } });
+    addVenue({ id: "lena-2", name: "Lena torg", city: "Lena", address: "x", postal: "2850", meta: { bm_place_slug: "lena" } });
+    addVenue({ id: "lena-3", name: "Lena", city: "Lena", address: "x", postal: "2850" });
+    serve({ places: [...ALL, { slug: "skien", name: "Skien", street: "Landmannstorget 1", city: "SKIEN", postal: "3724" }], days: [{ slug: "ski-2027-05-15", name: "Vårmarked", location: "Ski" }] });
+    const r = await run();
+    eq(r.places!.links.map((l) => l.agent_id), ["har"], "one place, one venue: neither a second venue nor two stored twins are linked");
+    eq(r.places!.unresolved.map((u) => [u.agent_id, u.reason]).sort(), [["lena-1", "several_venues_same_place"], ["lena-2", "several_venues_same_place"], ["lena-3", "place_has_another_venue"], ["ski", "no_place_found"], ["vil-ha", "place_has_another_venue"]], "one place, one venue: each is reported");
+    eq([agent("ski").address, venueOf("ski-2027-05-15")], [null, "ski"], "Ski does not get Skien's address, and keeps its market day");
+  });
+
   // ── Addresses ──
   await story(async () => {
     addVenue({ id: "tom", name: "Gamlebyen i Fredrikstad", city: null });
@@ -300,6 +380,26 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
     eq(everything() === before, true, "address: a second run changes nothing");
   });
   await story(async () => {
+    addVenue({ id: "uten-postnr", name: "Digerneset", city: "Skodje", address: "Digernes Næringsområde 9", lat: 62.4937, lng: 6.6085, precision: "address" });
+    addVenue({ id: "grovt-punkt", name: "Kaupangermart´n", city: "Koppang", address: "Kjemsjøveien 1", lat: 61.57, lng: 11.05, precision: "city" });
+    addVenue({ id: "annet-postnr", name: "Gamlebyen i Fredrikstad", city: "Fredrikstad", postal: "1601", meta: { bm_place_slug: "gamlebyen-i-fredrikstad" } });
+    serve({});
+    await run();
+    eq([agent("uten-postnr").postal_code, agent("uten-postnr").lat, agent("uten-postnr").geo_precision], ["6260", 62.4937, "address"], "address: a missing postcode beside the same street keeps the exact point");
+    eq([agent("grovt-punkt").postal_code, agent("grovt-punkt").lat], ["2480", null], "address: a rough point is placed again");
+    eq([agent("annet-postnr").address, agent("annet-postnr").postal_code], [null, "1601"], "address: a postcode is not given another postcode's street");
+  });
+  await story(async () => {
+    const lock = { address: { locked: true } };
+    addVenue({ id: "kept", name: "Bjerkreimsmarken", type: "bm_venue", status: "confirmed", city: "Vikeså", address: "Vikesågata 57", postal: "4389" });
+    addVenue({ id: "dup", name: "Bjerkreimsmarknaden", type: "bm_venue", status: "rejected", meta: { locations: ["Bjerkreimsmarken"] }, curated: lock });
+    addVenue({ id: "venter", name: "Kaupangermart´n", type: "bm_venue", status: "pending_review", city: "Koppang", meta: { locations: ["Kaupangermart´n"] }, curated: lock });
+    const before = ["dup", "venter"].map(agent);
+    serve({ days: [{ slug: "k-2027-05-15", name: "Kaupangermart´n", location: "Koppang torg", place: KAUPANGER }] });
+    const r = await run();
+    eq([["dup", "venter"].map(agent), r.places!.duplicates, venueOf("k-2027-05-15")], [before, [], "venter"], "owner: a locked row is neither made a duplicate nor given the places seen, and still gets its day");
+  });
+  await story(async () => {
     addVenue({ id: "eier", name: "Digerneset", city: "Skodje", ...WRONG, claimed: true });
     addVenue({ id: "laast", name: "Lena", city: null, curated: { about: { locked: true } } });
     addVenue({ id: "uleselig", name: "Kaupangermart´n", city: null, curated: "{ikke json" });
@@ -318,6 +418,8 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
     addVenue({ id: "feil", name: "Digerneset", city: "Skodje", ...WRONG });
     setEnrichmentWritePause(getDb(), { vertical: "rfb", enabled: true, reason: "test", set_by: "test" } as any);
     serve({});
+    const dry = await run({ dryRun: true });
+    eq([dry.places!.address_changes.length, dry.notices.some((n) => /skrivepause: 2 adresserettinger ville ikke/.test(n))], [2, true], "write pause: a dry run shows the changes and says that they would not be written");
     const r = await run();
     eq([agent("feil").address, r.places!.address_changes.length], ["Berrvellene 7", 0], "write pause: no address is changed");
     check(r.notices.some((n) => /skrivepause: 2 adresserettinger/.test(n)), "write pause: the answer says so", r.notices);
@@ -349,6 +451,42 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
     const made = venueOf("b-2027-05-15");
     eq(days.map((d) => venueOf(d.slug)), ["kept", made, made, "venter"], "real run: the days go where the plan said");
     eq([real.places!.address_changes.length, real.planned_events ?? null, real.planned_new_venues ?? null], [6, null, null], "real run: the same address changes, and no plan fields");
+  });
+
+  // Correcting stored times reads the source's own pages, by its own fetch.
+  await story(async () => {
+    const slug = "digerneset-2027-05-15";
+    const lokallag: Record<string, string> = {
+      "/lokallag": `<a href="/lokallag/more-og-romsdal"><p class="font-semibold leading-tight line-clamp-1">Møre og Romsdal</p></a>`,
+      "/lokallag/more-og-romsdal": `<a href="/markeder/${slug}"><p class="text-base font-bold text-muted-foreground">11:00<!-- --> – <!-- -->16:00</p><h3 class="font-semibold tracking-tight line-clamp-1 text-lg">Digerneset</h3><span class="line-clamp-1">Digerneset, SKODJE</span></a>`,
+    };
+    addVenue({ id: "digernes", name: "Digerneset", city: "Skodje", address: "Digernes Næringsområde 9", postal: "6260" });
+    serve({ days: [{ slug, name: "Digerneset", location: "Digerneset", place: DIGERNES }] });
+    await run();
+    const start = () => (getDb().prepare("SELECT start_at FROM bm_market_events WHERE event_slug = ?").get(slug) as { start_at: string }).start_at;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: unknown) => {
+      const page = lokallag[String(input).slice(HOST.length)];
+      return page ? new Response(page) : new Response("ikke funnet", { status: 404 });
+    }) as typeof fetch;
+    try {
+      const before = everything();
+      const dry = await run({ dryRun: true, correctTimes: true });
+      eq([dry.event_times_corrected, everything() === before], [1, true], "dry run: a wrong time is counted, not corrected");
+      const real = await run({ correctTimes: true });
+      eq([real.event_times_corrected, start().slice(11, 16)], [1, "11:00"], "real run: it is corrected");
+    } finally { globalThis.fetch = realFetch; }
+  });
+
+  // ── A run writes everything or nothing ──
+  await story(async () => {
+    addVenue({ id: "bjerkreim", name: "Bjerkreimsmarken", city: "Vikeså", address: "Vikesågata 57", postal: "4389" });
+    addVenue({ id: "feil", name: "Digerneset", city: "Skodje", ...WRONG });
+    getDb().exec("CREATE TRIGGER stopp BEFORE UPDATE ON agent_knowledge BEGIN SELECT RAISE(ABORT, 'stopp'); END");
+    serve({ days: [{ slug: "x-2027-05-15", name: "Nytt marked", location: "Et nytt sted" }] });
+    const before = everything();
+    const error = await run().then(() => null, (e) => String(e?.message ?? e));
+    eq([/stopp/.test(error ?? ""), everything() === before], [true, true], "a run that fails halfway leaves nothing behind");
   });
 
   // ── When the source does not answer ──
@@ -408,6 +546,8 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
       eq((await post("/scrape", { dryRun: true }, null)).status, 403, "route: the key is needed");
       const before = everything();
       for (const bad of ["true", 1, null]) eq((await post("/scrape", { dryRun: bad })).status, 400, `route: dryRun ${JSON.stringify(bad)} is refused, not run`);
+      for (const q of ["?dryRun=1", "?dryRun=true", "?dry_run=1&async=1"]) eq((await post(`/scrape${q}`)).status, 400, `route: ${q} is refused, not run`);
+      eq([(await post("/scrape", { dry_run: true })).status, everything() === before], [400, true], "route: so is dry_run in the body, and nothing is written");
       const dry = await post("/scrape", { dryRun: true, correctTimes: false });
       eq([dry.status, dry.body.dry_run, everything() === before], [200, true, true], "route: a dry run answers with the plan and writes nothing");
 

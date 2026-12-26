@@ -62,8 +62,10 @@ router.post("/scrape", async (req: Request, res: Response) => {
   const useRenderWorker = body.useRenderWorker === true;
   const correctTimes = body.correctTimes !== false; // PR-125: default on
   // Refused, not guessed: { dryRun: "true" } must never become a real run.
-  if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") {
-    res.status(400).json({ success: false, error: "dryRun må være true eller false (uten anførselstegn)" });
+  // Nor may ?dryRun=1 or { dry_run: true }.
+  const misplaced = [...Object.keys(req.query), ...Object.keys(body).filter(k => k !== "dryRun")].some(k => /^dry[_-]?run$/i.test(k));
+  if (misplaced || (body.dryRun !== undefined && typeof body.dryRun !== "boolean")) {
+    res.status(400).json({ success: false, error: "dryRun må stå i JSON-kroppen som true eller false: { \"dryRun\": true }" });
     return;
   }
   const dryRun = body.dryRun === true;

@@ -53,6 +53,7 @@ import {
   extractJsonLdBlocks,
   fetchPlaceDetails,
   fetchPlaceListing,
+  onlyStoredPlace,
   parseVenueMeta,
   placeNameKey,
   placeSlugFromUrl,
@@ -263,10 +264,8 @@ function matchEvent(record: BmEventRecord, ctx: MatchContext): BmEventMatch {
 
   // ── 1b. A rejected duplicate sends its market days to the venue that was kept ──
   const rejected = rejectedPlacesFor(record, placeSlug, ctx);
-  for (const r of rejected) {
-    const kept = ctx.index?.redirectOf(r.id) ?? resolveKeptVenue(db, r.id);
-    if (kept) return { agent_id: kept, match_type: "venue_exact" };
-  }
+  const kept = rejected.find(r => r.kept)?.kept;
+  if (kept) return { agent_id: kept, match_type: "venue_exact" };
 
   // ── 2. venue_fuzzy: Norwegian-aware substring scoring ──
   // Pull all venue agents in the BM tree (parent_umbrella_id under the
@@ -407,22 +406,22 @@ export async function getOrCreateBmVenueAgent(
   return getOrCreateBmVenue(record, null, directContext());
 }
 
+/** What a venue made for this event is called. */
+const eventVenueName = (record: BmEventRecord): string => (record.event_name || record.location_text || "").trim();
+
 function getOrCreateBmVenue(record: BmEventRecord, placeSlug: string | null, ctx: MatchContext): string | null {
   const db = getDb();
-  const nameCandidate = (record.event_name || record.location_text || "").trim();
+  const nameCandidate = eventVenueName(record);
   if (!nameCandidate) return null;
   const slug = slugify(nameCandidate);
   if (!slug || slug.length < 2) return null;
 
   // The place decides who is who (matchEvent, step 0). The name counts only
   // for a venue that is not known to be another place.
-  const existing = (db.prepare(
-    "SELECT id FROM agents WHERE LOWER(name) = LOWER(?) AND umbrella_type = \'bm_venue\' AND agent_review_status IS NOT \'rejected\' ORDER BY rowid"
-  ).all(nameCandidate) as Array<{ id: string }>).find(r => !ctx.index?.isOtherPlace(r.id, placeSlug));
-
+  const existing = venueNamed(nameCandidate, placeSlug, ctx);
   if (existing) {
-    noteSeen(existing.id, record, placeSlug, ctx);
-    return existing.id;
+    noteSeen(existing, record, placeSlug, ctx);
+    return existing;
   }
 
   if (ctx.dryRun) {
@@ -484,9 +483,21 @@ function getOrCreateBmVenue(record: BmEventRecord, placeSlug: string | null, ctx
   }
 }
 
-// Rejected bm_venue rows that are this event's place: the same place slug, or
-// the same name or stored place text when no slug says otherwise.
-function rejectedPlacesFor(record: BmEventRecord, placeSlug: string | null, ctx: MatchContext): Array<{ id: string }> {
+// bm_venue rows with this name that were not rejected, and that are not known
+// to be another place.
+function venueNamed(name: string, placeSlug: string | null, ctx: MatchContext, activeOnly = false): string | null {
+  const rows = getDb().prepare(
+    `SELECT id FROM agents WHERE LOWER(name) = LOWER(?) AND umbrella_type = 'bm_venue' AND agent_review_status IS NOT 'rejected'${activeOnly ? " AND is_active = 1" : ""} ORDER BY rowid`
+  ).all(name) as Array<{ id: string }>;
+  return rows.find(r => !ctx.index?.isOtherPlace(r.id, placeSlug))?.id ?? null;
+}
+
+// Rejected bm_venue rows that are this event's place, and the venue that was
+// kept instead (null when there is none). The same place slug; when no slug
+// decides, the same name, or the one place its market days were at.
+function rejectedPlacesFor(record: BmEventRecord, placeSlug: string | null, ctx: MatchContext): Array<{ id: string; kept: string | null }> {
+  // A person confirmed a venue with the event's own name: it is no rejected place.
+  if (venueNamed(eventVenueName(record), placeSlug, ctx, true)) return [];
   const rows = getDb().prepare(
     "SELECT id, name, bm_venue_meta FROM agents WHERE umbrella_type = 'bm_venue' AND agent_review_status = 'rejected' ORDER BY rowid"
   ).all() as Array<{ id: string; name: string; bm_venue_meta: string | null }>;
@@ -495,9 +506,10 @@ function rejectedPlacesFor(record: BmEventRecord, placeSlug: string | null, ctx:
   return rows.filter(r => {
     if (placeSlug && ctx.index?.slugOfVenue(r.id)) return !ctx.index.isOtherPlace(r.id, placeSlug);
     if (nameKey && placeNameKey(r.name) === nameKey) return true;
-    const locations: unknown = parseVenueMeta(r.bm_venue_meta)?.locations;
-    return !!locationKey && Array.isArray(locations) && locations.some(l => typeof l === "string" && placeNameKey(l) === locationKey);
-  });
+    return !!locationKey && onlyStoredPlace(parseVenueMeta(r.bm_venue_meta)) === locationKey;
+  }).map(r => ({ id: r.id, kept: ctx.index?.redirectOf(r.id) ?? resolveKeptVenue(getDb(), r.id) }))
+    // Kept at a place that is known to be another one: then the event is not at the rejected place either.
+    .filter(r => !r.kept || !ctx.index?.isOtherPlace(r.kept, placeSlug));
 }
 
 // Track the names, places and market days seen for a bm_venue. A venue without
@@ -630,10 +642,10 @@ export async function runBmEventsScraper(opts?: {
   const work = () => {
     const venues = readBmVenueRows(db);
     const plan = planBmPlaces({ venues, places, details: loaded.details });
-    if (!dryRun && plan.address_changes.length > 0
+    if (plan.address_changes.length > 0
         && enrichmentWritePauseBlockForAgents(getDb, [...new Set(plan.address_changes.map(c => c.agent_id))])) {
-      result.notices.push(`skrivepause: ${plan.address_changes.length} adresserettinger er ikke skrevet`);
-      plan.address_changes = [];
+      result.notices.push(`skrivepause: ${plan.address_changes.length} adresserettinger ${dryRun ? "ville ikke blitt" : "er ikke"} skrevet`);
+      if (!dryRun) plan.address_changes = [];
     }
     if (!dryRun) applyBmPlacePlan(db, plan, venues);
     result.places = { ...plan, listed: places.length, pages_read: loaded.details.size };

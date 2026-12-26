@@ -154,7 +154,7 @@ export function parsePlaceListing(html: string): BmPlaceRef[] {
       if (slug && name && !bySlug.has(slug)) bySlug.set(slug, { slug, name });
     }
     if (!Number.isInteger(expected) || expected < 1) throw new Error("place listing has no usable numberOfItems");
-    if (bySlug.size * 2 < expected) throw new Error(`place listing gave ${bySlug.size} of ${expected} places`);
+    if (bySlug.size < expected * 0.95) throw new Error(`place listing gave ${bySlug.size} of ${expected} places`);
     return [...bySlug.values()];
   }
   throw new Error("place listing has no ItemList JSON-LD");
@@ -238,10 +238,24 @@ function untouchableReason(r: BmVenueRow): string | null {
 
 // ─── Matching ───────────────────────────────────────────────────────────────
 
-/** One spelling for a place name: «BM Sæbø» = «Sæbø», «Åpen gård på Lista» = «Åpen gård Lista». */
+/**
+ * One spelling for a place name: «BM Sæbø» = «Sæbø», «Digernes» = «Digerneset»,
+ * «Åpen gård på Lista» = «Åpen gård Lista». A short word keeps its ending:
+ * Ski is not Skien, and Voll is not Vollan.
+ */
 export function placeNameKey(name: string | null | undefined): string {
   const bare = normaliseForMatch(name ?? "").replace(/^bm\s+/, "").replace(/(^|\s)(?:pa|i)(?=\s)/g, " ");
-  return normaliseBmLocation(bare);
+  return bare.split(" ").filter(Boolean).map((word) => {
+    const stem = normaliseBmLocation(word);
+    return stem.length >= 5 ? stem : word;
+  }).join(" ");
+}
+
+/** The one place a row's market days were at, as a name key. Null when none is stored, or several. */
+export function onlyStoredPlace(meta: Record<string, any> | null): string | null {
+  const texts = [...(Array.isArray(meta?.locations) ? meta.locations : []), meta?.first_location_text].filter((t) => typeof t === "string");
+  const keys = new Set(texts.map(placeNameKey).filter(Boolean));
+  return keys.size === 1 ? [...keys][0] : null;
 }
 
 function ourNameKeys(r: BmVenueRow): string[] {
@@ -250,10 +264,7 @@ function ourNameKeys(r: BmVenueRow): string[] {
   const noParen = r.name.replace(/\s*\([^)]*\)\s*$/, "");
   if (noParen !== r.name && r.city && placeNameKey(noParen) === placeNameKey(r.city)) keys.add(placeNameKey(noParen));
   // The stored place text is the source's own name. A row seen at two places is neither.
-  const meta = parseVenueMeta(r.bm_venue_meta) ?? {};
-  const texts = [...(Array.isArray(meta.locations) ? meta.locations : []), meta.first_location_text].filter((t) => typeof t === "string");
-  const located = new Set<string>(texts.map(placeNameKey).filter(Boolean));
-  if (located.size === 1) keys.add([...located][0]);
+  keys.add(onlyStoredPlace(parseVenueMeta(r.bm_venue_meta)) ?? "");
   keys.delete("");
   return [...keys];
 }
@@ -552,8 +563,11 @@ export function applyBmPlacePlan(db: Db, plan: BmPlacePlan, venues: BmVenueRow[]
     const address = changes.find((c) => c.field === "address");
     const postal = changes.find((c) => c.field === "postal_code");
     const city = changes.find((c) => c.field === "city");
+    const r = rows.get(id);
     // The point belonged to the old address. The geocode worker places the row again.
-    const inv = geocodeInvalidationFor(db, id, address && { val: address.new_value }, postal && { val: postal.new_value }, "bm-market-places");
+    // A postcode that was missing beside the same street moves nothing.
+    const samePoint = !address && postal?.reason === "fill_empty" && r?.geo_precision === "address";
+    const inv = geocodeInvalidationFor(db, id, address && { val: address.new_value }, postal && !samePoint ? { val: postal.new_value } : undefined, "bm-market-places");
     if (address || postal) {
       db.prepare("INSERT OR IGNORE INTO agent_knowledge (agent_id) VALUES (?)").run(id);
       if (address) db.prepare("UPDATE agent_knowledge SET address = ? WHERE agent_id = ?").run(address.new_value, id);
@@ -564,7 +578,6 @@ export function applyBmPlacePlan(db: Db, plan: BmPlacePlan, venues: BmVenueRow[]
     if (agentUpdates.length > 0) {
       db.prepare(`UPDATE agents SET ${agentUpdates.map((u) => `${u.col} = ?`).join(", ")} WHERE id = ?`).run(...agentUpdates.map((u) => u.val), id);
     }
-    const r = rows.get(id);
     const oldPoint = inv.invalidated
       ? `; geocode reset (old lat=${r?.lat ?? "null"} lng=${r?.lng ?? "null"} geo_precision=${r?.geo_precision ?? "null"} geocode_source=${r?.geocode_source ?? "null"})`
       : "";
