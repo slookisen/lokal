@@ -58637,9 +58637,9 @@ runSerial(async () => {
 runSerial(async () => {
   console.log("\n── Opplevagent «Bank på»: the texts and the pages ──");
   for (const [label, run] of [
+    ["opplevagent-enkle-sider", async () => (require("../src/routes/opplevagent-enkle-sider.test") as typeof import("../src/routes/opplevagent-enkle-sider.test")).runOpplevagentEnkleSiderTests({ log: false })],
     ["opplevagent-bankpaa-tekster", async () => (require("../src/routes/opplevagent-bankpaa-tekster.test") as typeof import("../src/routes/opplevagent-bankpaa-tekster.test")).runOpplevagentBankpaaTeksterTests({ log: false })],
     ["opplevagent-bankpaa", async () => (require("../src/routes/opplevagent-bankpaa.test") as typeof import("../src/routes/opplevagent-bankpaa.test")).runOpplevagentBankpaaTests({ log: false })],
-    ["opplevagent-enkle-sider", async () => (require("../src/routes/opplevagent-enkle-sider.test") as typeof import("../src/routes/opplevagent-enkle-sider.test")).runOpplevagentEnkleSiderTests({ log: false })],
   ] as const) {
     try {
       const r = await run();
