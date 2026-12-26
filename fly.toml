@@ -253,8 +253,10 @@ primary_region = 'arn'
   #     Google, Bing and Apple up in DNS;
   #   - CCBot gets no e-mail;
   #   - whoever opens the hidden page /kontakt-arkiv, which robots.txt closes
-  #     for every robot, gets no e-mail for 24 hours.
-  # Phone, website and the rest of the profile are as before. Counters are in
+  #     for every robot, gets no e-mail for 24 hours (not a verified AI reader,
+  #     and not a fetch another website set off in a visitor's browser).
+  # Phone and website are as before; an e-mail address inside the clinic's own
+  # text is withheld with the rest. Counters are in
   # memory (salted hash, never the IP address), so a restart clears them; no
   # database change. Withheld answers are logged as `email_reveal_withheld`.
   # On for 'on', '1' or 'true' (services/email-reveal-guard.ts). A Fly secret

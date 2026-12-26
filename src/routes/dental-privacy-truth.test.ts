@@ -212,7 +212,7 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
         "guard off: «bare» stands and the guard paragraph is absent");
       const on = page("1");
       assertTrue(on.includes("Serveren teller hvor mange klinikkers e-postadresse som er vist til samme IP-adresse den siste timen.") &&
-        on.includes("Telleren ligger i minnet og lagrer ikke IP-adressen, bare en kode laget av den.") &&
+        on.includes("Telleren ligger i minnet. Den husker hvilke klinikker det gjelder, og en kode laget av IP-adressen, men ikke selve IP-adressen.") &&
         on.includes("viser vi normalt ingen e-postadresser til den IP-adressen i inntil 24 timer") &&
         on.includes("Når noen åpner den skjulte siden, eller en adresse holdes tilbake, skriver vi koden i serverloggen. Holdes en adresse tilbake, skriver vi også inntil fem av klinikkene det gjaldt."),
         "guard on: the paragraph describes the count, the 24-hour block and the log line");
