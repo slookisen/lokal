@@ -4,7 +4,7 @@
 // Nothing moves by itself: it draws while something is on its way somewhere, and then rests.
 import { decodeHeights } from "../kart3d/hoyde.js";
 import { DROP_F, DROP_V, LAND_F, LAND_V, TABLE_F } from "./glasur.js";
-import { between, clamp, ease, matrix, place, project, shotFor, smooth, STILLS, STILL_FOV, toward } from "./kamera.js";
+import { between, clamp, ease, groundAt, matrix, place, project, shotFor, smooth, STILLS, STILL_FOV, toward } from "./kamera.js";
 import HEIGHTS from "./data/hoyde.bin";
 import LIGHT from "./data/lys.webp";
 import SHAPE from "./data/form.webp";
@@ -335,6 +335,17 @@ export async function mountMap(canvas, { frame, kind = "bred", light = false, ca
       let best = -1, least = reach;
       drops.forEach((d, i) => { const [px, py] = project(view, [d.x, d.y, d.z + 0.01], width, height); const far = Math.hypot(px - x, py - y); if (far < least) { least = far; best = i; } });
       return best < 0 ? -1 : drops[best].i;
+    },
+    /** Every drop within `reach` pixels: their numbers. */
+    dropsAt(x, y, reach) {
+      const view = matrix(shot, { width, height, ...lens });
+      return drops.filter((d) => { const [px, py] = project(view, [d.x, d.y, d.z + 0.01], width, height); return Math.hypot(px - x, py - y) < reach; }).map((d) => d.i);
+    },
+    /** What lies under a point on the canvas: { at: [lat, lng], perKm }, `perKm` pixels to the kilometre there. */
+    landAt(x, y) {
+      const view = matrix(shot, { width, height, ...lens });
+      const at = groundAt(view, x, y, width, height);
+      return at && { at, perKm: lens.f / shot.r / 100 };
     },
     dropPlace(i) { const d = drops.find((x) => x.i === i); if (!d) return null; return project(matrix(shot, { width, height, ...lens }), [d.x, d.y, d.z + 0.03], width, height); },
   };

@@ -1,6 +1,7 @@
 // The front page: the search answers on the map, «Nær meg», and the tooth one can turn. Without this the search field
 // goes to /sok, the names on the map to their pages, and the tooth is a picture.
-import { $, $$, calm, canLive, el, km, menu, mostOf, onMap, phone, profilePath } from "./felles.js";
+import { gatekart } from "./apne.js";
+import { $, $$, callLink, calm, canLive, el, km, menu, mostOf, onMap, phone, profilePath } from "./felles.js";
 
 menu();
 const hero = $(".f-hero");
@@ -14,6 +15,14 @@ const nearButton = $(".naer");
 const text = JSON.parse($("#f-tekst").textContent);
 const say = (template, ...values) => values.reduce((t, v) => t.replace("%", v), template);
 const number = (n) => n.toLocaleString("nb");
+
+// The street map shows what the front page shows: a search, else every clinic.
+const streetButton = $("[data-gatekart]", hero);
+let heading = ""; // what was asked for, as the answer says it
+const streets = gatekart(streetButton, {
+  box: () => $(".f-scene").getBoundingClientRect(),
+  choice: () => { const what = asked(); const all = JSON.parse(streetButton.dataset.gatekart); return what ? { tittel: heading || what.q || all.tittel, valg: String(new URLSearchParams(what)) } : all; },
+});
 
 let map = null;
 let mapFor = null; // «bred» or «hoy»: which still the live map lies on
@@ -63,33 +72,32 @@ function under(e, reach) {
   const b = canvas.getBoundingClientRect();
   return map ? map.dropAt(e.clientX - b.x, e.clientY - b.y, reach) : -1;
 }
+/** On a wide screen the words lie to the left on the same canvas: a press beside them is not a press on the map. */
+const onWords = (e) => !phone() && e.clientX < innerWidth * 0.5;
 canvas.addEventListener("pointermove", (e) => {
   if (e.pointerType === "touch") return;
   const i = under(e, 15);
-  canvas.style.cursor = i < 0 ? "" : "pointer";
+  canvas.style.cursor = i >= 0 ? "pointer" : streets && !onWords(e) ? "zoom-in" : "";
   mark(i);
 });
 canvas.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") mark(-1); });
 canvas.addEventListener("click", (e) => {
   const touch = e.pointerType === "touch" || phone();
   const i = under(e, touch ? 26 : 15);
+  if (streets && !map) { if (!onWords(e)) streets.open(); return; } // the still picture, before the live map or without it
+  if (streets) {
+    const b = canvas.getBoundingClientRect();
+    const at = [e.clientX - b.x, e.clientY - b.y];
+    // Bare land, or gold so close together that one cannot say which: the street map.
+    const crowd = map.dropsAt(...at, touch ? 16 : 8);
+    if (i < 0 ? !onWords(e) : crowd.length > 2) { mark(-1); streets.open(map.landAt(...at), crowd.map((n) => found[n].slice(0, 2))); return; }
+  }
   // On a phone the first press says which clinic it is, the next one opens it.
   if (touch && i !== marked) { mark(i); return; }
   if (i >= 0) location.href = profilePath(found[i][3], found[i][4]);
 });
 
 // ─── The answer ─────────────────────────────────────────────
-const PHONE = "M3.5 2A1.5 1.5 0 0 0 2 3.5v.5C2 9.3 6.7 14 12 14h.5A1.5 1.5 0 0 0 14 12.5v-1.38a1 1 0 0 0-.72-.96l-2.38-.67a1 1 0 0 0-1.08.42l-.66 1C8.07 10.32 5.68 7.93 5.09 6.84l1-.66A1 1 0 0 0 6.51 5.1L5.84 2.72A1 1 0 0 0 4.88 2H3.5Z";
-function callLink(phoneNumber) {
-  if (!phoneNumber) return null;
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  for (const [k, v] of [["viewBox", "0 0 16 16"], ["width", "15"], ["height", "15"], ["aria-hidden", "true"]]) svg.setAttribute(k, v);
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("d", PHONE); path.setAttribute("fill", "currentColor");
-  svg.append(path);
-  return el("a", { class: "ring", href: `tel:${phoneNumber.replace(/[^+\d]/g, "")}` }, svg, phoneNumber);
-}
-
 function row({ name, href, where, badges, call, i, extra }) {
   const li = el("li", { "data-i": i },
     el("a", { class: "navn", href }, name),
@@ -150,7 +158,7 @@ async function search(what, { push = true } = {}) {
     if (!answer.ok) throw new Error(String(answer.status));
     const a = await answer.json();
     if (mine !== turn) return;
-    field.value = a.sporring;
+    field.value = heading = a.sporring;
     if (push) history.pushState(null, "", `/?${new URLSearchParams(what)}`);
     note.textContent = "";
     const lines = [];

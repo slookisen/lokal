@@ -139,7 +139,7 @@ export async function runDentalPrivacyTruthTests(opts: { log?: boolean } = {}): 
     "the page says clicks on to the clinic are counted with the pseudonymous visit ID, not deleted automatically");
   assertTrue(/profileLinkRedirectHandler\(\["klinikk"\]\)/.test(dentalSrc) && /profileLinkBeaconAttrs\("klinikk"/.test(dentalSrc),
     "code: clinic pages count clicks (redirect + beacon), as the page says");
-  assertTrue(/Sist oppdatert: 2026-12-12/.test(text), "updated date is 2026-12-12");
+  assertTrue(/Sist oppdatert: 2026-12-26/.test(text), "updated date is 2026-12-26");
   // 7. Offsite backups (dev-request 2026-12-04-dental-personvern-nevner-backup-og-guidebook-ferskhet, S1).
   const offsiteSrc = read("..", "services", "offsite-backup.ts");
   assertTrue(/OFFSITE_VERTICALS = \["rfb", "dental", "experiences"\]/.test(offsiteSrc) && /selectBackupsToDelete\(objects: S3Object\[\], keepDays = 7, keepWeeks = 4\)/.test(offsiteSrc),

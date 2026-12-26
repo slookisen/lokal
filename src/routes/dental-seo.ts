@@ -93,7 +93,7 @@ import { shownPostnummer, kommuner2024 } from "../services/norway-postnummer";
 import { resolveFylke2024 } from "../services/fylke-2024-migration";
 // dev-request 2026-10-16-finn-tannlege-landingssider (F1-S1/F1-S2): page size,
 // page-nav window and the static pages' text dates.
-import { DENTAL_EMERGENCY_NOTICE, DENTAL_LANDING_CONFIG, DENTAL_LANDING_FACETS, DENTAL_STATIC_PAGE_DATES, type DentalLandingFacet } from "../config/dental-landing";
+import { DENTAL_EMERGENCY_NOTICE, DENTAL_LANDING_CONFIG, DENTAL_LANDING_FACETS, DENTAL_STATIC_PAGE_DATES, findDentalLandingFacet, type DentalLandingFacet } from "../config/dental-landing";
 import { getDentalAreaFacts, sumAreaCounts, buildDentalAreaLanding, type DentalAreaLanding, type DentalAreaCounts, type DentalAreaScope, type DentalKommuneFacts } from "../services/dental-area-facts";
 // A2A dev-request 2026-10-16-finn-tannlege-fasettsider (F1-S4a): the facet
 // pages /sted/<sted>/<fasett> and /fylke/<fylke>/<fasett>, their sitemap URLs
@@ -106,6 +106,7 @@ import {
   dentalFacetLinksHtml,
   dentalEmergencyNoticeHtml,
   type DentalLandingPlace,
+  publishedFacetCounts,
 } from "./dental-landing";
 // A2A dev-request 2026-10-08-juridisk-info-nettsteder-agentplatform-as (+T1–T3):
 // footer line, /kontakt facts, /personvern controller, JSON-LD parentOrganization
@@ -148,9 +149,10 @@ import {
 import { COMPANY_INFO } from "../config/company-info";
 // The new look (A2A dev-request 2026-12-25-finn-tannlege-porselen-ny-nettside),
 // off by default: isDentalDesignV2Enabled() false = every page as before.
-import { isDentalDesignV2Enabled } from "../services/dental-design-flags";
+import { isDentalDesignV2Enabled, isDentalGatekartEnabled } from "../services/dental-design-flags";
 import { dentalV2Card, dentalV2Footer, dentalV2Head, dentalV2ListPage, dentalV2Nav, type CardParts } from "./dental-v2";
 import { dentalForsideV2, FORSIDE_CSS } from "./dental-v2-forside";
+import { DENTAL_GATEKART_TEKST } from "./dental-v2-tekster";
 import { dentalV2Profile, dentalV2SearchForm, dentalV2Text } from "./dental-v2-sider";
 import { registerDentalForKlinikker } from "./dental-for-klinikker";
 import { porselenFile } from "./porselen-fil";
@@ -1578,23 +1580,16 @@ router.get("/api/traffic-stats", (_req: Request, res: Response) => {
  */
 export const DENTAL_ACUTE_FILTER_LABEL = "Akutthjelp";
 
-// generalLimiter on the route, like /sok in seo.ts and experiences-seo.ts
-// (dev-request 2026-10-17-integrasjonstest-oppfolging, I-T revision). The
-// finn-tannlege.com host gate in src/index.ts hands every non-API path to this
-// router before any limiter mount, so this free-text search — a count, a page
-// of rows and the specialty list per request, any ?side= — had none. Same
-// shared instance and quota as the other /sok pages; dentalLimiter stays the
-// /api/tannlege quota for the enrichment workers.
-router.get("/sok", generalLimiter, (req: Request, res: Response) => {
-  const searchStarted = Date.now();
+/** What /sok reads from its address. */
+function readSok(query: Request["query"]) {
   // Slice I-Y: at most MAX_FREE_TEXT_CHARS of `q` are read (search, log, the
   // search box), cut at a word boundary (utils/free-text.ts).
-  const q = capFreeText(String(req.query.q || "").trim());
-  const fylke = String(req.query.fylke || "").trim();
-  const spesialitet = String(req.query.spesialitet || "").trim();
-  const helfo = req.query.helfo === "1";
-  const akutt = req.query.akutt === "1";
-  const kjede = String(req.query.kjede || "").trim();
+  const q = capFreeText(String(query.q || "").trim());
+  const fylke = String(query.fylke || "").trim();
+  const spesialitet = String(query.spesialitet || "").trim();
+  const helfo = query.helfo === "1";
+  const akutt = query.akutt === "1";
+  const kjede = String(query.kjede || "").trim();
 
   // The form's own fields win over what the parser reads out of `q`
   // (dev-request 2026-10-16-tannlege-sok-naturlig-sprak, S3).
@@ -1604,18 +1599,57 @@ router.get("/sok", generalLimiter, (req: Request, res: Response) => {
   if (helfo) explicit.helfo_agreement = "true";
   if (akutt) explicit.acute_vakt = 1; // the public store reads this as the akutt claim on the card (S2b)
   if (kjede) explicit.chain_brand = kjede;
+  return { q, fylke, spesialitet, helfo, akutt, kjede, explicit };
+}
+
+const planSok = (q: string, explicit: Record<string, unknown>): DentalSearchPlan => planDentalSearch({
+  query: q,
+  explicit,
+  gazetteer: () => getDentalSearchGazetteer(listPoststeder),
+  count: (f) => countPublicDentalAgents(f as any),
+});
+
+/**
+ * The clinics of a list page, for the street map that opens from it (routes/
+ * dental-kart.ts): the filter the page itself lists, all its pages together.
+ * The page says which in ListPageParts.kart: `sted=`, `kommune=`, `fasett=`
+ * with `sted=` or `fylke=`, else what /sok reads. Undefined when there is no
+ * such page.
+ */
+export function dentalMapSelection(query: Request["query"]): ListFilter | undefined {
+  const said = (key: string): string => (typeof query[key] === "string" ? query[key].trim() : "");
+  const sted = said("sted").toLowerCase();
+  if (said("fasett")) {
+    const facet = findDentalLandingFacet(said("fasett").toLowerCase());
+    const place = sted ? findStedLandingPlace(sted) : findFylkeLandingPlace(said("fylke"));
+    return place && facet && publishedFacetCounts(place, facet) ? { ...place.filter, ...facet.filter } : undefined;
+  }
+  if (sted) { const group = findStedGroup(sted); return group && stedFilter(group); }
+  if (said("kommune")) {
+    const page = resolveDentalKommunePage(said("kommune").toLowerCase());
+    return page.kind === "page" ? { postnummer_in: page.facts.postnumre } : undefined;
+  }
+  const { q, explicit } = readSok(query);
+  return planSok(q, explicit).filter as ListFilter;
+}
+
+// generalLimiter on the route, like /sok in seo.ts and experiences-seo.ts
+// (dev-request 2026-10-17-integrasjonstest-oppfolging, I-T revision). The
+// finn-tannlege.com host gate in src/index.ts hands every non-API path to this
+// router before any limiter mount, so this free-text search — a count, a page
+// of rows and the specialty list per request, any ?side= — had none. Same
+// shared instance and quota as the other /sok pages; dentalLimiter stays the
+// /api/tannlege quota for the enrichment workers.
+router.get("/sok", generalLimiter, (req: Request, res: Response) => {
+  const searchStarted = Date.now();
+  const { q, fylke, spesialitet, helfo, akutt, kjede, explicit } = readSok(req.query);
 
   let agents: DentalAgentRow[] = [];
   let total = 0;
   let tolkning: DentalSearchTolkning | null = null;
   let filter: DentalSearchPlan["filter"] | null = null;
   try {
-    const plan = planDentalSearch({
-      query: q,
-      explicit,
-      gazetteer: () => getDentalSearchGazetteer(listPoststeder),
-      count: (f) => countPublicDentalAgents(f as any),
-    });
+    const plan = planSok(q, explicit);
     tolkning = plan.tolkning;
     total = plan.count;
     filter = plan.filter;
@@ -1694,6 +1728,7 @@ router.get("/sok", generalLimiter, (req: Request, res: Response) => {
     cards: resultCards,
     listLabel: "Søkeresultater",
     after: paginationHtml(page, totalPages, baseUrl),
+    kart: filterParams.toString(),
   }) : `
 <main>
   <div class="search-wrap">
@@ -2439,6 +2474,7 @@ function renderClinicProfile(
     row: stored,
     name: klinikknavn(agent.navn),
     place: profileLoc,
+    card: clinicCardParts(stored),
     badges: badges.join(""),
     call: callBtn,
     book: bookBtn,
@@ -2770,6 +2806,7 @@ router.get("/fylke/:fylke", (req: Request, res: Response) => {
     cards: agents.length > 0 ? agents.map(clinicCard).join("") : `<div class="empty-state"><h3>Ingen klinikker funnet</h3></div>`,
     listLabel: `Tannleger i ${matchedFylke.fylke}`,
     after: paginationHtml(page, totalPages, baseUrl) + landing.faqHtml + dentalFacetLinksHtml(fylkePlace) + poststedChips,
+    kart: new URLSearchParams({ fylke: matchedFylke.fylke }).toString(),
   }) : `
 <main>
   <div class="profile-header">
@@ -3686,7 +3723,8 @@ router.get("/personvern", (_req: Request, res: Response) => {
   // AI-answer marker (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6). 2026-11-11:
   // clicks on to the clinic (dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, S4). 2026-12-12:
   // offsite Tigris backups + retention disclosed (dev-request 2026-12-04-dental-personvern-nevner-backup-og-guidebook-ferskhet, S1).
-  const updatedDate = "2026-12-12";
+  // 2026-12-26: the street map, whose pictures the browser gets from Kartverket (dev-request 2026-12-26-finn-tannlege-gatekart).
+  const updatedDate = "2026-12-26";
   const html = `
 <main>
   <div class="content-page">
@@ -3742,7 +3780,8 @@ router.get("/personvern", (_req: Request, res: Response) => {
       <li><strong>Cloudflare (Turnstile)</strong> &mdash; spamsjekk på kontaktskjemaet. Når du åpner kontaktsiden, lastes skriptet fra Cloudflare, og nettleserinformasjon og IP-adresse kan bli behandlet av Cloudflare, et amerikansk selskap.</li>
       <li><strong>Anthropic (API)</strong> &mdash; en språkmodell brukes til å vurdere om en oppføring i katalogen faktisk er en tannlegeklinikk. Modellen mottar opplysninger fra Brreg (foretaksnavn, næringskode, organisasjonsform og nettadresse); for enkeltpersonforetak kan foretaksnavnet være personens navn. Anthropic er et amerikansk selskap.</li>
       <li><strong>Tigris</strong> &mdash; lagring av sikkerhetskopier av databasen, levert via Fly.io. Tigris er et amerikansk selskap.</li>
-      <li><strong>Google (Gmail) og Resend</strong> &mdash; e-postkorrespondanse, blant annet henvendelser til og svar fra kontakt@finn-tannlege.com. Begge er amerikanske selskaper.</li>
+${isDentalGatekartEnabled() ? `      <li><strong>Kartverket</strong> &mdash; ${escapeHtml(DENTAL_GATEKART_TEKST.personvern)}</li>
+` : ""}      <li><strong>Google (Gmail) og Resend</strong> &mdash; e-postkorrespondanse, blant annet henvendelser til og svar fra kontakt@finn-tannlege.com. Begge er amerikanske selskaper.</li>
     </ul>
     <p>Bruken av Cloudflare, Anthropic, Tigris, Google og Resend innebærer at personopplysninger kan bli overført til og behandlet i <strong>USA, utenfor EU/EØS</strong>. Slike overføringer krever et overføringsgrunnlag etter GDPR kapittel V. Ta kontakt på <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a> hvis du vil vite mer om grunnlaget for overføringen.</p>
 
@@ -4167,6 +4206,7 @@ router.get("/spesialitet/:slug", (req: Request, res: Response) => {
     cards: agents.length > 0 ? agents.map(clinicCard).join("") : resultCards,
     listLabel: "Spesialistklinikker",
     after: `${paginationHtml(page, totalPages, basePath)}<div style="margin-top:40px"><h2 class="section-title">Andre spesialiteter</h2><div class="spec-list">${otherChips}</div></div>`,
+    kart: new URLSearchParams({ spesialitet: sp.navn }).toString(),
   }) : `
 <main>
   <div class="profile-header">
@@ -4338,6 +4378,7 @@ router.get("/sted/:stedSlug", (req: Request, res: Response) => {
     cards: resultCards,
     listLabel: `Tannleger i ${titledSted}`,
     after: paginationHtml(page, totalPages, baseUrl) + landing.faqHtml + dentalFacetLinksHtml(stedPlace) + fylkeLink,
+    kart: new URLSearchParams({ sted: stedSlugParam }).toString(),
   }) : `
 <main>
   <div class="profile-header">
@@ -4549,6 +4590,7 @@ router.get("/kommune/:kommuneSlug", (req: Request, res: Response) => {
     cards: resultCards,
     listLabel: `Tannleger i ${name} kommune`,
     after: paginationHtml(page, totalPages, baseUrl) + landing.faqHtml + poststedChips + fylkeLink,
+    kart: new URLSearchParams({ kommune: kommune.slug }).toString(),
   }) : `
 <main>
   <div class="profile-header">

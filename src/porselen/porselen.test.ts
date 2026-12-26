@@ -12,6 +12,12 @@
  *   p4  the camera: Norway is on the map, Svalbard is not; a shot for a set of
  *       points has them all in view, and a point far off does not push the
  *       rest together.
+ *   p5  the street map (A2A dev-request 2026-12-26-finn-tannlege-gatekart):
+ *       nobody fetches it, or names Kartverket, before opening it; at every
+ *       step inwards each clinic is in one bubble and no two gold bubbles
+ *       touch; close up an exact address and one only about there are never
+ *       one bubble; names lie clear of everything; and a press on the
+ *       porcelain map finds the place it was on.
  *
  * Exported runPorselenTests({log}) -> TestSummary; wired into tests/test.ts.
  * Standalone: npx tsx src/porselen/porselen.test.ts
@@ -86,6 +92,68 @@ export function runPorselenTests(opts: { log?: boolean } = {}): TestSummary {
     for (const [what, points] of [["a town", town], ["the whole country", land], ["one clinic", [[1, 1]]]] as const) ok(inView(shotFor(points, room), points as number[][]) === points.length, `p4c: ${what}: every point is in view`);
     const wide = shotFor([...town, [2.6, 7.8]], room).r;
     ok(wide < shotFor([...town.slice(0, 10), [2.6, 7.8]], room).r / 2, "p4d: one clinic far off does not push sixty together", wide);
+
+    // ── p5 ──
+    const scripts = Object.keys(files).filter((n) => n.endsWith(".js"));
+    const text = (n: string): string => fs.readFileSync(path.join(out, n), "utf8");
+    const streets = scripts.filter((n) => text(n).includes("cache.kartverket.no"));
+    ok(streets.length === 1 && /^gatekart-/.test(streets[0]!), "p5a: one file holds the street map and the way to Kartverket", streets);
+    ok(sent(streets[0]!) < 52 * 1024, "p5b: it is under 52 KB", Math.round(sent(streets[0]!) / 1024));
+    ok(text(streets[0]!).includes("BSD") && /Leaflet/.test(text(streets[0]!)), "p5b: with Leaflet's licence line");
+    /** What a page's script fetches by itself: the files it names with a plain import, and theirs. */
+    const atOnce = (n: string, had = new Set<string>()): Set<string> => { if (!had.has(n)) { had.add(n); for (const m of text(n).matchAll(/(?:from|import)\s*"\.\/([^"]+)"/g)) atOnce(m[1]!, had); } return had; };
+    for (const e of ["forside", "side", "klinikker"]) ok(!atOnce(entries[e]!).has(streets[0]!), `p5c: ${e} does not fetch it before somebody is about to open it`, [...atOnce(entries[e]!)]);
+
+    const { CLOSE, DEEPEST, bubblesOf, fromEarth, namesOf, sizeOf, spotsOf, toEarth, viewOf } = require("./gatekart-bobler.js") as any;
+    let seed = 7;
+    const chance = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const four = (x: number): number => Number(x.toFixed(4));
+    const rows: number[][] = [];
+    for (const [lat, lng, n, spread] of [[59.914, 10.74, 900, 0.03], [60.39, 5.32, 200, 0.03], [69.65, 18.95, 60, 0.05], [61.5, 9, 300, 2.5]] as const) for (let i = 0; i < n; i++) {
+      const approx = chance() < 0.35;
+      const [y, x] = [lat + (chance() + chance() - 1) * spread, lng + (chance() + chance() - 1) * spread * 2];
+      rows.push(approx ? [Number(y.toFixed(2)), Number(x.toFixed(2)), 1] : [four(y), four(x), 0]);
+      if (!approx && chance() < 0.3) rows.push([four(y), four(x), 0]); // two in one doorway
+    }
+    const all = spotsOf(rows);
+    ok(all.length < rows.length && all.reduce((s: number, x: any) => s + x.rows.length, 0) === rows.length, "p5d: clinics in one place are one spot, and none is lost", [rows.length, all.length]);
+    const back = fromEarth(toEarth(69.6492, 18.9553));
+    ok(Math.abs(back[0] - 69.6492) < 1e-9 && Math.abs(back[1] - 18.9553) < 1e-9, "p5d: a place on the earth is the same there and back", back);
+    let last = 0;
+    for (let zoom = 4; zoom <= 18; zoom += 0.5) {
+      const bubbles = bubblesOf(all, 256 * 2 ** zoom);
+      const inside = bubbles.flatMap((b: any) => b.spots.flatMap((x: any) => x.rows)).sort((a: number, b: number) => a - b);
+      const gold = bubbles.filter((b: any) => !b.approx);
+      const touching = gold.filter((a: any, i: number) => gold.some((b: any, k: number) => k > i && Math.hypot(a.x - b.x, a.y - b.y) < (a.size + b.size) / 2));
+      const mixed = bubbles.filter((b: any) => new Set(b.spots.map((x: any) => x.approx)).size > 1);
+      const close = 256 * 2 ** zoom >= CLOSE;
+      ok(inside.length === rows.length && inside.every((v: number, i: number) => v === i) && bubbles.every((b: any) => b.n === b.spots.reduce((t: number, x: any) => t + x.rows.length, 0) && b.size === sizeOf(b.n, b.approx)), `p5e: step ${zoom}: every clinic is in one bubble, and the number says how many`);
+      ok(touching.length === 0 && (!close || mixed.length === 0), `p5e: step ${zoom}: no gold on gold${close ? ", and nothing exact together with what is only about there" : ""}`, [touching.length, mixed.length]);
+      ok(bubbles.length >= last * 0.98, `p5e: step ${zoom}: inwards there are more of them`, [last, bubbles.length]);
+      last = bubbles.length;
+    }
+    const near = bubblesOf(all, DEEPEST).map((b: any) => ({ ...b }));
+    const doors = near.filter((b: any) => !b.approx && b.spots.length === 1).length;
+    ok(doors > near.filter((b: any) => !b.approx).length * 0.97, "p5f: at the last step nearly every address has its own", [doors, near.length]);
+    const wideName = 150;
+    const names = namesOf(near, () => wideName) as Map<any, string>;
+    const boxes = [...names].map(([b, side]) => { const x = side === "h" ? b.x + b.size / 2 + 3 : b.x - b.size / 2 - 3 - wideName; return [x, b.y - 13, x + wideName, b.y + 13]; });
+    const crosses = (a: number[], b: number[]): boolean => a[0]! < b[2]! && a[2]! > b[0]! && a[1]! < b[3]! && a[3]! > b[1]!;
+    ok(names.size > 100 && boxes.every((a, i) => boxes.every((b, k) => k <= i || !crosses(a, b)) && near.every((b: any) => !crosses(a, [b.x - b.size / 2, b.y - b.size / 2, b.x + b.size / 2, b.y + b.size / 2]))), "p5g: a name lies clear of the bubbles and the other names", names.size);
+    ok([...names.keys()].every((b: any) => b.n === 1 && !b.approx), "p5g: only a clinic alone at an exact address has its name there");
+    const [[south, west], [north, east]] = viewOf(spotsOf([...rows.slice(0, 900), [69.65, 18.95, 0]]));
+    ok(north < 60.1 && south > 59.8 && west > 10.5 && east < 11, "p5h: the first view is of the place, not of one clinic far off", [south, west, north, east]);
+
+    const { groundAt } = require("./kamera.js") as any;
+    const cam = matrix(shotFor(land, room), { ...room, cx: 0, cy: 0 });
+    for (const [x, y] of [[0, 0], [1.2, -3.4], [-0.9, 5.1]] as const) {
+      const [px, py] = project(cam, [x, y, 0], room.width, room.height);
+      const at = groundAt(cam, px, py, room.width, room.height) as [number, number];
+      const [lat, lng] = at;
+      const again = place(lat, lng) as { x: number; y: number } | number[] | null;
+      const [ax, ay] = Array.isArray(again) ? again : [again?.x ?? 99, again?.y ?? 99];
+      ok(Math.hypot(ax! - x, ay! - y) < 0.02, `p5i: a press at (${x}, ${y}) finds that place`, { at, again });
+    }
   } catch (err: any) {
     failed++;
     failures.push(`threw: ${err?.stack || err}`);

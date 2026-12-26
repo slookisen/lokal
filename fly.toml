@@ -622,6 +622,14 @@ primary_region = 'arn'
   # No database change.
   DENTAL_DESIGN_V2_ENABLED = '1'
   DENTAL_FOR_KLINIKKER_ENABLED = '1'
+  # The street map that opens from the porcelain map, zoomed in to the clinic's
+  # door (A2A dev-request 2026-12-26-finn-tannlege-gatekart; Daniel said yes to
+  # building it 2026-12-26). Needs DENTAL_DESIGN_V2_ENABLED. Its pictures go
+  # from Kartverket straight to the visitor's browser, and only once somebody
+  # opens it; /personvern says so while it is on. Not set here (off) until
+  # Daniel has approved its texts word for word
+  # (routes/dental-v2-tekster.test.ts):
+  #   DENTAL_GATEKART_ENABLED
 
 [[mounts]]
   source = 'lokal_data'

@@ -17,6 +17,14 @@
 //      knows the field-allowlist + JSON serialisation rules).
 //   4. Returns a summary {processed, high, medium, low, no_match, errors}.
 //
+// A company's address that finds nothing is looked up once more by its street
+// alone (A2A dev-request 2026-12-26-finn-tannlege-gatekart): a floor, a
+// centre's name or the postnummer written twice hid 78 clinics from the map.
+// Rows marked 'no_match' before that rule get the same second look, once per
+// start of the server. Not for a (possible) sole proprietorship, whose
+// position no page shows, and not for «c/o <a person>» or a dwelling's
+// number, which may be a home.
+//
 // Throttle: 350 ms between Kartverket HTTP requests to respect their
 // fair-use guidance. Worst case: 50 records x 4 steps x 0.35s ~= 70s
 // per tick. Well under the hourly interval.
@@ -31,6 +39,8 @@
 import { getDb } from "../database/db-factory";
 import { updateDentalAgent } from "./dental-store";
 import { dentalEnrichmentWritePauseBlock } from "./dental-enrichment-write-pause";
+import { isPrivateEnkAddress, mayBeSoleProprietorship } from "./dental-places-display";
+import { dentalStreet, streetText } from "./dental-street";
 
 // Kartverket endpoint + standard params.
 const KARTVERKET_BASE = "https://ws.geonorge.no/adresser/v1/sok";
@@ -196,6 +206,18 @@ export async function geocodeOne(
   return { lat: 0, lng: 0, confidence: "no_match", reason: "all_retries_failed" };
 }
 
+type QueueRow = { id: string; adresse: string; postnummer: string; poststed: string | null; organisasjonsform: string | null };
+
+/** The street to look up when the whole address found nothing, or null when there is none to try. */
+export function streetToTry(row: Pick<QueueRow, "adresse" | "postnummer" | "organisasjonsform">): string | null {
+  if (mayBeSoleProprietorship(row) || isPrivateEnkAddress({ adresse: row.adresse, organisasjonsform: "ENK" })) return null;
+  const street = dentalStreet(row.adresse, row.postnummer);
+  return street && streetText(street) !== row.adresse.trim() ? streetText(street) : null;
+}
+
+/** Rows marked 'no_match' that this process has given their second look. */
+const secondLook = new Set<string>();
+
 // Main tick. Pulls a batch of ungeocoded records, runs each through
 // the ladder, persists results via updateDentalAgent. Deterministic
 // ordering (ORDER BY id) so re-runs are reproducible.
@@ -238,7 +260,7 @@ export async function geocodeTick(
   // idempotent across ticks.
   const rows = db
     .prepare(
-      `SELECT id, adresse, postnummer, poststed
+      `SELECT id, adresse, postnummer, poststed, organisasjonsform
        FROM dental_agents
        WHERE adresse IS NOT NULL
          AND adresse <> ''
@@ -249,21 +271,49 @@ export async function geocodeTick(
        ORDER BY id
        LIMIT ?`
     )
-    .all(limit) as Array<{
-    id: string;
-    adresse: string;
-    postnummer: string;
-    poststed: string | null;
-  }>;
+    .all(limit) as QueueRow[];
+
+  // With room left in the batch: companies' rows the ladder gave up on, whose street has not been tried.
+  const again = rows.length >= limit ? [] : (db
+    .prepare(
+      `SELECT id, adresse, postnummer, poststed, organisasjonsform
+       FROM dental_agents
+       WHERE adresse <> '' AND postnummer <> '' AND lat IS NULL AND geocode_confidence = 'no_match'
+       ORDER BY id`
+    )
+    .all() as QueueRow[])
+    .filter((r) => !secondLook.has(r.id) && streetToTry(r) !== null)
+    .slice(0, limit - rows.length);
+
+  for (const row of again) {
+    try {
+      const found = await geocodeOne(streetToTry(row)!, row.postnummer, row.poststed ?? "", deps);
+      secondLook.add(row.id);
+      stats.processed++;
+      if (found.confidence === "no_match") { stats.no_match++; continue; }
+      const confidence = found.confidence === "high" ? "medium" : found.confidence;
+      stats[confidence]++;
+      updateDentalAgent(row.id, { lat: found.lat, lng: found.lng, geocode_source: "kartverket", geocode_confidence: confidence });
+    } catch (err) {
+      stats.errors++;
+      console.error(`[dental-geocode] second look failed for ${row.id}:`, err);
+    }
+  }
 
   for (const row of rows) {
     try {
-      const result = await geocodeOne(
+      let result = await geocodeOne(
         row.adresse,
         row.postnummer,
         row.poststed ?? "",
         deps
       );
+      const street = result.confidence === "no_match" ? streetToTry(row) : null;
+      if (street) {
+        result = await geocodeOne(street, row.postnummer, row.poststed ?? "", deps);
+        if (result.confidence === "high") result.confidence = "medium";
+        secondLook.add(row.id);
+      }
       stats.processed++;
 
       if (result.confidence === "no_match") {
@@ -293,4 +343,9 @@ export async function geocodeTick(
 
   stats.duration_ms = Date.now() - start;
   return stats;
+}
+
+/** Test-only: forget which rows have had their second look. */
+export function __resetDentalGeocodeForTesting(): void {
+  secondLook.clear();
 }
