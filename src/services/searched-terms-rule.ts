@@ -18,6 +18,7 @@
  *     was («reko-ring Rosendal» on a REKO ring in Tønsberg). A place counts as
  *     the producer's own when it is the same poststed or kommune, lies within
  *     NEAR_KM, or is the fylke, part of the country or district it lies in.
+ *     A neighbouring fylke stands too, unless all of it is more than NEAR_KM away.
  *     Words from the producer's own name are no place («Voss Ysteri»). Only
  *     what is known counts against a term: when the distance cannot be told,
  *     the term stands, unless the two lie in fylker far from each other.
@@ -192,11 +193,20 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
   const mayBeWithin = (p: Producer, there: readonly Point[], km: number): boolean =>
     p.at.length === 0 || p.at.some((a) => there.some((b) => kmBetween(a, b) <= km));
 
+  /** Is part of `fylke` near the producer, or near the producer's own fylke when its position is unknown? True when neither is known. */
+  const standsNear = (p: Producer, fylke: string): boolean => {
+    const ownBox = p.fylke ? FYLKE_BOUNDS[p.fylke] : undefined;
+    const from: Bounds[] = p.at.length > 0 ? p.at.map(boxAt) : ownBox ? [ownBox] : [];
+    return from.length === 0 || from.some((b) => !farFromFylke(b, fylke));
+  };
+
   /** false only when the place is known to be another one than the producer's. */
   const mayBeOwnPlace = (m: PlaceMatch, p: Producer): boolean => {
     if (m.kind === "fylke" || m.kind === "landsdel") {
       const fylker = m.kind === "landsdel" ? m.values : mergedFylkeParts(m.name) ?? [m.name];
-      return p.fylke === null || fylker.includes(p.fylke);
+      if (p.fylke === null || fylker.includes(p.fylke)) return true;
+      // Another fylke: a place of its own only when all of it is far away («honning akershus» in Oslo stands).
+      return fylker.some((f) => standsNear(p, f));
     }
     const key = placeKey(m.phrase);
     if (p.cityKey === key || p.cityKey === placeKey(m.name)) return true;
@@ -212,9 +222,7 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     if (p.fylke && known.length > 0 && known.every((at) => farFromFylke(boxAt(at), p.fylke!))) return false;
     const fylke = placeByName(m.name).fylke;
     if (fylke === null || fylke === p.fylke) return true;
-    // Somewhere in another fylke: is all of it far from the producer, or from the producer's fylke?
-    const from: Bounds[] = p.at.length > 0 ? p.at.map(boxAt) : p.fylke ? [FYLKE_BOUNDS[p.fylke]] : [];
-    return from.length === 0 || from.some((b) => !farFromFylke(b, fylke));
+    return standsNear(p, fylke);
   };
   const judged = new Map<string, boolean>();
   const isOwnPlace = (m: PlaceMatch, p: Producer): boolean => {
