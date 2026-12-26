@@ -77,7 +77,16 @@
 //   is («i Ski-området»); an address-precise one gets «2,4 km unna» beside its
 //   km figure. An untagged (null) producer is unchanged and has no label.
 //   Ranking still uses the real haversine, as discover() does.
+//
+// Dev-request 2026-12-25-rfb-varesok-engelske-ord-og-claude-lenke: an English
+// product name («honey», «eggs») is also looked up as the Norwegian words the
+// glossary lokal_search uses gives for it (i18n/product-glossary.ts). A row
+// counts with its best match over the words, by the same rules, so the answer
+// has the producers of the Norwegian word. `term` stays what was sent;
+// `searched_as` names the Norwegian words. Any other term is looked up alone,
+// as before.
 
+import { norwegianTermsForEnglishProduct } from "../i18n/product-glossary";
 import { publicAgentProductName } from "./organic-public";
 import { notRemovedSql } from "./removed-products";
 import { getDb } from "../database/init";
@@ -205,6 +214,8 @@ export interface FindOffersResult {
    * true when `term` is a quantity only («1kg», «500 g»): there is no product to look for.
    */
   needs_product?: true;
+  /** The Norwegian words an English `term` was also looked up as («honey» → ["honning"]); left out for any other term. */
+  searched_as?: string[];
   offers: Offer[];
   /** I-S2: only when non-empty; offers.length + category_matches.length ≤ limit. */
   category_matches?: CategoryMatch[];
@@ -564,7 +575,14 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   // the term is also tried with its first letter upper-cased, or «øl» would
   // miss «Øl fra Lindheim» (an all-caps name is a section header and never
   // reaches `products`).
-  const termLower = product.toLowerCase();
+  // An English product name is looked up as its Norwegian words too.
+  const searchedAs = norwegianTermsForEnglishProduct(product);
+  const lookupTerms = [product, ...searchedAs];
+  const translated = searchedAs.length > 0 ? { searched_as: searchedAs } : {};
+  const likePatterns = lookupTerms.flatMap((w) => {
+    const low = w.toLowerCase();
+    return [likeContaining(low), likeContaining(low.charAt(0).toUpperCase() + low.slice(1))];
+  });
   const inBox = db.prepare(`
     SELECT
       p.id AS product_id, p.name AS product_name, p.price_nok, p.unit,
@@ -585,7 +603,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
       AND ${publicListableSql("a")}${params.audience === "ai" ? notOwnerHiddenSql("ai_assistants", "a") : ""}
       AND ${notRemovedSql("p")}
       AND a.lat BETWEEN ? AND ? AND a.lng BETWEEN ? AND ?
-      AND (LOWER(p.name) LIKE ? ESCAPE '\\' OR LOWER(p.name) LIKE ? ESCAPE '\\')
+      AND (${likePatterns.map(() => "LOWER(p.name) LIKE ? ESCAPE '\\'").join(" OR ")})
   `);
   // A producer that hides its address is measured from a coarse position and gets no km figure
   // (owner-features/hidden-position.ts).
@@ -594,7 +612,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
     minLng: position.lng - lngDeltaDeg, maxLng: position.lng + lngDeltaDeg,
   }, (b) => inBox.all(
     b.minLat, b.maxLat, b.minLng, b.maxLng,
-    likeContaining(termLower), likeContaining(termLower.charAt(0).toUpperCase() + termLower.slice(1))
+    ...likePatterns
   ) as RawOfferRow[], (r) => r.agent_id, { db });
   // Matched and shown as the public reads it: without a Debio status a row's
   // organic word neither shows nor makes it an answer to an organic search.
@@ -610,11 +628,18 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   // a city centroid) and the query has no ORDER BY, so no choice uses the
   // rows' order: both lists go by distance, then agent id.
   // A term shorter than COMPOUND_HEAD_MIN_LENGTH may end a word of a row in its own category.
-  const termCategories = product.length < COMPOUND_HEAD_MIN_LENGTH ? platformCategoriesOf(product) : [];
+  const lookups = lookupTerms.map((word) => ({
+    word,
+    categories: word.length < COMPOUND_HEAD_MIN_LENGTH ? platformCategoriesOf(word) : [],
+  }));
   const bestOffer = new Map<string, OfferCandidate>();
   const firstLabel = new Map<string, OfferCandidate>();
   for (const r of rows) {
-    const match = offerNameMatch(r.product_name, product, r.agent_name, termCategories.length > 0 && rowInCategories(r, termCategories));
+    let match: ProductNameMatch = 0;
+    for (const { word, categories } of lookups) {
+      const m = offerNameMatch(r.product_name, word, r.agent_name, categories.length > 0 && rowInCategories(r, categories));
+      if (m > match) match = m;
+    }
     if (!match) continue;
     const dist = haversineDistanceKm(position.lat, position.lng, r.lat, r.lng);
     if (dist > radiusKm) continue;
@@ -662,7 +687,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
     };
   });
 
-  if (matchRows.length === 0) return { term, offers };
+  if (matchRows.length === 0) return { term, ...translated, offers };
   const note = categoryMatchNote(product);
   const category_matches: CategoryMatch[] = matchRows.map(({ r, dist }) => ({
     match: "category",
@@ -671,7 +696,7 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
     note,
     producer: producerOf(r, dist),
   }));
-  return { term, offers, category_matches };
+  return { term, ...translated, offers, category_matches };
 }
 
 // ─── Skive 3: one producer's orderable products (bestillingsknapp) ───────

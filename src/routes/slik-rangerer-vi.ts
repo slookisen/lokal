@@ -595,7 +595,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
     "marketplace-registry.ts discover()": "6bc437b7e432ba95",
     "marketplace-registry.ts getActiveAgents()": "13caba68acd50f95",
-    "catalog-offers.ts findOffers()": "7c6a316f07eaddc3",
+    "catalog-offers.ts findOffers()": "3cdfe6967c7d510a",
     "rfb-search-widening.ts nearFirst()": "3a5565bfe43c498c",
   },
   /**
