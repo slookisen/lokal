@@ -189,6 +189,7 @@ import {
 } from "../services/opplevagent-bankpaa-flags";
 import { dorTypeOf, listDorer, tarImotBesok } from "../services/opplevagent-dorer";
 import { isGamleSiderVidereEnabled, profilForKommune, profilForOpplevelse, profilForTilbyder } from "../services/opplevagent-gamle-sider";
+import { addressForExperience, addressForProvider, ALLE_OPPLEVELSER, hadOnlyShops } from "../services/opplevagent-ikke-opplevelse";
 import { bankpaaRouter } from "./opplevagent-bankpaa";
 import { FOR_PRODUSENTER_PATH, medNyKropp } from "./opplevagent-bankpaa-grunn";
 import { dorForBesok, medEnkelKropp, type Dor } from "./opplevagent-enkle-sider";
@@ -6417,7 +6418,23 @@ function kommuneTilProfil(req: Request, kommune: string, category?: string): str
   return annet ? `/kommune/${encodeURIComponent(annet.kommune)}` : profil;
 }
 
-/** The profile, or null also when the database is not open. */
+/** 301 from the page of a shop or a place to eat that was taken down: to its page on Rett fra Bonden, or to a page here. False when `to` is null. */
+function videreFraButikk(req: Request, res: Response, to: string | null): boolean {
+  if (!to) return false;
+  if (to.startsWith("/")) { videre(req, res, to); return true; }
+  res.setHeader("Cache-Control", "no-cache");
+  res.redirect(301, to);
+  return true;
+}
+
+/** Where the page of a municipality leads when all it had, in `category` or at all, were shops and places to eat. */
+function kommuneUtenButikker(kommune: string, category?: string): string | null {
+  if (!hadOnlyShops(kommune, foldPlaceSlug, category)) return null;
+  const annet = category ? listPublishedKommuner().find((k) => foldPlaceSlug(k.kommune) === foldPlaceSlug(kommune)) : undefined;
+  return annet ? `/kommune/${encodeURIComponent(annet.kommune)}` : ALLE_OPPLEVELSER;
+}
+
+/** The address, or null also when the database is not open. */
 function trygtOppslag(find: () => string | null): string | null {
   try { return find(); } catch { return null; }
 }
@@ -9416,6 +9433,7 @@ router.get("/kommune/:kommune", (req: Request, res: Response, next: NextFunction
       }
       const profil = kommuneTilProfil(req, kommune);
       if (profil) return videre(req, res, profil);
+      if (videreFraButikk(req, res, kommuneUtenButikker(kommune))) return;
       return next(); // unknown/empty kommune -> 404 (no orphan page)
     }
     rows = listPublishedExperiences({ kommune }, BROWSE_PAGE_SIZE, (page - 1) * BROWSE_PAGE_SIZE);
@@ -9538,6 +9556,7 @@ router.get("/kategori/:category/:kommune", (req: Request, res: Response, next: N
     if (total === 0) {
       const profil = kommuneTilProfil(req, kommune, category);
       if (profil) return videre(req, res, profil);
+      if (videreFraButikk(req, res, kommuneUtenButikker(kommune, category))) return;
       return next(); // unknown/empty combo -> 404 (no orphan page)
     }
   } catch {
@@ -9711,14 +9730,14 @@ router.get("/tilbyder/:providerSlugOrId", (req: Request, res: Response, next: Ne
   if (UUID_RE.test(param)) {
     // UUID → look up by ID → 301 redirect to slug URL
     try { provider = getPublishedProviderById(param); } catch { provider = null; }
-    if (!provider) return next();
+    if (!provider) { if (videreFraButikk(req, res, trygtOppslag(() => addressForProvider(param)))) return; return next(); }
     const slug = provider.slug as string | null;
     if (slug) { res.redirect(301, withRequestQuery(`/tilbyder/${encodeURIComponent(slug)}`, req.originalUrl)); return; }
     // No slug yet (backfill race) — serve by ID temporarily
   } else {
     // Normal slug-based lookup
     try { provider = getPublishedProviderBySlug(param); } catch { provider = null; }
-    if (!provider) return next();
+    if (!provider) { if (videreFraButikk(req, res, trygtOppslag(() => addressForProvider(param)))) return; return next(); }
   }
   if (!provider) return next();
   const providerId = String(provider.id || param);
@@ -10452,6 +10471,7 @@ router.get("/opplevelse/:slug", (req: Request, res: Response, next: NextFunction
       res.redirect(301, withRequestQuery(`/opplevelse/${encodeURIComponent(canonicalSlug)}`, req.originalUrl));
       return;
     }
+    if (videreFraButikk(req, res, trygtOppslag(() => addressForExperience(slug)))) return;
     return next(); // → Norwegian 404 catch-all (no rfb/dental leak)
   }
   // The page lives under a slug without an unverified organic claim
