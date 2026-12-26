@@ -68,8 +68,9 @@ export async function runDentalGatekartTests(opts: { log?: boolean } = {}): Prom
   // Somebody may live there: the address gives no doorway, and is not looked up.
   for (const home of [
     "Bruksenhetsnummer H0201", "Bruksenhetsnummer 505", "Bolignummer 049", "Bolignr H102", "Bolignummer Ho3o3", "Leilighet 16", "Leilighetsnr. 16", "Leil. 355", "leil 4", "Hybel 509", "H0101", "Enhet 16", "Seksjon 3", "Oppgang B", "2. etg leil 4", "Testklinikken leilighet 4",
-    "c/o Kari Testdatter", "co/ Kari Testdatter", "c / o Kari Testdatter", "C.O. Kari Testdatter", "v/Kari Testdatter", "Att: Kari Testdatter", "Att. Kari Testdatter", "Kari Testdatter", "Tannlege Kari Testdatter", "Kari Huset", "Testesen",
+    "c/o Kari Testdatter", "co/ Kari Testdatter", "c / o Kari Testdatter", "C.O. Kari Testdatter", "v/Kari Testdatter", "Att: Kari Testdatter", "Att. Kari Testdatter", "Kari Testdatter", "Tannlege Kari Testdatter", "Kari Huset", "Testesen", "Boks 5 Kari Testdatter", "0150 Kari Testdatter",
   ]) eq(dentalStreet(`${home}, Storgata 5`, "0150"), null, `s5: «${home}, Storgata 5» may be a home`);
+  eq([dentalStreet("Enhet 16, Solsenteret", "0150"), dentalStreet("Seksjon 3", "0150")], [null, null], "s5: a unit's number is not a street's");
   eq([dentalStreet("Storgata 5 H0101", "0150"), dentalStreet("Storgata 5, leilighet 16", "0150")], [null, null], "s5: also after the street");
   ok(dentalStreetKey("Storgata 5B", "0150") !== "" && dentalStreetKey("Storgata 5B", "0150") === dentalStreetKey("2. etg, STORGATA 5 b", "0150"), "s2: the same doorway, however it is written");
   ok(new Set([["Storgata 5", "0150"], ["Storgata 5B", "0150"], ["Storgata 5", "0151"], ["Storgata 6", "0150"]].map(([a, p]) => dentalStreetKey(a, p))).size === 4, "s3: another letter, number or postnummer is another doorway");
@@ -252,7 +253,10 @@ export async function runDentalGatekartTests(opts: { log?: boolean } = {}): Prom
       const json = /<script type="application\/json" id="gk-tekst">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
       ok(!json.includes("<") && !!JSON.parse(json || "{}").lukk, `p1: ${p}: the words can be read`);
     }
-    ok((await get("/personvern")).body.includes(line), "p3: /personvern says what Kartverket gets to know");
+    const privacy = (await get("/personvern")).body;
+    ok(privacy.includes(line), "p3: /personvern says what Kartverket gets to know");
+    const on = /^\s*DENTAL_GATEKART_ENABLED\s*=\s*['"]1['"]/m.test(fs.readFileSync(path.join(__dirname, "../../fly.toml"), "utf8"));
+    ok(!on || /Sist oppdatert: (\S{10})/.exec(privacy)![1]! >= "2026-12-26", "p3: and the day it was turned on is the day /personvern changed");
     for (const [what, flags] of [["off", { DENTAL_GATEKART_ENABLED: null }], ["the new look off", { DENTAL_GATEKART_ENABLED: "1", DENTAL_DESIGN_V2_ENABLED: null }]] as const) {
       set({ DENTAL_DESIGN_V2_ENABLED: "1", DENTAL_FORHANDSVISNING_KEY: "gatekart-nokkel-for-test-0123456789", ...flags });
       reset();

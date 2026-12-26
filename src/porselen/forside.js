@@ -18,10 +18,10 @@ const number = (n) => n.toLocaleString("nb");
 
 // The street map shows what the front page shows: a search, else every clinic.
 const streetButton = $("[data-gatekart]", hero);
-let heading = ""; // what was asked for, as the answer says it
+let heading = { of: "", text: "" }; // what was asked for, as the answer says it
 const streets = gatekart(streetButton, {
   box: () => $(".f-scene").getBoundingClientRect(),
-  choice: () => { const what = asked(); const all = JSON.parse(streetButton.dataset.gatekart); return what ? { tittel: heading || what.q || all.tittel, valg: String(new URLSearchParams(what)) } : all; },
+  choice: () => { const what = asked(); const all = JSON.parse(streetButton.dataset.gatekart); if (!what) return all; const valg = String(new URLSearchParams(what)); return { tittel: (heading.of === valg && heading.text) || what.q || all.tittel, valg }; },
 });
 
 let map = null;
@@ -158,7 +158,8 @@ async function search(what, { push = true } = {}) {
     if (!answer.ok) throw new Error(String(answer.status));
     const a = await answer.json();
     if (mine !== turn) return;
-    field.value = heading = a.sporring;
+    field.value = a.sporring;
+    heading = { of: String(new URLSearchParams(what)), text: a.sporring };
     if (push) history.pushState(null, "", `/?${new URLSearchParams(what)}`);
     note.textContent = "";
     const lines = [];

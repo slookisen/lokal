@@ -33,14 +33,27 @@ export function gatekart(button, { box, choice = () => JSON.parse(button.dataset
 
   function shut() { map?.close?.(); map = null; }
 
+  /** What goes wrong before it is open: one step back, to the page as it was. */
+  function stay(push) { map = null; if (push) { leaving = true; history.back(); } }
+
   async function start(where, push) {
     if (map) return;
     const mine = (map = {});
     here = location.href;
-    if (push) history.pushState({ ...history.state, gk: true }, "");
+    // The step is there already when the page came back with it but without the street map.
+    if (push && !history.state?.gk) history.pushState({ ...history.state, gk: true }, "");
+    let showMap;
+    try { ({ showMap } = await import("./gatekart.js")); } catch (err) {
+      console.warn("gatekart:", err);
+      // Most likely the site has a new version since this page was fetched: fetched again, the page opens the street map.
+      // Asked for first: where the network is weak, the page one has is better than none.
+      const there = push && await fetch(location.href, { method: "HEAD", cache: "no-store" }).then((r) => r.ok, () => false);
+      if (map !== mine) return; // the visitor has gone back already
+      if (there) location.reload(); else stay(push);
+      return;
+    }
+    if (map !== mine) return;
     try {
-      const { showMap } = await import("./gatekart.js");
-      if (map !== mine) return;
       const chosen = choice();
       map = showMap({
         words: JSON.parse(words.textContent), title: chosen.tittel, alone: !!chosen.klinikk, load: () => load(chosen), where, box: box(),
@@ -50,12 +63,7 @@ export function gatekart(button, { box, choice = () => JSON.parse(button.dataset
       });
     } catch (err) {
       console.warn("gatekart:", err);
-      if (map !== mine) return; // the visitor has gone back already
-      map = null;
-      if (!push) return;
-      // Most likely the site has a new version since this page was fetched: fetched again, the page opens the street map.
-      if (navigator.onLine !== false) location.reload();
-      else { leaving = true; history.back(); }
+      stay(push);
     }
   }
   const again = (gk) => start(Array.isArray(gk) ? { view: gk } : null, false);

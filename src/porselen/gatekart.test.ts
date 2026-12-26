@@ -112,10 +112,8 @@ class Element_ extends Node_ {
   showModal(): void { this.open = true; }
   close(): void { this.open = false; this.hear({ type: "close", target: this }); }
 }
-Object.defineProperty(Element_.prototype, "showModal", { writable: true });
-
 /** A page at `/start`, then at `url` with the button on it. `packed` is the scripts; `serve(url)` answers fetch. */
-function page(packed: string, opts: { url?: string; valg?: Any; serve: (url: string) => Any; online?: boolean }) {
+function page(packed: string, opts: { url?: string; valg?: Any; serve: (url: string) => Any }) {
   const document: Any = new Element_(null, "#document");
   document.ownerDocument = document;
   const make = (tag: string): Element_ => new Element_(document, tag);
@@ -137,7 +135,7 @@ function page(packed: string, opts: { url?: string; valg?: Any; serve: (url: str
   box.append(button);
 
   const win: Any = Object.assign(new Listens(), {
-    document, devicePixelRatio: 2, innerWidth: 390, innerHeight: 844, HTMLDialogElement: Element_, navigator: { userAgent: "Chrome", platform: "", onLine: opts.online ?? true },
+    document, devicePixelRatio: 2, innerWidth: 390, innerHeight: 844, HTMLDialogElement: Element_, navigator: { userAgent: "Chrome", platform: "" },
     matchMedia: () => ({ matches: true, addEventListener() { /* never changes */ } }), // the visitor wants no movement: every step is done at once
     getComputedStyle: (e: Any) => ({ position: "relative", fontFamily: "Sans", ...e.style }), requestAnimationFrame: (fn: Any) => setTimeout(() => fn(Date.now()), 0), cancelAnimationFrame: clearTimeout,
     setTimeout, clearTimeout, URL, URLSearchParams, console: { ...console, warn: (...said: unknown[]) => { if (process.env.GK_SI) console.info(...said); } },
@@ -292,16 +290,18 @@ export async function runGatekartTests(opts: { log?: boolean } = {}): Promise<Te
     again.start();
     await rest();
     eq([again.seen, again.dialog()], [{ reloads: 0, backs: 0 }, null], "k3c: still gone after that: the page is as it was, and not fetched over and over");
-    const off = page(gone, { serve: answers(), online: false });
+    again.act(again.button, "click");
+    await until(() => again.seen.reloads > 0);
+    eq([again.seen.reloads, again.at(), again.steps.length], [1, 1, 2], "k3c: another press tries once more, without another step in the history");
+    const off = page(gone, { serve: answers({ "/sted/testby": null }) });
     off.start();
     off.act(off.button, "click");
-    ok(await until(() => off.seen.backs > 0), "k3d: without a network the page stays, one step back");
+    ok(await until(() => off.seen.backs > 0), "k3d: with no answer from the site the page stays, one step back");
     await rest();
     eq([off.seen, off.at()], [{ reloads: 0, backs: 1 }, 1], "k3d: and no more");
   }
   for (const [what, packed] of [["and it fails", gone], ["and it comes", whole]] as const) {
     const p = page(packed, { serve: answers() });
-    p.win.navigator.onLine = false;
     p.start();
     p.act(p.button, "click");
     p.win.hear({ type: "popstate", state: null, stopImmediatePropagation() { /* the visitor is back before the script is here */ } });
@@ -310,15 +310,14 @@ export async function runGatekartTests(opts: { log?: boolean } = {}): Promise<Te
   }
   {
     const p = page(whole, { serve: answers() });
-    p.win.navigator.onLine = false;
     const real = p.document.createElement;
-    p.document.createElement = (tag: string) => { if (tag === "canvas") throw new Error("no canvas"); return real(tag); };
+    p.document.createElement = (tag: string) => { const e = real(tag); if (tag === "dialog") e.showModal = () => { e.open = true; throw new Error("something went wrong"); }; return e; };
     p.start();
     const before = p.win.heard.length;
     p.act(p.button, "click");
     await until(() => p.seen.backs > 0);
     await rest();
-    eq([p.dialog(), p.at(), p.win.heard.length - before], [null, 1, 0], "k3f: a street map that cannot open leaves nothing over the page");
+    eq([p.dialog(), p.at(), p.win.heard.length - before, p.seen.reloads], [null, 1, 0, 0], "k3f: a street map that cannot open leaves nothing over the page");
   }
 
   // ── k4 ──

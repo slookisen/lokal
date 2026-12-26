@@ -14,8 +14,10 @@ import { isBusinessAddressee, isPrivateEnkAddress } from "./dental-places-displa
 
 /** A floor, an entrance or a room for work, with its number or letter: «4. etasje», «Inngang C», «Kontor 5». */
 const PART_OF_BUILDING = /^(?:u|\d{1,2})?[.\s]*(?:(?:og|-|–|&)\s*\d{1,2}[.\s]*)?(?:etasje|etg|plan|inngang|bygg|bygning|lokale|kontor|butikk|avdeling|avd)\.?(?:\s*\p{L}?\d{0,3}\p{L}?)?$/iu;
-/** A post box, the postnummer and place once more, or the country. */
-const POST = /^(?:(?:postboks|postb|pb|boks)\.?\s*\d+(?:\s+\p{L}[\p{L} ]*)?|\d{4}\s+\p{L}[\p{L} .-]*|norge)$/iu;
+/** A post box, the postnummer and place once more («6509 KRISTIANSUND N»), or the country. */
+const POST = /^(?:(?:postboks|postb|pb|boks)\.?\s*\d+(?:\s+(?:\p{L}+\s+)?sentrum)?|\d{4}\s+\p{L}[\p{L}.-]*(?:\s+\p{L})?|norge)$/iu;
+/** What has a number as a street does, and may be part of where somebody lives. */
+const NOT_A_STREET = /^(?:enhet|seksjon|oppgang|blokk|hus|rom|port|nr|nummer|stand|suite|unit)$/iu;
 /** A word no person is called: a centre, a clinic, a hospital, a chain. */
 const WORKPLACE = /(?:sent(?:er|eret|ret)|klinikk(?:en|ene)?|helsepark|legevakt|sykehus(?:et)?|fakultet(?:et)?|oralkirurgi|(?<!\p{L})(?:odontia|colosseum))(?!\p{L})/iu;
 /** A building's name. Several of the endings are surnames too («Huset»), so: one word, or the ending as a word of its own after another. */
@@ -43,6 +45,7 @@ export function dentalStreet(adresse: string | null | undefined, postnummer: str
   const found: DentalStreet[] = [];
   for (const part of gateadresse(adresse, postnummer).split(",").map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean)) {
     const m = ADDRESSEE.test(part) || PART_OF_BUILDING.test(part) || POST.test(part) ? null : STREET.exec(part);
+    if (m && NOT_A_STREET.test(m[1]!)) return null;
     if (m) found.push({ name: m[1]!.trim(), number: m[2]!, letter: (m[3] ?? "").toUpperCase() });
     else if (!ofWork(part)) return null;
   }
