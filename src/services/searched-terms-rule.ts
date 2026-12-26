@@ -18,6 +18,7 @@
  *     was («reko-ring Rosendal» on a REKO ring in Tønsberg). A place counts as
  *     the producer's own when it is the same poststed or kommune, lies within
  *     NEAR_KM, or is the fylke, part of the country or district it lies in.
+ *     A neighbouring fylke stands too, unless all of it is more than NEAR_KM away.
  *     Words from the producer's own name are no place («Voss Ysteri»). Only
  *     what is known counts against a term: when the distance cannot be told,
  *     the term stands, unless the two lie in fylker far from each other.
@@ -192,12 +193,24 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
   const mayBeWithin = (p: Producer, there: readonly Point[], km: number): boolean =>
     p.at.length === 0 || p.at.some((a) => there.some((b) => kmBetween(a, b) <= km));
 
+  /** Is part of `fylke` near the producer, or near the producer's own fylke when its position is unknown? True when neither is known. */
+  const standsNear = (p: Producer, fylke: string): boolean => {
+    const ownBox = p.fylke ? FYLKE_BOUNDS[p.fylke] : undefined;
+    const from: Bounds[] = p.at.length > 0 ? p.at.map(boxAt) : ownBox ? [ownBox] : [];
+    return from.length === 0 || from.some((b) => !farFromFylke(b, fylke));
+  };
+
+  /** The fylker of a fylke or a landsdel; null for any smaller place. */
+  const fylkerOf = (m: PlaceMatch): readonly string[] | null =>
+    m.kind === "landsdel" ? m.values : m.kind === "fylke" ? mergedFylkeParts(m.name) ?? [m.name] : null;
+  const holdsProducer = (fylker: readonly string[], p: Producer): boolean => p.fylke === null || fylker.includes(p.fylke);
+
   /** false only when the place is known to be another one than the producer's. */
   const mayBeOwnPlace = (m: PlaceMatch, p: Producer): boolean => {
-    if (m.kind === "fylke" || m.kind === "landsdel") {
-      const fylker = m.kind === "landsdel" ? m.values : mergedFylkeParts(m.name) ?? [m.name];
-      return p.fylke === null || fylker.includes(p.fylke);
-    }
+    const fylker = fylkerOf(m);
+    // Another fylke is another place only when it is far away («honning akershus» in Oslo stands).
+    // Measured to a box around it, so its nearest corner can be a little closer than the fylke is.
+    if (fylker) return holdsProducer(fylker, p) || fylker.some((f) => standsNear(p, f));
     const key = placeKey(m.phrase);
     if (p.cityKey === key || p.cityKey === placeKey(m.name)) return true;
     const area = [...RFB_SEARCH_DISTRICTS, ...RFB_TOWN_PARTS].find((d) => [d.name, ...(d.aliases ?? [])].some((n) => placeKey(n) === key));
@@ -212,9 +225,7 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     if (p.fylke && known.length > 0 && known.every((at) => farFromFylke(boxAt(at), p.fylke!))) return false;
     const fylke = placeByName(m.name).fylke;
     if (fylke === null || fylke === p.fylke) return true;
-    // Somewhere in another fylke: is all of it far from the producer, or from the producer's fylke?
-    const from: Bounds[] = p.at.length > 0 ? p.at.map(boxAt) : p.fylke ? [FYLKE_BOUNDS[p.fylke]] : [];
-    return from.length === 0 || from.some((b) => !farFromFylke(b, fylke));
+    return standsNear(p, fylke);
   };
   const judged = new Map<string, boolean>();
   const isOwnPlace = (m: PlaceMatch, p: Producer): boolean => {
@@ -239,6 +250,12 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     const p = places.length > 0 ? producer() : null;
     if (!p) return true;
     const inName = (m: PlaceMatch) => tokenize(m.phrase).every((w) => p.nameKeys.has(placeKey(w)));
-    return places.every(inName) || places.some((m) => isOwnPlace(m, p));
+    // Beside a smaller place, a neighbouring fylke only says where that place is («honning Trysil, Innlandet»).
+    const namesSmaller = places.some((m) => !fylkerOf(m));
+    const counts = (m: PlaceMatch): boolean => {
+      const fylker = fylkerOf(m);
+      return !namesSmaller || !fylker || holdsProducer(fylker, p);
+    };
+    return places.every(inName) || places.some((m) => counts(m) && isOwnPlace(m, p));
   };
 }
