@@ -22,12 +22,12 @@
 // centre's name or the postnummer written twice hid 78 clinics from the map.
 // Rows marked 'no_match' before that rule get the same second look, once per
 // start of the server. Not for a (possible) sole proprietorship, whose
-// position no page shows, and not for «c/o <a person>» or a dwelling's
-// number, which may be a home.
+// position no page shows, and not for an address that may be a home
+// (dental-street.ts).
 //
 // Throttle: 350 ms between Kartverket HTTP requests to respect their
-// fair-use guidance. Worst case: 50 records x 4 steps x 0.35s ~= 70s
-// per tick. Well under the hourly interval.
+// fair-use guidance. Worst case: 50 records x 2 looks x 4 steps x 0.35s
+// ~= 140s per tick. Well under the hourly interval.
 //
 // Disable via env var RFB_DISABLE_DENTAL_GEOCODE=1 (used in tests / dev).
 //
@@ -39,7 +39,7 @@
 import { getDb } from "../database/db-factory";
 import { updateDentalAgent } from "./dental-store";
 import { dentalEnrichmentWritePauseBlock } from "./dental-enrichment-write-pause";
-import { isPrivateEnkAddress, mayBeSoleProprietorship } from "./dental-places-display";
+import { mayBeSoleProprietorship } from "./dental-places-display";
 import { dentalStreet, streetText } from "./dental-street";
 
 // Kartverket endpoint + standard params.
@@ -210,7 +210,7 @@ type QueueRow = { id: string; adresse: string; postnummer: string; poststed: str
 
 /** The street to look up when the whole address found nothing, or null when there is none to try. */
 export function streetToTry(row: Pick<QueueRow, "adresse" | "postnummer" | "organisasjonsform">): string | null {
-  if (mayBeSoleProprietorship(row) || isPrivateEnkAddress({ adresse: row.adresse, organisasjonsform: "ENK" })) return null;
+  if (mayBeSoleProprietorship(row)) return null;
   const street = dentalStreet(row.adresse, row.postnummer);
   return street && streetText(street) !== row.adresse.trim() ? streetText(street) : null;
 }

@@ -96,6 +96,15 @@ export function bubblesOf(spots, world) {
   return [...gold, ...aside(merge(spots.filter((s) => s.approx).map(one)), gold)];
 }
 
+/** How wide each of `bubbles` can be pressed: 36 pixels where there is room for it, but never into its neighbour. → Map(bubble → pixels) */
+export function reachOf(bubbles) {
+  return new Map(bubbles.map((a) => {
+    let wide = 36;
+    for (const b of bubbles) { if (b === a) continue; const d = Math.hypot(a.x - b.x, a.y - b.y); wide = Math.min(wide, d, 2 * d - b.size); }
+    return [a, Math.max(a.size, Math.floor(wide))];
+  }));
+}
+
 /**
  * Which of `bubbles` have room for a name beside them, between `left` and `right`; `wide(b)` is how wide the name is.
  * → Map(bubble → "h" to its right | "v" to its left)
@@ -118,10 +127,10 @@ export function namesOf(bubbles, wide, left = -Infinity, right = Infinity) {
   return out;
 }
 
-/** The view that shows most of the spots: without the few far from all the others. [[south, west], [north, east]] */
+/** The view that shows most of the spots (or of bare points, { x, y }): without the few far from all the others. [[south, west], [north, east]] */
 export function viewOf(spots) {
   if (!spots.length) return null;
-  const mid = (k) => { const s = spots.flatMap((p) => p.rows.map(() => p[k])).sort((a, b) => a - b); return s[s.length >> 1]; };
+  const mid = (k) => { const s = spots.flatMap((p) => Array(p.rows?.length ?? 1).fill(p[k])).sort((a, b) => a - b); return s[s.length >> 1]; };
   const [mx, my] = [mid("x"), mid("y")];
   const far = (s) => Math.hypot(s.x - mx, s.y - my);
   const by = spots.map(far).sort((a, b) => a - b);

@@ -10,22 +10,42 @@
  * (dental-geocode-worker.ts).
  */
 import { gateadresse } from "../utils/klinikkord";
+import { isBusinessAddressee, isPrivateEnkAddress } from "./dental-places-display";
 
-/** What stands before a number without being a street: a dwelling's number, a post box, a floor, a part of a building. */
-const NOT_A_STREET = /^(?:\d+\.?\s*)?(?:bruksenhets?(?:nummer|nr)?|bolig(?:nummer|nr)|leilighet|leil|postboks|postb|pb|boks|etasje|etg|plan|inngang|oppgang|bygg|bygning|blokk|hus|seksjon|rom|port|lokale|enhet)(?![\p{L}])/iu;
-/** Who the post goes to: the rest of that part is a name, not a street. */
-const ADDRESSEE = /^(?:c\/o|v\/)/iu;
+/** A floor, an entrance or a room for work, with its number or letter: «4. etasje», «Inngang C», «Kontor 5». */
+const PART_OF_BUILDING = /^(?:u|\d{1,2})?[.\s]*(?:(?:og|-|–|&)\s*\d{1,2}[.\s]*)?(?:etasje|etg|plan|inngang|bygg|bygning|lokale|kontor|butikk|avdeling|avd)\.?(?:\s*\p{L}?\d{0,3}\p{L}?)?$/iu;
+/** A post box, the postnummer and place once more, or the country. */
+const POST = /^(?:(?:postboks|postb|pb|boks)\.?\s*\d+(?:\s+\p{L}[\p{L} ]*)?|\d{4}\s+\p{L}[\p{L} .-]*|norge)$/iu;
+/** A word no person is called: a centre, a clinic, a hospital, a chain. */
+const WORKPLACE = /(?:sent(?:er|eret|ret)|klinikk(?:en|ene)?|helsepark|legevakt|sykehus(?:et)?|fakultet(?:et)?|oralkirurgi|(?<!\p{L})(?:odontia|colosseum))(?!\p{L})/iu;
+/** A building's name. Several of the endings are surnames too («Huset»), so: one word, or the ending as a word of its own after another. */
+const BUILDING = /^(?:\p{L}[\p{L}-]*(?:gården|bygget|huset|torget|parken|bryggen|piren)|\p{L}[\p{L}-]* (?:gården|torg|torget|bygget))$/iu;
+/** A dwelling's number, however it is written, anywhere. */
+const DWELLING = /(?<!\p{L})(?:bruksenhet|bolig(?:enhet|nummer|nr)|leil(?:ighet)?(?:s?(?:nummer|nr))?(?!\p{L})|hybel)/iu;
+/** Who the post goes to: that part is a name, not a street. */
+const ADDRESSEE = /^(?:c\s*[/.]?\s*o\s*[/.]|v\/|att\b)/iu;
 /** «Storgata 5», «17. mai gate 12 B», «Prinsens gate 3-5»: a name, then a number, and no more. */
 const STREET = /^((?:\d{1,2}\. ?)?\p{L}[\p{L}\d .'’/-]*?)[ .]+(\d{1,4})(?:\s*[-–/]\s*\d{1,4})?\s*(\p{L})?$/u;
 
 export interface DentalStreet { name: string; number: string; letter: string }
 
-/** The street in the address, or null when it has none, or has two and does not say which. */
+/** Whether a part of an address, beside the street, is one a place of work has. */
+const ofWork = (part: string): boolean => PART_OF_BUILDING.test(part) || POST.test(part) || WORKPLACE.test(part) || BUILDING.test(part) || isBusinessAddressee(part);
+
+/**
+ * The street in the address, or null when it has none, or has two and does not
+ * say which. Null too when the rest of the address may say that somebody lives
+ * there: a dwelling's number, or anything that is not known to belong to a
+ * place of work, such as a person's name.
+ */
 export function dentalStreet(adresse: string | null | undefined, postnummer: string | null | undefined): DentalStreet | null {
-  if (!adresse) return null;
-  const found = gateadresse(adresse, postnummer).split(",").map((part) => part.replace(/\s+/g, " ").trim())
-    .filter((part) => !ADDRESSEE.test(part) && !NOT_A_STREET.test(part))
-    .flatMap((part) => { const m = STREET.exec(part); return m ? [{ name: m[1]!.trim(), number: m[2]!, letter: (m[3] ?? "").toUpperCase() }] : []; });
+  if (!adresse || DWELLING.test(adresse) || isPrivateEnkAddress({ adresse, organisasjonsform: "ENK" })) return null;
+  const found: DentalStreet[] = [];
+  for (const part of gateadresse(adresse, postnummer).split(",").map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean)) {
+    const m = ADDRESSEE.test(part) || PART_OF_BUILDING.test(part) || POST.test(part) ? null : STREET.exec(part);
+    if (m) found.push({ name: m[1]!.trim(), number: m[2]!, letter: (m[3] ?? "").toUpperCase() });
+    else if (!ofWork(part)) return null;
+  }
   return found.length === 1 ? found[0]! : null;
 }
 

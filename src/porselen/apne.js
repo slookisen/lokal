@@ -29,12 +29,14 @@ export function gatekart(button, { box, choice = () => JSON.parse(button.dataset
   if (!button || !words || !window.HTMLDialogElement?.prototype.showModal) return null;
   let map = null; // while it is open, or on its way
   let leaving = false; // we asked for the step back ourselves
+  let here = location.href; // the page's address when we last looked
 
   function shut() { map?.close?.(); map = null; }
 
   async function start(where, push) {
     if (map) return;
     const mine = (map = {});
+    here = location.href;
     if (push) history.pushState({ ...history.state, gk: true }, "");
     try {
       const { showMap } = await import("./gatekart.js");
@@ -42,13 +44,18 @@ export function gatekart(button, { box, choice = () => JSON.parse(button.dataset
       const chosen = choice();
       map = showMap({
         words: JSON.parse(words.textContent), title: chosen.tittel, alone: !!chosen.klinikk, load: () => load(chosen), where, box: box(),
-        moved: (view) => { if (history.state?.gk) history.replaceState({ ...history.state, gk: view }, ""); },
+        // Safari refuses when it is told too often; then the next one will do.
+        moved: (view) => { try { if (history.state?.gk) history.replaceState({ ...history.state, gk: view }, ""); } catch { /* the next one */ } },
         done: () => { if (history.state?.gk) { leaving = true; history.back(); } shut(); },
       });
     } catch (err) {
       console.warn("gatekart:", err);
+      if (map !== mine) return; // the visitor has gone back already
       map = null;
-      if (push) { leaving = true; history.back(); }
+      if (!push) return;
+      // Most likely the site has a new version since this page was fetched: fetched again, the page opens the street map.
+      if (navigator.onLine !== false) location.reload();
+      else { leaving = true; history.back(); }
     }
   }
   const again = (gk) => start(Array.isArray(gk) ? { view: gk } : null, false);
@@ -63,11 +70,14 @@ export function gatekart(button, { box, choice = () => JSON.parse(button.dataset
   // Back from a clinic's page, or the page loaded again: the street map as it was.
   if (history.state?.gk) again(history.state.gk);
   addEventListener("popstate", (e) => {
+    const same = location.href === here;
+    here = location.href;
     if (leaving) leaving = false;
     else if (e.state?.gk) again(e.state.gk);
     else if (map) shut();
     else return;
-    e.stopImmediatePropagation();
+    // Several steps at once can also change what the page shows (a search on the front page): that is the page's own to do.
+    if (same) e.stopImmediatePropagation();
   });
   return { open: (land = null, hit = []) => start(whereOf(land, hit), true) };
 }

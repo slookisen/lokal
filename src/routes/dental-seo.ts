@@ -3723,8 +3723,9 @@ router.get("/personvern", (_req: Request, res: Response) => {
   // AI-answer marker (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6). 2026-11-11:
   // clicks on to the clinic (dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, S4). 2026-12-12:
   // offsite Tigris backups + retention disclosed (dev-request 2026-12-04-dental-personvern-nevner-backup-og-guidebook-ferskhet, S1).
-  // 2026-12-26: the street map, whose pictures the browser gets from Kartverket (dev-request 2026-12-26-finn-tannlege-gatekart).
-  const updatedDate = "2026-12-26";
+  // The street map, whose pictures the browser gets from Kartverket (dev-request 2026-12-26-finn-tannlege-gatekart), is
+  // told of when DENTAL_GATEKART_ENABLED is on: the date below, and in config/dental-landing.ts, moves the day it is turned on.
+  const updatedDate = "2026-12-12";
   const html = `
 <main>
   <div class="content-page">

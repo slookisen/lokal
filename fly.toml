@@ -628,7 +628,8 @@ primary_region = 'arn'
   # from Kartverket straight to the visitor's browser, and only once somebody
   # opens it; /personvern says so while it is on. Not set here (off) until
   # Daniel has approved its texts word for word
-  # (routes/dental-v2-tekster.test.ts):
+  # (routes/dental-v2-tekster.test.ts). The same day, move the date on
+  # /personvern (routes/dental-seo.ts, config/dental-landing.ts):
   #   DENTAL_GATEKART_ENABLED
 
 [[mounts]]

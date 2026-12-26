@@ -167,7 +167,7 @@ const BUSINESS_WORD =
 const COMPANY_FORM_LAST = /(?<![\p{L}\p{N}])ASA?[^\p{L}\p{N}]*$/u;
 
 /** Whether a «c/o» or «v/» addressee is a business rather than a person. */
-function isBusinessAddressee(addressee: string): boolean {
+export function isBusinessAddressee(addressee: string): boolean {
   return BUSINESS_WORD.test(addressee) || COMPANY_FORM_LAST.test(addressee);
 }
 

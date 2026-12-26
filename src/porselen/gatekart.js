@@ -2,7 +2,7 @@
 // addresses. Fetched, with Leaflet, only when somebody opens it (apne.js). What is drawn at each step inwards is worked
 // out in gatekart-bobler.js.
 import { CRS, Icon, Map as Chart, Marker, TileLayer } from "leaflet/dist/leaflet-src.esm.js";
-import { bubblesOf, CLOSE, DEEPEST, fromEarth, namesOf, spotsOf, toEarth, viewOf } from "./gatekart-bobler.js";
+import { bubblesOf, CLOSE, DEEPEST, fromEarth, namesOf, reachOf, spotsOf, toEarth, viewOf } from "./gatekart-bobler.js";
 import { callLink, calm, el, profilePath } from "./felles.js";
 import CSS from "./gatekart.css";
 
@@ -34,8 +34,14 @@ const icon = (d) => {
  * Opens it. `load()` gives { rows, count, all } (rows of GET /api/kart/tannlege); `where` is { at, perKm } or { points }
  * from the porcelain map, { view } from the history, or nothing for all of them; `alone` for a clinic's own page. `box`
  * is where on the page it opens from. `moved(view)` is told where one is; `done()` that the visitor wants out.
+ * When it cannot open it throws, and leaves nothing behind.
  */
-export function showMap({ words, title, alone, load, where, box, moved, done }) {
+export function showMap(given) {
+  const undo = [];
+  try { return open(given, undo); } catch (err) { for (const step of undo) step(); throw err; }
+}
+
+function open({ words, title, alone, load, where, box, moved, done }, undo) {
   if (!document.getElementById("gk-stil")) document.head.append(el("style", { id: "gk-stil" }, CSS));
   const say = (template, ...values) => values.reduce((t, v) => t.replace("%", v), template);
   const number = (n) => n.toLocaleString("nb");
@@ -52,9 +58,10 @@ export function showMap({ words, title, alone, load, where, box, moved, done }) 
   const card = el("section", { class: "gk-flate gk-kort", hidden: true, "aria-labelledby": "gk-k" });
   const chart = el("div", { class: "gk-kart", role: "group", "aria-label": words.tittel });
   const legend = el("ul", { class: "gk-flate gk-fork", hidden: true }, el("li", {}, el("i", { class: "gull" }), words.eksakt), el("li", {}, el("i", { class: "ring" }), words.omtrentlig));
-  const source = el("a", { class: "gk-kilde", href: "https://www.kartverket.no/", target: "_blank", rel: "noopener" }, "© Kartverket");
+  const source = el("a", { class: "gk-kilde", href: "https://www.kartverket.no/api-og-data/vilkar-for-bruk", target: "_blank", rel: "noopener" }, "© Kartverket");
   const dialog = el("dialog", { class: "gk", "aria-labelledby": "gk-t" }, head, steps, message, card, chart, legend, source);
   document.body.append(dialog);
+  undo.push(() => dialog.remove());
   dialog.showModal();
   const measure = () => dialog.style.setProperty("--gk-topp", `${head.offsetHeight}px`);
   measure();
@@ -69,11 +76,21 @@ export function showMap({ words, title, alone, load, where, box, moved, done }) 
     // Any step between, where the screen is sharp enough for it; else the pictures' own.
     zoomSnap: TILE < 256 ? 0 : 1, zoomAnimation: !calm(), fadeAnimation: !calm(), markerZoomAnimation: !calm(), inertia: !calm(), wheelPxPerZoomLevel: 90,
   });
+  undo.unshift(() => map.remove());
   const tiles = new TileLayer(TILES, { tileSize: TILE, maxNativeZoom: 18, maxZoom: 19, minZoom: 0, keepBuffer: 3 });
   let came = 0, failed = 0;
-  tiles.on("tileload", () => { came++; if (message.textContent === words.feilKart) tell(""); });
-  tiles.on("tileerror", () => { failed++; if (!came && failed > 3) tell(words.feilKart); });
-  const tell = (text) => { message.textContent = text; message.hidden = !text; };
+  // A hair wider than their room, or the seams between them shine through at the steps between.
+  tiles.on("tileloadstart", ({ tile }) => { tile.style.width = tile.style.height = `${TILE + 0.7}px`; });
+  tiles.on("tileload", () => { if (!came++) tell({ noStreets: false }); });
+  tiles.on("tileerror", () => { if (!came && ++failed === 4) tell({ noStreets: true }); });
+  // One message at a time, the weightiest: without clinics it is no use to say that they stand where they should.
+  const state = {};
+  function tell(news) {
+    Object.assign(state, news);
+    const text = state.noClinics ? words.feilKlinikker : state.waiting ? words.henter : state.noStreets ? words.feilKart : "";
+    if (message.textContent !== text) message.textContent = text;
+    message.hidden = !text;
+  }
   const world = () => TILE * 2 ** map.getZoom();
 
   let rows = [];
@@ -102,6 +119,7 @@ export function showMap({ words, title, alone, load, where, box, moved, done }) 
     const pad = 80;
     const inside = drawn.bubbles.filter((b) => b.x > view.min.x - pad && b.x < view.max.x + pad && b.y > view.min.y - pad && b.y < view.max.y + pad);
     const names = w >= NAMES ? namesOf(inside, nameWidth, view.min.x + 4, view.max.x - 4) : new Map();
+    const reach = reachOf(inside);
     const before = shown;
     // Where each spot's bubble was, for the new ones to come from.
     const old = new Map();
@@ -112,7 +130,7 @@ export function showMap({ words, title, alone, load, where, box, moved, done }) 
       const id = `${b.approx ? "r" : "g"}${b.first}/${b.n}/${b.spots.length}`;
       const at = fromEarth({ x: b.x / w, y: b.y / w });
       const was = before.get(id);
-      if (was) { before.delete(id); was.marker.setLatLng(at); was.bubble = b; was.at = at; shown.set(id, was); paint(was, names.get(b)); continue; }
+      if (was) { before.delete(id); was.marker.setLatLng(at); was.bubble = b; was.at = at; shown.set(id, was); paint(was, names.get(b), reach.get(b)); continue; }
       const it = make(b, at);
       const from = old.get(b.spots[0]);
       if (from && !calm()) {
@@ -120,28 +138,29 @@ export function showMap({ words, title, alone, load, where, box, moved, done }) 
         if (Math.hypot(a.x - c.x, a.y - c.y) < 420) { it.button.style.setProperty("--dx", `${(a.x - c.x).toFixed(0)}px`); it.button.style.setProperty("--dy", `${(a.y - c.y).toFixed(0)}px`); }
       }
       shown.set(id, it);
-      paint(it, names.get(b));
+      paint(it, names.get(b), reach.get(b));
       it.marker.addTo(map);
     }
     for (const gone of before.values()) gone.marker.remove();
     if (focused && !focused.button.isConnected) [...shown.values()].find((s) => s.bubble.spots.includes(focused.bubble.spots[0]))?.button.focus({ preventScroll: true });
-    legend.hidden = !inside.some((b) => b.approx && b.x > view.min.x && b.x < view.max.x && b.y > view.min.y && b.y < view.max.y) || (!wide() && !card.hidden);
+    // Far out a gold bubble may hold both kinds, so the two are only told apart from where the streets are.
+    legend.hidden = w < CLOSE || !inside.some((b) => b.approx && b.x > view.min.x && b.x < view.max.x && b.y > view.min.y && b.y < view.max.y) || (!wide() && !card.hidden);
     more.setAttribute("aria-disabled", String(map.getZoom() >= map.getMaxZoom() - 0.01));
     less.setAttribute("aria-disabled", String(map.getZoom() <= map.getMinZoom() + 0.01));
   }
 
   function make(b, at) {
-    const hit = Math.max(b.size, 36);
-    const face = el("span", { style: `width:${b.size}px;height:${b.size}px` }, b.n > 1 || b.approx ? number(b.n) : "");
-    const btn = button({ class: `leaflet-marker-icon gk-b ny ${b.approx ? "gk-ring" : "gk-gull"}`, style: `width:${hit}px;height:${hit}px;margin:${-hit / 2}px 0 0 ${-hit / 2}px;--r:${b.size / 2}px` }, face);
+    const face = el("span", { style: `width:${b.size}px;height:${b.size}px` }, b.n > 1 ? number(b.n) : "");
+    const btn = button({ class: `leaflet-marker-icon gk-b ny ${b.approx ? "gk-ring" : "gk-gull"}`, style: `--r:${b.size / 2}px` }, face);
     const it = { bubble: b, at, button: btn, marker: new Marker(at, { icon: new Bubble({ button: btn }), keyboard: true, autoPanOnFocus: false }) };
     it.marker.on("click", () => press(it.bubble));
     btn.addEventListener("focus", () => { if (btn.matches(":focus-visible")) map.panInside(it.at, room()); });
     return it;
   }
 
-  function paint(it, side) {
+  function paint(it, side, reach) {
     const { bubble: b, button: btn } = it;
+    if (it.reach !== reach) { it.reach = reach; btn.style.width = btn.style.height = `${reach}px`; btn.style.margin = `${-reach / 2}px 0 0 ${-reach / 2}px`; }
     const label = b.n > 1 ? say(words.flere, number(b.n)) : rows[b.first][3];
     btn.setAttribute("aria-label", b.approx ? `${label}. ${words.omtrentlig}` : label);
     btn.classList.toggle("valgt", !!chosen && b.spots.some((s) => s.rows.some((i) => keyOf(i) === chosen)));
@@ -232,6 +251,7 @@ export function showMap({ words, title, alone, load, where, box, moved, done }) 
   map.on("moveend zoomend", () => { draw(); remember(); });
   const onSize = () => { measure(); map.invalidateSize({ pan: false }); };
   addEventListener("resize", onSize);
+  undo.push(() => removeEventListener("resize", onSize));
 
   // ─── The first view ───
   const start = where?.view;
@@ -246,11 +266,11 @@ export function showMap({ words, title, alone, load, where, box, moved, done }) 
   tiles.addTo(map);
   document.getElementById("gk-t").focus({ preventScroll: true });
 
-  const slow = setTimeout(() => tell(words.henter), 500);
+  const slow = setTimeout(() => tell({ waiting: true }), 500);
   load().then(({ rows: found, count: n, all }) => {
     clearTimeout(slow);
     if (closed) return;
-    if (message.textContent === words.henter) tell("");
+    tell({ waiting: false });
     rows = found;
     spots = spotsOf(rows);
     if (!alone) count.textContent = rows.length < n ? say(words.kart, number(rows.length), number(n)) : n === 1 ? words.en : say(words.flere, number(n));
@@ -264,14 +284,16 @@ export function showMap({ words, title, alone, load, where, box, moved, done }) 
     const i = start?.[3] ? rows.findIndex((r) => r[4] === start[3]) : -1;
     if (i >= 0) { const b = drawn.bubbles.find((x) => x.spots.some((s) => s.rows.includes(i))); choose(b && (b.spots.length === 1 || world() >= DEEPEST * 0.99) ? b.spots.flatMap((s) => s.rows) : [i], { focus: false, pan: false }); }
     remember();
-  }).catch((err) => { clearTimeout(slow); console.warn("gatekart:", err); if (!closed) tell(words.feilKlinikker); });
+  }).catch((err) => { clearTimeout(slow); console.warn("gatekart:", err); if (!closed) tell({ noClinics: true }); });
 
-  /** A press far from any clinic: out until the nearest is in view. On a page that shows some of them: to those. */
+  /** A press far from any clinic: out until the nearest is in view, clear of what lies over the map. On a page that shows some of them: to those. */
   function nearest(at, all) {
     if (!spots.length) return;
     const p = toEarth(...at);
     const s = spots.reduce((a, b) => (Math.hypot(a.x - p.x, a.y - p.y) <= Math.hypot(b.x - p.x, b.y - p.y) ? a : b));
-    if (!map.getBounds().contains(fromEarth(s))) go(all ? [{ ...p }, s] : spots, { most: 256 * 2 ** 16, animate: false });
+    const { paddingTopLeft: [left, top], paddingBottomRight: [right, bottom] } = room();
+    const on = map.latLngToContainerPoint(fromEarth(s)), size = map.getSize();
+    if (on.x < left || on.y < top || on.x > size.x - right || on.y > size.y - bottom) go(all ? [{ ...p }, s] : spots, { most: 256 * 2 ** 16, animate: false });
   }
 
   return {

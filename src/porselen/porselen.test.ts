@@ -16,7 +16,8 @@
  *       nobody fetches it, or names Kartverket, before opening it; at every
  *       step inwards each clinic is in one bubble and no two gold bubbles
  *       touch; close up an exact address and one only about there are never
- *       one bubble; names lie clear of everything; and a press on the
+ *       one bubble; names lie clear of everything, and what can be pressed
+ *       does not lie over its neighbour; and a press on the
  *       porcelain map finds the place it was on.
  *
  * Exported runPorselenTests({log}) -> TestSummary; wired into tests/test.ts.
@@ -104,7 +105,7 @@ export function runPorselenTests(opts: { log?: boolean } = {}): TestSummary {
     const atOnce = (n: string, had = new Set<string>()): Set<string> => { if (!had.has(n)) { had.add(n); for (const m of text(n).matchAll(/(?:from|import)\s*"\.\/([^"]+)"/g)) atOnce(m[1]!, had); } return had; };
     for (const e of ["forside", "side", "klinikker"]) ok(!atOnce(entries[e]!).has(streets[0]!), `p5c: ${e} does not fetch it before somebody is about to open it`, [...atOnce(entries[e]!)]);
 
-    const { CLOSE, DEEPEST, bubblesOf, fromEarth, namesOf, sizeOf, spotsOf, toEarth, viewOf } = require("./gatekart-bobler.js") as any;
+    const { CLOSE, DEEPEST, bubblesOf, fromEarth, namesOf, reachOf, sizeOf, spotsOf, toEarth, viewOf } = require("./gatekart-bobler.js") as any;
     let seed = 7;
     const chance = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
     const four = (x: number): number => Number(x.toFixed(4));
@@ -135,12 +136,17 @@ export function runPorselenTests(opts: { log?: boolean } = {}): TestSummary {
     const near = bubblesOf(all, DEEPEST).map((b: any) => ({ ...b }));
     const doors = near.filter((b: any) => !b.approx && b.spots.length === 1).length;
     ok(doors > near.filter((b: any) => !b.approx).length * 0.97, "p5f: at the last step nearly every address has its own", [doors, near.length]);
+    const some = bubblesOf(all, 256 * 2 ** 15).slice(0, 500);
+    const reach = reachOf(some) as Map<any, number>;
+    ok(some.every((b: any) => reach.get(b)! >= b.size && reach.get(b)! <= Math.max(b.size, 36)) && [...reach.values()].filter((w) => w === 36).length > 100 && [...reach.values()].some((w) => w < 36), "p5i: a bubble can be pressed a little outside itself", reach.size);
+    ok(some.every((x: any, i: number) => some.every((b: any, k: number) => { const d = Math.hypot(x.x - b.x, x.y - b.y); return k <= i || d < (x.size + b.size) / 2 || d >= (reach.get(x)! + reach.get(b)!) / 2; })), "p5i: but not inside its neighbour");
     const wideName = 150;
     const names = namesOf(near, () => wideName) as Map<any, string>;
     const boxes = [...names].map(([b, side]) => { const x = side === "h" ? b.x + b.size / 2 + 3 : b.x - b.size / 2 - 3 - wideName; return [x, b.y - 13, x + wideName, b.y + 13]; });
     const crosses = (a: number[], b: number[]): boolean => a[0]! < b[2]! && a[2]! > b[0]! && a[1]! < b[3]! && a[3]! > b[1]!;
     ok(names.size > 100 && boxes.every((a, i) => boxes.every((b, k) => k <= i || !crosses(a, b)) && near.every((b: any) => !crosses(a, [b.x - b.size / 2, b.y - b.size / 2, b.x + b.size / 2, b.y + b.size / 2]))), "p5g: a name lies clear of the bubbles and the other names", names.size);
     ok([...names.keys()].every((b: any) => b.n === 1 && !b.approx), "p5g: only a clinic alone at an exact address has its name there");
+    ok(JSON.stringify(viewOf(rows.slice(0, 900).map((r) => toEarth(r[0], r[1])))) !== "null", "p5h: a view of bare points, as a press on the porcelain map gives");
     const [[south, west], [north, east]] = viewOf(spotsOf([...rows.slice(0, 900), [69.65, 18.95, 0]]));
     ok(north < 60.1 && south > 59.8 && west > 10.5 && east < 11, "p5h: the first view is of the place, not of one clinic far off", [south, west, north, east]);
 

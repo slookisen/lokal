@@ -16,11 +16,11 @@
  * page shows a street address that is also a company's clinic's, in the same
  * postnummer, stands where the company's does. That point is the company's own,
  * already on the map; the sole proprietor's stored coordinates are never read.
- * An address that may be a home («c/o <a person>», a dwelling's number) counts
- * neither for the one nor for the other.
+ * An address that may be a home (dental-street.ts) counts neither for the one
+ * nor for the other, and a company the site does not show counts for nobody.
  */
 import { getDb } from "../database/db-factory";
-import { isPrivateEnkAddress, mayBeSoleProprietorship, shownDentalAgent, type DentalPlacesRow } from "./dental-places-display";
+import { mayBeSoleProprietorship, shownDentalAgent, type DentalPlacesRow } from "./dental-places-display";
 import { buildDentalWhere, ListFilterSchema, type ListFilter } from "./dental-store";
 import { dentalStreetKey } from "./dental-street";
 
@@ -51,16 +51,16 @@ const placeKey = (s: string | null | undefined): string => (s ?? "").trim().toLo
 const inNorway = (lat: unknown, lng: unknown): boolean => typeof lat === "number" && typeof lng === "number" && lat > 57 && lat < 81.5 && lng > 3 && lng < 33;
 const districtKey = (r: DentalMapRow): string => { const p = (r.postnummer ?? "").trim(); return /^\d{4}$/.test(p) && placeKey(r.poststed) ? `${p.slice(0, 3)} ${placeKey(r.poststed)}` : ""; };
 const round = (x: number, digits: number): number => Number(x.toFixed(digits));
-/** The doorway an address says, or "" when it says none or may be a home, whoever the clinic belongs to. */
-const doorway = (r: AddressRow): string => (isPrivateEnkAddress({ adresse: r.adresse, organisasjonsform: "ENK" }) ? "" : dentalStreetKey(r.adresse, r.postnummer));
+const doorway = (r: AddressRow): string => dentalStreetKey(r.adresse, r.postnummer);
 type AddressRow = DentalPlacesRow & { id: string; postnummer: string | null; lat: number | null; lng: number | null };
 
 /** (Possible) sole proprietorships in the same doorway as a company's clinic: their id, and the company's point. */
 function sharingNow(db: ReturnType<typeof getDb>): Map<string, Middle> {
+  const { where, params } = buildDentalWhere(ListFilterSchema.parse({}), { publicOnly: true });
   const rows = db.prepare(
     `SELECT id, org_nr, organisasjonsform, adresse, postnummer, lat, lng, telefon, hjemmeside, opening_hours, field_provenance, website_ownership
-       FROM dental_agents WHERE adresse <> '' AND postnummer <> '' AND verification_status != 'rejected' ORDER BY id`,
-  ).all() as AddressRow[];
+       FROM dental_agents WHERE adresse <> '' AND postnummer <> '' AND ${where.join(" AND ")} ORDER BY id`,
+  ).all(params) as AddressRow[];
   const companies = new Map<string, Middle>();
   for (const r of rows) {
     if (mayBeSoleProprietorship(r) || !inNorway(r.lat, r.lng)) continue;
