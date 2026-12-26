@@ -89,7 +89,7 @@ const UNSEEN = new Set("del noscript s script strike style template title".split
 export function textWithBlocks(html: string): string {
   const out: string[] = [];
   const src = html || "";
-  const low = src.toLowerCase();
+  const low = src.replace(/[A-Z]/g, (c) => c.toLowerCase()); // not toLowerCase() on it all: «İ» becomes two characters, and the places no longer match
   let words = 0; // how many pieces of text so far
   let last = ""; // the tag right before this one, while no text stands between
   const boxes: Record<string, number[]> = { div: [], figure: [] }; // `words` when each open box began
