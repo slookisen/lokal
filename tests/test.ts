@@ -58712,3 +58712,23 @@ runSerial(async () => {
     failures.push("order-auto-confirm: unexpected error: " + String(err?.message || err));
   }
 });
+
+// KPIs per site on /admin/dashboard (A2A dev-request
+// 2026-12-26-kpi-dashbord-per-nettsted): how a day is counted, the job, the
+// comparison rules, the number control, the improvement list, the API and the
+// page. Swaps getDb(), the dental / experiences handles and ADMIN_KEY
+// (restored in finally), so serial.
+runSerial(async () => {
+  console.log("\n── KPI per site: counting, control, improvements and API ──");
+  try {
+    const { runKpiTests } = require("../src/services/kpi.test") as typeof import("../src/services/kpi.test");
+    const r = await runKpiTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("kpi: " + f);
+    console.log(`  kpi: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("kpi: unexpected error: " + String(err?.message || err));
+  }
+});

@@ -1060,6 +1060,16 @@ export function countPublishedExperiences(filter: BrowseFilter = {}): number {
   return row.c;
 }
 
+/** How many published experiences can be contacted, and how (KPI «Profiler med kontaktvei», kpi-catalog.ts). */
+export function countPublishedExperienceContact(): import("./kpi-catalog").ContactCounts {
+  const { contactCountsSelect } = require("./kpi-catalog") as typeof import("./kpi-catalog");
+  const { sql, params } = browseWhere({});
+  const select = contactCountsSelect({ website: "p.hjemmeside", phone: "p.telefon", email: "p.epost", booking: "e.booking_url" });
+  return getDb(VERTICAL).prepare(
+    `${select} FROM experiences e LEFT JOIN experience_providers p ON p.id = e.provider_id WHERE ${sql}`
+  ).get(params) as import("./kpi-catalog").ContactCounts;
+}
+
 /** A page of published experience cards (paginated), optionally filtered. */
 export function listPublishedExperiences(
   filter: BrowseFilter = {},

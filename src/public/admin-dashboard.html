@@ -173,6 +173,123 @@
         .stat-period:empty, .stat-sub:empty { display: none; }
         .compare-stat-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-dim); }
         .compare-stat-value { font-size: 22px; font-weight: 700; }
+
+        /* ─── KPI views (A2A 2026-12-26-kpi-dashbord-per-nettsted) ─── */
+        :root { --series-1: #338ced; --series-2: #e76624; --good: #4ade80; --bad: #f87171; --grid: #2d3142; }
+        .topbar { flex-wrap: wrap; gap: 12px; }
+        .topbar-actions { flex-wrap: wrap; }
+        .vertical-bar { flex-wrap: wrap; }
+        .view-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
+        .view-btn { padding: 10px 14px; font: inherit; font-size: 14px; color: var(--text-dim); background: none; border: none; border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; }
+        .view-btn:hover { color: var(--text); }
+        .view-btn[aria-current="page"] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+        .view-btn .count { display: inline-block; min-width: 18px; padding: 1px 5px; margin-left: 6px; border-radius: 9px; background: var(--surface2); color: var(--text); font-size: 11px; text-align: center; }
+        .kpi-dlg [hidden], #kpiRoot [hidden], #kpiPeriod[hidden], .count[hidden] { display: none !important; }
+        #kpiPeriod { margin-left: auto; display: inline-flex; gap: 4px; padding: 6px 0; }
+        #kpiPeriod button[aria-pressed="true"] { color: var(--text); border-color: var(--accent); }
+        :is(.view-btn, .btn-sm, .btn-logout, .vertical-btn, .time-select, .kpi-card, .kpi-row, .kpi-link, .kpi-x, .kpi-chart, .kpi-form input, .kpi-form select, .kpi-form textarea, .imp select, .imp input, .imp textarea):focus-visible { outline: 2px solid var(--accent2); outline-offset: 2px; }
+        #kpiRoot.busy { opacity: .55; }
+        #kpiRoot p { line-height: 1.5; }
+        .kpi-sites { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; align-items: start; }
+        .kpi-block { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; margin-bottom: 20px; }
+        .kpi-sites .kpi-block { margin-bottom: 0; }
+        .kpi-h2 { font-size: 16px; font-weight: 600; margin-bottom: 2px; }
+        .kpi-h3 { font-size: 14px; font-weight: 600; margin: 20px 0 8px; }
+        .kpi-sub { font-size: 13px; color: var(--text-dim); margin-bottom: 12px; }
+        .kpi-group { margin-bottom: 28px; }
+        .kpi-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+        .kpi-card { display: flex; flex-direction: column; gap: 4px; text-align: left; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; cursor: pointer; min-width: 0; }
+        .kpi-card:hover, .kpi-row:hover { border-color: var(--text-dim); }
+        .kpi-card .name { font-size: 13px; color: var(--text-dim); display: flex; justify-content: space-between; gap: 8px; }
+        .kpi-card .value { font-size: 30px; font-weight: 650; line-height: 1.15; }
+        .kpi-card .value.none { font-size: 15px; font-weight: 500; color: var(--text-dim); line-height: 1.4; }
+        .kpi-card .ctx { font-size: 12px; color: var(--text-dim); }
+        .kpi-card .spark { margin-top: auto; padding-top: 8px; }
+        .kpi-tag { font-size: 11px; color: var(--text-dim); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; white-space: nowrap; align-self: flex-start; }
+        .kpi-chg { font-size: 12px; color: var(--text-dim); }
+        .kpi-chg b { font-weight: 600; color: var(--text); }
+        .kpi-chg .good, .is-good { color: var(--good); font-weight: 600; }
+        .kpi-chg .bad, .is-bad { color: var(--bad); font-weight: 600; }
+        .is-warn { color: var(--warn); }
+        .kpi-warn { font-size: 12px; color: var(--warn); }
+        .kpi-rows { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; margin-top: 14px; }
+        .kpi-sites .kpi-rows { margin-top: 0; }
+        .kpi-row { display: grid; grid-template-columns: minmax(0, 1fr) 5.5em minmax(0, 1.4fr); gap: 4px 14px; align-items: baseline; width: 100%; text-align: left; font: inherit; font-size: 13px; color: var(--text); background: var(--surface); border: 1px solid transparent; border-bottom-color: var(--border); padding: 10px 14px; cursor: pointer; }
+        .kpi-row:last-child { border-bottom-color: transparent; }
+        .kpi-sites .kpi-row { grid-template-columns: minmax(0, 1.2fr) 4.5em minmax(0, 1fr); padding: 10px 12px; }
+        .kpi-chg .good, .kpi-chg .bad { white-space: nowrap; }
+        .kpi-chg .own { display: block; }
+        .kpi-foot { font-size: 12px; color: var(--text-dim); margin-top: 20px; }
+        .kpi-in { display: grid; gap: 14px; align-items: start; }
+        .kpi-in .kpi-rows { margin-top: 0; }
+        @media (min-width: 900px) {
+            .kpi-in.m1.more { grid-template-columns: 290px minmax(0, 1fr); }
+            .kpi-in.m2.more { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .kpi-in.m2.more .kpi-cards { grid-template-columns: 1fr 1fr; }
+        }
+        .kpi-row .v { font-weight: 650; font-size: 15px; text-align: right; font-variant-numeric: tabular-nums; }
+        .kpi-row .v.none { font-weight: 400; font-size: 12px; color: var(--text-dim); }
+        .kpi-link { font: inherit; color: var(--accent2); background: none; border: none; padding: 0; cursor: pointer; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
+        .kpi-list { list-style: none; }
+        .kpi-list > li { padding: 10px 0; border-top: 1px solid var(--border); font-size: 13px; }
+        .kpi-list > li:first-child { border-top: none; padding-top: 0; }
+        .sev { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 4px; padding: 1px 6px; margin-right: 8px; border: 1px solid currentColor; }
+        .sev-hoy { color: var(--bad); } .sev-middels { color: var(--warn); } .sev-lav { color: var(--text-dim); }
+        .kpi-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        .kpi-table th { text-align: left; font-weight: 500; color: var(--text-dim); font-size: 12px; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--border); }
+        .kpi-table td { padding: 8px 10px 8px 0; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+        .kpi-table.words td { overflow-wrap: break-word; }
+        .kpi-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; padding-right: 0; padding-left: 10px; }
+        .kpi-table a, .kpi-bars a { color: var(--text); text-underline-offset: 2px; }
+        .kpi-scroll { overflow-x: auto; }
+        .kpi-bars { display: grid; gap: 8px; }
+        .kpi-bars .b { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; font-size: 13px; }
+        .kpi-bars .l { overflow-wrap: anywhere; }
+        .kpi-bars .n { font-variant-numeric: tabular-nums; font-weight: 600; }
+        .kpi-bars .track { grid-column: 1 / -1; height: 6px; background: var(--bg); border-radius: 0 4px 4px 0; }
+        .kpi-bars .fill { height: 6px; background: var(--series-1); border-radius: 0 4px 4px 0; min-width: 2px; }
+        .kpi-bars .s { grid-column: 1 / -1; font-size: 12px; color: var(--text-dim); }
+        .kpi-note { font-size: 12px; color: var(--text-dim); margin: 0 0 10px; line-height: 1.5; }
+        dialog.kpi-dlg { margin: 0 0 0 auto; width: min(680px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh; border: none; border-left: 1px solid var(--border); background: var(--surface); color: var(--text); padding: 24px 24px 48px; overflow-y: auto; }
+        dialog.kpi-form-dlg { margin: auto; width: min(560px, calc(100vw - 32px)); height: fit-content; max-height: calc(100dvh - 32px); border: 1px solid var(--border); border-radius: var(--radius); padding-bottom: 24px; }
+        dialog::backdrop { background: rgba(0, 0, 0, .55); }
+        .kpi-dhead { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+        .kpi-dhead h2 { font-size: 20px; font-weight: 600; }
+        .kpi-x { font: inherit; font-size: 13px; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 6px 12px; cursor: pointer; }
+        .kpi-big { font-size: 40px; font-weight: 650; line-height: 1.15; margin-top: 10px; }
+        .kpi-chart { position: relative; margin: 14px 0 4px; border-radius: 6px; }
+        .kpi-chart svg { display: block; width: 100%; overflow: visible; }
+        .kpi-chart text { fill: var(--text-dim); font-size: 11px; }
+        .kpi-tip { position: absolute; top: 0; pointer-events: none; background: var(--surface2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 12px; white-space: nowrap; color: var(--text-dim); z-index: 2; }
+        .kpi-tip b { color: var(--text); font-size: 14px; }
+        .kpi-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text-dim); margin-bottom: 6px; }
+        .kpi-legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; }
+        .kpi-dlg details summary, #kpiRoot details summary { cursor: pointer; font-size: 12px; color: var(--text-dim); }
+        .kpi-form { display: grid; gap: 14px; margin-top: 16px; }
+        .kpi-form label, .imp label { display: grid; gap: 5px; font-size: 12px; color: var(--text-dim); }
+        :is(.kpi-form, .imp) :is(input, select, textarea) { font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; width: 100%; }
+        .kpi-form textarea, .imp textarea { min-height: 76px; resize: vertical; }
+        .kpi-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+        .btn-main { font: inherit; font-size: 13px; font-weight: 600; padding: 9px 16px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #0f1117; cursor: pointer; }
+        .btn-main:disabled { opacity: .5; cursor: wait; }
+        :is(.kpi-form, .imp) :is(input, select, textarea) { color-scheme: dark; }
+        #trafficView .panel { min-width: 0; overflow-x: auto; }
+        #trafficView .stat-definitions { overflow-wrap: anywhere; }
+        .imp { padding: 18px 20px; }
+        .imp h3 { font-size: 15px; font-weight: 600; margin: 6px 0; }
+        .imp p { font-size: 13px; margin-bottom: 6px; }
+        .imp .meta { font-size: 12px; color: var(--text-dim); }
+        .imp .edit { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 14px; }
+        .imp ul { margin: 6px 0 6px 18px; font-size: 13px; }
+        .kpi-err { color: var(--bad); font-size: 13px; }
+        @media (max-width: 600px) {
+            .topbar { padding: 14px 16px; }
+            .content { padding: 16px; }
+            #kpiPeriod { margin-left: 0; width: 100%; }
+            .kpi-row, .kpi-sites .kpi-row { grid-template-columns: minmax(0, 1fr) auto; }
+            .kpi-row .kpi-chg { grid-column: 1 / -1; }
+            dialog.kpi-dlg { padding: 18px 16px 40px; }
+        }
     </style>
 </head>
 <body>
@@ -199,6 +316,33 @@
                 <button class="vertical-btn" data-v="experiences">🧭 OpplevAgent</button>
                 <button class="vertical-btn active" data-v="all">Alle</button>
             </div>
+            <button id="refreshBtn" class="btn-sm">↻ Oppdater</button>
+            <button id="logoutBtn" class="btn-logout">Logg ut</button>
+        </div>
+    </div>
+
+    <div class="content">
+        <div class="view-bar">
+            <nav id="viewBar" aria-label="Visning" style="display:contents">
+                <button class="view-btn" type="button" data-view="oversikt">Oversikt</button>
+                <button class="view-btn" type="button" data-view="forbedringer">Forbedringer<span class="count" id="impCount" hidden></span></button>
+                <button class="view-btn" type="button" data-view="tallkontroll">Tallkontroll<span class="count" id="ctlCount" hidden></span></button>
+                <button class="view-btn" type="button" data-view="kpiliste">KPI-liste</button>
+                <button class="view-btn" type="button" data-view="trafikk">Trafikk</button>
+            </nav>
+            <div id="kpiPeriod" role="group" aria-label="Periode">
+                <button class="btn-sm" type="button" data-days="7">7 dager</button>
+                <button class="btn-sm" type="button" data-days="28">28 dager</button>
+                <button class="btn-sm" type="button" data-days="90">90 dager</button>
+            </div>
+        </div>
+
+        <!-- Filled by the KPI script below: overview, improvements, number control, KPI list. -->
+        <div id="kpiRoot"></div>
+
+        <div id="trafficView" hidden>
+        <div class="history-banner"><strong>Les dette først:</strong> «Mennesker» her er alle nettlesere vi ikke kjenner igjen som roboter, og noen av dem kan være roboter som ikke sier fra. Bruk Oversikt når du vil vite hvordan det går, og se Tallkontroll for hvor mye som er feil.</div>
+        <div style="margin-bottom:16px">
             <select id="timeSelect" class="time-select">
                 <option value="1">Siste time</option>
                 <option value="6">Siste 6 timer</option>
@@ -211,12 +355,7 @@
                 <option value="8760">Siste år</option>
                 <option value="all">Hele perioden</option>
             </select>
-            <button id="refreshBtn" class="btn-sm">↻ Oppdater</button>
-            <button id="logoutBtn" class="btn-logout">Logg ut</button>
         </div>
-    </div>
-
-    <div class="content">
         <div id="lastUpdated" class="last-updated"></div>
         <div id="verticalBanner" class="vertical-banner"></div>
 
@@ -444,8 +583,620 @@
             </div>
         </div>
 
+        </div><!-- /trafficView -->
     </div>
 </div>
+
+<dialog id="kpiDialog" class="kpi-dlg" aria-labelledby="kpiDialogTitle"></dialog>
+<dialog id="impDialog" class="kpi-dlg kpi-form-dlg" aria-labelledby="impDialogTitle"></dialog>
+
+<script>
+    // ─── KPI views (A2A dev-request 2026-12-26-kpi-dashbord-per-nettsted) ───────
+    // Overview, drill-down, improvements, number control and KPI list. Every number
+    // and every verdict comes from /admin/analytics/kpi; this script only draws it.
+    // Text from the API is inserted as text nodes, never as HTML. The traffic page
+    // is the script block below and loads only when its tab is opened.
+    // Address: #<view>/<site>/<kpi>, e.g. #oversikt/rfb/henvisninger. Moving around
+    // adds to the browser's history, so «back» closes a number or goes one view back.
+    var KPI = (function () {
+        "use strict";
+        const SITES = { rfb: "Rett fra Bonden", dental: "Finn Tannlege", experiences: "Opplevagent" };
+        const VIEWS = ["oversikt", "forbedringer", "tallkontroll", "kpiliste", "trafikk"];
+        const SEVERITY = { hoy: "Viktig", middels: "Middels", lav: "Lav" };
+        const STATUS = { ny: "Ny", planlagt: "Planlagt", i_arbeid: "Under arbeid", satt_i_drift: "Satt i drift", avvist: "Avvist" };
+        const CONTROL = { ok: ["✓", "Stemmer", "is-good"], se_paa: ["!", "Se på", "is-warn"], feil: ["✕", "Feil", "is-bad"] };
+        /** Marked as shipped, was gone, and is found again. */
+        const returned = (i) => i.status === "satt_i_drift" && i.returnedOn && !i.resolvedAt;
+        const FILTERS = {
+            aapne: ["Åpne", (i) => !i.resolvedAt && i.status !== "avvist" && (i.status !== "satt_i_drift" || returned(i))],
+            drift: ["Satt i drift", (i) => i.status === "satt_i_drift" && !returned(i)],
+            avvist: ["Avvist", (i) => i.status === "avvist"],
+            borte: ["Ikke lenger et problem", (i) => i.resolvedAt && i.status !== "satt_i_drift" && i.status !== "avvist"],
+        };
+        let view = "oversikt";
+        let days = 28;
+        let data = null;
+        let registry = null;
+        /** Which site the counters on the tabs are for. */
+        let countedFor = null;
+        /** Goes up each time something else is asked for: an answer to an older question is dropped. */
+        let turn = 0;
+        let started = false;
+        let filter = "aapne";
+
+        const $ = (id) => document.getElementById(id);
+        function h(tag, props, ...kids) {
+            const el = document.createElement(tag);
+            for (const [k, v] of Object.entries(props || {})) {
+                if (v === null || v === undefined || v === false) continue;
+                if (k === "class") el.className = v;
+                else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+                else el.setAttribute(k, v === true ? "" : v);
+            }
+            for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
+            return el;
+        }
+        function svg(tag, props, ...kids) {
+            const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+            for (const [k, v] of Object.entries(props || {})) if (v !== null && v !== undefined) el.setAttribute(k, v);
+            for (const kid of kids.flat()) if (kid) el.append(kid);
+            return el;
+        }
+        /** Only ordinary web addresses and our own pages become links. */
+        function link(text, href) {
+            return href && /^(https?:\/\/|\/(?!\/))/.test(href) ? h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text) : document.createTextNode(text);
+        }
+
+        // ── Words and numbers ──
+        const nf = (d) => new Intl.NumberFormat("nb-NO", { maximumFractionDigits: d, minimumFractionDigits: 0 });
+        const NUM = nf(0), NUM1 = nf(1);
+        const day = (d, year) => new Date(d + "T00:00:00Z").toLocaleDateString("nb-NO", { day: "numeric", month: "short", timeZone: "UTC", ...(year ? { year: "numeric" } : {}) });
+        const fmt = (k, v) => (k.unit === "andel" ? NUM1.format(v * 100) + " %" : k.unit === "plassering" ? NUM1.format(v) : NUM.format(v));
+        const sign = (n) => (n > 0 ? "+" : n < 0 ? "−" : "");
+        function changeText(k) {
+            if (k.unit === "antall") return sign(Math.round(k.change * 100)) + NUM.format(Math.abs(Math.round(k.change * 100))) + " %";
+            if (k.unit === "andel") return sign(Math.round(k.change * 1000)) + NUM1.format(Math.abs(k.change * 100)) + " prosentpoeng";
+            const n = Math.round(k.change * 10) / 10;
+            return n === 0 ? "samme plass" : NUM1.format(Math.abs(n)) + (Math.abs(n) === 1 ? " plass " : " plasser ") + (n < 0 ? "høyere opp" : "lenger ned");
+        }
+        /** Percent of a handful says too much: under this many before, the earlier number is shown instead. */
+        const SMALL = 20;
+        function changeNode(k, long, short) {
+            if (k.value === null) return null;
+            if (k.previous === null) return h("div", { class: "kpi-chg" }, k.comparison);
+            const p = k.period;
+            const same = k.previous === k.value;
+            const span = p.unit === "uker" ? (p.expected === 1 ? "uken før" : `de ${p.expected} ukene før`) : `de ${p.expected} dagene før`;
+            const against = k.rhythm === "naa" ? k.comparison.toLowerCase() : short ? "" : "mot " + span + (long && !same ? ` (${fmt(k, k.previous)})` : "");
+            const verdict = k.signal === "bedre" ? h("span", { class: "good" }, "▲ Bedre") : k.signal === "darligere" ? h("span", { class: "bad" }, "▼ Dårligere") : null;
+            const few = k.unit === "antall" && k.rhythm !== "naa" && k.previous < SMALL;
+            return h("div", { class: "kpi-chg" },
+                same ? "Uendret" : few ? h("b", {}, fmt(k, k.previous) + " før") : h("b", {}, changeText(k)), " ", k.rhythm === "naa" && same ? null : few && !same ? (short ? null : "(" + span + ")") : against,
+                verdict && !short ? " · " : null, verdict && short ? h("span", { class: "own" }, verdict) : verdict,
+                long && !verdict && !same && k.unit !== "plassering" && k.rhythm !== "naa" ? ". " + k.comparison + "." : null);
+        }
+        const partly = (k) => (k.period && k.rhythm !== "naa" && k.period.measured < k.period.expected ? `Målt ${k.period.measured} av ${k.period.expected} ${k.period.unit}` : null);
+        const targetWord = (k) => (k.unit === "antall" && k.rhythm !== "naa" ? "Mål for 28 dager" : "Mål");
+        function targetNode(k) {
+            if (!k.target) return null;
+            const met = k.targetMet === null ? null : k.targetMet ? h("span", { class: "is-good" }, " ✓ nådd") : h("span", {}, " · ikke nådd");
+            return h("div", { class: "ctx" }, `${targetWord(k)}: ${fmt(k, k.target.value)}`, met);
+        }
+        const periodText = (k) => (!k.period || k.rhythm === "naa" ? "Nå" : `${day(k.period.from)}–${day(k.period.to, true)}`);
+
+        // ── API ──
+        async function call(method, path, body) {
+            const r = await fetch(BASE + "/admin/analytics/kpi" + path, {
+                method, headers: { "X-Admin-Key": API_KEY, ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
+            });
+            if (r.status === 401) { doLogout(); throw new Error("Logg inn på nytt"); }
+            const j = await r.json().catch(() => null);
+            if (!r.ok || !j) throw new Error((j && j.error) || "Kunne ikke hente tallene (" + r.status + ")");
+            return j;
+        }
+        const siteParam = () => (VERTICAL === "all" ? "" : "vertical=" + VERTICAL);
+
+        // ── Charts ──
+        function sparkline(k) {
+            const pts = weekly(k);
+            const vals = pts.map((p) => p.v).filter((v) => v !== null);
+            if (vals.length < 2) return null;
+            const [lo, hi] = scale(k, vals);
+            const x = (i) => (pts.length === 1 ? 50 : (i / (pts.length - 1)) * 100);
+            const y = (v) => { const t = (v - lo) / (hi - lo || 1); return 2 + 26 * (k.unit === "plassering" ? t : 1 - t); };
+            return svg("svg", { class: "spark", viewBox: "0 0 100 30", preserveAspectRatio: "none", width: "100%", height: "34", "aria-hidden": "true" },
+                svg("path", { d: path(pts.map((p, i) => (p.v === null ? null : [x(i), y(p.v)]))), fill: "none", stroke: "var(--series-1)", "stroke-width": "1.5", "stroke-linejoin": "round", "stroke-linecap": "round", "vector-effect": "non-scaling-stroke" }));
+        }
+        /** A line with holes where nothing was measured; a lone point is a dot. */
+        function path(xy) {
+            let d = "";
+            xy.forEach((p, i) => { if (p) d += (xy[i - 1] ? "L" : "M") + p[0].toFixed(2) + " " + p[1].toFixed(2) + (xy[i - 1] || xy[i + 1] ? "" : "h.01"); });
+            return d;
+        }
+        /** Weekly numbers with every week in place, also those never fetched. */
+        function weekly(k) {
+            if (k.rhythm !== "uke" || !k.series.length) return k.series;
+            const by = new Map(k.series.map((p) => [p.t, p.v]));
+            const out = [];
+            for (let t = Date.parse(k.series[0].t + "T00:00:00Z"); t <= Date.parse(k.series[k.series.length - 1].t + "T00:00:00Z"); t += 7 * 864e5) {
+                const d = new Date(t).toISOString().slice(0, 10);
+                out.push({ t: d, v: by.has(d) ? by.get(d) : null });
+            }
+            return out;
+        }
+        /** Counts and shares start at 0; places and catalogue sizes show their own range. */
+        function scale(k, vals) {
+            const lo = Math.min(...vals), hi = Math.max(...vals);
+            if (k.unit === "plassering") return [Math.max(1, Math.floor(lo)), Math.max(Math.floor(lo) + 1, Math.ceil(hi))];
+            if (k.rhythm === "naa") { const pad = Math.max((hi - lo) * 0.2, k.unit === "andel" ? 0.01 : 1); return [Math.max(0, lo - pad), k.unit === "andel" ? Math.min(1, hi + pad) : hi + pad]; }
+            return [0, nice(hi, k.unit === "antall")];
+        }
+        function nice(v, whole) {
+            if (v <= 0) return whole ? 4 : 0.04;
+            const p = Math.pow(10, Math.floor(Math.log10(v)));
+            const n = [1, 1.2, 1.6, 2, 2.4, 3.2, 4, 6, 8, 10].map((m) => m * p).find((m) => m >= v * 0.9999);
+            return whole ? Math.max(4, Math.ceil(n / 4) * 4) : n;
+        }
+        /**
+         * Line chart with crosshair, tooltip and arrow keys.
+         * o: {labels[], series[{label,color,values[]}], fmt, lo, hi, invert, marks[{i,title}], name, flat}
+         */
+        function lineChart(o) {
+            const box = h("div", { class: "kpi-chart", tabindex: "0", role: "group", "aria-label": o.name + ". Bruk piltastene for å lese av tallene." });
+            const tip = h("div", { class: "kpi-tip", hidden: true, "aria-live": "polite" });
+            const H = 210, T = 14, B = 24, R = 10;
+            const n = o.labels.length;
+            let at = -1;
+            let w = 0;
+            const ticks = [0, 1, 2, 3, 4].map((i) => o.lo + ((o.hi - o.lo) * i) / 4);
+            const L = 14 + 7 * Math.max(...ticks.map((t) => o.fmt(t).length));
+            const x = (i) => (n === 1 ? (L + w - R) / 2 : L + (i / (n - 1)) * (w - L - R));
+            const y = (v) => { const t = (v - o.lo) / (o.hi - o.lo || 1); return T + (H - T - B) * (o.invert ? t : 1 - t); };
+            let cross = null;
+            function draw() {
+                w = box.clientWidth || 600;
+                const every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor((w - L) / 78))));
+                cross = svg("g", { visibility: "hidden" });
+                const root = svg("svg", { viewBox: `0 0 ${w} ${H}`, height: H, "aria-hidden": "true" },
+                    ticks.map((t) => [
+                        svg("line", { x1: L, x2: w - R, y1: y(t), y2: y(t), stroke: "var(--grid)" }),
+                        svg("text", { x: L - 8, y: y(t) + 4, "text-anchor": "end" }, document.createTextNode(o.fmt(t))),
+                    ]).flat(),
+                    o.labels.map((l, i) => ((n - 1 - i) % every === 0 ? svg("text", { x: x(i), y: H - 6, "text-anchor": n === 1 ? "middle" : i === n - 1 ? "end" : x(i) - L < 30 ? "start" : "middle" }, document.createTextNode(l)) : null)),
+                    o.flat ? svg("line", { x1: L, x2: w - R, y1: y(o.flat), y2: y(o.flat), stroke: "var(--text-dim)" }) : null,
+                    (o.marks || []).map((m) => svg("line", { x1: x(m.i), x2: x(m.i), y1: T, y2: H - B, stroke: "var(--text-dim)" })),
+                    (o.marks || []).map((m, i) => svg("text", { x: x(m.i), y: T - 4, "text-anchor": "middle" }, document.createTextNode(String(i + 1)))),
+                    o.series.map((s) => svg("path", { d: path(s.values.map((v, i) => (v === null ? null : [x(i), y(v)]))), fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" })),
+                    cross);
+                box.replaceChildren(root, tip);
+                if (at >= 0) point(at);
+            }
+            function point(i) {
+                at = Math.max(0, Math.min(n - 1, i));
+                cross.replaceChildren(svg("line", { x1: x(at), x2: x(at), y1: T, y2: H - B, stroke: "var(--text-dim)" }),
+                    ...o.series.filter((s) => s.values[at] !== null).map((s) => svg("circle", { cx: x(at), cy: y(s.values[at]), r: 4, fill: s.color, stroke: "var(--surface)", "stroke-width": 2 })));
+                cross.setAttribute("visibility", "visible");
+                tip.replaceChildren(h("div", {}, o.long ? o.long[at] : o.labels[at]), ...o.series.map((s) => h("div", {}, h("b", {}, s.values[at] === null ? "Ikke målt" : o.fmt(s.values[at])), o.series.length > 1 ? " " + s.label : "")),
+                    ...(o.marks || []).filter((m) => m.i === at).map((m) => h("div", {}, "Satt i drift: " + m.title)));
+                tip.hidden = false;
+                const tw = tip.offsetWidth;
+                tip.style.left = Math.max(0, Math.min(w - tw, x(at) > w / 2 ? x(at) - tw - 12 : x(at) + 12)) + "px";
+            }
+            const leave = () => { at = -1; tip.hidden = true; if (cross) cross.setAttribute("visibility", "hidden"); };
+            box.addEventListener("pointermove", (e) => { const px = e.clientX - box.getBoundingClientRect().left; point(n === 1 ? 0 : Math.round(((px - L) / (w - L - R)) * (n - 1))); });
+            box.addEventListener("pointerleave", leave);
+            box.addEventListener("focus", () => { if (at < 0) point(n - 1); });
+            box.addEventListener("blur", leave);
+            box.addEventListener("keydown", (e) => {
+                const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: n - 1 }[e.key];
+                if (to === undefined) return;
+                e.preventDefault();
+                point(to);
+            });
+            new ResizeObserver(() => { if (box.clientWidth && box.clientWidth !== w) draw(); }).observe(box);
+            requestAnimationFrame(draw);
+            return box;
+        }
+        function kpiChart(k, shipped) {
+            const pts = weekly(k);
+            const vals = pts.map((p) => p.v).filter((v) => v !== null);
+            if (vals.length < 2) return null;
+            const [lo, hi] = scale(k, vals);
+            const inSeries = (d) => pts.findIndex((p, i) => p.t <= d && (k.rhythm === "uke" ? Date.parse(d) - Date.parse(p.t) < 7 * 864e5 : p.t === d));
+            const marks = shipped.map((s) => ({ i: inSeries(s.day), title: s.title })).filter((m) => m.i >= 0);
+            const word = k.rhythm === "uke" ? "Uke fra" : "Dag";
+            return h("div", {},
+                h("div", { class: "kpi-note", style: "margin:16px 0 0" }, k.rhythm === "uke" ? "Per uke" : "Per dag" , k.unit === "plassering" ? ", 1 er øverst i Google" : ""),
+                lineChart({
+                    name: k.label, labels: pts.map((p) => day(p.t)), long: pts.map((p) => (k.rhythm === "uke" ? "Uken fra " : "") + day(p.t, true)),
+                    series: [{ label: k.label, color: "var(--series-1)", values: pts.map((p) => p.v) }], fmt: (v) => fmt(k, v), lo, hi, invert: k.unit === "plassering", marks,
+                }),
+                marks.length ? h("ol", { class: "kpi-note", style: "padding-left:18px" }, marks.map((m) => h("li", {}, "Satt i drift: " + m.title))) : null,
+                h("details", {}, h("summary", {}, "Vis som tabell"), h("div", { class: "kpi-scroll" }, table([{ label: word }, { label: k.label, num: true }],
+                    [...pts].reverse().map((p) => [day(p.t, true), p.v === null ? "Ikke målt" : fmt(k, p.v)])))));
+        }
+        function table(cols, rows, hrefs, cls) {
+            return h("table", { class: "kpi-table" + (cls ? " " + cls : "") },
+                h("thead", {}, h("tr", {}, cols.map((c) => h("th", { class: c.num ? "num" : null, scope: "col" }, c.label)))),
+                h("tbody", {}, rows.map((r, ri) => h("tr", {}, r.map((c, i) => h("td", { class: cols[i].num ? "num" : null }, i === 0 && hrefs && hrefs[ri] ? link(c, hrefs[ri]) : c instanceof Node ? c : String(c ?? "–")))))));
+        }
+
+        // ── Overview ──
+        const siteName = (v) => SITES[v] || v;
+        function card(site, k) {
+            const none = k.value === null;
+            return h("button", { class: "kpi-card", type: "button", onclick: () => openDetail(site, k.key) },
+                h("span", { class: "name" }, h("span", {}, k.label), k.quality === "anslag" ? h("span", { class: "kpi-tag" }, "Anslag") : null),
+                h("span", { class: "value" + (none ? " none" : "") }, none ? k.missing : fmt(k, k.value)),
+                changeNode(k), k.context ? h("span", { class: "ctx" }, k.context) : null, partly(k) ? h("span", { class: "ctx" }, partly(k)) : null, targetNode(k),
+                k.warning ? h("span", { class: "kpi-warn" }, "! " + k.warning) : null, sparkline(k));
+        }
+        function row(site, k, short) {
+            const none = k.value === null;
+            return h("button", { class: "kpi-row", type: "button", onclick: () => openDetail(site, k.key) },
+                h("span", {}, k.label, k.quality === "anslag" ? h("span", { class: "kpi-tag", style: "margin-left:8px" }, "Anslag") : null, k.warning ? h("span", { class: "kpi-warn", style: "display:block" }, "! " + k.warning) : null),
+                h("span", { class: "v" + (none ? " none" : "") }, none ? "Ikke målt" : fmt(k, k.value)),
+                none ? h("span", { class: "kpi-chg" }, k.missing) : changeNode(k, false, short));
+        }
+        const sev = (i) => h("span", { class: "sev sev-" + i.severity }, SEVERITY[i.severity] || i.severity);
+        function topFindings(s, n) {
+            const list = s.improvements.slice(0, n);
+            const rest = s.improvements.length - list.length;
+            return [
+                list.length ? h("ul", { class: "kpi-list" }, list.map((i) => h("li", {}, sev(i), h("button", { class: "kpi-link", type: "button", onclick: () => go("forbedringer", s.vertical) }, i.title))))
+                    : h("p", { class: "kpi-sub" }, "Ingen åpne forbedringer."),
+                rest > 0 ? h("p", { style: "font-size:13px" }, h("button", { class: "kpi-link", type: "button", onclick: () => go("forbedringer", s.vertical) }, `Se ${rest} til`)) : null,
+            ];
+        }
+        function controlLine(s) {
+            const bad = s.controls.filter((c) => c.status === "feil").length;
+            const look = s.controls.filter((c) => c.status === "se_paa").length;
+            const words = bad || look ? [bad ? `${bad} feil` : null, look ? `${look} å se på` : null].filter(Boolean).join(", ") : "alt stemmer";
+            return h("p", { style: "font-size:13px;margin-top:14px" }, "Tallkontroll: ", h("button", { class: "kpi-link", type: "button", onclick: () => go("tallkontroll", s.vertical) }, words));
+        }
+        function renderOverview() {
+            if (data.sites.length > 1) {
+                return h("div", { class: "kpi-sites" }, data.sites.map((s) => h("section", { class: "kpi-block" },
+                    h("h2", { class: "kpi-h2" }, h("button", { class: "kpi-link", type: "button", onclick: () => go("oversikt", s.vertical) }, s.site)),
+                    h("p", { class: "kpi-sub" }, s.domain),
+                    h("div", { class: "kpi-rows" }, s.kpis.filter((k) => k.tier === "hoved").map((k) => row(s.vertical, k, true))),
+                    h("h3", { class: "kpi-h3" }, "Viktigst å se på"), topFindings(s, 3), controlLine(s))));
+            }
+            const s = data.sites[0];
+            return h("div", {},
+                h("section", { class: "kpi-block" }, h("h2", { class: "kpi-h2", style: "margin-bottom:12px" }, "Viktigst å se på"), topFindings(s, 4), controlLine(s)),
+                data.groups.map((g) => {
+                    const own = s.kpis.filter((k) => k.group === g.key);
+                    const main = own.filter((k) => k.tier === "hoved");
+                    const more = own.filter((k) => k.tier !== "hoved");
+                    return own.length ? h("section", { class: "kpi-group" }, h("h2", { class: "kpi-h2" }, g.label), h("p", { class: "kpi-sub" }, g.question), h("div", { class: `kpi-in m${main.length}${more.length ? " more" : ""}` },
+                        main.length ? h("div", { class: "kpi-cards" }, main.map((k) => card(s.vertical, k))) : null,
+                        more.length ? h("div", { class: "kpi-rows" }, more.map((k) => row(s.vertical, k))) : null)) : null;
+                }));
+        }
+
+        // ── Drill-down ──
+        function openDetail(site, key) {
+            const s = data && data.sites.find((x) => x.vertical === site);
+            const k = s && s.kpis.find((x) => x.key === key);
+            if (!k) return;
+            const dlg = $("kpiDialog");
+            const more = h("div", {}, h("p", { class: "kpi-sub", style: "margin-top:20px" }, "Henter detaljer …"));
+            const formErr = h("p", { class: "kpi-err", role: "alert" });
+            const shipped = s.shipped.filter((x) => x.kpi === key);
+            const related = s.improvements.filter((i) => i.kpi === key);
+            dlg.replaceChildren(
+                h("div", { class: "kpi-dhead" }, h("div", {}, h("p", { class: "kpi-sub", style: "margin-bottom:2px" }, s.site), h("h2", { id: "kpiDialogTitle" }, k.label)),
+                    h("button", { class: "kpi-x", type: "button", onclick: () => dlg.close() }, "Lukk")),
+                h("div", { class: k.value === null ? "kpi-sub" : "kpi-big" }, k.value === null ? k.missing : fmt(k, k.value)),
+                changeNode(k, true) || "",
+                h("p", { class: "kpi-sub", style: "margin:4px 0 0" }, [periodText(k), k.context, partly(k)].filter(Boolean).join(" · ")),
+                k.warning ? h("p", { class: "kpi-warn", style: "margin-top:6px" }, "! " + k.warning + ". ", h("button", { class: "kpi-link", type: "button", onclick: () => { dlg.close(); go("tallkontroll", site); } }, "Se Tallkontroll")) : "",
+                kpiChart(k, shipped) || "",
+                targetEditor(site, k),
+                more,
+                h("h3", { class: "kpi-h3" }, "Om tallet"),
+                h("p", { style: "font-size:13px" }, k.definition),
+                h("p", { class: "kpi-sub", style: "margin:8px 0 0" }, "Kilde: " + k.source),
+                h("p", { class: "kpi-sub", style: "margin:4px 0 0" }, "Kan ikke si: " + k.limit),
+                h("p", { class: "kpi-sub", style: "margin:4px 0 0" }, k.quality === "anslag" ? "Anslag: vår egen telling av besøkende, der noen roboter kan være med." : "Bekreftet: telt av Google eller Bing, eller hentet rett fra våre egne registre."),
+                h("h3", { class: "kpi-h3" }, "Forbedringer"),
+                related.length ? h("ul", { class: "kpi-list" }, related.map((i) => h("li", {}, sev(i), i.title, i.suggestion ? h("p", { class: "kpi-sub", style: "margin:4px 0 0" }, i.suggestion) : null))) : h("p", { class: "kpi-sub" }, "Ingen åpne for dette tallet."),
+                h("div", { class: "kpi-actions", style: "margin-top:8px" }, h("button", { class: "btn-main", type: "button", onclick: () => { formErr.textContent = ""; openForm(site, key).catch((e) => { formErr.textContent = "Skjemaet kunne ikke åpnes: " + e.message; }); } }, "Rapporter forbedring")), formErr);
+            if (!dlg.open) dlg.showModal();
+            dlg.scrollTop = 0;
+            dlg.dataset.kpi = site + "/" + key;
+            address();
+            // The period of the numbers on the screen, also while another one is being fetched.
+            call("GET", `/detail?vertical=${site}&kpi=${key}&days=${data.days}`).then((d) => {
+                if (dlg.dataset.kpi !== site + "/" + key) return;
+                more.replaceChildren(...d.sections.map(section), ...d.links.map((l) => h("p", { style: "font-size:13px;margin-top:14px" }, link(l.label, l.href))));
+            }).catch((e) => more.replaceChildren(h("p", { class: "kpi-err", style: "margin-top:20px" }, "Kunne ikke hente detaljene: " + e.message)));
+        }
+        function section(s) {
+            const head = [h("h3", { class: "kpi-h3" }, s.title), s.note ? h("p", { class: "kpi-note" }, s.note) : null];
+            const more = s.more ? h("p", { class: "kpi-note", style: "margin-top:8px" }, `og ${NUM.format(s.more)} til`) : null;
+            if (s.type === "text") return h("section", {}, head, h("p", { style: "font-size:13px" }, s.text));
+            if (s.type === "table") return h("section", {}, head, h("div", { class: "kpi-scroll" }, table(s.columns, s.rows, s.hrefs)), more);
+            if (s.type === "hours") {
+                const colors = ["var(--series-1)", "var(--series-2)"];
+                const series = s.series.map((x, i) => { const sum = x.values.reduce((a, b) => a + b, 0); return { label: x.label, color: colors[i], values: x.values.map((v) => (sum ? v / sum : null)) }; });
+                const all = series.flatMap((x) => x.values).filter((v) => v !== null);
+                if (!all.length) return h("section", {}, head, h("p", { class: "kpi-sub" }, "Ingen besøk i perioden."));
+                const pct = (v) => NUM1.format(v * 100) + " %";
+                const labels = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0"));
+                return h("section", {}, head, h("div", { class: "kpi-legend" }, series.map((x) => h("span", {}, h("i", { style: "background:" + x.color }), x.label)), h("span", {}, h("i", { style: "background:var(--text-dim);height:1px" }), "Jevnt hele døgnet")),
+                    lineChart({ name: s.title, labels, long: labels.map((l) => "Kl. " + l + "–" + String((Number(l) + 1) % 24).padStart(2, "0")), series, fmt: pct, lo: 0, hi: nice(Math.max(...all, 1 / 24), false), flat: 1 / 24 }),
+                    h("details", {}, h("summary", {}, "Vis som tabell"), table([{ label: "Kl." }, ...s.series.map((x) => ({ label: x.label, num: true }))], labels.map((l, i) => [l, ...s.series.map((x) => NUM.format(x.values[i]))]))));
+            }
+            const max = Math.max(...s.bars.map((b) => b.value), 1);
+            return h("section", {}, head, h("div", { class: "kpi-bars" }, s.bars.map((b) => h("div", { class: "b" },
+                h("span", { class: "l" }, link(b.label, b.href)), h("span", { class: "n" }, NUM.format(b.value)),
+                h("div", { class: "track" }, b.value ? h("div", { class: "fill", style: `width:${(b.value / max) * 100}%` }) : null), b.note ? h("span", { class: "s" }, b.note) : null))), more);
+        }
+        function targetEditor(site, k) {
+            const wrap = h("div", { style: "margin-top:14px;font-size:13px" });
+            const show = () => wrap.replaceChildren(k.target ? h("span", {}, `${targetWord(k)}: ${fmt(k, k.target.value)}`, k.target.note ? ` (${k.target.note})` : "", " ") : h("span", { class: "kpi-sub" }, "Ingen mål satt. "),
+                h("button", { class: "kpi-link", type: "button", onclick: edit }, k.target ? "Endre mål" : "Sett et mål"));
+            const edit = () => {
+                const pct = k.unit === "andel";
+                const err = h("p", { class: "kpi-err", role: "alert" });
+                const input = h("input", { type: "number", min: "0", step: "any", max: pct ? "100" : null, inputmode: "decimal", value: k.target ? String(Math.round(k.target.value * (pct ? 100 : 1) * 1000) / 1000) : null });
+                const note = h("input", { type: "text", maxlength: "500", value: k.target ? k.target.note : null });
+                const save = async (value) => {
+                    err.textContent = "";
+                    try { await call("POST", "/targets", { vertical: site, kpi: k.key, target: value, note: note.value }); } catch (e) { err.textContent = "Målet ble ikke lagret: " + e.message; return; }
+                    k.target = value === null ? null : { value, note: note.value.trim() || null };
+                    show();
+                    wrap.querySelector("button").focus();
+                    // The page behind gets the new target; if that fails it says so itself.
+                    render();
+                };
+                wrap.replaceChildren(h("form", { class: "kpi-form", onsubmit: (e) => { e.preventDefault(); if (input.value === "") { err.textContent = "Skriv et tall."; return; } save(Number(input.value) / (pct ? 100 : 1)); } },
+                    h("label", {}, targetWord(k) + (pct ? " (prosent)" : ""), input), h("label", {}, "Notat (valgfritt)", note), err,
+                    h("div", { class: "kpi-actions" }, h("button", { class: "btn-main", type: "submit" }, "Lagre mål"), k.target ? h("button", { class: "kpi-x", type: "button", onclick: () => save(null) }, "Fjern målet") : null, h("button", { class: "kpi-x", type: "button", onclick: show }, "Avbryt"))));
+                input.focus();
+            };
+            show();
+            return wrap;
+        }
+
+        // ── Improvements ──
+        /** The report form has something in it that would be lost. */
+        const written = () => $("impDialog").open && [...$("impDialog").querySelectorAll("input, textarea")].some((x) => x.value.trim());
+        async function openForm(site, key) {
+            const dlg = $("impDialog");
+            // Already being written, under the number: bring it back up as it is.
+            if (written()) { dlg.close(); dlg.showModal(); return; }
+            registry = registry || (await call("GET", "/registry"));
+            if (!API_KEY || written()) return; // logged out, or a double click opened the form already
+            if (dlg.open) dlg.close();
+            const err = h("p", { class: "kpi-err", role: "alert" });
+            const kpi = h("select", { name: "kpi" });
+            const fill = (keep) => kpi.replaceChildren(h("option", { value: "" }, "Ikke knyttet til et tall"), ...registry.kpis.filter((k) => k.verticals.includes(where.value)).map((k) => h("option", { value: k.key, selected: k.key === keep }, k.label)));
+            const where = h("select", { name: "vertical", onchange: () => fill(kpi.value) }, registry.sites.map((s) => h("option", { value: s.vertical, selected: s.vertical === (site || VERTICAL) }, s.name)));
+            fill(key);
+            const title = h("input", { name: "title", required: true, maxlength: "160" });
+            const detail = h("textarea", { name: "detail", maxlength: "4000" });
+            const suggestion = h("textarea", { name: "suggestion", maxlength: "4000" });
+            const severity = h("select", { name: "severity" }, Object.entries(SEVERITY).map(([v, l]) => h("option", { value: v, selected: v === "middels" }, l)));
+            const send = h("button", { class: "btn-main", type: "submit" }, "Lagre");
+            dlg.replaceChildren(
+                h("div", { class: "kpi-dhead" }, h("h2", { id: "impDialogTitle" }, "Rapporter forbedring"), h("button", { class: "kpi-x", type: "button", onclick: () => dlg.close() }, "Lukk")),
+                h("form", { class: "kpi-form", onsubmit: async (e) => {
+                    e.preventDefault();
+                    send.disabled = true;
+                    err.textContent = "";
+                    try {
+                        await call("POST", "/improvements", { vertical: where.value, kpi: kpi.value || null, severity: severity.value, title: title.value, detail: detail.value, suggestion: suggestion.value });
+                        dlg.close();
+                        $("kpiDialog").close();
+                        filter = "aapne";
+                        // Where the new line is seen: its own site, or the list of all.
+                        go("forbedringer", VERTICAL === "all" ? null : where.value);
+                    } catch (x) { err.textContent = "Ble ikke lagret: " + x.message; send.disabled = false; }
+                } },
+                    h("label", {}, "Hva kan bli bedre?", title), h("label", {}, "Hva ser du?", detail), h("label", {}, "Forslag til løsning", suggestion),
+                    h("label", {}, "Nettsted", where), h("label", {}, "Tallet det skal gjøre bedre", kpi), h("label", {}, "Hvor viktig er det?", severity), err, h("div", { class: "kpi-actions" }, send)));
+            dlg.showModal();
+            title.focus();
+        }
+        /** What today's numbers say about an automatic finding. */
+        function stateNow(i) {
+            const say = (t, cls) => h("p", { class: cls || "meta" }, t);
+            if (i.origin !== "auto") return null;
+            if (i.resolvedAt) return say("Tallene viser det ikke lenger siden " + day(i.resolvedAt, true) + ".");
+            if (returned(i)) return say("! Satt i drift, men tallene viser det igjen siden " + day(i.returnedOn, true) + ".", "kpi-warn");
+            if (i.lastSeen < new Date(Date.now() - 864e5).toISOString().slice(0, 10)) return say("Sist målt " + day(i.lastSeen, true) + ". Etter det mangler tallene som kan si om det er løst.");
+            return i.status === "satt_i_drift" ? say("Tallene viser det fortsatt. De gjelder siste 28 dager, så det kan ta noen uker før de endrer seg.") : null;
+        }
+        function improvementCard(i, names) {
+            const err = h("p", { class: "kpi-err", role: "alert" });
+            const status = h("select", {}, Object.entries(STATUS).map(([v, l]) => h("option", { value: v, selected: v === i.status }, l)));
+            const shipped = h("input", { type: "date", value: i.shippedOn, max: new Date().toISOString().slice(0, 10) });
+            const shippedLabel = h("label", {}, "Dato satt i drift", shipped);
+            const ref = h("input", { type: "text", maxlength: "300", value: i.link });
+            const note = h("textarea", { maxlength: "4000" }, i.note || "");
+            const sync = () => { shippedLabel.hidden = status.value !== "satt_i_drift"; };
+            status.addEventListener("change", sync);
+            sync();
+            const save = h("button", { class: "btn-main", type: "submit" }, "Lagre");
+            return h("article", { class: "kpi-block imp" },
+                h("div", { class: "meta" }, sev(i), [siteName(i.vertical), i.kpi ? names.get(i.kpi) || i.kpi : null, i.origin === "auto" ? "funnet automatisk" : "rapportert", "siden " + day(i.firstSeen, true), STATUS[i.status].toLowerCase()].filter(Boolean).join(" · ")),
+                h("h3", {}, i.title), i.detail ? h("p", {}, i.detail) : null, i.suggestion ? h("p", {}, h("strong", {}, "Forslag: "), i.suggestion) : null,
+                i.evidence.length ? h("details", {}, h("summary", {}, "Tallene bak"), h("ul", {}, i.evidence.map((e) => h("li", {}, e)))) : null,
+                stateNow(i),
+                i.effect ? h("p", {}, h("strong", {}, "Før og etter: "), i.effect.text, i.effect.ready ? h("span", { class: "meta" }, " Viser hva som skjedde, ikke at forbedringen er årsaken.") : null) : null,
+                i.kpi ? h("p", { style: "margin-top:8px" }, h("button", { class: "kpi-link", type: "button", onclick: () => go("oversikt", i.vertical, i.kpi) }, "Åpne tallet")) : null,
+                i.note ? h("p", {}, h("strong", {}, "Notat: "), i.note) : null,
+                i.link ? h("p", {}, h("strong", {}, "Sak: "), link(i.link, i.link)) : null,
+                h("details", { style: "margin-top:10px" }, h("summary", {}, "Endre status eller notat"), h("form", { onsubmit: async (e) => {
+                    e.preventDefault();
+                    save.disabled = true;
+                    err.textContent = "";
+                    const patch = { status: status.value, note: note.value, link: ref.value };
+                    if (status.value === "satt_i_drift" && shipped.value) patch.shippedOn = shipped.value;
+                    try { await call("PATCH", "/improvements/" + i.id, patch); render(); } catch (x) { err.textContent = "Ble ikke lagret: " + x.message; save.disabled = false; }
+                } },
+                    h("div", { class: "edit" }, h("label", {}, "Status", status), shippedLabel, h("label", {}, "Dev-request eller PR", ref)),
+                    h("label", { style: "margin-top:12px" }, "Notat", note), err, h("div", { class: "kpi-actions", style: "margin-top:10px" }, save))));
+        }
+        function renderImprovements(list, names) {
+            const out = h("div", {});
+            const draw = () => {
+                const shown = list.filter(FILTERS[filter][1]);
+                out.replaceChildren(
+                    h("div", { class: "kpi-actions", style: "margin-bottom:18px" },
+                        Object.entries(FILTERS).map(([key, [label, test]]) => h("button", { class: "btn-sm", type: "button", "aria-pressed": String(key === filter), style: key === filter ? "color:var(--text);border-color:var(--accent)" : null, onclick: () => { filter = key; draw(); } }, `${label} (${list.filter(test).length})`)),
+                        h("button", { class: "btn-main", type: "button", style: "margin-left:auto", onclick: () => openForm().catch(fail) }, "Rapporter forbedring")),
+                    h("p", { class: "kpi-sub" }, "Siden finner selv det tallene viser, og lukker det når tallene ikke viser det lenger. Når en forbedring settes i drift, vises tallet før og etter."),
+                    ...(shown.length ? shown.map((i) => improvementCard(i, names)) : [h("p", { class: "empty-state" }, "Ingen her.")]));
+            };
+            draw();
+            return out;
+        }
+
+        // ── Number control and KPI list ──
+        function renderControls() {
+            const job = data.job.lastRun;
+            return h("div", {},
+                h("p", { class: "kpi-sub" }, "Siden sjekker sine egne tall mot hverandre og mot Google. Tall som ikke holder, blir merket der de vises."),
+                job && (job.errors.length || job.skipped) ? h("p", { class: "kpi-err", style: "margin-bottom:14px" }, "Siste beregning hadde feil: " + (job.skipped || job.errors.join("; "))) : null,
+                data.sites.map((s) => h("section", { class: "kpi-block" }, h("h2", { class: "kpi-h2", style: "margin-bottom:10px" }, s.site), h("div", { class: "kpi-scroll" }, table([{ label: "Kontroll" }, { label: "Resultat" }, { label: "Hva vi ser" }],
+                    s.controls.map((c) => [c.label, h("span", { class: CONTROL[c.status][2], style: "white-space:nowrap" }, CONTROL[c.status][0] + " " + CONTROL[c.status][1]),
+                        h("div", {}, c.text, h("details", { style: "margin-top:4px" }, h("summary", {}, "Tallene"), h("div", { class: "kpi-note", style: "margin:4px 0 0" }, Object.entries(c.numbers).map(([k, v]) => h("div", {}, k.replace(/_/g, " ") + ": " + (v === null ? "ingen" : typeof v === "number" ? nf(2).format(v) : v))))))]))))));
+        }
+        function renderRegistry() {
+            return h("div", {},
+                h("p", { class: "kpi-sub" }, "Hovedtallene sier om det går bra. De andre forklarer hvorfor. Mål setter du inne på hvert tall."),
+                registry.groups.map((g) => {
+                    const own = registry.kpis.filter((k) => k.group === g.key);
+                    return own.length ? h("section", { class: "kpi-block" }, h("h2", { class: "kpi-h2" }, g.label), h("p", { class: "kpi-sub" }, g.question), h("div", { class: "kpi-scroll" },
+                        table([{ label: "Tall" }, { label: "Hva det er" }, { label: "Kilde" }, { label: "Kan ikke si" }, { label: "Nettsteder" }], own.map((k) => [
+                            h("div", { style: "min-width:120px" }, h("strong", {}, k.label), h("div", { class: "kpi-sub", style: "margin:2px 0 0;font-size:12px" }, [k.tier === "hoved" ? "Hovedtall" : "Forklarer", k.quality === "anslag" ? "anslag" : "bekreftet"].join(", "))),
+                            h("div", { style: "min-width:200px" }, k.definition), h("div", { style: "min-width:150px" }, k.source), h("div", { style: "min-width:180px" }, k.limit), k.verticals.map(siteName).join(", ")]), null, "words"))) : null;
+                }));
+        }
+
+        // ── Moving around ──
+        let wantKpi = null;
+        /** Puts what is on the screen in the address. `push`: as a new step the browser can go back from. */
+        function address(push = true) {
+            const dlg = $("kpiDialog");
+            // An open number has its own site in the address, also when it was opened from «Alle».
+            const [site, kpi] = dlg.open && dlg.dataset.kpi ? dlg.dataset.kpi.split("/") : [VERTICAL, null];
+            const want = "#" + [view, site, kpi].filter(Boolean).join("/");
+            if (location.hash !== want) history[push ? "pushState" : "replaceState"](null, "", want);
+        }
+        function readAddress() {
+            const [v, site, kpi] = location.hash.slice(1).split("/");
+            if (VIEWS.includes(v)) view = v;
+            if (!HOST_LOCK && (site === "all" || Object.hasOwn(SITES, site)) && site !== VERTICAL) { VERTICAL = site; applyVerticalUi(); }
+            wantKpi = kpi || null;
+        }
+        function openWanted() {
+            if (view === "oversikt" && wantKpi && VERTICAL !== "all") openDetail(VERTICAL, wantKpi);
+            wantKpi = null;
+        }
+        /** The browser's back and forward, or an address written by hand. */
+        function onAddress() {
+            // Logged out: nothing may open over the login, but the address is where the page opens afterwards.
+            if (!API_KEY) { readAddress(); return; }
+            const before = view + "/" + VERTICAL;
+            readAddress();
+            if ($("kpiDialog").open) $("kpiDialog").close();
+            // A report somebody has started to write stays open.
+            if ($("impDialog").open && !written()) $("impDialog").close();
+            // Only a number opened or closed: the page behind is the same.
+            if (before === view + "/" + VERTICAL && data && view === "oversikt") {
+                // A site that is not this one must not stay in the history: closing the number would go back to it and open it again.
+                if (wantKpi) history.replaceState(null, "", "#" + [view, VERTICAL, wantKpi].join("/"));
+                openWanted();
+                address(false);
+            } else render(false);
+        }
+        function go(v, site, kpi) {
+            view = v;
+            wantKpi = kpi || null;
+            if (site && !HOST_LOCK && site !== VERTICAL) { setVertical(site); return; }
+            render();
+        }
+        function use(d) {
+            data = d;
+            countedFor = VERTICAL;
+            const open = d.sites.reduce((a, s) => a + s.improvements.length, 0);
+            const bad = d.sites.reduce((a, s) => a + s.controls.filter((c) => c.status === "feil").length, 0);
+            for (const [id, n] of [["impCount", open], ["ctlCount", bad]]) { $(id).textContent = n; $(id).hidden = n === 0; }
+        }
+        function fail(e) {
+            $("kpiRoot").classList.remove("busy");
+            $("kpiRoot").inert = false;
+            $("kpiRoot").replaceChildren(h("div", { class: "kpi-block" }, h("p", { class: "kpi-err" }, "Kunne ikke hente tallene: " + e.message), h("button", { class: "btn-sm", type: "button", style: "margin-top:12px", onclick: () => render() }, "Prøv igjen")));
+        }
+        async function render(push = true) {
+            const mine = ++turn;
+            if (!started) { started = true; bind(); readAddress(); push = false; }
+            const at = view;
+            for (const b of document.querySelectorAll("#viewBar [data-view]")) { if (b.dataset.view === at) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); }
+            for (const b of document.querySelectorAll("#kpiPeriod [data-days]")) b.setAttribute("aria-pressed", String(Number(b.dataset.days) === days));
+            $("kpiPeriod").hidden = at !== "oversikt" && at !== "tallkontroll";
+            $("trafficView").hidden = at !== "trafikk";
+            $("kpiRoot").hidden = at === "trafikk";
+            address(push);
+            const numbers = () => call("GET", `?days=${days}&${siteParam()}`);
+            if (at === "trafikk") {
+                loadDashboard();
+                // Only for the counters on the tabs; the traffic page does not need it.
+                if (countedFor !== VERTICAL) numbers().then((d) => { if (mine === turn) use(d); }).catch(() => {});
+                return;
+            }
+            const root = $("kpiRoot");
+            // The old numbers stay in sight, but belong to another view, period or site: they cannot be opened.
+            root.inert = true;
+            if (root.childElementCount) root.classList.add("busy"); else root.replaceChildren(h("p", { class: "loading" }, "Henter tallene …"));
+            try {
+                const [d, list, reg] = await Promise.all([
+                    numbers(),
+                    at === "forbedringer" ? call("GET", "/improvements?" + siteParam()) : null,
+                    at === "forbedringer" || at === "kpiliste" ? registry || call("GET", "/registry") : registry,
+                ]);
+                if (mine !== turn || !API_KEY) return;
+                // The report form may have fetched the list in the meantime.
+                if (reg) registry = reg;
+                use(d);
+                const body = at === "oversikt" ? renderOverview() : at === "forbedringer" ? renderImprovements(list.improvements, new Map(registry.kpis.map((k) => [k.key, k.label]))) : at === "tallkontroll" ? renderControls() : renderRegistry();
+                const last = data.sites[0].kpis.find((k) => k.rhythm === "dag" && k.period);
+                root.replaceChildren(body, at === "oversikt" ? h("p", { class: "kpi-foot" }, (last ? `Hele dager til og med ${day(last.period.to, true)} (UTC). ` : "") + "Google- og Bing-tall er hele uker. Endringen er mot like lang tid rett før. «Bedre» og «Dårligere» står bare når endringen er større enn vanlige svingninger.") : "");
+                root.classList.remove("busy");
+                root.inert = false;
+                openWanted();
+            } catch (e) { if (mine === turn) fail(e); }
+        }
+        function bind() {
+            for (const b of document.querySelectorAll("#viewBar [data-view]")) b.addEventListener("click", () => go(b.dataset.view));
+            for (const b of document.querySelectorAll("#kpiPeriod [data-days]")) b.addEventListener("click", () => { days = Number(b.dataset.days); render(); });
+            // Another site: a number that was on its way to be opened belongs to the one left behind.
+            for (const b of document.querySelectorAll("#verticalBar [data-v]")) b.addEventListener("click", () => { wantKpi = null; });
+            window.addEventListener("popstate", onAddress);
+            const dlg = $("kpiDialog");
+            dlg.addEventListener("close", () => {
+                if (dlg.open) return; // opened again with another number in the meantime
+                const [, , kpi] = location.hash.slice(1).split("/");
+                const own = kpi && dlg.dataset.kpi && dlg.dataset.kpi.endsWith("/" + kpi);
+                delete dlg.dataset.kpi;
+                // Closed on the page itself: take back the step that opened it.
+                if (own) history.back();
+            });
+            // A click beside the box closes it, but not one inside its margin or a text selection that ends outside.
+            // The report form has no such shortcut: it would throw away what is written.
+            const beside = (e) => { const r = dlg.getBoundingClientRect(); return e.target === dlg && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); };
+            let from = false;
+            dlg.addEventListener("pointerdown", (e) => { from = beside(e); });
+            dlg.addEventListener("click", (e) => { if (from && beside(e)) dlg.close(); });
+        }
+        return { show: () => render() };
+    })();
+</script>
 
 <script>
     var API_KEY = "";
@@ -475,7 +1226,7 @@
         rfb:         { title: "🌱 Rett fra Bonden — Analytics",  banner: "Viser kun trafikk for rettfrabonden.com" },
         dental:      { title: "🦷 Finn Tannlege — Analytics",    banner: "Viser kun trafikk for finn-tannlege.com" },
         experiences: { title: "🧭 OpplevAgent — Analytics",      banner: "Viser kun trafikk for opplevagent.no" },
-        all:         { title: "📊 Analytics — alle vertikaler",  banner: "" },
+        all:         { title: "📊 Alle nettsteder — Analytics",  banner: "" },
     };
 
     function setVertical(v) {
@@ -483,7 +1234,7 @@
         VERTICAL = v;
         try { sessionStorage.setItem("rfb_vertical", v); } catch(e) {}
         applyVerticalUi();
-        loadDashboard();
+        KPI.show();
     }
 
     function applyVerticalUi() {
@@ -546,14 +1297,14 @@
                     document.getElementById("ownerCookieOffer").style.display = "none";
                     document.getElementById("ownerCookieBanner").style.display = "block";
                     alert("Du er nå markert som eier i denne nettleseren. Lastes inn på nytt.");
-                    loadDashboard();
+                    KPI.show();
                 })
                 .catch(function() {
                     alert("Kunne ikke sette eier-cookie. Sjekk admin-nøkkel.");
                 });
             });
 
-            loadDashboard();
+            KPI.show();
         })
         .catch(function() {
             document.getElementById("loginError").style.display = "block";
@@ -569,6 +1320,11 @@
         document.getElementById("loginScreen").style.display = "flex";
         document.getElementById("keyInput").value = "";
         document.getElementById("loginError").style.display = "none";
+        // An open box would lie over the login, and the button is still in «Logger inn...» from last time.
+        document.querySelectorAll("dialog[open]").forEach(function(d) { d.close(); });
+        var btn = document.getElementById("loginBtn");
+        btn.disabled = false;
+        btn.textContent = "Logg inn";
     }
 
     // ─── Event listeners ─────────────────────────────
@@ -582,7 +1338,7 @@
             b.addEventListener("click", function() { HISTORY_PERIOD = b.getAttribute("data-period"); renderHistoryTable(); });
         });
         document.getElementById("historyCsv").addEventListener("click", downloadHistoryCsv);
-        document.getElementById("refreshBtn").addEventListener("click", loadDashboard);
+        document.getElementById("refreshBtn").addEventListener("click", KPI.show);
         document.getElementById("logoutBtn").addEventListener("click", doLogout);
 
         // Per-site dashboard (opplevagent.no / finn-tannlege.com): hide the
