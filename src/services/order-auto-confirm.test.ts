@@ -14,6 +14,11 @@
  *   T18a-5  the one retry of a failed producer e-mail.
  *   T18a-6  a throwing decision or action: an ordinary request.
  *   T18a-7  «Kan ikke levere» on an automatically confirmed order.
+ *   T18b1-1 the automatic close never takes an order the producer was not told about.
+ *   T18b1-2 the producer e-mail that was never sent, skipped or failed twice.
+ *   T18b1-3 the buyer's confirmation: one retry, one alert.
+ *   T18b1-4 the automatic close of an order the producer was told about.
+ *   T18b1-5 orders with confirm_source NULL behave as before.
  *   page-*  the badge on the three order pages.
  *
  * Standalone: npx tsx src/services/order-auto-confirm.test.ts
@@ -64,7 +69,7 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
     "ORDER_CAP_NOTICE_ENABLED", "ORDER_CAP_V2_ENABLED", "ORDER_OWNER_DAILY_CAP_ENABLED", "ORDER_CAP_NEW_PER_BUYER_PER_DAY",
     "ORDER_CAP_PRODUCER_CEILING_PER_DAY", "PAYMENTS_ENABLED", "ORDER_NOTIFY_EMAIL_VERSION", "OWNER_FEATURES_ALLOWED_SUBJECTS",
     "OWNER_FEATURE_TIERS", "OWNER_BETA_MODE", "STOCK_SOFT_EXPIRY_ENABLED", "SUPPLY_GRAPH_STALE_DAYS", "SUPPLY_GRAPH_HARD_STALE_DAYS",
-    "ORDER_AUTOCOMPLETE_ENABLED", "ORDER_CANCEL_DETAIL_RECEIPT_ENABLED", "ORDER_MESSAGES_ENABLED", "RFB_DISABLE_ORDER_FOLLOWUPS",
+    "ORDER_AUTOCOMPLETE_ENABLED", "ORDER_AUTOCOMPLETE_SINCE", "ORDER_AUTOCOMPLETE_GRACE_HOURS", "ORDER_AUTOCOMPLETE_DEFAULT_DAYS", "ORDER_CANCEL_DETAIL_RECEIPT_ENABLED", "ORDER_MESSAGES_ENABLED", "RFB_DISABLE_ORDER_FOLLOWUPS",
     "ORDER_REMINDER_HOURS", "ORDER_AUTOCANCEL_HOURS",
   ];
   const prevEnv: Record<string, string | undefined> = {};
@@ -77,6 +82,7 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
 
   const mails: Mail[] = [];
   let failProducerMail = false;
+  let failReceipt: false | "result" | "throw" = false;
   const settle = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setImmediate(r)); };
   const quiet = async <T>(fn: () => T | Promise<T>): Promise<T> => {
     console.error = () => { /* expected errors */ };
@@ -99,7 +105,8 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
     });
     receiptSvc.__setBuyerReceiptSendForTesting(async (o) => {
       mails.push({ via: "receipt", to: String(o.to), subject: o.subject, text: o.textContent || "", html: o.htmlContent || "" });
-      return { success: true, messageId: "stub" };
+      if (failReceipt === "throw") throw new Error(`connect refused for ${o.to}`);
+      return failReceipt ? { success: false, error: `smtp 451 <${o.to}>` } : { success: true, messageId: "stub" };
     });
 
     const baseEnv = () => {
@@ -497,6 +504,221 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
     await actions.applyOrderAction(bc, "cancel", { role: "buyer", channel: "web" }, {});
     await settle();
     assertTrue(toProducer()[0]!.text.includes("etter at den ble bekreftet automatisk.") && !toProducer()[0]!.text.includes("du bekreftet"), "T18a-7: the buyer's cancellation notice does not say that the producer confirmed it");
+
+    // ════ T18b-1: the safety net ═════════════════════════════════════════════
+    const alerts = () => mails.filter((m) => m.to === "admin-alerts@example.org");
+    const stamps = (id: string) => { const r = row(id); return [!!r.notify_sent_at, !!r.notify_failed_at, !!r.notify_retried_at]; };
+    const buyerStamps = (id: string) => { const r = row(id); return [!!r.buyer_confirm_failed_at, !!r.buyer_confirm_retried_at]; };
+    const clear = () => { mails.length = 0; };
+    /** One run at `hours` from now; only what this run sent. */
+    const runAt = async (hours: number) => { clear(); const r = await run(hours); await settle(); return r; };
+    const newOrder = async (): Promise<string> => (await quiet(() => submit(["p-a"]))).orders[0].order_id;
+    /** As after a restart between the confirmation and the send: no stamps. */
+    const unstamp = (id: string) => db.prepare("UPDATE orders SET notify_sent_at = NULL, notify_failed_at = NULL, notify_retried_at = NULL WHERE id = ?").run(id);
+    const manualOrder = async (): Promise<string> => {
+      process.env[FLAG] = "0";
+      const id = await newOrder();
+      process.env[FLAG] = "1";
+      await actions.applyOrderAction(id, "confirm", { role: "seller", channel: "producer_page" }, {});
+      await settle();
+      return id;
+    };
+    const reset = () => {
+      db.prepare("UPDATE orders SET status = 'cancelled' WHERE status IN ('pending', 'confirmed', 'ready')").run();
+      failProducerMail = false; failReceipt = false; clear();
+    };
+    const optIn = (v: 0 | 1) => db.prepare("UPDATE agents SET order_notifications_opt_in = ? WHERE id = 'ag-a'").run(v);
+    const NOT_TOLD = (id: string) => `Ordre ${id.slice(0, 8)}: produsenten har ikke fått beskjed`;
+    const RETRY_FAILED = (id: string) => `Ordre ${id.slice(0, 8)}: nytt forsøk på produsent-e-post feilet`;
+    const BUYER_FAILED = (id: string) => `Ordre ${id.slice(0, 8)}: kjøperen har ikke fått bekreftelsen`;
+
+    // T18b1-1, T18b1-4 and T18b1-5: the automatic close.
+    reset();
+    process.env.ORDER_AUTOCOMPLETE_ENABLED = "1";
+    process.env.ORDER_AUTOCOMPLETE_SINCE = "2020-01-01T00:00:00Z";
+    {
+      const told = await newOrder();
+      const untold = await newOrder();
+      const untoldReady = await newOrder();
+      const plainUntold = await manualOrder();
+      for (const id of [untold, untoldReady, plainUntold]) unstamp(id);
+      db.prepare("UPDATE orders SET notify_retried_at = datetime('now') WHERE id IN (?, ?)").run(untold, untoldReady); // the one attempt is spent
+      db.prepare("UPDATE orders SET status = 'ready' WHERE id = ?").run(untoldReady);
+      const due = (h: number) => followups.listAutoCompleteDue(db, new Date(Date.now() + h * 3600_000)).map((o) => o.id).sort();
+      assertEq(due(71), [], "T18b1-4: nothing is due before the deadline");
+      assertEq(due(24 * 30), [told, plainUntold].sort(), "T18b1-1/5: the selection leaves out only the automatic orders without notify_sent_at");
+      const r = await runAt(24 * 30);
+      assertEq([r.auto_completed, r.errors], [2, 0], "T18b1-1: the job closes two orders");
+      assertEq([row(told).status, row(told).completion_source], ["completed", "auto"], "T18b1-4: an automatic order the producer was told about is closed like any other");
+      assertEq([row(plainUntold).status, row(plainUntold).completion_source], ["completed", "auto"], "T18b1-1/5: an ordinary confirmed order without notify_sent_at is closed as before");
+      assertEq([row(untold).status, row(untoldReady).status], ["confirmed", "ready"], "T18b1-1: an automatic order the producer was never told about stays open");
+    }
+    delete process.env.ORDER_AUTOCOMPLETE_ENABLED;
+    delete process.env.ORDER_AUTOCOMPLETE_SINCE;
+
+    // T18b1-2: a restart before the send → sent, no alert. Also with the flag off afterwards.
+    reset();
+    {
+      const id = await newOrder();
+      unstamp(id);
+      db.prepare("UPDATE orders SET created_at = '2027-03-01 10:00:00' WHERE id = ?").run(id);
+      const at = async (iso: string) => { clear(); const r = await quiet(() => followups.processOrderFollowups({ db, now: new Date(iso) })); await settle(); return r; };
+      assertEq([(await at("2027-03-01T11:00:00Z")).retried, mails.length, stamps(id)], [0, 0, [false, false, false]], "T18b1-2: not before the order is older than one hour");
+      process.env[FLAG] = "0";
+      assertEq([(await at("2027-03-01T11:00:01Z")).retried, mails.map((m) => m.subject), stamps(id)],
+        [1, [`Ny bestilling, bekreftet automatisk — ${id.slice(0, 8)}`], [true, false, true]], "T18b1-2 restart: the same e-mail is sent once, without an alert, also with the flag off");
+      process.env[FLAG] = "1";
+      assertEq([(await at("2027-03-09T11:00:00Z")).retried, mails.length], [0, 0], "T18b1-2 restart: a second run sends nothing");
+    }
+    // A restart, and the attempt fails.
+    reset();
+    {
+      const id = await newOrder();
+      unstamp(id);
+      failProducerMail = true;
+      assertEq([(await runAt(2)).retried, toProducer().length, alerts().map((m) => m.subject), stamps(id)], [1, 1, [RETRY_FAILED(id)], [false, false, true]], "T18b1-2 restart, then a failed attempt: one alert");
+      assertEq([(await runAt(3)).retried, mails.length], [0, 0], "T18b1-2 restart, then a failed attempt: a second run gives nothing");
+    }
+    // Skipped at the submit, and still skipped.
+    reset();
+    {
+      const id = await newOrder();
+      unstamp(id);
+      optIn(0);
+      clear();
+      await quiet(() => notifySvc.sendOrderNotificationForOrder(cartSvc.buildOrderNotificationInput(id)!));
+      assertEq([alerts().length, stamps(id)], [1, [false, false, false]], "T18b1-2 skipped: setup: the first skip alerts as today and leaves no stamp");
+      await runAt(2);
+      assertEq([toProducer().length, alerts().map((m) => m.subject), stamps(id)], [0, [NOT_TOLD(id)], [false, false, true]], "T18b1-2 skipped: one alert from the attempt");
+      assertEq(alerts()[0]!.text, `Ordre ${id} (produsent Gård a, ag-a) er bekreftet automatisk til kjøperen, men produsenten har ikke fått beskjed om den.\n` +
+        "E-posten ble ikke sendt ved nytt forsøk, fordi produsenten ikke kan motta bestillinger på e-post nå.\nIngen flere forsøk. Kontakt produsenten direkte.", "T18b1-2 skipped: the alert text");
+      await runAt(3);
+      assertEq(mails.length, 0, "T18b1-2 skipped: a second run gives nothing");
+      optIn(1);
+      await runAt(4);
+      assertEq(mails.length, 0, "T18b1-2 skipped: at most one attempt, also when the producer can receive again");
+    }
+    // Failed at the submit; then failed again, or skipped.
+    for (const second of ["failed", "skipped"] as const) {
+      reset();
+      failProducerMail = true;
+      const id = await newOrder();
+      assertEq([alerts().length, stamps(id)], [1, [false, true, false]], `T18b1-2 failed, then ${second}: setup: the first failure alerts as today`);
+      if (second === "skipped") optIn(0);
+      await runAt(2);
+      assertEq([alerts().map((m) => m.subject), stamps(id)], [[second === "failed" ? RETRY_FAILED(id) : NOT_TOLD(id)], [false, true, true]], `T18b1-2 failed, then ${second}: one alert`);
+      await runAt(3);
+      assertEq(mails.length, 0, `T18b1-2 failed, then ${second}: a second run gives nothing`);
+      optIn(1);
+    }
+    // The e-mail cannot be built: still one alert.
+    reset();
+    {
+      const id = await newOrder();
+      unstamp(id);
+      db.prepare("UPDATE orders SET confirm_token = NULL WHERE id = ?").run(id);
+      await runAt(2);
+      assertEq([alerts().map((m) => m.subject), alerts()[0]?.text.includes("på grunn av en teknisk feil")], [[NOT_TOLD(id)], true], "T18b1-2: an e-mail that cannot be built gives one alert");
+      await runAt(3);
+      assertEq(mails.length, 0, "T18b1-2: … and only one");
+    }
+    // Two orders in one run; the second is cancelled while the first is sent.
+    reset();
+    {
+      const ids = [await newOrder(), await newOrder()];
+      ids.forEach(unstamp);
+      clear();
+      const p = followups.processOrderFollowups({ db, now: new Date(Date.now() + 2 * 3600_000) }); // runs to its first await
+      const other = ids.find((id) => !row(id).notify_retried_at)!;
+      db.prepare("UPDATE orders SET status = 'cancelled' WHERE id = ?").run(other);
+      await p;
+      assertEq([toProducer().length, alerts().length, stamps(other)], [1, 0, [false, false, false]], "T18b1-2: an order cancelled meanwhile is not announced");
+    }
+
+    // T18b1-3: the buyer's confirmation.
+    reset();
+    failReceipt = "result";
+    {
+      const id = await newOrder();
+      assertEq([state(id), buyerStamps(id), alerts().length], [["confirmed", "auto"], [true, false], 0], "T18b1-3: a failure is recorded, without an alert; the order stays confirmed");
+      failReceipt = false;
+      process.env[FLAG] = "0";
+      const r = await runAt(1);
+      process.env[FLAG] = "1";
+      assertEq([r.receipts_retried, mails.map((m) => [m.to, m.subject]), buyerStamps(id)], [1, [["ola@example.com", `Bestillingen din hos Gård a er bekreftet (${id.slice(0, 8)})`]], [true, true]], "T18b1-3 failed, then sent: the same confirmation once, also with the flag off");
+      assertEq([(await runAt(2)).receipts_retried, mails.length], [0, 0], "T18b1-3 failed, then sent: a second run sends nothing");
+    }
+    for (const how of ["result", "throw"] as const) {
+      reset();
+      failReceipt = how;
+      const id = await newOrder();
+      const logged: string[] = [];
+      console.error = (...a: unknown[]) => { logged.push(a.map(String).join(" ")); };
+      clear();
+      await followups.processOrderFollowups({ db, now: new Date(Date.now() + 3600_000) });
+      console.error = prevErr;
+      assertEq([toBuyer().length, alerts().map((m) => m.subject), buyerStamps(id)], [1, [BUYER_FAILED(id)], [true, true]], `T18b1-3 failed twice (${how}): one alert`);
+      assertEq(alerts()[0]!.text, `Ordre ${id} (produsent ag-a) er bekreftet automatisk, men e-posten med bekreftelsen til kjøperen kunne ikke sendes, heller ikke ved nytt forsøk.\nIngen flere forsøk. Kontakt kjøperen direkte.`, `T18b1-3 failed twice (${how}): the alert text`);
+      assertTrue(logged.length > 0 && !/ola@example\.com/.test(logged.join("\n") + alerts().map((m) => m.subject + m.text + m.html).join("\n")), `T18b1-3 failed twice (${how}): the buyer's address is in neither the log nor the alert`);
+      await runAt(2);
+      assertEq(mails.length, 0, `T18b1-3 failed twice (${how}): a second run gives nothing`);
+    }
+    for (const [label, before, after] of [
+      ["receipts off", () => { process.env.ORDER_BUYER_RECEIPTS_ENABLED = "0"; }, () => { process.env.ORDER_BUYER_RECEIPTS_ENABLED = "1"; }],
+      ["no address", (id: string) => { db.prepare("UPDATE orders SET buyer_email = NULL WHERE id = ?").run(id); db.prepare("UPDATE carts SET buyer_email = NULL WHERE id = (SELECT cart_id FROM orders WHERE id = ?)").run(id); }, () => { /* the row is done */ }],
+      ["suppressed", () => { db.prepare("INSERT INTO agent_blocklist (identifier_type, identifier_value, reason) VALUES ('email', 'ola@example.com', 'test')").run(); }, () => { db.prepare("DELETE FROM agent_blocklist WHERE identifier_value = 'ola@example.com'").run(); }],
+    ] as Array<[string, (id: string) => void, () => void]>) {
+      reset();
+      const id = await newOrder();
+      before(id);
+      clear();
+      const direct = await receiptSvc.sendBuyerOrderReceipt(id, "confirmed");
+      assertEq([direct, mails.length, buyerStamps(id)], ["skipped", 0, [false, false]], `T18b1-3 skipped (${label}): no failure is recorded`);
+      db.prepare("UPDATE orders SET buyer_confirm_failed_at = datetime('now') WHERE id = ?").run(id);
+      await runAt(1);
+      assertEq([mails.length, buyerStamps(id)], [0, [true, true]], `T18b1-3 skipped at the retry (${label}): no e-mail and no alert`);
+      after();
+    }
+    reset();
+    failReceipt = "result";
+    {
+      const id = await newOrder();
+      await quiet(() => actions.applyOrderAction(id, "cancel", { role: "buyer", channel: "web" }, {}));
+      await settle();
+      failReceipt = false;
+      await runAt(1);
+      assertEq([row(id).status, mails.length, buyerStamps(id)], ["cancelled", 0, [true, false]], "T18b1-3: no retry for an order that is no longer confirmed");
+      const other = await newOrder();
+      failReceipt = "result";
+      for (const event of ["submitted", "declined", "cancelled"] as const) await quiet(() => receiptSvc.sendBuyerOrderReceipt(other, event));
+      assertEq(buyerStamps(other), [false, false], "T18b1-3: only the confirmation is ever recorded");
+      db.prepare("UPDATE orders SET buyer_confirm_failed_at = datetime('now'), payment_mode = 'prepay' WHERE id = ?").run(other);
+      unstamp(other);
+      await runAt(2);
+      assertEq([mails.length, stamps(other), buyerStamps(other)], [0, [false, false, false], [true, false]], "T18b1-2/3: a prepay order is left alone");
+    }
+
+    // T18b1-5: confirm_source NULL, everything failing.
+    reset();
+    failReceipt = "result";
+    {
+      const confirmed = await manualOrder();
+      assertEq([state(confirmed), buyerStamps(confirmed)], [["confirmed", null], [false, false]], "T18b1-5: a failed confirmation of an ordinary order is not recorded");
+      unstamp(confirmed);
+      process.env[FLAG] = "0";
+      const pending = await newOrder();
+      process.env[FLAG] = "1";
+      unstamp(pending);
+      const r = await runAt(500);
+      assertEq([r.retried, r.receipts_retried, r.reminders_sent, r.cancelled, mails.length, stamps(confirmed), stamps(pending), row(pending).status],
+        [0, 0, 0, 0, 0, [false, false, false], [false, false, false], "pending"], "T18b1-5: ordinary orders without stamps are left alone");
+      db.prepare("UPDATE orders SET notify_failed_at = datetime('now') WHERE id IN (?, ?)").run(confirmed, pending);
+      optIn(0);
+      const r2b = await runAt(1);
+      optIn(1);
+      assertEq([r2b.retried, mails.length, stamps(confirmed), stamps(pending)], [1, 0, [false, true, false], [false, true, true]], "T18b1-5: a skipped retry of an ordinary pending order gives no alert, as before");
+    }
+    reset();
   } catch (err: any) {
     failed++;
     failures.push("✗ unexpected error: " + String(err?.stack || err?.message || err));

@@ -6413,6 +6413,21 @@ function initSchema(db: Database.Database): void {
     console.error("Migration orders.confirm_source (T18a) failed:", err);
   }
 
+  // T18b-1 (same dev-request; the safety net around automatic confirmation).
+  // Additive only, NULL on every other row:
+  //   orders.buyer_confirm_failed_at : when the buyer's confirmation e-mail
+  //     for an automatically confirmed order FAILED to send (a skip is no
+  //     failure). Set by order-receipt-service.
+  //   orders.buyer_confirm_retried_at: when the single re-send was claimed by
+  //     the order-followups job. Non-NULL = no further retry.
+  try {
+    const orderCols = new Set((db.prepare(`PRAGMA table_info(orders)`).all() as Array<{ name: string }>).map((c) => c.name));
+    if (!orderCols.has("buyer_confirm_failed_at")) db.exec(`ALTER TABLE orders ADD COLUMN buyer_confirm_failed_at TEXT`);
+    if (!orderCols.has("buyer_confirm_retried_at")) db.exec(`ALTER TABLE orders ADD COLUMN buyer_confirm_retried_at TEXT`);
+  } catch (err) {
+    console.error("Migration orders.buyer_confirm_* (T18b-1) failed:", err);
+  }
+
   // B2 (dev-request 2026-10-28-rfb-bestillinger-fra-start-til-slutt-for-eier):
   // the stock-check reminder (services/stock-check-reminder.ts). Additive.
   //   stock_check_notices : one row per reserved reminder e-mail. The job

@@ -538,8 +538,9 @@ export async function sendOrderNotificationForOrder(order: OrderNotificationInpu
       // (they turned orders off, or the address was blocklisted, between the
       // submit and this send) gets no notify_sent_at, so the follow-ups never
       // call it «not answered». The admin is told once, here, instead. The
-      // reminder reports its own outcome (order-followups), and a retry only
-      // follows a failure, so neither alerts again.
+      // reminder reports its own outcome (order-followups), and so does a
+      // skipped retry of an automatically confirmed order (T18b-1), so neither
+      // alerts here.
       if (!opts.retry && !opts.reminder) {
         // Review round 2 (S4): an order that already reached the producer
         // once (e.g. a prepay order notified at authorization whose later
