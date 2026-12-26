@@ -62,7 +62,7 @@ export const KPI_REGISTRY: readonly KpiDefinition[] = [
     unit: "antall", better: "opp", rhythm: "dag", quality: "anslag",
     definition: "Klikk på nettside, telefon, e-post, booking, nettbutikk eller sosiale medier hos en bedrift, der samme nettleser hadde åpnet en side hos oss fra 2 sekunder til 30 minutter før. Teller én per besøkende, bedrift og kanal per dag.",
     source: "Klikkloggen, sjekket mot sidevisningene.",
-    limit: "Vi ser klikket, ikke om det ble et salg. Telles fra 13. november 2026 på Finn Tannlege og Opplevagent. En robot som oppfører seg som et menneske kan fortsatt være med.",
+    limit: "Vi ser klikket, ikke om det ble et salg. Telles fra 13. november 2026 på Finn Tannlege og Opplevagent. Dager med en brå topp (minst ti, over fem ganger så mye som vanlig, høyst to dager på rad) er holdt utenfor, og perioden før regnes da om til like mange dager. En robot som oppfører seg som et menneske kan fortsatt være med.",
   },
   {
     key: "bestillinger", label: "Bestillinger", group: "resultat", tier: "hoved", verticals: ["rfb"],
@@ -153,14 +153,14 @@ export const KPI_REGISTRY: readonly KpiDefinition[] = [
     unit: "antall", better: "opp", rhythm: "dag", quality: "anslag",
     definition: "Besøk der noen åpnet minst to ulike sider, eller klikket seg videre til en bedrift.",
     source: "Sidevisningene og klikkloggen. Brukes i stedet for «mennesker», som også kan ha med roboter som ikke sier fra; se Tallkontroll.",
-    limit: "Folk som leser én side og går er ikke med. Roboter som åpner flere sider kan være med; se Tallkontroll.",
+    limit: "Folk som leser én side og går er ikke med. Dager med en brå topp er holdt utenfor, som for henvisninger. Roboter som åpner flere sider kan ellers være med; se Tallkontroll.",
   },
   {
     key: "sok_uten_treff", label: "Søk uten treff", group: "besok", tier: "stotte", verticals: ALL,
     unit: "andel", better: "ned", rhythm: "dag", quality: "anslag",
     definition: "Andel av søkene på nettstedet som ga null treff, blant besøkende med et aktivt besøk samme dag.",
     source: "Søkeloggen for søkesiden og kartet.",
-    limit: "Få søk gir store svingninger. Se på hvilke søk det gjelder.",
+    limit: "Få søk gir store svingninger. Se på hvilke søk det gjelder. Dager med en brå topp i klikk eller besøk er holdt utenfor.",
   },
   {
     key: "profiler", label: "Profiler i katalogen", group: "tilbud", tier: "stotte", verticals: ALL,

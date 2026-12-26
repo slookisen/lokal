@@ -14,9 +14,9 @@ import { computeRfbOverview, computeGardssalgOverview } from "./admin-order-stat
 import { CLICK_CHANNELS, CLICKS_COUNTED_SINCE, type ClickChannel, type KpiDayDetail, type KpiDaySummary } from "./kpi-daily-compute";
 import { CHANNEL_LABELS, zeroTermSums } from "./kpi-findings";
 import { kpiDefinition, SITE_NAMES, type KpiKey } from "./kpi-registry";
-import { readKpiDays, readKpiDetails } from "./kpi-store";
+import { readKpiDetails } from "./kpi-store";
 import {
-  AI_CLICKS_COUNTED_SINCE, ENGINE_NAMES, fmtCount, fmtDay, fmtShare, kpiWindow, newOwners, readCitationWeeks, readConsoleWeeks, type KpiDeps, type KpiPeriodDays,
+  activityDays, AI_CLICKS_COUNTED_SINCE, ENGINE_NAMES, fmtCount, fmtDay, fmtShare, kpiWindow, newOwners, readCitationWeeks, readConsoleWeeks, type KpiDeps, type KpiPeriodDays,
 } from "./kpi-view";
 import { aiDeliveriesCountingSince } from "./profile-ai-deliveries-compute";
 import { citedDomainsOf } from "./ai-citation/panel-runner";
@@ -58,8 +58,10 @@ export function computeKpiDetail(
   const clicksFrom = countedFrom(CLICKS_COUNTED_SINCE[vertical]);
   const out: KpiDetail = { kpi, vertical, from: w.from, to: w.to, sections: [], links: [] };
   const push = (...s: DetailSection[]) => out.sections.push(...s);
-  const summaries = () => readKpiDays(db, vertical, clicksFrom, w.to).map((d) => d.summary);
-  const details = () => readKpiDetails(db, vertical, clicksFrom, w.to);
+  // The same days as in the KPI itself: without the ones with a sudden spike.
+  const activity = () => activityDays(db, vertical, w.from, w.to);
+  const summaries = () => { const { days: ds, spikes } = activity(); return ds.filter((d) => !spikes.out.has(d.day)).map((d) => d.summary); };
+  const details = () => readKpiDetails(db, vertical, clicksFrom, w.to, activity().spikes.out);
   const bars = (title: string, all: DetailBar[], note?: string): DetailSection => ({
     type: "bars", title, bars: all.slice(0, LIST), ...(note ? { note } : {}), ...(all.length > LIST ? { more: all.length - LIST } : {}),
   });
@@ -68,6 +70,9 @@ export function computeKpiDetail(
     case "henvisninger": {
       const s = summaries();
       const total = (pick: (x: KpiDaySummary) => number) => s.reduce((a, x) => a + pick(x), 0);
+      const { days: all, spikes } = activity();
+      const every = (pick: (x: KpiDaySummary) => number) => all.reduce((a, d) => a + pick(d.summary), 0);
+      const peaks = all.filter((d) => spikes.out.has(d.day));
       push(bars("Hvor de ble sendt", CLICK_CHANNELS.map((c) => ({ label: CHANNEL_LABELS[c], value: total((x) => x.clicks.byChannel[c]) })).filter((b) => b.value > 0).sort((a, b) => b.value - a.value)));
       const companies = mergeCompanies(details());
       const listed = companies.reduce((a, c) => a + c.total, 0);
@@ -79,10 +84,11 @@ export function computeKpiDetail(
       push({
         type: "bars", title: "Klikk som ikke er regnet med", note: "Alle klikk i loggen, delt etter hvorfor de ikke teller.",
         bars: [
-          { label: "Roboter og skrapere", value: total((x) => x.clicks.robot) },
-          { label: "Ingen hadde åpnet siden først", value: total((x) => x.clicks.noPageView), note: `${fmtCount(total((x) => x.clicks.aiWithoutPageView))} av dem kom rett fra et AI-svar` },
-          { label: "Raskere enn et menneske klikker", value: total((x) => x.clicks.tooFast) },
-          { label: "Samme person og bedrift igjen", value: total((x) => x.clicks.repeated) },
+          { label: "Roboter og skrapere", value: every((x) => x.clicks.robot) },
+          { label: "Ingen hadde åpnet siden først", value: every((x) => x.clicks.noPageView), note: `${fmtCount(every((x) => x.clicks.aiWithoutPageView))} av dem kom rett fra et AI-svar` },
+          { label: "Raskere enn et menneske klikker", value: every((x) => x.clicks.tooFast) },
+          { label: "Samme person og bedrift igjen", value: every((x) => x.clicks.repeated) },
+          ...(peaks.length ? [{ label: "Dager med robottopp", value: peaks.reduce((a, d) => a + d.summary.clicks.confirmed, 0), note: peaks.map((d) => fmtDay(d.day)).join(", ") }] : []),
         ],
       });
       out.links.push({ label: "Bestillinger og henvisninger", href: "/admin/ordre" });
@@ -109,9 +115,10 @@ export function computeKpiDetail(
       const hidden = s.reduce((a, x) => a + x.searches.activeZero, 0) - terms.reduce((a, t) => a + t.count, 0);
       push(bars("Søk som ikke ga treff", terms.map((t) => ({ label: t.query, value: t.count })), hidden > 0
         ? `${fmtCount(hidden)} søk er ikke i listen: tekst med e-post, lange tall eller bare ett tegn, og de sjeldneste på dager med mange.` : undefined));
-      const all = s.reduce((a, x) => a + x.searches.all, 0);
-      const zero = s.reduce((a, x) => a + x.searches.allZero, 0);
-      push({ type: "text", title: "Alle søk i loggen", text: `${fmtCount(zero)} av ${fmtCount(all)} søk ga ingen treff når alle nettlesere regnes med. KPI-en bruker bare søk fra besøkende med et aktivt besøk.` });
+      const logged = activity().days.map((d) => d.summary.searches);
+      const all = logged.reduce((a, x) => a + x.all, 0);
+      const zero = logged.reduce((a, x) => a + x.allZero, 0);
+      push({ type: "text", title: "Alle søk i loggen", text: `${fmtCount(zero)} av ${fmtCount(all)} søk ga ingen treff når alle nettlesere og alle dager regnes med. KPI-en bruker bare søk fra besøkende med et aktivt besøk, på dager uten robottopp.` });
       break;
     }
     case "google_klikk": case "google_visninger": case "google_plassering": case "google_klikkandel": {
