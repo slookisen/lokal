@@ -1102,6 +1102,36 @@ export function listPublishedExperiences(
   return rows.map(hydrateCardRow);
 }
 
+/** One experience in the lists of «Gå ut» (routes/opplevagent-gaa-ut.ts). A list for people: no answer to an assistant is built from it. */
+export type GaaUtRow = Pick<ExperienceCardRow, "slug" | "title" | "title_no" | "category" | "fylke" | "kommune" | "duration_min" | "price_from" | "price_band">
+  & { duration_max: number | null; price_unit: string | null; season: string[] };
+
+/** Every published experience that matches, or those with these slugs: the same gate as listPublishedExperiences(), without its limit of 100. */
+export function listGaaUtRows(which: BrowseFilter | { slugs: readonly string[] }): GaaUtRow[] {
+  const db = getDb(VERTICAL);
+  const { sql, params } = browseWhere("slugs" in which ? {} : which);
+  if ("slugs" in which) params.slugs = JSON.stringify(which.slugs);
+  const rows = db
+    .prepare(
+      `SELECT e.provider_id AS provider_id, e.slug AS slug, e.title AS title, e.title_no AS title_no, e.category AS category, e.fylke AS fylke, e.kommune AS kommune,
+              e.duration_min AS duration_min, e.duration_max AS duration_max, e.price_from AS price_from, e.price_unit AS price_unit, e.price_band AS price_band, e.season AS season
+       FROM experiences e LEFT JOIN experience_providers p ON p.id = e.provider_id
+       WHERE ${sql}${"slugs" in which ? " AND e.slug IN (SELECT value FROM json_each(@slugs))" : ""}
+       ${CARD_ORDER}`
+    )
+    .all(params) as Record<string, unknown>[];
+  return rows.map((stored) => {
+    const row = publicExperienceRow(stored, db);
+    const text = (k: string): string | null => (row[k] as string | null) ?? null;
+    const tall = (k: string): number | null => (row[k] as number | null) ?? null;
+    return {
+      slug: row.slug as string, title: row.title as string, title_no: text("title_no"), category: text("category"), fylke: text("fylke"), kommune: text("kommune"),
+      duration_min: tall("duration_min"), duration_max: tall("duration_max"), price_from: tall("price_from"), price_unit: text("price_unit"), price_band: text("price_band"),
+      season: parseJsonArray(row.season),
+    };
+  });
+}
+
 // dev-request 2026-07-19-opplevagent-kart-fylke-gardssalg, slice 1
 // (arbeidspunkt 1-3): one map marker's worth of data for /fylke/:fylke.
 // Minimal columns only (not the full ExperienceCardRow) — this feeds a
