@@ -180,8 +180,8 @@ export function runSlikFungererDetTests(opts: { log?: boolean } = {}): Promise<T
       assertTrue(page.body.includes("mailto:kontakt@opplevagent.no"), "a10: the contact address is reachable from the page");
       assertTrue(page.body.includes("Brønnøysundregistrene"), "a11: the profile-source paragraph names Brreg");
       assertTrue(
-        sectionBlock(page.body, "sf-overta-h").includes("90 dagene"),
-        "a12: the claim benefit describes the visitor stats the owner portal actually shows (90 days)",
+        sectionBlock(page.body, "sf-overta-h").includes("60 dagene"),
+        "a12: the claim benefit describes the visitor stats the owner portal actually shows (60 days, retention-window.ts)",
       );
 
       // ── (b) SEO ────────────────────────────────────────────────────────
@@ -275,6 +275,44 @@ export function runSlikFungererDetTests(opts: { log?: boolean } = {}): Promise<T
         !/vi selger alkohol|kjøp direkte her/i.test(page.body),
         "d10: the page never positions Opplevagent as an alcohol seller",
       );
+
+      // ── (f) the eleven texts Daniel approved word for word 2026-12-26 ───
+      // (A2A daniel-responses/2026-12-26-live-slik-fungerer-det-elleve-tekster.md).
+      // A changed word is a new text he must see. Number 6 names the month:
+      // update it, with his approval, when the government presents a bill.
+      const main = page.body.slice(page.body.indexOf("<h1>"), page.body.indexOf("<footer"));
+      const text = main.replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+      const approved: Array<[number, string]> = [
+        [1, "Tar dere imot besøk, kan gjesten sende en forespørsel. Dere svarer selv."],
+        [2, "Den leser et maskinlesbart oppslagsverk der informasjonen allerede står ryddig. Ingen kan betale for plass."],
+        [3, "og bedriftens egen nettside for beskrivelsen av stedet."],
+        [4, "Dere skriver om stedet, besøket og åpningstidene. For produktene lenker profilen til nettsiden deres. Når en assistent leser profilen, er det deres egne ord den finner."],
+        [5, "Hvor mange ganger folk har åpnet profilen de siste 60 dagene, og hvor mange ganger AI-assistenter har hentet den."],
+        [6, "Regjeringen har hatt på høring et forslag om utvidet gårdssalg av alkohol. Fristen gikk ut 5. september 2026, og i desember 2026 er forslaget ikke vedtatt. Slik det er formulert, må produsenten tilby et betalt besøk med faglig innhold, for eksempel en omvisning, for å kunne selge etter den nye ordningen. Forslaget har også tak for hvor mye som kan selges hvert år."],
+        [7, "Blir det vedtatt, blir det viktigere å kunne ta imot besøk. Dagens ordning for sider og fruktvin skal ifølge regjeringen fortsette som før. Forslaget er en av grunnene til at vi begynte med drikkeprodusenter. Vi følger saken, men er ikke part i den. Dette er en beskrivelse av et forslag, ikke juridisk rådgivning, og dere må selv følge reglene som gjelder for deres bevilling."],
+        [8, "svare på spørsmål fra gjestens assistent, for eksempel om sesong og ledige tider."],
+        [9, "Beskjed når dere har stengt. At dere kan si fra når dere holder stengt, og at assistentene får det med seg samme dag."],
+        [10, "så fjerner vi profilen. Dere trenger ikke å si hvorfor."],
+        [11, "Send en e-post til kontakt@opplevagent.no, så får du svar."],
+      ];
+      assertTrue(approved.length === 11, "f0: all eleven are here");
+      for (const [nr, words] of approved) assertTrue(text.split(words).length === 2, `f1: approved text ${nr} is on the page once, word for word`);
+      assertTrue(main.includes('Send en e-post til <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>, så får du svar.'), "f2: the address in the last text is a link to the same address");
+      // The number of days is the portal's own window, so the two cannot differ.
+      const days = process.env.RFB_AUTO_PRUNE_DAYS;
+      try {
+        process.env.RFB_AUTO_PRUNE_DAYS = "45";
+        assertTrue(invokeRoute(router, "/slik-fungerer-det", "/slik-fungerer-det").body.includes("de siste 45 dagene"), "f1b: the page follows the portal's window (retention-window.ts)");
+      } finally {
+        if (days === undefined) delete process.env.RFB_AUTO_PRUNE_DAYS;
+        else process.env.RFB_AUTO_PRUNE_DAYS = days;
+      }
+      // What the page no longer says: products and taste (the rules on alcohol
+      // advertising), a visit agreed at once, the share of robots, a person
+      // behind every answer, a place in the list that does not matter.
+      for (const old of [/smak/i, /på fat/i, /utsolgt/i, /med én gang/i, /med en gang/i, /roboter/i, /fra et menneske/i, /konkurrerer ikke/i, /beskrivelse og produkter/i, /med høringsfrist/i, /90 dag/i]) {
+        assertTrue(!old.test(text), `f3: the page no longer says ${old}`);
+      }
 
       // ── (e) no template leakage ────────────────────────────────────────
       assertTrue(!page.body.includes("${"), "e1: no uninterpolated ${…} placeholder in the HTML");

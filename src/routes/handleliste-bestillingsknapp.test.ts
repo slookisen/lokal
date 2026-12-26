@@ -145,7 +145,7 @@ class FakeNode {
   }
 }
 
-function runClient(script: string, copyJson: string, fetchImpl: (url: string, opts: any) => Promise<any>) {
+export function runClient(script: string, copyJson: string, fetchImpl: (url: string, opts: any) => Promise<any>) {
   const registry = new Map<string, FakeNode>();
   const document = {
     createElement: (tag: string) => new FakeNode(tag, registry),

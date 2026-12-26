@@ -44,6 +44,8 @@ import { capFreeText, capName, capNameList } from "../utils/free-text";
 import { mcpInternalErrorText, mcpToolInternalErrorResult } from "../utils/internal-error";
 import { evaluateStockFreshness } from "../services/supply-graph";
 import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
+import { withAutoConfirmNotices } from "../services/order-auto-confirm";
+import { isOrderAutoConfirmEnabled } from "../services/order-lifecycle";
 import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, webshopShownProducerIds, type FindOffersResult } from "../services/catalog-offers";
 import { WEBSHOP_T7_NB, webshopLinkActiveFor, webshopLinkedProducts, webshopFetchedDate, webshopProductRedirectUrl, webshopShopDomain, webshopInfoHeader, webshopSearchLine, recordWebshopLinkShows } from "../services/webshop-link";
 import { splitQueryQuantity } from "../utils/query-quantity";
@@ -1059,6 +1061,17 @@ export function withStockNotes(result: FindOffersResult): FindOffersResult {
 }
 
 /**
+ * T18b-2: the one sentence lokal_find_offers, lokal_cart_view and
+ * lokal_cart_submit add to their descriptions, only while
+ * ORDER_AUTO_CONFIRM_ENABLED is on (off: tools/list is unchanged).
+ */
+export const AUTO_CONFIRM_TOOL_NOTES = {
+  offers: " auto_confirm=true on an offer means that the producer confirms an order for it right away and that it is binding when submitted: tell the buyer before you submit (auto_confirm_note has the text).",
+  cart: " auto_confirm=true on a producer's group means that the producer confirms that order right away and that it is binding when submitted: tell the buyer before you submit (auto_confirm_note has the text).",
+  submit: " A producer with auto_confirm=true in lokal_cart_view confirms the order right away: it is binding when submitted, and its status in orders[] is 'confirmed' instead of 'pending'. This needs buyer_email and contact_consent=true; otherwise the producer answers the order as usual. Always tell the buyer the status orders[] shows.",
+} as const;
+
+/**
  * ChatGPT shows its own step labels for a tool call; without these it strips
  * æ/ø/å from its generated text ("Fant eggtilbud n r bod"). Norwegian step
  * texts per tool, the same `_meta` keys as the Opplevagent MCP
@@ -1254,6 +1267,8 @@ export function registerTools(
   // Read once per server build (one per MCP session): decides the
   // lokal_cart_submit description/schema below (prepayment, skive 2).
   const paymentsOn = isPaymentsEnabled();
+  // T18b-2: read once per session like paymentsOn. Off (default): the contract is unchanged.
+  const autoConfirmOn = isOrderAutoConfirmEnabled();
   // Fase B1 (dev-request 2026-10-21-rfb-mine-ordrer-ett-klikk-og-kjoperagent):
   // the buyer's order tools and the extra lokal_order_status fields, read once
   // per session like paymentsOn. Off (default): the contract is unchanged.
@@ -2176,7 +2191,7 @@ export function registerTools(
     "lokal_find_offers",
     {
       title: "Find local food to buy",
-      description: "Use when the user wants to buy one local food item or a shopping list (handleliste) from Norwegian producers and has a place or coordinates. Returns matching listed products from up to five nearby producers per item, nearest first, with contact info and whether an order can be placed through the platform (can_order). Broad alternatives do not confirm the requested product, stock or price. Read-only; creates no cart and contacts no producer.",
+      description: "Use when the user wants to buy one local food item or a shopping list (handleliste) from Norwegian producers and has a place or coordinates. Returns matching listed products from up to five nearby producers per item, nearest first, with contact info and whether an order can be placed through the platform (can_order). Broad alternatives do not confirm the requested product, stock or price. Read-only; creates no cart and contacts no producer." + (autoConfirmOn ? AUTO_CONFIRM_TOOL_NOTES.offers : ""),
       inputSchema: {
         items: z.array(z.string()).min(1).describe("Search terms/item names to find offers for, e.g. ['poteter', 'honning', 'egg']."),
         near: z.string().optional().describe("Norwegian place name to search near (geocoded automatically). Supply this OR lat/lng."),
@@ -2256,7 +2271,9 @@ export function registerTools(
         recordWebshopLinkShows(getDb(), webshopShown, "mcp");
       }
       const emailWithheld = rfbMcpEmailWithheldIds(offerProducerIdsWithEmail(results));
-      const shown = results.map((r) => withStockNotes(withOfferEmailsWithheld(r, emailWithheld)));
+      const shown = results.map((r) => withStockNotes(withOfferEmailsWithheld(r, emailWithheld)))
+        // T18b-2: auto_confirm + auto_confirm_note where the producer confirms right away. Off: the same offers.
+        .map((r) => ({ ...r, offers: withAutoConfirmNotices(r.offers) }));
       const content = [{ type: "text" as const, text: JSON.stringify(shown, null, 2) }];
       // I-Y2: the JSON stays the list of results; the note is its own part.
       if (items.length > MAX_OFFER_ITEMS) content.push({ type: "text" as const, text: offersItemsOmittedText(items) });
@@ -2364,7 +2381,7 @@ export function registerTools(
     "lokal_cart_view",
     {
       title: "View shopping cart",
-      description: "View the current contents of a cart, grouped by producer, with subtotals and a total. Use this before submitting to review what is in the cart. Requires cart_id and buyer_ref.",
+      description: "View the current contents of a cart, grouped by producer, with subtotals and a total. Use this before submitting to review what is in the cart. Requires cart_id and buyer_ref." + (autoConfirmOn ? AUTO_CONFIRM_TOOL_NOTES.cart : ""),
       inputSchema: {
         cart_id:   z.string().describe("Cart ID from lokal_cart_create"),
         buyer_ref: z.string().describe("Buyer capability token from lokal_cart_create"),
@@ -2400,9 +2417,10 @@ export function registerTools(
       // connect, skive 2): with PAYMENTS_ENABLED off the description and
       // schema are exactly what they were; with it on they say how payment
       // links work and accept pay_at_pickup.
-      description: paymentsOn
+      description: (paymentsOn
         ? "Submit the cart. Re-checks availability of every item at submit time; if any item is no longer in_stock, submit is rejected with a clear per-item message. This tool never charges anyone. A real pickup order (one per producer) is created ONLY for producers who are owner-verified AND have opted in to receive orders through the platform (can_order=true in lokal_find_offers). For producers that take prepayment, the order also gets an entry in payments[] with a Stripe checkout_url: the buyer must open it and approve the payment themselves (you never see card data). Each entry carries seller_trader_status, the producer's own declaration ('trader', 'non_trader' or null): when it is 'non_trader', tell the buyer before they pay that the Consumer Purchases Act and the Cancellation Act then do not apply. The producer is the seller; the amount is reserved and only captured when the producer confirms the order, and released if the producer declines. If the buyer does not pay before expires_at, the order goes to the producer as pay-at-pickup. Set pay_at_pickup=true to skip prepayment. Orders without a payments[] entry are paid at pickup. Every other producer in the cart is returned in contact_handoffs instead — their phone/e-mail/profile plus a prefilled Norwegian message the buyer sends themselves; no order row, no e-mail. Optional buyer contact fields are shared with the ordering producers ONLY when contact_consent=true (then included in the order e-mail with Reply-To set to buyer_email). Submitting places binding orders under Rett fra Bonden's terms of purchase (terms_url in the response): get the buyer's explicit go-ahead before calling, and show them terms_url. Returns orders[] (with payment_mode and producer_contact — the seller's phone/e-mail/profile for cancellation and complaints), payments[], contact_handoffs[] and terms_url. Use lokal_order_status to check an order."
-        : "Submit the cart. Re-checks availability of every item at submit time; if any item is no longer in_stock, submit is rejected with a clear per-item message. No payment is charged. A real pickup order (one per producer) is created ONLY for producers who are owner-verified AND have opted in to receive orders through the platform (can_order=true in lokal_find_offers); they get the order by e-mail and can confirm/decline it. Every other producer in the cart is returned in contact_handoffs instead — their phone/e-mail/profile plus a prefilled Norwegian message the buyer sends themselves; no order row, no e-mail. Optional buyer contact fields are shared with the ordering producers ONLY when contact_consent=true (then included in the order e-mail with Reply-To set to buyer_email). Returns orders[] and contact_handoffs[]. Use lokal_order_status to check an order.",
+        : "Submit the cart. Re-checks availability of every item at submit time; if any item is no longer in_stock, submit is rejected with a clear per-item message. No payment is charged. A real pickup order (one per producer) is created ONLY for producers who are owner-verified AND have opted in to receive orders through the platform (can_order=true in lokal_find_offers); they get the order by e-mail and can confirm/decline it. Every other producer in the cart is returned in contact_handoffs instead — their phone/e-mail/profile plus a prefilled Norwegian message the buyer sends themselves; no order row, no e-mail. Optional buyer contact fields are shared with the ordering producers ONLY when contact_consent=true (then included in the order e-mail with Reply-To set to buyer_email). Returns orders[] and contact_handoffs[]. Use lokal_order_status to check an order.")
+        + (autoConfirmOn ? AUTO_CONFIRM_TOOL_NOTES.submit : ""),
       inputSchema: {
         cart_id:   z.string().describe("Cart ID to submit"),
         buyer_ref: z.string().describe("Buyer capability token"),

@@ -105,7 +105,8 @@ import { serializeJsonForScript, jsonLdScriptTag } from "../services/safe-script
 import { INDEXNOW_KEY } from "../services/indexnow-service";
 import { htmlLangAttr, ogLocale, localizedPath, isSvLocaleEnabled, type Lang } from "../i18n/t";
 import { getPublishedProfileTranslations, getPublishedProfileTranslationsBulk } from "../services/profile-translations";
-import { mcpProtocolDeclaration } from "../services/mcp-protocol-version";
+import { mcpModernEraText, mcpProtocolDeclaration } from "../services/mcp-protocol-version";
+import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
 import {
   listCategories,
@@ -366,6 +367,7 @@ import { faqPairsFromJsonLd, type FaqPair } from "../services/faq-section";
 import { opplevagentProviderLlmsSection } from "../services/produsent-ai-flater";
 import { isProdusentguiderEnabled } from "../services/produsent-ai-flater";
 import { mapboxAttribution } from "../services/mapbox-attribution";
+import { getRetentionWindowDays } from "../services/retention-window";
 import {
   guideByPath, guideCss, guideFaqJsonLd, guideLinksBlock, guideLlmsLines, guidePaths, guideSitemapPaths, renderGuideContent,
 } from "./produsentguider";
@@ -3314,16 +3316,20 @@ Koble til: lim inn https://opplevagent.no/mcp i Claude Desktop / ChatGPT som MCP
 Tilgjengelige MCP-verktøy:
 ${registeredMcpTools("experiences").map((t) => `- ${t.name} — ${t.description}`).join("\n")}
 
-MCP Streamable HTTP krever et initialize-håndtrykk før tools/call — et bart
+${mcpModernEraText("Dette gjelder klienter på de eldre MCP-versjonene (med håndtrykk):\n")}MCP Streamable HTTP krever et initialize-håndtrykk før tools/call — et bart
 tools/call uten forutgående initialize svarer med JSON-RPC-feil -32000
 ("Server not initialized"). Steg 1 svarer med en mcp-session-id-header som
 MÅ sendes med i steg 2 (og alle senere kall i samme sesjon).
-
+${mcpModernEraText(`
+En klient på MCP 2026-07-28 bruker verken initialize eller sesjon. Den kaller
+direkte, med protokollversjon, klientnavn og capabilities i params._meta, og
+starter med server/discover.
+`)}
 Eksempel (steg 1: initialize — fang opp mcp-session-id fra svar-headerne):
   SESSION_ID=$(curl -s -D - -o /dev/null -X POST ${url}/mcp \\
     -H "Content-Type: application/json" \\
     -H "Accept: application/json, text/event-stream" \\
-    -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"eksempel-klient","version":"1.0.0"}},"id":"1"}' \\
+    -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"${LATEST_PROTOCOL_VERSION}","capabilities":{},"clientInfo":{"name":"eksempel-klient","version":"1.0.0"}},"id":"1"}' \\
     | grep -i '^mcp-session-id:' | tr -d '\\r' | cut -d' ' -f2)
 
 Eksempel (steg 2: tools/call — discover, med mcp-session-id fra steg 1):
@@ -3397,13 +3403,13 @@ Gårdssalg-produsenter (gårdsbutikk, sideri, bryggeri, vingård m.fl., med ærl
 bookingstatus) er en egen vertikal i samme katalog — IKKE en del av
 \`experiences\`-tabellen. Søkbar via MCP, A2A (naturlig språk) og REST.
 
-MCP-verktøy: discover_gardssalg — samme to-stegs håndtrykk som MCP-seksjonen over.
+MCP-verktøy: discover_gardssalg — samme to-stegs håndtrykk som MCP-seksjonen over.${mcpModernEraText("\n(Gjelder de eldre MCP-versjonene. På MCP 2026-07-28 kalles verktøyet direkte.)")}
 
 Eksempel (steg 1: initialize — fang opp mcp-session-id fra svar-headerne):
   SESSION_ID=$(curl -s -D - -o /dev/null -X POST ${url}/mcp \\
     -H "Content-Type: application/json" \\
     -H "Accept: application/json, text/event-stream" \\
-    -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"eksempel-klient","version":"1.0.0"}},"id":"1"}' \\
+    -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"${LATEST_PROTOCOL_VERSION}","capabilities":{},"clientInfo":{"name":"eksempel-klient","version":"1.0.0"}},"id":"1"}' \\
     | grep -i '^mcp-session-id:' | tr -d '\\r' | cut -d' ' -f2)
 
 Eksempel (steg 2: tools/call — discover_gardssalg, med mcp-session-id fra steg 1):
@@ -11421,14 +11427,14 @@ router.get("/slik-fungerer-det", (_req: Request, res: Response) => {
       <li><b>1. Gjesten spør</b><span>I ChatGPT, Claude eller en annen assistent — med vanlige ord, ikke søkeord.</span></li>
       <li><b>2. Assistenten slår opp</b><span>Den henter strukturerte data direkte fra Opplevagent: hvem dere er, hvor dere holder til, hva dere lager.</span></li>
       <li><b>3. Gjesten får svaret</b><span>Med navn, sted og lenke til profilen deres — ikke en annonseplass, men et oppslag.</span></li>
-      <li><b>4. Gjesten kan melde seg på</b><span>Har dere skrudd på booking, kan besøket avtales med én gang. Dere bekrefter selv.</span></li>
+      <li><b>4. Gjesten kan melde seg på</b><span>Tar dere imot besøk, kan gjesten sende en forespørsel. Dere svarer selv.</span></li>
     </ol>
-    <p style="font-size:.86rem;color:var(--mist);max-width:64ch">Forskjellen fra vanlig søk: assistenten trenger ikke å tolke nettsiden deres. Den leser et maskinlesbart oppslagsverk der informasjonen allerede står ryddig — så dere konkurrerer ikke om plassering, dere er enten i oppslagsverket eller ikke.</p>
+    <p style="font-size:.86rem;color:var(--mist);max-width:64ch">Forskjellen fra vanlig søk: assistenten trenger ikke å tolke nettsiden deres. Den leser et maskinlesbart oppslagsverk der informasjonen allerede står ryddig. Ingen kan betale for plass.</p>
   </section>
 
   <section class="ft-section" aria-labelledby="sf-profil-h">
     <h2 id="sf-profil-h">Hvor profilen deres kommer fra</h2>
-    <p>Profilen finnes sannsynligvis allerede, uten at dere har gjort noe. Den er bygget på offentlige kilder: <strong>Brønnøysundregistrene</strong> for at det står et aktivt, registrert selskap bak, og bedriftens egen nettside for beskrivelse og produkter. Vi gjetter ikke — mangler vi noe, står feltet tomt heller enn å bli fylt med noe sannsynlig.</p>
+    <p>Profilen finnes sannsynligvis allerede, uten at dere har gjort noe. Den er bygget på offentlige kilder: <strong>Brønnøysundregistrene</strong> for at det står et aktivt, registrert selskap bak, og bedriftens egen nettside for beskrivelsen av stedet. Vi gjetter ikke — mangler vi noe, står feltet tomt heller enn å bli fylt med noe sannsynlig.</p>
     <p>Detaljene om hvordan vi verifiserer, står på <a href="/proveniens">siden om datagrunnlaget vårt</a>.</p>
   </section>
 
@@ -11436,8 +11442,8 @@ router.get("/slik-fungerer-det", (_req: Request, res: Response) => {
     <h2 id="sf-overta-h">Hva dere får ved å overta profilen</h2>
     <p>Å overta profilen er gratis, tar noen minutter og krever verken registrering eller passord — bare en e-postbekreftelse til adressen som er registrert for bedriften. <a href="/for-tilbydere">Slik gjør dere det</a>.</p>
     <ul class="ft-edit-list">
-      <li><strong>Dere styrer innholdet.</strong> Beskrivelse, produkter, åpningstider og praktisk info — det dere skriver er det assistentene henter.</li>
-      <li><strong>Dere ser besøkstallene.</strong> Hvor mange som har vært innom profilen de siste 90 dagene, og hvor stor del av trafikken som kommer fra AI-assistenter og roboter kontra mennesker.</li>
+      <li><strong>Dere styrer innholdet.</strong> Dere skriver om stedet, besøket og åpningstidene. For produktene lenker profilen til nettsiden deres. Når en assistent leser profilen, er det deres egne ord den finner.</li>
+      <li><strong>Dere ser besøkstallene.</strong> Hvor mange ganger folk har åpnet profilen de siste ${getRetentionWindowDays()} dagene, og hvor mange ganger AI-assistenter har hentet den.</li>
       <li><strong>Dere får «Bekreftet av eier»-merket.</strong> Et tillitssignal både for gjester og for assistentene som leser profilen.</li>
       <li><strong>Dere bestemmer over booking.</strong> Av som standard — se under.</li>
     </ul>
@@ -11456,16 +11462,16 @@ router.get("/slik-fungerer-det", (_req: Request, res: Response) => {
 
   <section class="ft-section" aria-labelledby="sf-lov-h">
     <h2 id="sf-lov-h">Hvorfor dette er aktuelt nå</h2>
-    <p>Regjeringen har sendt på høring et forslag om utvidet gårdssalg av alkohol, med høringsfrist 5. september 2026. Slik forslaget er formulert, skal salget knyttes til et betalt besøksarrangement med et faglig innhold — omvisning, smaking, foredrag eller overnatting — og med årlige tak for hvor mye som kan selges fra produksjonsstedet.</p>
-    <p>Blir det vedtatt, blir det å ta imot besøk — og kunne håndtere en påmelding — en praktisk forutsetning for salg, ikke bare et hyggelig tillegg. Det er en av grunnene til at vi begynte med drikkeprodusenter. Vi følger prosessen, men vi er ikke part i den: dette er en beskrivelse av et forslag på høring, ikke juridisk rådgivning, og dere må selv forholde dere til reglene som gjelder for deres bevilling.</p>
+    <p>Regjeringen har hatt på høring et forslag om utvidet gårdssalg av alkohol. Fristen gikk ut 5. september 2026, og i desember 2026 er forslaget ikke vedtatt. Slik det er formulert, må produsenten tilby et betalt besøk med faglig innhold, for eksempel en omvisning, for å kunne selge etter den nye ordningen. Forslaget har også tak for hvor mye som kan selges hvert år.</p>
+    <p>Blir det vedtatt, blir det viktigere å kunne ta imot besøk. Dagens ordning for sider og fruktvin skal ifølge regjeringen fortsette som før. Forslaget er en av grunnene til at vi begynte med drikkeprodusenter. Vi følger saken, men er ikke part i den. Dette er en beskrivelse av et forslag, ikke juridisk rådgivning, og dere må selv følge reglene som gjelder for deres bevilling.</p>
   </section>
 
   <section class="ft-section" aria-labelledby="sf-paavei-h">
     <h2 id="sf-paavei-h">På vei</h2>
     <p>Dette er et prosjekt under utvikling, og vi vil heller si hva som ennå ikke finnes enn å love det bort:</p>
     <ul class="ft-edit-list">
-      <li><strong>Profilen som samtalepartner.</strong> I dag <em>henter</em> assistenter informasjon herfra. Målet er at profilen deres selv skal kunne svare på spørsmål fra gjestens assistent — om ledige tider, sesong eller hva som er på fat akkurat nå.</li>
-      <li><strong>Produsent-oppdatert tilgjengelighet.</strong> At dere kan si fra når noe er utsolgt eller stengt, og at assistentene får det med seg samme dag.</li>
+      <li><strong>Profilen som samtalepartner.</strong> I dag <em>henter</em> assistenter informasjon herfra. Målet er at profilen deres selv skal kunne svare på spørsmål fra gjestens assistent, for eksempel om sesong og ledige tider.</li>
+      <li><strong>Beskjed når dere har stengt.</strong> At dere kan si fra når dere holder stengt, og at assistentene får det med seg samme dag.</li>
     </ul>
   </section>
 
@@ -11475,7 +11481,7 @@ router.get("/slik-fungerer-det", (_req: Request, res: Response) => {
       <h3>Må vi betale for å stå oppført?</h3>
       <p>Nei. Katalogen er gratis for produsenter, og vi selger ikke plassering.</p>
       <h3>Vi vil ikke stå oppført. Hva gjør vi?</h3>
-      <p>Si fra til <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>, så fjerner vi profilen med en gang. Ingen begrunnelse nødvendig.</p>
+      <p>Si fra til <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>, så fjerner vi profilen. Dere trenger ikke å si hvorfor.</p>
       <h3>Hva om noe på profilen er feil?</h3>
       <p>Send oss en melding, så retter vi det — eller overta profilen og rett det selv.</p>
       <h3>Kan vi ha profilen uten booking?</h3>
@@ -11492,7 +11498,7 @@ router.get("/slik-fungerer-det", (_req: Request, res: Response) => {
 
   <section class="ft-section" aria-labelledby="sf-kontakt-h">
     <h2 id="sf-kontakt-h">Spørsmål?</h2>
-    <p>Send en e-post til <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>. Det er en reell innboks, og du får svar fra et menneske.</p>
+    <p>Send en e-post til <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>, så får du svar.</p>
   </section>`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");

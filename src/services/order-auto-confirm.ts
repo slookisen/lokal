@@ -29,6 +29,9 @@
  * «Denne bestillingen ble ikke bekreftet automatisk fordi {grunn}.» in the
  * ordinary order e-mail. No reason when the owner has it off, for a prepay
  * order (its own flow) or when something could not be read.
+ *
+ * T18b-2: autoConfirmOffered() answers the same question before there is an
+ * order, for the buyer's notice in every channel (offers, cart, /handleliste).
  */
 
 import { ownerDailyCapFor } from "../owner-features/daily-cap";
@@ -37,11 +40,12 @@ import { getOwnerFeature, ownerFeatureStatus } from "../owner-features/registry"
 import { featureValue } from "../owner-features/resolve";
 import { getDb } from "../database/init";
 import { isBlocked } from "./blocklist-service";
-import { cartServiceDb, isProducerStatedSource, orderPaymentMode, OWNER_CAP_FREE_STATUSES } from "./cart-service";
+import { cartServiceDb, isEligibleForRealOrder, isProducerStatedSource, orderPaymentMode, OWNER_CAP_FREE_STATUSES } from "./cart-service";
 import { applyOrderAction } from "./order-actions";
 import { osloDayStartUtc } from "./order-cap-notice";
 import { isOrderAutoConfirmEnabled } from "./order-lifecycle";
 import { isBuyerReceiptsEnabled, plausibleEmail } from "./order-receipt-service";
+import { canProducerTakePrepayment } from "./payment-service";
 import { getSupplyGraphStaleDays, producerStockExpiresAt } from "./supply-graph";
 
 const FEATURE_KEY = "orders.auto_confirm";
@@ -87,6 +91,31 @@ function ownerHasAutoConfirmOn(agentId: string, db: any, env: NodeJS.ProcessEnv)
   return featureValue("rfb", agentId, FEATURE_KEY, { db, env }) === true;
 }
 
+/** One order line or cart line with its product row; product_id null = no such product of this producer. */
+interface AutoConfirmLine {
+  price: number | null; product_id: string | null; availability: string | null; source: string | null; confirmed_at: string | null;
+}
+
+/** The conditions on the lines: stated in stock by the producer, recently confirmed, with a price. */
+function lineBlock(lines: AutoConfirmLine[], now: Date): AutoConfirmBlock | null {
+  if (lines.some((l) => l.product_id === null || l.availability !== "in_stock")) return "item_not_in_stock";
+  const fresh = (l: AutoConfirmLine): boolean => {
+    const until = producerStockExpiresAt(l.confirmed_at);
+    return isProducerStatedSource(l.source) && until !== null && now.getTime() <= until.getTime();
+  };
+  if (!lines.every(fresh)) return "item_not_fresh";
+  // A price of 0 is no price to bind a buyer to.
+  if (lines.some((l) => typeof l.price !== "number" || !(l.price > 0))) return "item_no_price";
+  return null;
+}
+
+/** Today's orders that count against the owner's own daily cap. */
+function activeOrdersToday(agentId: string, db: any, now: Date): number {
+  const today = db.prepare("SELECT status FROM orders WHERE agent_id = ? AND created_at >= ?")
+    .all(agentId, osloDayStartUtc(now)) as Array<{ status: string }>;
+  return today.filter((r) => !OWNER_CAP_FREE_STATUSES.has(r.status)).length;
+}
+
 /** Throws on a read error (decideAutoConfirm turns that into a «no»). */
 function firstBlock(orderId: string, db: any, now: Date, env: NodeJS.ProcessEnv): AutoConfirmBlock | null {
   const o = db.prepare(
@@ -106,18 +135,10 @@ function firstBlock(orderId: string, db: any, now: Date, env: NodeJS.ProcessEnv)
            p.availability_source AS source, p.availability_updated_at AS confirmed_at
     FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id AND p.agent_id = ?
     WHERE oi.order_id = ?
-  `).all(o.agent_id, orderId) as Array<{
-    price: number | null; product_id: string | null; availability: string | null; source: string | null; confirmed_at: string | null;
-  }>;
+  `).all(o.agent_id, orderId) as AutoConfirmLine[];
   if (lines.length === 0) return "read_error";
-  if (lines.some((l) => l.product_id === null || l.availability !== "in_stock")) return "item_not_in_stock";
-  const fresh = (l: (typeof lines)[number]): boolean => {
-    const until = producerStockExpiresAt(l.confirmed_at);
-    return isProducerStatedSource(l.source) && until !== null && now.getTime() <= until.getTime();
-  };
-  if (!lines.every(fresh)) return "item_not_fresh";
-  // A price of 0 is no price to bind a buyer to.
-  if (lines.some((l) => typeof l.price !== "number" || !(l.price > 0))) return "item_no_price";
+  const line = lineBlock(lines, now);
+  if (line) return line;
 
   const email = o.contact_consent_at ? plausibleEmail(o.buyer_email) : null;
   if (!email) return "buyer_no_email";
@@ -128,9 +149,7 @@ function firstBlock(orderId: string, db: any, now: Date, env: NodeJS.ProcessEnv)
   const cap = ownerDailyCapFor(o.agent_id, { db, env });
   if (cap === null) return "no_daily_cap";
   // The order is already written and counts itself, hence «over», not «reached».
-  const today = db.prepare("SELECT status FROM orders WHERE agent_id = ? AND created_at >= ?")
-    .all(o.agent_id, osloDayStartUtc(now)) as Array<{ status: string }>;
-  if (today.filter((r) => !OWNER_CAP_FREE_STATUSES.has(r.status)).length > cap) return "daily_cap_reached";
+  if (activeOrdersToday(o.agent_id, db, now) > cap) return "daily_cap_reached";
   return null;
 }
 
@@ -145,6 +164,85 @@ export function decideAutoConfirm(orderId: string, opts: DecisionOptions = {}): 
     console.error(`[order-auto-confirm] decision failed order=${orderId}:`, (err as any)?.message ?? "error");
     return { confirm: false, block: "read_error", reason: null };
   }
+}
+
+/**
+ * T18b-2: would an order for these lines be confirmed right away? Asked before
+ * the order exists, so the buyer can be told that sending it is binding. The
+ * same conditions as firstBlock(), with these differences:
+ *   - the producer must take real orders at all, and must not take prepayment
+ *     (a prepay order is never confirmed automatically);
+ *   - there must be room for one more order under the owner's daily cap;
+ *   - the buyer's e-mail address is not known yet and is not asked about.
+ * An answer, not a promise: submit decides again. Read-only; never throws
+ * (any error = false). With the flag off nothing is read.
+ */
+export function autoConfirmOffered(
+  agentId: string,
+  lines: ReadonlyArray<{ product_id: string | null; price: number | null }>,
+  opts: DecisionOptions = {},
+): boolean {
+  const env = opts.env ?? process.env;
+  if (!isOrderAutoConfirmEnabled(env) || lines.length === 0) return false;
+  try {
+    const db = opts.db ?? cartServiceDb();
+    const now = opts.now ?? new Date();
+    if (!ownerHasAutoConfirmOn(agentId, db, env) || !isBuyerReceiptsEnabled(env)) return false;
+    const read = db.prepare(`
+      SELECT id AS product_id, availability, availability_source AS source, availability_updated_at AS confirmed_at
+      FROM products WHERE id = ? AND agent_id = ?
+    `);
+    const rows = lines.map((l): AutoConfirmLine => {
+      const r = l.product_id === null ? undefined : read.get(l.product_id, agentId) as Omit<AutoConfirmLine, "price"> | undefined;
+      return { product_id: null, availability: null, source: null, confirmed_at: null, ...r, price: l.price };
+    });
+    if (lineBlock(rows, now) !== null) return false;
+    const cap = ownerDailyCapFor(agentId, { db, env });
+    if (cap === null || activeOrdersToday(agentId, db, now) >= cap) return false;
+    return isEligibleForRealOrder(agentId, db) && !canProducerTakePrepayment(db, agentId, env);
+  } catch (err) {
+    console.error(`[order-auto-confirm] notice lookup failed agent=${agentId}:`, (err as any)?.message ?? "error");
+    return false;
+  }
+}
+
+/** T18b-2: what the buyer is told before submitting («{produsent}» is the producer's name). */
+export const AUTO_CONFIRM_BUYER_NOTICE: Record<"no" | "en", string> = {
+  no: "{produsent} bekrefter bestillinger med en gang. Bestillingen er bindende når du sender den.",
+  en: "{produsent} confirms orders right away. The order is binding when you send it.",
+};
+
+/** T18b-2: the additive fields of an offer or a cart group. */
+export interface AutoConfirmNotice {
+  /** Present (true) when an order for this is confirmed right away and is binding when sent. */
+  auto_confirm?: true;
+  /** The buyer's text for it (bokmål). */
+  auto_confirm_note?: string;
+}
+
+/** The fields for these lines, or {} (then the answer is as before). */
+export function autoConfirmNotice(
+  agentId: string,
+  producerName: string,
+  lines: ReadonlyArray<{ product_id: string | null; price: number | null }>,
+  opts: DecisionOptions = {},
+): AutoConfirmNotice {
+  if (!autoConfirmOffered(agentId, lines, opts)) return {};
+  return { auto_confirm: true, auto_confirm_note: AUTO_CONFIRM_BUYER_NOTICE.no.split("{produsent}").join(producerName) };
+}
+
+/** T18b-2: the offers with the fields on those they hold for; the same array while the flag is off. */
+export function withAutoConfirmNotices<T extends { product_id: string | null; price_nok: number | null; producer: { agent_id: string; name: string } }>(
+  offers: T[],
+  opts: DecisionOptions = {},
+): Array<T & AutoConfirmNotice> {
+  if (!isOrderAutoConfirmEnabled(opts.env ?? process.env)) return offers;
+  return offers.map((o) => {
+    const notice = autoConfirmNotice(o.producer.agent_id, o.producer.name, [{ product_id: o.product_id, price: o.price_nok }], opts);
+    if (!notice.auto_confirm) return o;
+    const { producer, ...rest } = o;
+    return { ...rest, ...notice, producer } as unknown as T & AutoConfirmNotice;
+  });
 }
 
 export interface AutoConfirmOutcome {
