@@ -105,7 +105,8 @@ import { serializeJsonForScript, jsonLdScriptTag } from "../services/safe-script
 import { INDEXNOW_KEY } from "../services/indexnow-service";
 import { htmlLangAttr, ogLocale, localizedPath, isSvLocaleEnabled, type Lang } from "../i18n/t";
 import { getPublishedProfileTranslations, getPublishedProfileTranslationsBulk } from "../services/profile-translations";
-import { mcpProtocolDeclaration } from "../services/mcp-protocol-version";
+import { mcpModernEraText, mcpProtocolDeclaration } from "../services/mcp-protocol-version";
+import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
 import {
   listCategories,
@@ -3313,16 +3314,20 @@ Koble til: lim inn https://opplevagent.no/mcp i Claude Desktop / ChatGPT som MCP
 Tilgjengelige MCP-verktøy:
 ${registeredMcpTools("experiences").map((t) => `- ${t.name} — ${t.description}`).join("\n")}
 
-MCP Streamable HTTP krever et initialize-håndtrykk før tools/call — et bart
+${mcpModernEraText("Dette gjelder klienter på de eldre MCP-versjonene (med håndtrykk):\n")}MCP Streamable HTTP krever et initialize-håndtrykk før tools/call — et bart
 tools/call uten forutgående initialize svarer med JSON-RPC-feil -32000
 ("Server not initialized"). Steg 1 svarer med en mcp-session-id-header som
 MÅ sendes med i steg 2 (og alle senere kall i samme sesjon).
-
+${mcpModernEraText(`
+En klient på MCP 2026-07-28 bruker verken initialize eller sesjon. Den kaller
+direkte, med protokollversjon, klientnavn og capabilities i params._meta, og
+starter med server/discover.
+`)}
 Eksempel (steg 1: initialize — fang opp mcp-session-id fra svar-headerne):
   SESSION_ID=$(curl -s -D - -o /dev/null -X POST ${url}/mcp \\
     -H "Content-Type: application/json" \\
     -H "Accept: application/json, text/event-stream" \\
-    -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"eksempel-klient","version":"1.0.0"}},"id":"1"}' \\
+    -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"${LATEST_PROTOCOL_VERSION}","capabilities":{},"clientInfo":{"name":"eksempel-klient","version":"1.0.0"}},"id":"1"}' \\
     | grep -i '^mcp-session-id:' | tr -d '\\r' | cut -d' ' -f2)
 
 Eksempel (steg 2: tools/call — discover, med mcp-session-id fra steg 1):
@@ -3396,13 +3401,13 @@ Gårdssalg-produsenter (gårdsbutikk, sideri, bryggeri, vingård m.fl., med ærl
 bookingstatus) er en egen vertikal i samme katalog — IKKE en del av
 \`experiences\`-tabellen. Søkbar via MCP, A2A (naturlig språk) og REST.
 
-MCP-verktøy: discover_gardssalg — samme to-stegs håndtrykk som MCP-seksjonen over.
+MCP-verktøy: discover_gardssalg — samme to-stegs håndtrykk som MCP-seksjonen over.${mcpModernEraText("\n(Gjelder de eldre MCP-versjonene. På MCP 2026-07-28 kalles verktøyet direkte.)")}
 
 Eksempel (steg 1: initialize — fang opp mcp-session-id fra svar-headerne):
   SESSION_ID=$(curl -s -D - -o /dev/null -X POST ${url}/mcp \\
     -H "Content-Type: application/json" \\
     -H "Accept: application/json, text/event-stream" \\
-    -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"eksempel-klient","version":"1.0.0"}},"id":"1"}' \\
+    -d '{"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"${LATEST_PROTOCOL_VERSION}","capabilities":{},"clientInfo":{"name":"eksempel-klient","version":"1.0.0"}},"id":"1"}' \\
     | grep -i '^mcp-session-id:' | tr -d '\\r' | cut -d' ' -f2)
 
 Eksempel (steg 2: tools/call — discover_gardssalg, med mcp-session-id fra steg 1):
