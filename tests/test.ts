@@ -51562,6 +51562,25 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-25-rfb-varesok-engelske-ord-og-claude-lenke, point 1:
+// an English product name («honey») gives the offers of the Norwegian word,
+// and a Norwegian search is looked up alone. Own in-memory DB, no network.
+runSerial(async () => {
+  console.log("\n── findOffers: English product names ──");
+  try {
+    const { runCatalogOffersEnglishTermsTests } = require("../src/services/catalog-offers-english-terms.test") as
+      typeof import("../src/services/catalog-offers-english-terms.test");
+    const oe = await runCatalogOffersEnglishTermsTests({ log: false });
+    passed += oe.passed;
+    failed += oe.failed;
+    for (const f of oe.failures) failures.push("catalog-offers-english-terms: " + f);
+    console.log(`  catalog-offers-english-terms: ${oe.passed} passed, ${oe.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("catalog-offers-english-terms: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-09-16-handleliste-med-produsentvalg-og-bestillingsflyt,
 // Slice 0: lokal_find_offers MCP tool — registered, read-only, one
 // findOffers() result per item, same shape as the REST endpoint. Harness
