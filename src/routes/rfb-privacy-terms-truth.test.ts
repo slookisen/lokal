@@ -621,6 +621,16 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     assertTrue(/api\.mapbox\.com\/directions\/v5\/mapbox\/driving\//.test(corridor) && /geocodingService\.geocode\(opts\.from\)/.test(corridor) && /await this\.lookupKartverket\(key\)/.test(read("services", "geocoding-service.ts")),
       "code: a route search asks Mapbox from the server, and place names we do not know are looked up at Kartverket");
 
+    // Sign-in links: 15 minutes for the seller page and an approved claim, 7 days for the owner page.
+    const portal = read("routes", "owner-portal.ts");
+    const knowledge = read("services", "knowledge-service.ts");
+    assertTrue(/const MAGIC_LINK_VALID_HOURS = 7 \* 24;/.test(portal) && /const OWNER_CLAIM_LINK_VALID_MS = 15 \* 60 \* 1000;/.test(portal) && /createMagicLink[\s\S]{0,1500}?Date\.now\(\) \+ 15 \* 60 \* 1000/.test(knowledge),
+      "code: the owner-page link lives 7 days, the seller link and the claim-approval link 15 minutes");
+    assertTrue(/verifyMagicLink[\s\S]{0,2500}?DELETE FROM magic_links WHERE datetime\(expires_at\) < datetime\('now', '-1 hour'\)/.test(knowledge),
+      "code: links that expired over an hour ago are deleted at a seller sign-in");
+    assertTrue(no.text.includes("Lenken til eiersiden virker i 7 dager.") && en.text.includes("The link to the owner page works for 7 days.") && !/Lenken er gyldig i 15 minutter|The link is valid for 15 minutes/.test(no.text + en.text),
+      "/personvern: both languages give the owner-page link its real lifetime");
+
     // The retention tables: the same rows in the same order, and the same facts in each row.
     const history = read("services", "traffic-history-compute.ts");
     assertTrue(/analytics_mcp_calls is pruned after 60 days/.test(history) && /lookups\.mcp, a2a: lookups\.a2a/.test(history) && /period TEXT NOT NULL,\s*-- 'day' \| 'week' \| 'month'/.test(read("database", "init.ts")),
@@ -631,7 +641,7 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     };
     const SAME_ROW: Array<[string, string]> = [
       ["Sidebesøk-analytikk", "Page-visit analytics"], ["Søkelogger", "Search logs"], ["Søk som kan vises åpent", "Searches that can be shown openly"],
-      ["Besøk fra AI-svar", "Visits from AI answers"], ["Kontakt-klikk", "Contact clicks"], ["Verifiseringskoder", "Verification codes"], ["Magiske lenker", "Magic links"],
+      ["Besøk fra AI-svar", "Visits from AI answers"], ["Kontakt-klikk", "Contact clicks"], ["Verifiseringskoder", "Verification codes"], ["Innloggingslenker", "Sign-in links"],
       ["Claim-token (innlogging)", "Claim token (sign-in)"], ["Produsentprofil", "Producer profile"], ["Opplastede bilder", "Uploaded images"],
       ["MCP/A2A-verktøykall-logg", "MCP/A2A tool-call log"], ["Handlekurv (uten kontaktinfo ennå)", "Shopping cart (no contact details yet)"],
       ["Kjøperkontaktinfo (navn/e-post/telefon/merknad)", "Buyer contact details (name/email/phone/note)"], ["Sikkerhetskopier av databasen", "Database backups"],

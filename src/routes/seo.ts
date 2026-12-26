@@ -4227,7 +4227,7 @@ router.get("/personvern", (req: Request, res: Response) => {
     <p>After verification you can yourself add and edit: address, opening hours, products, certifications, description, images and contact info. Everything you add is visible on your public profile page.</p>
 
     <h3>Sign-in</h3>
-    <p>We do not use passwords. Sign-in happens via a magic link sent to your email. The link is valid for 15 minutes and can only be used once. We do not store passwords because we do not have any.</p>
+    <p>We do not use passwords. You sign in with a link we send to your email. The link to the seller page, and the link you get when an ownership claim is approved, work for 15 minutes and can be used once. The link to the owner page works for 7 days. Once you have used it, it works for as long as the sign-in lasts, so do not pass it on. We do not store passwords because we do not have any.</p>
 
     <h3>Images</h3>
     <p>Sellers can upload profile pictures and product photos. These are stored on the server. If image scanning is enabled, the image may be sent to an external AI service (Anthropic Claude or OpenAI) for automatic product recognition.</p>
@@ -4307,7 +4307,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
         <tr><td>Visits from AI answers</td><td>Kept only as daily totals per page and AI service, with no IP hash or other link to the visitor. Not deleted automatically today.</td></tr>
         <tr><td>Contact clicks</td><td>Stored with the visit ID (which contains the salted IP hash). Not deleted automatically today.</td></tr>
         <tr><td>Verification codes</td><td>Unverified claims expire after 7 days.</td></tr>
-        <tr><td>Magic links</td><td>Expire after 15 minutes. Used links older than 1 hour are auto-deleted.</td></tr>
+        <tr><td>Sign-in links</td><td>Expire after 15 minutes (the seller page and approved ownership claims) or 7 days (the owner page). Links that expired more than 1 hour ago are deleted the next time someone signs in on the seller page.</td></tr>
         <tr><td>Claim token (sign-in)</td><td>Expires after 30 days. Renewed at next sign-in.</td></tr>
         <tr><td>Producer profile</td><td>For as long as the profile is relevant to the catalogue. Profiles of businesses that have closed down or were registered by mistake are hidden, but stay in the database. If you ask us to remove the profile, we delete it; translated versions of the profile text are deleted with it.</td></tr>
         <tr><td>Uploaded images</td><td>Stored until manually deleted.</td></tr>
@@ -4429,7 +4429,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>Etter verifisering kan du selv legge inn og redigere: adresse, åpningstider, produkter, sertifiseringer, beskrivelse, bilder og kontaktinfo. Alt du legger inn er synlig på din offentlige profilside.</p>
 
     <h3>Innlogging</h3>
-    <p>Vi bruker ikke passord. Innlogging skjer via magisk lenke sendt til din e-post. Lenken er gyldig i 15 minutter og kan bare brukes én gang. Vi lagrer ikke passord fordi vi ikke har noen.</p>
+    <p>Vi bruker ikke passord. Du logger inn med en lenke vi sender til e-posten din. Lenken til selgersiden, og lenken du får når et eierkrav er godkjent, virker i 15 minutter og kan brukes én gang. Lenken til eiersiden virker i 7 dager. Når du har brukt den, virker den like lenge som innloggingen, så ikke send den videre. Vi lagrer ikke passord fordi vi ikke har noen.</p>
 
     <h3>Bilder</h3>
     <p>Selgere kan laste opp profilbilder og produktbilder. Disse lagres på serveren. Hvis bildeskanning er aktivert, kan bildet sendes til en ekstern AI-tjeneste (Anthropic Claude eller OpenAI) for automatisk produktgjenkjenning.</p>
@@ -4511,7 +4511,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
         <tr><td>Besøk fra AI-svar</td><td>Lagres bare som summer per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende. Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Kontakt-klikk</td><td>Lagres med besøks-ID-en (som inneholder den saltede IP-hashen). Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Verifiseringskoder</td><td>Uverifiserte claims utløper etter 7 dager.</td></tr>
-        <tr><td>Magiske lenker</td><td>Utløper etter 15 minutter. Brukte lenker eldre enn 1 time slettes automatisk.</td></tr>
+        <tr><td>Innloggingslenker</td><td>Utløper etter 15 minutter (selgersiden og godkjente eierkrav) eller 7 dager (eiersiden). Lenker som utløp for mer enn 1 time siden, slettes neste gang noen logger inn på selgersiden.</td></tr>
         <tr><td>Claim-token (innlogging)</td><td>Utløper etter 30 dager. Fornyes ved ny innlogging.</td></tr>
         <tr><td>Produsentprofil</td><td>Så lenge profilen er relevant for katalogen. Profiler for nedlagte eller feilregistrerte virksomheter skjules, men blir liggende i databasen. Ber du oss fjerne profilen, sletter vi den; oversatte utgaver av profilteksten slettes sammen med den.</td></tr>
         <tr><td>Opplastede bilder</td><td>Lagres til de slettes manuelt.</td></tr>
