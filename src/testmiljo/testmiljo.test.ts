@@ -101,6 +101,7 @@ export const FLAG_FILE_PROD_EXCEPTIONS: Record<string, string> = {
   EXPERIENCE_ORGNR_JOB_ENABLED: "the org.nr job (step 3n) looks providers up in Brreg on a daily timer",
   GARDSSALG_WEBSITE_VERIFICATION_JOB_ENABLED: "the website verification job (step 3f) fetches providers' websites on a daily timer",
   GARDSSALG_WEBSITE_REVIEW_QUEUE_PARK_JOB_ENABLED: "the review-queue park job (step 3m) writes on a daily timer",
+  GARDSSALG_GUEST_CONTACT_SWEEP_LIVE: "the guest-contact sweep deletes contact data on a daily timer",
   EXPERIENCE_FACTS_PROPOSALS_JOB_ENABLED: "the catalogue facts proposals job reads proposal files from GitHub and fetches providers' pages on an hourly timer",
 };
 

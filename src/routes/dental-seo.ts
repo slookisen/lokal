@@ -3686,7 +3686,11 @@ router.get("/personvern", (_req: Request, res: Response) => {
   // AI-answer marker (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6). 2026-11-11:
   // clicks on to the clinic (dev-request 2026-10-23-admin-ordre-og-henvisningsdashbord, S4). 2026-12-12:
   // offsite Tigris backups + retention disclosed (dev-request 2026-12-04-dental-personvern-nevner-backup-og-guidebook-ferskhet, S1).
-  const updatedDate = "2026-12-12";
+  // 2026-12-26: del B of the first dev-request above — Anthropic's two roles,
+  // Brave Search, retention, the basis of the robot check, the rights, and the e-mail guard. The guard paragraph
+  // follows EMAIL_REVEAL_GUARD_DENTAL, so the page is true with the switch off and on.
+  const updatedDate = "2026-12-26";
+  const emailGuard = emailRevealGuardEnabled("dental");
   const html = `
 <main>
   <div class="content-page">
@@ -3703,8 +3707,9 @@ router.get("/personvern", (_req: Request, res: Response) => {
       <li><strong>Helsepersonellregisteret (HPR)</strong> &mdash; for tannleger lagrer vi <strong>navn, HPR-nummer, spesialitet(er) og kobling til klinikk</strong>, og i noen tilfeller personens eget organisasjonsnummer og bostedsfylke. Autorisasjon og spesialisttittel er offentlig informasjon etter helsepersonelloven.</li>
       <li><strong>Klinikkenes egne offentlige nettsider</strong> &mdash; åpningstider, behandlingstilbud og presentasjonstekst</li>
       <li><strong>Henvendelser via kontaktskjemaet</strong> &mdash; navn, e-postadresse, emne og melding du selv sender oss. Meldingen lagres for å behandle forespørselen din.</li>
+      <li><strong>API-nøkkel (frivillig)</strong> &mdash; henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver nettadresse nøkkelen brukes på.</li>
     </ul>
-    <p>Vi behandler <strong>ingen pasientdata</strong> og <strong>ingen helseopplysninger om enkeltpersoner</strong>. Opplysningene om helsepersonell gjelder utelukkende deres yrkesutøvelse og autorisasjon. Utover henvendelser du selv sender oss, lagrer vi om deg som besøker siden bare besøks- og søkestatistikken beskrevet under.</p>
+    <p>Vi behandler <strong>ingen pasientdata</strong> og <strong>ingen helseopplysninger om enkeltpersoner</strong>. Opplysningene om helsepersonell gjelder utelukkende deres yrkesutøvelse og autorisasjon. Utover henvendelser du selv sender oss, og en API-nøkkel du eventuelt henter, ${emailGuard ? "lagrer vi om deg som besøker siden besøks- og søkestatistikken beskrevet under, og det som står under «Vern mot masseinnhenting av e-postadresser»" : "lagrer vi om deg som besøker siden bare besøks- og søkestatistikken beskrevet under"}.</p>
 
     <p><strong>Meldinger via kontaktskjema på en profil:</strong> Når du sender en melding via skjemaet på en klinikks profil, videresender vi navnet ditt, e-postadressen din og meldingen til klinikkens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.</p>
 
@@ -3716,11 +3721,22 @@ router.get("/personvern", (_req: Request, res: Response) => {
 
     <p>Når du klikker på en lenke på en klinikkside videre til klinikken (timebestilling, nettside, telefon eller e-post), teller vi klikket uten cookies og uten navn eller kontaktopplysninger om deg &mdash; bare hvilken klinikk, hvilken lenke, tidspunktet og den samme pseudonyme besøks-ID-en som sidebesøkene (med en saltet, forkortet hash av IP-adressen, aldri hele IP-adressen), og klikkene slettes ikke automatisk i dag.</p>
 
-    <h2>Navngitte personer</h2>
+${emailGuard ? `    <h2>Vern mot masseinnhenting av e-postadresser</h2>
+    <p>Serveren teller hvor mange klinikkers e-postadresse som er vist til samme IP-adresse den siste timen. Telleren ligger i minnet. Den husker hvilke klinikker det gjelder, og en kode laget av IP-adressen, men ikke selve IP-adressen. Åpner noen en skjult side som roboter er bedt om å holde seg unna, viser vi normalt ingen e-postadresser til den IP-adressen i inntil 24 timer. Når noen åpner den skjulte siden, eller en adresse holdes tilbake, skriver vi koden i serverloggen. Holdes en adresse tilbake, skriver vi også inntil fem av klinikkene det gjaldt. Grunnlaget er vår berettigede interesse i å verne klinikkene mot spam og misbruk.</p>
+
+` : ""}    <h2>Navngitte personer</h2>
     <p>Tannleger og annet helsepersonell kan fremgå av profilene med navn og tittel/spesialitet. Dette er offentlig tilgjengelig informasjon knyttet til yrkesutøvelse og autorisasjon &mdash; ikke privat informasjon. Grunnlaget er at offentligheten har rett og behov for å kjenne til autorisert helsepersonells spesialkompetanse.</p>
 
     <h2>Behandlingsgrunnlag</h2>
-    <p>Behandlingen er basert på <strong>berettiget interesse</strong>, jf. GDPR artikkel 6 (1) bokstav f. Det er et legitimt behov for at befolkningen enkelt kan finne og sammenligne tannlegeklinikker og verifisere helsepersonells autorisasjon. Behandlingen er begrenset til offentlig tilgjengelige data og medfører lav personvernrisiko. Besøks- og søkestatistikken behandles også på grunnlag av berettiget interesse: å forstå hvordan tjenesten brukes og forbedre den.</p>
+    <p>Behandlingen er basert på <strong>berettiget interesse</strong>, jf. GDPR artikkel 6 (1) bokstav f. Det er et legitimt behov for at befolkningen enkelt kan finne og sammenligne tannlegeklinikker og verifisere helsepersonells autorisasjon. Behandlingen er begrenset til offentlig tilgjengelige data og medfører lav personvernrisiko. Besøks- og søkestatistikken behandles også på grunnlag av berettiget interesse: å forstå hvordan tjenesten brukes og forbedre den. Det samme gjelder robotsjekken på kontaktskjemaet, som skal hindre spam og misbruk av skjemaet. For API-nøkler er grunnlaget samtykke: nøkkelen er frivillig, og du velger selv om du oppgir navn og e-postadresse.</p>
+
+    <h2>Hvor lenge vi lagrer opplysningene</h2>
+    <ul>
+      <li><strong>Opplysninger om klinikker og helsepersonell</strong> &mdash; så lenge de er relevante for katalogen. De slettes ikke automatisk i dag.</li>
+      <li><strong>Henvendelser og e-post</strong> &mdash; slettes ikke automatisk i dag. Vi sletter manuelt når du ber om det.</li>
+      <li><strong>API-nøkler</strong> &mdash; navnet og e-postadressen du eventuelt oppga, slettes ikke automatisk i dag. Du kan slette dem selv med <code>POST /api/keys/erase</code>, eller be oss om det. Hashen av nøkkelen og tellingen av kall blir liggende.</li>
+      <li><strong>Statistikk og sikkerhetskopier</strong> &mdash; se avsnittene om dem på denne siden.</li>
+    </ul>
 
     <h2>Dine rettigheter</h2>
     <p>Du har rettigheter etter GDPR kapittel III, herunder:</p>
@@ -3728,7 +3744,11 @@ router.get("/personvern", (_req: Request, res: Response) => {
       <li><strong>Innsyn</strong> &mdash; be om innsyn i hvilke opplysninger vi har om deg</li>
       <li><strong>Retting</strong> &mdash; be om korrigering av feilaktige opplysninger</li>
       <li><strong>Sletting</strong> &mdash; be om sletting der vilkårene er oppfylt</li>
+      <li><strong>Begrensning</strong> &mdash; be oss om å begrense bruken av opplysninger om deg, for eksempel mens vi sjekker om de er riktige</li>
+      <li><strong>Dataportabilitet</strong> &mdash; få utlevert opplysninger du selv har gitt oss med samtykke eller for en avtale, i et maskinlesbart format</li>
+      <li><strong>Trekke tilbake samtykke</strong> &mdash; har du oppgitt navn eller e-postadresse til en API-nøkkel, kan du når som helst trekke samtykket tilbake. Slett opplysningene selv med <code>POST /api/keys/erase</code>, eller be oss om det.</li>
       <li><strong>Innsigelse</strong> &mdash; protestere mot behandling basert på berettiget interesse</li>
+      <li><strong>Klage</strong> &mdash; du kan klage til Datatilsynet (datatilsynet.no)</li>
     </ul>
     <p>Send forespørsel til <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a>. Vi svarer innen 30 dager.</p>
 
@@ -3740,14 +3760,16 @@ router.get("/personvern", (_req: Request, res: Response) => {
     <ul>
       <li><strong>Fly.io</strong> &mdash; hosting og lagring av databasen. Tjenesten kjører i Fly.ios region <strong>arn (Stockholm, Sverige)</strong>, altså innenfor EØS. Fly.io er et amerikansk selskap.</li>
       <li><strong>Cloudflare (Turnstile)</strong> &mdash; spamsjekk på kontaktskjemaet. Når du åpner kontaktsiden, lastes skriptet fra Cloudflare, og nettleserinformasjon og IP-adresse kan bli behandlet av Cloudflare, et amerikansk selskap.</li>
-      <li><strong>Anthropic (API)</strong> &mdash; en språkmodell brukes til å vurdere om en oppføring i katalogen faktisk er en tannlegeklinikk. Modellen mottar opplysninger fra Brreg (foretaksnavn, næringskode, organisasjonsform og nettadresse); for enkeltpersonforetak kan foretaksnavnet være personens navn. Anthropic er et amerikansk selskap.</li>
+      <li><strong>Anthropic (API)</strong> &mdash; en språkmodell brukes til å vurdere om en oppføring i katalogen faktisk er en tannlegeklinikk. Modellen mottar opplysninger fra Brreg (foretaksnavn, næringskode, organisasjonsform og nettadresse); for enkeltpersonforetak kan foretaksnavnet være personens navn. Da behandler Anthropic opplysningene på våre vegne, som databehandler. Anthropic er et amerikansk selskap.</li>
+      <li><strong>Anthropic (Claude)</strong> &mdash; når vi selv arbeider i Claude med å kontrollere profiler og lese og besvare henvendelser, kan profilopplysninger og innholdet i e-poster og skjemaer gå til Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig for det de mottar, og som kan overføre det videre til USA. Grunnlaget for å dele opplysningene er vår berettigede interesse i riktige profiler og i å kunne svare på henvendelser.</li>
+      <li><strong>Brave Search</strong> &mdash; nettsøk etter klinikkens nettside. Søket inneholder klinikkens navn og sted; for enkeltpersonforetak kan navnet være personens navn. Brave er et amerikansk selskap.</li>
       <li><strong>Tigris</strong> &mdash; lagring av sikkerhetskopier av databasen, levert via Fly.io. Tigris er et amerikansk selskap.</li>
       <li><strong>Google (Gmail) og Resend</strong> &mdash; e-postkorrespondanse, blant annet henvendelser til og svar fra kontakt@finn-tannlege.com. Begge er amerikanske selskaper.</li>
     </ul>
-    <p>Bruken av Cloudflare, Anthropic, Tigris, Google og Resend innebærer at personopplysninger kan bli overført til og behandlet i <strong>USA, utenfor EU/EØS</strong>. Slike overføringer krever et overføringsgrunnlag etter GDPR kapittel V. Ta kontakt på <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a> hvis du vil vite mer om grunnlaget for overføringen.</p>
+    <p>Bruken av Cloudflare, Anthropic, Tigris, Google, Brave Search og Resend innebærer at personopplysninger kan bli overført til og behandlet i <strong>USA, utenfor EU/EØS</strong>. Slike overføringer krever et overføringsgrunnlag etter GDPR kapittel V. Ta kontakt på <a href="mailto:kontakt@finn-tannlege.com">kontakt@finn-tannlege.com</a> hvis du vil vite mer om grunnlaget for overføringen.</p>
 
     <h2>Sikkerhetskopier</h2>
-    <p>Databasen sikkerhetskopieres daglig til lagringstjenesten Tigris. Daglige kopier hos Tigris beholdes i 7 dager, og én kopi per uke i 4 uker til. En slettet opplysning kan derfor ligge i en sikkerhetskopi en stund etter at den er slettet.</p>
+    <p>Databasen sikkerhetskopieres daglig til lagringstjenesten Tigris. Daglige kopier hos Tigris beholdes i 7 dager, og én kopi per uke i 4 uker til. Før større endringer tar vi av og til også en manuell kopi på serveren av databasen med henvendelser, API-nøkler og statistikk. Den lever ikke lenger enn 30 dager. En slettet opplysning kan derfor ligge i en sikkerhetskopi en stund etter at den er slettet.</p>
 
     <h2>Endringer i erklæringen</h2>
     <p>Vesentlige endringer vil bli varslet på denne siden med oppdatert dato. Sist oppdatert: ${updatedDate}.</p>

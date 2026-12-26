@@ -238,6 +238,31 @@ primary_region = 'arn'
   # written keep their provenance/exclusion rows. Off in testmiljo.env
   # (FLAG_FILE_PROD_EXCEPTIONS).
   DENTAL_TRIAGE_JUDGEMENT_JOB_ENABLED = 'true'
+  # The clinics' e-mail addresses against mass collection, finn-tannlege.com
+  # only (A2A dev-request 2026-09-09-epost-eksponering-skjerming-mot-
+  # masseinnhosting; Daniel 2026-12-25: one site at a time, this one first,
+  # he merges). Rett fra Bonden (EMAIL_REVEAL_GUARD_RFB) and Opplevagent
+  # (EMAIL_REVEAL_GUARD_EXPERIENCES) are not set here: off. On, for the
+  # profile pages, the REST API, A2A and MCP together:
+  #   - one IP address gets the e-mail of at most 30 different clinics an hour
+  #     (EMAIL_REVEAL_PER_IP_PER_HOUR); after that the page says «Vis e-post»
+  #     and the API answers as for a clinic without e-mail;
+  #   - an AI reader or search engine whose origin is verified gets 300
+  #     (EMAIL_REVEAL_AI_READER_PER_HOUR). For that the server fetches the
+  #     published IP lists of OpenAI, Anthropic and Perplexity, and looks
+  #     Google, Bing and Apple up in DNS;
+  #   - CCBot gets no e-mail;
+  #   - whoever opens the hidden page /kontakt-arkiv, which robots.txt closes
+  #     for every robot, gets no e-mail for 24 hours (not a verified AI reader,
+  #     and not a fetch another website set off in a visitor's browser).
+  # Phone and website are as before; an e-mail address inside the clinic's own
+  # text is withheld with the rest. Counters are in
+  # memory (salted hash, never the IP address), so a restart clears them; no
+  # database change. Withheld answers are logged as `email_reveal_withheld`.
+  # On for 'on', '1' or 'true' (services/email-reveal-guard.ts). A Fly secret
+  # with the same name overrides this line. Rollback: set it to 'off' or remove
+  # the line; every answer is byte for byte as before on the next deploy.
+  EMAIL_REVEAL_GUARD_DENTAL = 'on'
   # Owner gate (A2A dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-
   # eierskifte, V23; the board's decision, Daniel merges). Every owner endpoint
   # (owner-portal.ts, owner-orders.ts, payments.ts) then requires a VERIFIED
@@ -362,6 +387,21 @@ primary_region = 'arn'
   EXPERIENCE_ORGNR_JOB_ENABLED = 'true'
   GARDSSALG_WEBSITE_VERIFICATION_JOB_ENABLED = 'true'
   GARDSSALG_WEBSITE_REVIEW_QUEUE_PARK_JOB_ENABLED = 'true'
+  # Guest contact on Opplevagent's visit requests, deleted after 30 days (A2A
+  # dev-request 2026-10-23-opplevagent-besoksforesporsler-automatisk-sletting,
+  # lokal#1455; Daniel 2026-12-25: make the switch PR, he merges). Turns the
+  # once-daily job in the 03:00 UTC window (src/index.ts,
+  # services/gardssalg-guest-contact-sweep.ts) from counting to deleting: name,
+  # e-mail, phone and comment go 30 days after a request is resolved, or 30
+  # days after the wished visit date if it never was. Date, producer, party
+  # size and status stay. opplevagent.no/personvern already says so (Norwegian
+  # and English). The first run also takes the older rows that are over the
+  # limit; the count is at GET /admin/gardssalg/guest-contact-sweep/dry-run.
+  # On only for the exact string 'true'. A Fly secret with the same name
+  # overrides this line. Rollback: set it to 'false' or remove the line; the
+  # job then only counts again. WHAT IS DELETED CANNOT BE RESTORED by the
+  # rollback. Off in testmiljo.env (FLAG_FILE_PROD_EXCEPTIONS).
+  GARDSSALG_GUEST_CONTACT_SWEEP_LIVE = 'true'
   # /mat/<kategori>/<sted> landing pages for Rett fra Bonden (A2A dev-request
   # 2026-09-24-ai-sok-bli-svaret-rfb, slice B6, lokal#1355; Daniel live
   # 2026-12-14, register item 74: turn it on). Pure page render, no network,
@@ -607,6 +647,36 @@ primary_region = 'arn'
   # No database change.
   DENTAL_DESIGN_V2_ENABLED = '1'
   DENTAL_FOR_KLINIKKER_ENABLED = '1'
+  # «Bank på», the new pages of Opplevagent for those who make drinks and those
+  # who want to visit them (A2A dev-request 2026-12-25-opplevagent-bank-paa-
+  # forside-produsentside-og-besoksside). The 422 texts and the 18 sentences in
+  # the films were approved word for word by Daniel on 2026-12-25
+  # (routes/opplevagent-bankpaa-tekster.test.ts holds them, and fails if a
+  # switch is on while one of them waits).
+  #   OPPLEVAGENT_FORSIDE_V3_ENABLED        «/» in Norwegian: every producer
+  #     behind a door that opens to the profile. Replaces the front page of
+  #     OPPLEVAGENT_FORSIDE_V2_ENABLED on «/»; that switch must stay on: /en
+  #     and the guide are still its. Also adds the approved sentences about
+  #     the doors to /slik-rangerer-vi.
+  #   OPPLEVAGENT_FOR_PRODUSENTER_ENABLED   /for-produsenter, with an invented
+  #     place on /for-produsenter/eksempel (404 before), and the address in the
+  #     sitemap.
+  #   OPPLEVAGENT_PROFIL_V2_ENABLED         the producers' profiles, with the
+  #     same facts and the same form as before.
+  #   OPPLEVAGENT_HANDVERKSFILM_ENABLED     three films about the craft, 39 to
+  #     42 seconds, on the front page and on /for-produsenter with its example,
+  #     fetched only when somebody presses.
+  # Titles, descriptions, canonical, structured data, llms.txt, the agent card,
+  # the API, MCP and A2A are as before. On for '1' or 'true', read per call
+  # (services/opplevagent-bankpaa-flags.ts). A Fly secret with the same name
+  # overrides a line. Rollback of one: set it to 'false' or remove the line;
+  # those pages are byte for byte as before on the next deploy, but
+  # /slik-rangerer-vi keeps 26 December 2026 as its day (it stands in
+  # routes/slik-rangerer-vi.ts). No database change.
+  OPPLEVAGENT_FORSIDE_V3_ENABLED = '1'
+  OPPLEVAGENT_FOR_PRODUSENTER_ENABLED = '1'
+  OPPLEVAGENT_PROFIL_V2_ENABLED = '1'
+  OPPLEVAGENT_HANDVERKSFILM_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'
