@@ -12289,8 +12289,18 @@ const _pr56Promise: Promise<void> = new Promise<void>(r => { _pr56Resolve = r; }
         umbrella_type TEXT,
         parent_umbrella_id TEXT,
         city TEXT,
-        is_active INTEGER DEFAULT 1
+        is_active INTEGER DEFAULT 1,
+        agent_review_status TEXT,
+        bm_venue_meta TEXT,
+        merged_into TEXT,
+        claimed_at TEXT,
+        lat REAL,
+        lng REAL,
+        geo_precision TEXT,
+        geocode_source TEXT
       );
+      CREATE TABLE agent_knowledge (agent_id TEXT PRIMARY KEY, address TEXT, postal_code TEXT, curated_fields TEXT, field_provenance TEXT);
+      CREATE TABLE agent_claims (agent_id TEXT, status TEXT);
       CREATE TABLE bm_market_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         venue_agent_id TEXT NOT NULL,
@@ -12386,9 +12396,12 @@ const _pr56Promise: Promise<void> = new Promise<void>(r => { _pr56Resolve = r; }
       const bergenEventHtml = `<html><head>
         <script type="application/ld+json">{"@type":"Event","name":"Bergen Torg","startDate":"2026-05-30T09:00:00+00:00","endDate":"2026-05-30T15:00:00+00:00","location":{"name":"Bergen"}}</script>
       </head><body>x</body></html>`;
+      // The place list a run reads first. Links and addresses: bm-market-places.test.ts.
+      const placesHtml = `<script type="application/ld+json">{"@type":"CollectionPage","mainEntity":{"@type":"ItemList","numberOfItems":1,"itemListElement":[{"@type":"ListItem","name":"Lena","url":"https://bondensmarked.no/markedsplasser/lena"}]}}</script>`;
       __setBmEventsScraperFetchForTesting(async (url: string) => {
         let body = "";
         if (url.endsWith("/markeder")) body = listingHtml;
+        else if (url.endsWith("/markedsplasser")) body = placesHtml;
         else if (url.endsWith("lyngdal-sentrum-2026-05-16")) body = lyngdalEventHtml;
         else if (url.endsWith("bergen-2026-05-30")) body = bergenEventHtml;
         else body = "<html></html>";
@@ -58710,5 +58723,25 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("order-auto-confirm: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Which venue is which place at bondensmarked.no, and where a market day goes (A2A
+// dev-request 2026-12-25-rfb-markedsdager-fra-nye-bondens-marked) — own in-memory DB,
+// the scraper's fetch seam and a loopback server for the admin routes.
+runSerial(async () => {
+  console.log("\n── bm-market-places: places, duplicates and addresses from Bondens marked ──");
+  try {
+    // The older scraper blocks use the same fetch seam and database.
+    await Promise.all([_pr56Promise, _pr94Promise, _orchPr20BmEventsPromise]);
+    const { runBmMarketPlacesTests } = require("../src/services/bm-market-places.test") as typeof import("../src/services/bm-market-places.test");
+    const r = await runBmMarketPlacesTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("bm-market-places: " + f);
+    console.log(`  bm-market-places: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("bm-market-places: unexpected error: " + String(err?.message || err));
   }
 });

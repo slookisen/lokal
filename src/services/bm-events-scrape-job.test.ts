@@ -45,8 +45,16 @@ function makeDb(): Database.Database {
       is_active INTEGER DEFAULT 1,
       agent_review_status TEXT,
       bm_venue_meta TEXT,
+      merged_into TEXT,
+      claimed_at TEXT,
+      lat REAL,
+      lng REAL,
+      geo_precision TEXT,
+      geocode_source TEXT,
       created_at TEXT DEFAULT (datetime('now'))
     );
+    CREATE TABLE agent_knowledge (agent_id TEXT PRIMARY KEY, address TEXT, postal_code TEXT, curated_fields TEXT, field_provenance TEXT);
+    CREATE TABLE agent_claims (agent_id TEXT, status TEXT);
     CREATE TABLE bm_market_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       venue_agent_id TEXT NOT NULL,
@@ -76,9 +84,12 @@ function installFetchStub(): () => void {
   const lyngdalEventHtml = `<html><head>
     <script type="application/ld+json">{"@context":"https://schema.org","@type":"Event","name":"Lyngdal Sentrum","startDate":"2026-05-16T08:00:00+00:00","endDate":"2026-05-16T13:00:00+00:00","location":{"@type":"Place","name":"Lyngdal"},"url":"https://bondensmarked.no/markeder/lyngdal-sentrum-2026-05-16"}</script>
   </head><body>x</body></html>`;
+  // The place list a run reads first. Links and addresses: bm-market-places.test.ts.
+  const placesHtml = `<script type="application/ld+json">{"@type":"CollectionPage","mainEntity":{"@type":"ItemList","numberOfItems":1,"itemListElement":[{"@type":"ListItem","name":"Lena","url":"https://bondensmarked.no/markedsplasser/lena"}]}}</script>`;
   (globalThis as any).fetch = async (url: string) => {
     let body = "";
     if (url.endsWith("/markeder")) body = listingHtml;
+    else if (url.endsWith("/markedsplasser")) body = placesHtml;
     else if (url.endsWith("lyngdal-sentrum-2026-05-16")) body = lyngdalEventHtml;
     else body = "<html></html>";
     return new Response(body, { status: 200, headers: { "content-type": "text/html" } });
@@ -88,6 +99,9 @@ function installFetchStub(): () => void {
 
 function makeScrapeResult(over: Partial<ScrapeResult> = {}): ScrapeResult {
   return {
+    dry_run: false,
+    notices: [],
+    places: null,
     fetched: 0,
     parsed: 0,
     matched_to_venue: 0,
