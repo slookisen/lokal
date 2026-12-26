@@ -57,7 +57,8 @@
 .filter button{min-height:46px;padding:0 16px;border-radius:3px;box-shadow:0 0 0 1.5px #ffffff4d inset;font-weight:550;font-size:16px}.filter button[aria-pressed=true]{background:var(--lys);color:var(--blekk);box-shadow:none}.filter button span{opacity:.75;font-weight:400}
 .status{margin-top:18px;min-height:1.6em;color:var(--dis);font-size:16.5px}
 .dorer{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(190px,46%),1fr));gap:0 0;margin-top:20px}
-.dorer li{content-visibility:auto;contain-intrinsic-size:220px 420px}.dorer li[hidden]{display:none}
+/* the doors nobody has reached are laid out as they come. A link to a place below them needs the true height at once, or it ends past the heading */
+.dorer li{content-visibility:auto;contain-intrinsic-size:220px 420px}:root:has(:target:not(#dorer)) .dorer li{content-visibility:visible}.dorer li[hidden]{display:none}
 .hus{display:block;text-decoration:none;position:relative;padding-bottom:26px}.hus .b{display:block;position:relative;aspect-ratio:2/3;background:#122024;overflow:hidden}.hus .b::before,.hus .b::after{content:"";position:absolute;inset:0;background-size:cover;background-position:50% 50%}.hus .b::before,.hus .b::after{transition:filter .5s,transform .8s cubic-bezier(.3,.6,.3,1),opacity .4s}.hus .b::after{opacity:0}
 /* døra går på gløtt når den får oppmerksomhet, og helt opp når noen går inn (js/forside.js). Hos dem som tar imot forespørsler står den på gløtt */
 .hus:is(:hover,:focus-visible,.gl,.opp) .b::after,[data-tar] .hus .b::after{opacity:1}.hus:is(:hover,:focus-visible,.gl) .b::before,.hus:is(:hover,:focus-visible,.gl) .b::after{filter:brightness(1.12)}
