@@ -24,6 +24,8 @@
  *   r1-B2 the guest's name / e-mail / phone / comment are not stored, raw or
  *         HTML-escaped (values with < & ' "), so the 30-day contact sweep
  *         is not outlived by the CRM copy.
+ *   reason the text written on cancellation (cancel_reason) is not stored
+ *         either; the sent mail still carries it.
  *   r1-N1 the outreach_sent_log row the cold-outreach trigger writes for an
  *         agent-linked producer address is deleted, and only that row.
  *   r1-N2 an existing thread with the same id on another vertical: no row is
@@ -405,6 +407,22 @@ export function runGardssalgBookingCrmArchiveO45bTests(opts: { log?: boolean } =
           assertTrue(!foreign.includes(v), `r1-B1: safety net masks a foreign token (${v})`);
         }
         assertTrue(foreign.includes("?x=1") && foreign.includes("&a=1") && foreign.includes("/status/GS-1/"), "r1-B1: safety net leaves other URL parts alone");
+
+        // The reason written on cancellation (dev-request
+        // 2026-12-25-opplevagent-avlysningsgrunn-slettes-ogsaa): free text, up
+        // to 500 characters, on the booking row and in the producer's e-mail.
+        const REASON = "Syk hund & <barn>\nRing Per på 900 00 000";
+        const withdrawn = cancel.guestCancel(bs.getBookingByRef(bp.booking_ref)!, REASON);
+        assertTrue(withdrawn.ok, "reason.1: (control) the guest withdraws with a reason");
+        if (withdrawn.ok) assertEq(await cancel.sendGuestCancelToProducer(withdrawn.booking, withdrawn.mode), true, "reason.2: producer mail sent");
+        const mReason = last();
+        assertTrue(mReason.text.includes(REASON) && mReason.html.includes(esc(REASON)), "reason.3: (control) the sent mail carries the reason, escaped in the HTML");
+        const reasonRow = msgsOf(bp.booking_id).filter((m) => JSON.parse(m.raw_metadata).kind === "guest-withdraw");
+        assertEq(reasonRow.length, 1, "reason.4: the withdrawal mail is filed");
+        assertTrue(!allRowText(bp.booking_id).includes("900 00 000") && !allRowText(bp.booking_id).includes("Syk hund")
+          && containsAny(rowsOf(bp.booking_id), "900 00 000").length === 0 && containsAny(rowsOf(bp.booking_id), "Syk hund").length === 0,
+          "reason.5: the reason is in no crm_messages column and not in the thread row");
+        assertTrue(String(reasonRow[0]?.body_text).includes(`Grunn fra gjesten: ${MASK}`), "reason.6: the stored text shows the mask where the reason stood");
       }
 
       // ── r1-N1: the trigger's outreach_sent_log row is deleted, only that one ─

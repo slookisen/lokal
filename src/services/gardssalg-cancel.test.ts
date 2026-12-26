@@ -24,6 +24,12 @@
  *        still show the cancelled/withdrawn status word, never «velkommen» /
  *        «Bekreftet av produsenten» / «Venter på svar», and no cancel button.
  *
+ *   (s)  the 30-day guest-contact sweep and a cancellation (dev-request
+ *        2026-12-25-opplevagent-avlysningsgrunn-slettes-ogsaa): AK1 the reason
+ *        is cleared with the contact data, also on a row swept earlier; AK2 a
+ *        suggested new time moves the deadline; AK3 a swept request cannot be
+ *        withdrawn and sends no e-mail.
+ *
  * Fixtures: test producers in an in-memory experiences DB (example.no
  * addresses); every e-mail send is stubbed. No real data is touched.
  *
@@ -101,6 +107,7 @@ export function runGardssalgCancelTests(opts: { log?: boolean } = {}): Promise<T
       require.resolve("./gardssalg-attendance-guard"),
       require.resolve("./gardssalg-honest-receipt"),
       require.resolve("./gardssalg-cancel"),
+      require.resolve("./gardssalg-guest-contact-sweep"),
       require.resolve("../routes/gardssalg-cancel"),
       require.resolve("../routes/opplevelser"),
       require.resolve("../routes/experiences-seo"),
@@ -487,6 +494,52 @@ export function runGardssalgCancelTests(opts: { log?: boolean } = {}): Promise<T
       await sendOnOk(ip2, "producer");
       assertEq([ip1.ok, ip2.ok ? "ok" : ip2.reason], [true, "not_allowed"], "i3: producerCancel twice with the same stale object: second -> not_allowed");
       assertEq([sent.length, cancelCols(ip.booking_ref).cancel_reason], [1, "Første"], "i4: producer: exactly one e-mail, first reason kept");
+
+      // ── (s) the 30-day guest-contact sweep ──────────────────────────────
+      const sweep = require("./gardssalg-guest-contact-sweep") as typeof import("./gardssalg-guest-contact-sweep");
+      const daysAgo = (d: number) => new Date(Date.now() - d * 24 * 3600_000).toISOString();
+      const piiCols = (ref: string) =>
+        db.prepare("SELECT guest_name, guest_email, guest_phone, notes, cancel_reason FROM gardssalg_bookings WHERE booking_ref = ?").get(ref) as any;
+      const CLEARED = { guest_name: "", guest_email: "", guest_phone: null, notes: null, cancel_reason: null };
+      const runSweep = (dryRun = false) => sweep.sweepExpiredGardssalgGuestContact(undefined, new Date(), dryRun).sweptIds;
+      runSweep(); // rows the sections above left behind
+
+      const sOld = book(); // cancelled 31 days ago, contact data still there
+      const sHalf = book(); // cancelled 31 days ago, contact data cleared earlier
+      const sFresh = book(); // cancelled 29 days ago
+      for (const b of [sOld, sHalf, sFresh]) c.guestCancel(rowOf(b.booking_ref), "Ring Kari på 900 00 000");
+      db.prepare("UPDATE gardssalg_bookings SET resolved_at = ? WHERE booking_ref IN (?, ?)").run(daysAgo(31), sOld.booking_ref, sHalf.booking_ref);
+      db.prepare("UPDATE gardssalg_bookings SET resolved_at = ? WHERE booking_ref = ?").run(daysAgo(29), sFresh.booking_ref);
+      db.prepare("UPDATE gardssalg_bookings SET guest_name = '', guest_email = '', guest_phone = NULL, notes = NULL WHERE booking_ref = ?").run(sHalf.booking_ref);
+      const wantSwept = [sOld.booking_id, sHalf.booking_id].sort();
+      assertEq(runSweep(true).sort(), wantSwept, "s1 (AK4): dry run counts both rows, also the one whose contact data is already cleared");
+      assertEq(piiCols(sHalf.booking_ref).cancel_reason, "Ring Kari på 900 00 000", "s2: dry run writes nothing");
+      assertEq(runSweep().sort(), wantSwept, "s3 (AK1): the sweep takes both rows");
+      assertEq([piiCols(sOld.booking_ref), piiCols(sHalf.booking_ref)], [CLEARED, CLEARED], "s4 (AK1): the reason is cleared with the contact data");
+      assertEq(cancelCols(sOld.booking_ref).cancelled_by, "guest", "s5: who cancelled is kept");
+      assertEq(piiCols(sFresh.booking_ref).cancel_reason, "Ring Kari på 900 00 000", "s6: cancelled 29 days ago: untouched");
+      assertEq(runSweep(), [], "s7 (AK1): a second run takes 0 rows");
+      assertTrue((await get(statusPath(sOld))).text.includes("Status: <strong>Trukket av gjesten</strong>"), "s8: the status page still says who cancelled");
+
+      const setTimes = (ref: string, slot: string, suggested: string | null) =>
+        db.prepare("UPDATE gardssalg_bookings SET slot_at = ?, suggested_slot_at = ?, pre_status = ? WHERE booking_ref = ?")
+          .run(slot, suggested, suggested ? "time_suggested" : "awaiting_provider", ref);
+      const sAhead = book();
+      const sBothPast = book();
+      const sPast = book();
+      setTimes(sAhead.booking_ref, daysAgo(40), daysAgo(-5));
+      setTimes(sBothPast.booking_ref, daysAgo(40), daysAgo(31));
+      setTimes(sPast.booking_ref, daysAgo(40), null);
+      const aheadBefore = piiCols(sAhead.booking_ref);
+      assertEq(runSweep().sort(), [sBothPast.booking_id, sPast.booking_id].sort(), "s9 (AK2): wished date 40 days ago: taken unless the suggested time is newer than 30 days");
+      assertEq(piiCols(sAhead.booking_ref), aheadBefore, "s10 (AK2): suggested new time in five days: untouched");
+      assertEq(c.guestCancelMode(rowOf(sAhead.booking_ref)), "withdraw", "s11: (control) an unswept request in the same state can be withdrawn");
+
+      sent.length = 0;
+      assertEq(c.guestCancelMode(rowOf(sPast.booking_ref)), null, "s12 (AK3): a swept request cannot be withdrawn");
+      assertTrue(!(await get(statusPath(sPast))).text.includes("/avlys"), "s13 (AK3): the status page offers no «Trekk»");
+      const sw = await postForm(`${statusPath(sPast)}/avlys`, { reason: "Ombestemte meg" });
+      assertEq([sw.status, sw.location, rowOf(sPast.booking_ref).status, sent.length], [303, statusPath(sPast), "reserved", 0], "s14 (AK3): the form POST writes nothing and sends no e-mail");
 
       delete process.env.GARDSSALG_CANCEL_ENABLED;
       assertEq((await get(`${statusPath(fu)}/avlys`)).status, 404, "f8: flag switched off again: routes inert");

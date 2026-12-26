@@ -3,21 +3,25 @@
  * 2026-10-23-opplevagent-besoksforesporsler-automatisk-sletting.
  *
  * Clears the guest contact columns on `gardssalg_bookings` (guest_name,
- * guest_email, guest_phone, notes) so visit requests no longer keep personal
- * data forever. Eligible rows:
+ * guest_email, guest_phone, notes) and the free text written on cancellation
+ * (cancel_reason, which can hold a name or a phone number; dev-request
+ * 2026-12-25-opplevagent-avlysningsgrunn-slettes-ogsaa) so visit requests no
+ * longer keep personal data forever. Eligible rows:
  *   - status confirmed_attended / no_show / cancelled and resolved_at is
  *     30 or more days old;
- *   - status reserved (never resolved) and slot_at (the wished visit date) is
- *     30 or more days in the past.
- * A reserved row with a future slot_at, or a resolved row younger than 30
- * days, is untouched.
+ *   - status reserved (never resolved) and the visit date is 30 or more days
+ *     in the past. The visit date is the later of slot_at (the wished date) and
+ *     suggested_slot_at (a new time the producer suggested), when there is one.
+ * A reserved row whose visit date is in the future, or a resolved row younger
+ * than 30 days, is untouched.
  *
  * guest_name / guest_email are NOT NULL in the schema, so they are set to the
- * fixed sentinel GARDSSALG_SWEPT_SENTINEL (''); guest_phone and notes become
- * NULL. Every other column (provider_id, slot_at, party_size, status,
+ * fixed sentinel GARDSSALG_SWEPT_SENTINEL (''); guest_phone, notes and
+ * cancel_reason become NULL. Every other column (provider_id, slot_at, party_size, status,
  * billable, commission_rate, booking_ref/id, timestamps) is kept. A row is
- * "already swept" when name/email equal the sentinel and phone/notes are NULL,
- * so the sweep is idempotent.
+ * "already swept" when name/email equal the sentinel and phone, notes and
+ * cancel_reason are NULL, so the sweep is idempotent, and a row whose contact
+ * data was cleared earlier but still has a cancel_reason is picked up.
  *
  * Date handling: slot_at / resolved_at may be ISO ("2026-10-01T10:00:00.000Z")
  * or SQLite ("YYYY-MM-DD HH:MM:SS", UTC, no offset). Both are normalised in JS
@@ -60,6 +64,19 @@ export function parseStoredUtc(v: unknown): number {
   return Date.parse(s);
 }
 
+/** True when the sweep has cleared the guest's contact data on this booking. */
+export function isGuestContactSwept(booking: { guest_name?: string | null; guest_email?: string | null }): boolean {
+  return booking.guest_name === GARDSSALG_SWEPT_SENTINEL && booking.guest_email === GARDSSALG_SWEPT_SENTINEL;
+}
+
+/** The visit date of an unresolved request: the later of the wished and the suggested time. */
+function visitDateMs(slotAt: string, suggestedSlotAt: string | null): number {
+  const slot = parseStoredUtc(slotAt);
+  const suggested = parseStoredUtc(suggestedSlotAt);
+  if (!Number.isFinite(suggested)) return slot;
+  return Number.isFinite(slot) ? Math.max(slot, suggested) : suggested;
+}
+
 function resolveDb(): any | null {
   if (_testDb) return _testDb;
   try {
@@ -79,12 +96,13 @@ export function sweepExpiredGardssalgGuestContact(
   if (!db) return empty;
   const cutoffMs = now.getTime() - cutoffDays * 24 * 60 * 60 * 1000;
 
-  let candidates: Array<{ booking_id: string; status: string; slot_at: string; resolved_at: string | null }>;
+  let candidates: Array<{ booking_id: string; status: string; slot_at: string; suggested_slot_at: string | null; resolved_at: string | null }>;
   try {
     candidates = db.prepare(`
-      SELECT booking_id, status, slot_at, resolved_at
+      SELECT booking_id, status, slot_at, suggested_slot_at, resolved_at
       FROM gardssalg_bookings
-      WHERE NOT (guest_name = ? AND guest_email = ? AND guest_phone IS NULL AND notes IS NULL)
+      WHERE NOT (guest_name = ? AND guest_email = ? AND guest_phone IS NULL AND notes IS NULL
+                 AND cancel_reason IS NULL)
     `).all(GARDSSALG_SWEPT_SENTINEL, GARDSSALG_SWEPT_SENTINEL);
   } catch {
     return empty; // table missing (experiences not initialised)
@@ -94,14 +112,14 @@ export function sweepExpiredGardssalgGuestContact(
   for (const c of candidates) {
     let clock = NaN;
     if (RESOLVED_STATUSES.has(c.status)) clock = parseStoredUtc(c.resolved_at);
-    else if (c.status === "reserved") clock = parseStoredUtc(c.slot_at);
+    else if (c.status === "reserved") clock = visitDateMs(c.slot_at, c.suggested_slot_at);
     if (Number.isFinite(clock) && clock <= cutoffMs) ids.push(c.booking_id);
   }
 
   if (!dryRun && ids.length) {
     const upd = db.prepare(`
       UPDATE gardssalg_bookings
-      SET guest_name = ?, guest_email = ?, guest_phone = NULL, notes = NULL
+      SET guest_name = ?, guest_email = ?, guest_phone = NULL, notes = NULL, cancel_reason = NULL
       WHERE booking_id = ?
     `);
     db.transaction(() => {
