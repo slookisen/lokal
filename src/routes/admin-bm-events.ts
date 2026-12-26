@@ -55,6 +55,11 @@ function requireAdmin(req: Request, res: Response): boolean {
 router.post("/scrape", async (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
 
+  // A body that is not read as JSON could say { dryRun: true } and still start a real run.
+  if (req.is("json") === false) {
+    res.status(415).json({ success: false, error: "Kroppen må sendes med Content-Type: application/json" });
+    return;
+  }
   const body = (req.body || {}) as { maxEvents?: number; useRenderWorker?: boolean; correctTimes?: boolean; async?: boolean; dryRun?: unknown };
   const maxEvents = typeof body.maxEvents === "number" && body.maxEvents > 0
     ? Math.min(body.maxEvents, 1000)

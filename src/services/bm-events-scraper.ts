@@ -508,8 +508,10 @@ function rejectedPlacesFor(record: BmEventRecord, placeSlug: string | null, ctx:
     if (nameKey && placeNameKey(r.name) === nameKey) return true;
     return !!locationKey && onlyStoredPlace(parseVenueMeta(r.bm_venue_meta)) === locationKey;
   }).map(r => ({ id: r.id, kept: ctx.index?.redirectOf(r.id) ?? resolveKeptVenue(getDb(), r.id) }))
-    // Kept at a place that is known to be another one: then the event is not at the rejected place either.
-    .filter(r => !r.kept || !ctx.index?.isOtherPlace(r.kept, placeSlug));
+    // Matched by its name alone, and kept at a place that is known to be another one than the event's:
+    // then the event is not at the rejected place. The source can have two pages for one place, so a
+    // rejected row whose own page is the event's place counts wherever it was kept.
+    .filter(r => !r.kept || ctx.index?.slugOfVenue(r.id) === placeSlug || !ctx.index?.isOtherPlace(r.kept, placeSlug));
 }
 
 // Track the names, places and market days seen for a bm_venue. A venue without

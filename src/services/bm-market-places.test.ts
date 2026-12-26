@@ -263,6 +263,19 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
     const at = venueOf("jul-2027-12-01");
     eq([r.errors, at !== "vinslottet" && agent(at!).meta.bm_place_slug], [[], "lyngdal"], "rejected: the same name at a place known to be another gets its own venue");
   });
+  await story(async () => {
+    // The source has two pages for this place.
+    const right: Place = { slug: "skulebrugarden-leknes", name: "Skulebrugården Leknes", street: "Storgata 1", city: "LEKNES", postal: "8370" };
+    const double: Place = { ...right, slug: "skulbrugarden-leknes", name: "Skulbrugården Leknes" };
+    addVenue({ id: "rett", name: right.name, type: "bm_venue", status: "confirmed", city: "Leknes", address: "Storgata 1", postal: "8370" });
+    addVenue({ id: "dobbel", name: double.name, type: "bm_venue", status: "rejected", city: "Leknes", meta: { locations: [double.name], duplicate_of: "rett" } });
+    serve({ places: [...ALL, right, double], days: [
+      { slug: "a-2027-05-15", name: double.name, location: double.name, place: double },
+      { slug: "b-2027-05-16", name: "Vårmarked", location: "Leknes", place: double },
+    ] });
+    const r = await run();
+    eq([r.errors, venueCount(), venueOf("a-2027-05-15"), venueOf("b-2027-05-16")], [[], 2, "rett", "rett"], "AK2: a rejected place with a page of its own is not made again; its days go to the venue it is a duplicate of");
+  });
   // A venue a person confirmed keeps its days, also when it could not be linked.
   for (const [why, confirmed] of [
     ["another postcode", [{ postal: "6200" }]],
@@ -548,6 +561,8 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
       for (const bad of ["true", 1, null]) eq((await post("/scrape", { dryRun: bad })).status, 400, `route: dryRun ${JSON.stringify(bad)} is refused, not run`);
       for (const q of ["?dryRun=1", "?dryRun=true", "?dry_run=1&async=1"]) eq((await post(`/scrape${q}`)).status, 400, `route: ${q} is refused, not run`);
       eq([(await post("/scrape", { dry_run: true })).status, everything() === before], [400, true], "route: so is dry_run in the body, and nothing is written");
+      const untyped = await fetch(`${base}/scrape`, { method: "POST", headers: { "x-admin-key": "test-key", "content-type": "application/x-www-form-urlencoded" }, body: JSON.stringify({ dryRun: true }) });
+      eq([untyped.status, everything() === before], [415, true], "route: a body that is not sent as JSON is refused, not run without its dryRun");
       const dry = await post("/scrape", { dryRun: true, correctTimes: false });
       eq([dry.status, dry.body.dry_run, everything() === before], [200, true, true], "route: a dry run answers with the plan and writes nothing");
 
