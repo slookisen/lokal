@@ -28,7 +28,8 @@
 // Private address (dev-request 2026-10-18-dental-privat-adresse-skjules,
 // Daniel's question 13): a sole proprietorship (organisasjonsform ENK) whose
 // stored address has «Bruksenhetsnummer», or «c/o» as a word of its own, is
-// registered at its owner's home, so the address is hidden as well
+// registered at its owner's home (since 2026-12-26 also «Leilighet 16» and the
+// like: Daniel, A2A dev-request 2026-12-26-finn-tannlege-gatekart), so the address is hidden as well
 // (isPrivateEnkAddress); postnummer and place stay, as for a Places address.
 // One exception: when every «c/o» names a business (a clinic, a centre or a
 // company, BUSINESS_WORD and COMPANY_FORM_LAST) and there is no
@@ -121,6 +122,13 @@ export function hidesDentalPosition(agent: { organisasjonsform?: string | null; 
 const UNIT_NUMBER = /bruksenhetsnummer/i;
 
 /**
+ * The same number by its other names, with no letter next to it, any case:
+ * «Leilighet 16», «Leil. 355», «Leilighetsnr 4», «Hybel 509», «Bolignummer
+ * 049», «Bolignr H102». «Leilighetsveien 3» and «Boligveien 5» are streets.
+ */
+export const FLAT_NUMBER = /(?<!\p{L})(?:leil(?:ighet)?(?:s?(?:nummer|nr))?|hybel(?:leilighet|nummer|nr)?|bolig ?(?:nummer|nr))(?!\p{L})/iu;
+
+/**
  * «c/o» or «v/» (by, on behalf of) with no letter or digit next to it; any
  * case. «v/ <person>» names the addressee as «c/o» does; «v/» may be followed
  * by a letter («V/Ola») but not a digit («1 v/2»). Exported so a probe
@@ -167,14 +175,15 @@ const BUSINESS_WORD =
 const COMPANY_FORM_LAST = /(?<![\p{L}\p{N}])ASA?[^\p{L}\p{N}]*$/u;
 
 /** Whether a «c/o» or «v/» addressee is a business rather than a person. */
-function isBusinessAddressee(addressee: string): boolean {
+export function isBusinessAddressee(addressee: string): boolean {
   return BUSINESS_WORD.test(addressee) || COMPANY_FORM_LAST.test(addressee);
 }
 
 /**
  * Whether the clinic's stored address is its owner's home: the clinic is a
  * sole proprietorship (organisasjonsform ENK, the Brreg code) and the address
- * has «Bruksenhetsnummer» or a bare unit code (H0101), or a «c/o» or «v/» (as
+ * has «Bruksenhetsnummer» or another name for a flat's number (FLAT_NUMBER) or
+ * a bare unit code (H0101), or a «c/o» or «v/» (as
  * a word of its own, any case) whose addressee is not a business. An address
  * whose every «c/o» and «v/» names a business is that business's, and is not
  * private.
@@ -182,7 +191,7 @@ function isBusinessAddressee(addressee: string): boolean {
 export function isPrivateEnkAddress(agent: PrivateAddressRow): boolean {
   if (!isSoleProprietorship(agent)) return false;
   const adresse = agent.adresse ?? "";
-  if (UNIT_NUMBER.test(adresse) || UNIT_CODE.test(adresse)) return true;
+  if (UNIT_NUMBER.test(adresse) || FLAT_NUMBER.test(adresse) || UNIT_CODE.test(adresse)) return true;
   return careOfAddressees(adresse).some((addressee) => !isBusinessAddressee(addressee));
 }
 

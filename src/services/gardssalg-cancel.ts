@@ -40,6 +40,7 @@ import {
   sendGatedProducerEmail,
   type GardssalgBooking,
 } from "./booking-store";
+import { isGuestContactSwept } from "./gardssalg-guest-contact-sweep";
 import { fillOa1, formatOsloInstant, loadReceiptProvider } from "./gardssalg-honest-receipt";
 import { emailText, guestEmailLang } from "./gardssalg-email-texts";
 
@@ -113,7 +114,8 @@ export function cancelText(key: Oa1CancelKey): string {
 
 export type GuestCancelMode = "withdraw" | "cancel";
 
-type CancelRow = Pick<GardssalgBooking, "status" | "pre_status" | "respond_token" | "slot_at">;
+type CancelRow = Pick<GardssalgBooking, "status" | "pre_status" | "respond_token" | "slot_at">
+  & Partial<Pick<GardssalgBooking, "guest_name" | "guest_email">>;
 
 function slotIso(slot: string | null): string | null {
   if (!slot) return null;
@@ -129,11 +131,12 @@ function visitPassed(booking: Pick<GardssalgBooking, "slot_at">, now: Date): boo
 /**
  * What the guest may do now: "withdraw" before the producer has answered,
  * "cancel" for a confirmed visit that has not started, null otherwise
- * (declined, expired, already cancelled or resolved, legacy row, or a
- * confirmed visit whose time has passed).
+ * (declined, expired, already cancelled or resolved, legacy row, a confirmed
+ * visit whose time has passed, or a request whose guest contact data the
+ * 30-day sweep has cleared: the producer would get an e-mail without a name).
  */
 export function guestCancelMode(booking: CancelRow, now: Date = new Date()): GuestCancelMode | null {
-  if (booking.status !== "reserved" || !booking.respond_token) return null;
+  if (booking.status !== "reserved" || !booking.respond_token || isGuestContactSwept(booking)) return null;
   if (booking.pre_status === "awaiting_provider" || booking.pre_status === "time_suggested") return "withdraw";
   if (booking.pre_status === "provider_confirmed" && !visitPassed(booking, now)) return "cancel";
   return null;

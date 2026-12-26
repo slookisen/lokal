@@ -337,7 +337,7 @@ const TOPP: Record<LoftetBrand, Record<LoftetLang, LoftetTopText>> = {
       body: "Opplevagent gjør deg synlig for ChatGPT, Claude og andre assistenter, og for folk som søker selv. Det koster ingenting, og ingen kan betale for å komme foran deg.",
       steps: [
         { title: "Synlig.", text: "Mange bryggerier, siderier og gårdsutsalg står oppført allerede, uten å ha gjort noe selv." },
-        { title: "Riktig.", text: "Ta over profilen på et par minutter. Da bestemmer du hva som står der: produkter, åpningstider og praktisk informasjon." },
+        { title: "Riktig.", text: "Ta over profilen på et par minutter. Da er det du som skriver om stedet, besøket og åpningstidene." },
         { title: "Besøk.", text: "Vil du, kan gjester sende en forespørsel om besøk. Du bekrefter selv." },
       ],
       price: "Pris: 0 kr. Ingen binding.",

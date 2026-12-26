@@ -359,6 +359,7 @@ import {
 import { FRONT_PAGE_FAQ_ANCHOR, FRONT_PAGE_FAQ_LABELS, OA_FRONT_FAQ_QUESTIONS, OA_FRONT_FAQ_CSS, pickFaqPairs, renderFrontPageFaqColumns } from "./front-page-faq";
 import { createGardssalgSelfRegisterRouter, GARDSSALG_SELF_REGISTER_PATH } from "./gardssalg-self-register";
 import { isGardssalgSelfRegisterEnabled } from "../services/gardssalg-self-register";
+import { isGardssalgOwnerSessionSlidingEnabled, gardssalgOwnerSessionIdleDays, gardssalgOwnerSessionMaxDays } from "../services/gardssalg-owner-session-sliding";
 import { createProfileRequestsRouter } from "./profile-requests";
 import { opplevagentEntryLinksHtml } from "../services/profile-request-links";
 import { faqPairsFromJsonLd, type FaqPair } from "../services/faq-section";
@@ -10658,107 +10659,162 @@ function legalPage(title: string, bodyHtml: string, seo?: { canonicalPath: strin
   return `<!DOCTYPE html><html lang="no"><head><meta charset="utf-8"><title>${title} — Opplevagent</title><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="index, follow">${seoTags}<link rel="icon" type="image/svg+xml" href="/favicon.svg">${pwaHeadTags()}<style>${LEGAL_CSS}</style></head><body>${bodyHtml}<footer>Opplevagent &middot; <a href="/">opplevagent.no</a> &middot; <a href="/personvern">Personvern</a> &middot; <a href="/vilkar">Vilkår</a>${seo?.plainFooter ? "" : ` &middot; <a href="/.well-known/agent-card.json">Agent Card</a>`}<div class="legal-company">${companyFooterLineHtml("nb", { contactHref: "/kontakt" })}</div></footer></body></html>`;
 }
 
+// 2026-12-26 (dev-request 2026-10-06-personvernerklaeringer-del-a-na-del-b-pa-t, del B): Cloudflare
+// Turnstile, Google Fonts, our own contact form and Anthropic's two roles. The deletion of visit
+// requests follows GARDSSALG_GUEST_CONTACT_SWEEP_LIVE (the switch the nightly job in index.ts
+// reads), so the page promises automatic deletion only while the job really deletes. The job also
+// clears cancel_reason (lokal#1950). The visit date it counts from is slot_at, or an open suggestion of a later time.
+// «Nærmest meg» on the front page of OPPLEVAGENT_FORSIDE_V3_ENABLED keeps the position in the browser;
+// the search pages put it in the address, so the sentence follows that switch.
+// It does not reach the send log (resend_webhook_events, email_delivery_events), and the page says that too.
+// How long the producer sign-in lasts follows GARDSSALG_OWNER_SESSION_SLIDING_ENABLED, like the cookie.
 router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: Response) => {
+  const guestSweepLive = process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE === "true";
+  const posInBrowser = isOpplevagentForsideV3Enabled() && !!bankpaaManifest(); // as on «/»
+  const posNb = `${posInBrowser ? "På forsiden blir den i nettleseren din. Ellers står den" : "Den står"} i adressen til siden, så deler du lenken, deler du også hvor du er.`;
+  const posEn = `${posInBrowser ? "On the Norwegian front page it stays in your browser. Elsewhere it" : "It"} is part of the page address, so if you share the link, you also share where you are.`;
+  const sliding = isGardssalgOwnerSessionSlidingEnabled();
+  const loginLastsNb = sliding
+    ? `Den utløper etter ${gardssalgOwnerSessionIdleDays()} dager uten bruk og senest etter ${gardssalgOwnerSessionMaxDays()} dager, og den slettes når du logger ut.`
+    : "Den virker i høyst 7 dager, og den slettes når du logger ut.";
+  const loginLastsEn = sliding
+    ? `It expires after ${gardssalgOwnerSessionIdleDays()} days without use and after ${gardssalgOwnerSessionMaxDays()} days at the latest, and it is deleted when you sign out.`
+    : "It works for at most 7 days, and it is deleted when you sign out.";
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
   res.send(legalPage("Personvern / Privacy", `<div class="lang"><a href="#en">English</a></div>
-<h1>Personvern</h1><p><strong>Sist oppdatert:</strong> 11. november 2026</p>
+<h1>Personvern</h1><p><strong>Sist oppdatert:</strong> 26. desember 2026</p>
 <p>Opplevagent (opplevagent.no) er en agent-til-agent-markedsplass som hjelper AI-agenter og mennesker med å finne norske opplevelser og aktiviteter — turer, kurs, severdigheter og ting å gjøre. Vi respekterer personvernet til tilbydere, brukere og AI-agenter som samhandler med plattformen.</p>
 <h2>Hva vi samler inn</h2><ul>
 <li><strong>Opplevelsesdata:</strong> tittel, beskrivelse, tilbyder, kategori, fylke/kommune, varighet, pris, sesong og bookinglenke — offentlig tilgjengelig informasjon hentet fra tilbydernes egne nettsider og åpne kilder (Brønnøysundregistrene, Visit Norway / CBIS m.fl.).</li>
 <li><strong>Tilbyderprofiler:</strong> for hver tilbyder lagrer vi navn, organisasjonsnummer, adresse, telefon, e-postadresse og nettsted slik de er publisert i Brønnøysundregistrene eller på tilbyderens egen nettside, samt hvilken kilde opplysningene kom fra. Er tilbyderen et enkeltpersonforetak, kan noe av dette være personopplysninger om innehaveren.</li>
 <li><strong>E-post vi sender til tilbydere, og svarene:</strong> vi kan sende en e-post til den offentlige e-postadressen på profilen. Vi lagrer en utsendingslogg (mottakers e-postadresse, tidspunkt og meldings-ID) og selve korrespondansen (e-postene vi har sendt og svarene dine, med e-postadresse, navn og innhold) i kundeservicesystemet vårt. Svarene lander også i en innboks hos oss.</li>
-<li><strong>Agent-forespørsler:</strong> for hvert søk logger vi hvilket verktøy som ble brukt, hvilke filtre/søkeord som ble sendt, og navnet på AI-klienten (f.eks. ChatGPT eller Claude, utledet av nettleser-/klientstrengen). Vi lagrer ikke IP-adresse, navn, konto eller andre personlige identifikatorer i denne loggen.</li>
+<li><strong>Meldinger i kontaktskjemaet vårt:</strong> navn, e-postadresse, emne og meldingen du skriver på kontaktsiden. Vi lagrer dem i kundeservicesystemet vårt og får en kopi på e-post, slik at vi kan svare deg.</li>
+<li><strong>Agent-forespørsler:</strong> når en AI-agent bruker tjenesten, lagrer vi filtrene eller søketeksten som ble sendt (eller hvilket verktøy eller hvilken opplevelse det gjaldt, når det ikke er noe søk), navnet på AI-klienten og hele klientstrengen. Sender du en besøksforespørsel gjennom en AI-assistent, lagrer vi også referansenummeret til forespørselen. Vi lagrer ikke IP-adressen i denne loggen, og heller ikke navnet ditt eller kontaktopplysninger, med mindre de står i selve søketeksten.</li>
 <li><strong>Teknisk logg over MCP/A2A-kall:</strong> separat fra loggen over logger vi for hvert kall verktøy, protokoll, svartid, AI-klientens nettleser-/klientstreng og en saltet, forkortet hash av IP-adressen, for å se hvilke AI-klienter som bruker tjenesten.</li>
+<li><strong>API-nøkkel (frivillig):</strong> henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver nettadresse nøkkelen brukes på.</li>
 <li><strong>Besøks- og søkestatistikk:</strong> for hvert sidebesøk registrerer serveren, uten cookies, hvilken side som ble vist, hvor du kom fra (referanse-URL), tidspunktet, en saltet og forkortet hash av IP-adressen (aldri hele IP-adressen) og en grov klassifisering av nettleseren (f.eks. mobil, PC eller søkemotor). Søk på nettsiden og via API-et lagres med søketekst, valgte filtre (f.eks. sted eller tema), antall treff og den samme IP-hashen.</li>
 <li><strong>Besøk fra AI-svar:</strong> har lenken du kom fra et merke (<code>utm_source</code>, <code>utm_medium</code>, <code>utm_campaign</code>), lagres også merket sammen med sidebesøket. Lenker til opplevelsessider som vi gir AI-assistenter som ChatGPT og Claude, har et slikt merke (for eksempel <code>utm_source=claude&amp;utm_campaign=ai_search</code>). Merket sier bare hvilken AI-tjeneste lenken ble gitt til — det inneholder ingenting om deg. Sammen med referanse-URL-en lar det oss telle besøk som kom fra et AI-svar. Disse besøkene summeres per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende, og summene vises på opplevelsessidene. Summene slettes ikke automatisk i dag.</li>
 <li><strong>Klikk videre til tilbyderen:</strong> når du klikker på en lenke på en opplevelses-, tilbyder- eller produsentside videre til tilbyderen (booking, nettside, telefon eller e-post), teller vi klikket uten cookies og uten navn eller kontaktopplysninger om deg — bare hvilken profil, hvilken lenke, tidspunktet og den samme pseudonyme besøks-ID-en som sidebesøkene (med en saltet, forkortet hash av IP-adressen, aldri hele IP-adressen), og klikkene slettes ikke automatisk i dag.</li>
-<li><strong>Besøksforespørsler til gårdssalg:</strong> når du ber om et besøk hos en gårdssalg-produsent — på nettsiden eller via en AI-assistent som ChatGPT eller Claude — lagrer vi navn, e-postadresse, eventuelt telefonnummer, ønsket dato/tid, antall personer og en eventuell kommentar. Opplysningene sendes på e-post til produsenten du ba om å besøke, slik at produsenten kan svare deg, og du får selv en kvittering med en statuslenke. Formålet er kun å formidle og følge opp forespørselen; opplysningene brukes ikke til markedsføring.</li></ul>
+<li><strong>Besøksforespørsler til gårdssalg:</strong> når du ber om et besøk hos en gårdssalg-produsent — på nettsiden eller via en AI-assistent som ChatGPT eller Claude — lagrer vi navn, e-postadresse, eventuelt telefonnummer, ønsket dato/tid, antall personer og en eventuell kommentar. Opplysningene sendes på e-post til produsenten du ba om å besøke, slik at produsenten kan svare deg, og du får selv en kvittering med en statuslenke. Formålet er kun å formidle og følge opp forespørselen; opplysningene brukes ikke til markedsføring.</li>
+<li><strong>Posisjonen din:</strong> nettsiden bruker posisjonen din bare hvis du sier ja når nettleseren spør. Da finner vi opplevelser i nærheten av deg. Vi lagrer ikke posisjonen. ${posNb} Spør du gjennom en AI-assistent, er det assistenten som avgjør om den sender oss et sted eller en posisjon.</li>
+<li><strong>Innlogging for produsenter:</strong> når en gårdssalg-produsent vil overta eller styre profilen sin, sender vi en innloggingslenke til e-postadressen vi har for produsenten. Vi lagrer hvilken profil lenken gjelder, e-postadressen, hvor vi har adressen fra, og når lenken ble laget og brukt. Lenken virker i 7 dager. Når lenken brukes, setter vi en informasjonskapsel som holder deg innlogget. ${loginLastsNb}</li></ul>
 <h2>Tilbyderprofiler og e-post vi sender uten at du har bedt om det</h2>
 <p>De fleste profilene i katalogen har vi laget uten at tilbyderen har meldt seg på. De bygger på opplysninger som allerede er offentlige: Brønnøysundregistrene, tilbyderens egen nettside, Visit Norway / CBIS, Rett fra Bondens produsentregister, nettsøk (Brave Search) og kataloger og oppføringssider. Vi kan sende tilbyderen en e-post om at profilen finnes, slik at den kan se over, rette eller overta profilen. Grunnlaget er berettiget interesse (personvernforordningen art. 6 nr. 1 bokstav f): å gi tilbydere synlighet i en gratis katalog som AI-assistenter kan hente fra.</p>
 <p>Du kan når som helst protestere (art. 21). Svar «fjern» på e-posten, eller skriv til <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>. Da <strong>skjules</strong> profilen: den vises ikke lenger i katalogen, på profilsiden (som gir 404) eller i sitemap, og nettstedsdomenet legges på en sperreliste slik at vi ikke tar kontakt eller oppretter profilen på nytt. Raden i databasen <strong>slettes ikke</strong> av dette. Vil du ha opplysningene slettet, ber du om det på <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>; sletting gjør vi manuelt; det finnes ingen automatisk eller selvbetjent sletting. Vi beholder det som trengs for sperrelisten, som også lagrer e-postadressen du svarte fra og årsaken.</p>
 <p><strong>Meldinger via kontaktskjema på en profil:</strong> Når du sender en melding via skjemaet på en tilbyders profil, videresender vi navnet ditt, e-postadressen din og meldingen til tilbyderens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.</p>
-<h2>Hva vi IKKE samler inn</h2><ul><li>Ingen sporingscookies.</li><li>Ingen tredjeparts analyseverktøy.</li><li>Ingen betalinger eller kortdata — booking skjer hos tilbyderen.</li><li>Vi selger ikke data til tredjepart.</li></ul>
+<h2>Hva vi IKKE samler inn</h2><ul><li>Ingen sporingscookies. Vi setter bare en informasjonskapsel når en produsent logger inn.</li><li>Ingen tredjeparts analyseverktøy.</li><li>Ingen betalinger eller kortdata — booking skjer hos tilbyderen.</li><li>Vi selger ikke data til tredjepart.</li></ul>
 <h2>Rettslig grunnlag</h2>
 <table><thead><tr><th>Datatype</th><th>Grunnlag</th></tr></thead><tbody>
 <tr><td>Tilbyderprofiler fra offentlige kilder</td><td>Berettiget interesse</td></tr>
 <tr><td>E-post til tilbydere om profilen</td><td>Berettiget interesse</td></tr>
-<tr><td>E-post du sender oss, og svarene våre</td><td>Berettiget interesse</td></tr>
+<tr><td>E-post og meldinger i kontaktskjemaet du sender oss, og svarene våre</td><td>Berettiget interesse</td></tr>
 <tr><td>Sperreliste etter «fjern»</td><td>Berettiget interesse</td></tr>
 <tr><td>Sikkerhetskopier</td><td>Berettiget interesse</td></tr>
-<tr><td>Besøks- og søkestatistikk og teknisk MCP/A2A-logg</td><td>Berettiget interesse: å forstå hvordan tjenesten brukes og forbedre den</td></tr>
+<tr><td>Besøks- og søkestatistikk, agent-forespørsler og teknisk MCP/A2A-logg</td><td>Berettiget interesse: å forstå hvordan tjenesten brukes og forbedre den</td></tr>
 <tr><td>Besøksforespørsler til gårdssalg</td><td>Avtale</td></tr>
+<tr><td>Innlogging for produsenter</td><td>Berettiget interesse: å gi produsenten trygg tilgang til sin egen profil</td></tr>
+<tr><td>API-nøkler</td><td>Samtykke: nøkkelen er frivillig, og du velger selv om du oppgir navn og e-postadresse</td></tr>
+<tr><td>Robotsjekk på kontaktskjemaet</td><td>Berettiget interesse: å hindre spam og misbruk av skjemaet</td></tr>
 </tbody></table>
 <h2>Hvem som får opplysningene</h2><ul>
 <li><strong>Alle som bruker tjenesten.</strong> Profilene er offentlige og kan hentes av KI-assistenter og andre tjenester via MCP, A2A og API-et, for eksempel ChatGPT og Claude. Hva disse tjenestene gjør videre med opplysningene, styres av deres egne vilkår.</li>
 <li><strong>Produsenten du ber om besøk hos.</strong> Detaljene i en besøksforespørsel går til produsenten du ba om å besøke.</li>
-<li><strong>Leverandører vi bruker:</strong> <span translate="no">Fly.io</span> (drift av serveren), <span translate="no">Tigris</span> (sikkerhetskopier av databasen, levert via <span translate="no">Fly.io</span>), <span translate="no">Resend</span> (sending og mottak av e-post), <span translate="no">Google</span> (Gmail, der e-post til oss leses) <span translate="no">Anthropic</span> (KI-kontroll av opplysninger, oversettelse av profiltekst og hjelp til å lese og besvare e-post), <span translate="no">Brave Search</span> (nettsøk etter tilbyderens nettside; søket inneholder virksomhetens navn og kommune) og <span translate="no">Kartverket</span> (adresseoppslag for å sette profilen på kartet).</li></ul>
+<li><strong>Leverandører vi bruker:</strong> <span translate="no">Fly.io</span> (drift av serveren), <span translate="no">Tigris</span> (sikkerhetskopier av databasen, levert via <span translate="no">Fly.io</span>), <span translate="no">Resend</span> (sending og mottak av e-post), <span translate="no">Google</span> (Gmail, der e-post til oss leses), <span translate="no">Anthropic</span> (KI-kontroll av opplysninger, oversettelse av profiltekst og hjelp til å lese og besvare henvendelser), <span translate="no">Brave Search</span> (nettsøk etter tilbyderens nettside; søket inneholder virksomhetens navn og kommune) og <span translate="no">Kartverket</span> (adresseoppslag for å sette profilen på kartet).</li>
+<li><strong>Anthropic i to roller.</strong> KI-kontroll og oversettelse på serveren vår går via API-et til <span translate="no">Anthropic</span>. Da behandler <span translate="no">Anthropic</span> opplysningene på våre vegne, som databehandler. Når vi selv arbeider i Claude med å kontrollere og oversette profiler og lese og besvare henvendelser, kan profilopplysninger og innholdet i e-poster og skjemaer gå til <span translate="no">Anthropic Ireland, Limited</span>, som er selvstendig behandlingsansvarlig for det de mottar, og som kan overføre det videre til USA. Grunnlaget for å dele opplysningene er vår berettigede interesse i riktige profiler og i å kunne svare på henvendelser.</li>
+<li><strong>Cloudflare (Turnstile)</strong> sjekker at det ikke er en robot som bruker kontaktskjemaet. Når du åpner kontaktsiden, lastes skriptet fra Cloudflare, som da kan behandle IP-adressen din og opplysninger om nettleseren.</li>
+<li><strong>Google Fonts.</strong> Nettsiden henter en skrifttype fra Google. Da får Google IP-adressen din og opplysninger om nettleseren.</li>
+<li><strong>OpenStreetMap.</strong> Sider med kart henter kartbildene fra OpenStreetMap. Da får OpenStreetMap IP-adressen din og opplysninger om nettleseren.</li>
+<li><strong>Kartverket og Mapbox.</strong> Når du søker langs en reiserute, kan Kartverket få stedsnavnene du skriver, og Mapbox (USA) får koordinatene til stedene for å regne ut kjøreruta. Søket går fra serveren vår, så de får ikke IP-adressen din. Søker du etter opplevelser nær et sted du skriver inn, kan Kartverket få stedsnavnet på samme måte.</li></ul>
 <h2>Hvor data lagres</h2>
-<p>Databasen ligger på en server hos Fly.io i Stockholm-regionen (ARN). Fly.io er et amerikansk selskap. Opplysninger kan også behandles utenfor EU/EØS: sikkerhetskopier hos Tigris (USA), KI-kontroll, oversettelse og e-posthåndtering hos Anthropic (USA), sending og mottak av e-post via Resend (USA) og lesing av e-post til oss i Gmail (Google, USA) og nettsøk via Brave Search (USA).</p>
+<p>Databasen ligger på en server hos Fly.io i Stockholm-regionen (ARN). Fly.io er et amerikansk selskap. Opplysninger kan også behandles utenfor EU/EØS: sikkerhetskopier hos Tigris (USA), KI-kontroll, oversettelse og håndtering av e-post og skjemaer hos Anthropic (USA), sending og mottak av e-post via Resend (USA), lesing av e-post til oss i Gmail (Google, USA), nettsøk via Brave Search (USA) og beregning av kjøreruter hos Mapbox (USA). Cloudflare og Google, som leverer robotsjekken og skrifttypen, er også amerikanske selskaper.</p>
 <h2>Lagringstid</h2>
 <table><thead><tr><th>Datatype</th><th>Oppbevaring</th></tr></thead><tbody>
 <tr><td>Opplevelsesdata og tilbyderprofiler</td><td>Så lenge opplevelsen eller tilbyderen er aktiv i katalogen. Ingen automatisk sletting i dag. En profil som skjules etter «fjern», blir liggende i databasen til du ber om sletting.</td></tr>
-<tr><td>E-postkorrespondanse og utsendingslogg</td><td>Ingen automatisk sletting i dag. Vi sletter manuelt på forespørsel.</td></tr>
+<tr><td>E-postkorrespondanse, meldinger i kontaktskjemaet og utsendingslogg</td><td>Ingen automatisk sletting i dag. Vi sletter manuelt på forespørsel.</td></tr>
 <tr><td>Sperreliste</td><td>Så lenge tjenesten finnes, slik at en fjernet profil ikke opprettes på nytt og vi ikke tar kontakt igjen. Lagrer nettstedsdomene, avsenderens e-postadresse og årsak.</td></tr>
 <tr><td>Besøks- og søkestatistikk og teknisk MCP/A2A-logg</td><td>Slettes automatisk etter 60 dager. Før sletting summeres de til tall uten kobling til den besøkende (for eksempel antall besøk per dag og antall søk per søketekst), og bare disse tallene beholdes.</td></tr>
-<tr><td>Agent-forespørsler</td><td>Loggen over, uten personopplysninger, slettes ikke automatisk i dag.</td></tr>
-<tr><td>Besøksforespørsler</td><td>Navn, e-post, telefon og kommentar slettes automatisk 30 dager etter at forespørselen er avgjort (gjennomført besøk, uteblitt eller kansellert), eller 30 dager etter ønsket besøksdato hvis den aldri ble avgjort. Dato, produsent, antall personer og status beholdes uten opplysninger om deg. Ber du om det, sletter vi tidligere. E-posten som er sendt til produsenten, ligger også i produsentens og din egen innboks; den kan vi ikke slette.</td></tr>
+<tr><td>Agent-forespørsler</td><td>Søketekst, filtre, klientstreng og referansenummer til besøksforespørsler slettes ikke automatisk i dag. Vi sletter på forespørsel.</td></tr>
+<tr><td>API-nøkler</td><td>Navnet og e-postadressen du eventuelt oppga, slettes ikke automatisk i dag. Du kan slette dem selv med <code>POST /api/keys/erase</code>, eller be oss om det. Hashen av nøkkelen og tellingen av kall blir liggende.</td></tr>
+<tr><td>Besøksforespørsler</td><td>${guestSweepLive ? "Navn, e-post, telefon, kommentar og en eventuell grunn til avlysning slettes automatisk 30 dager etter at forespørselen er avgjort (gjennomført besøk, uteblitt eller avlyst), eller 30 dager etter besøksdatoen hvis forespørselen ble avslått eller aldri ble avgjort. Dato, produsent, antall personer og status blir liggende i forespørselen, uten navnet ditt og kontaktopplysningene dine. E-postadressen din kan fortsatt ligge i utsendingsloggen vår, som ikke slettes automatisk i dag. Ber du om det, sletter vi opplysningene tidligere, også adressen i utsendingsloggen." : "Slettes ikke automatisk i dag. Ber du om det, sletter vi opplysningene om deg."} E-posten som er sendt til produsenten, ligger også i produsentens og din egen innboks; den kan vi ikke slette.</td></tr>
+<tr><td>Innlogging for produsenter</td><td>Opplysningene om innloggingslenken, også e-postadressen, slettes ikke automatisk i dag. Vi sletter dem på forespørsel.</td></tr>
 <tr><td>Sikkerhetskopier av databasen</td><td>Daglige kopier hos Tigris beholdes i 7 dager, og én kopi per uke i 4 uker til. Før større endringer tar vi i tillegg av og til en manuell kopi på serveren; de ti nyeste beholdes, og ingen kopi lever lenger enn 30 dager. En slettet opplysning kan derfor ligge i en sikkerhetskopi en stund etter at den er slettet.</td></tr>
 </tbody></table>
 <h2>Rettighetene dine</h2><p>Etter personopplysningsloven og personvernforordningen (GDPR) har du rett til å:</p><ul>
 <li><strong>Be om innsyn</strong> — vi kan fortelle deg hva vi har lagret om deg.</li>
 <li><strong>Rette feil</strong> — er du tilbyder og vil korrigere informasjon, send e-post til <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>.</li>
 <li><strong>Slette data</strong> — be om sletting på <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>. Si fra hvis du også vil ha slettet e-postkorrespondansen med oss.</li>
+<li><strong>Begrense bruken</strong> — du kan be oss om å begrense bruken av opplysninger om deg, for eksempel mens vi sjekker om de er riktige.</li>
+<li><strong>Få med deg opplysningene (dataportabilitet)</strong> — opplysninger du selv har gitt oss med samtykke eller for en avtale, kan du få utlevert i et maskinlesbart format.</li>
+<li><strong>Trekke tilbake samtykke</strong> — har du oppgitt navn eller e-postadresse til en API-nøkkel, kan du når som helst trekke samtykket tilbake. Slett opplysningene selv med <code>POST /api/keys/erase</code>, eller be oss om det.</li>
 <li><strong>Protestere</strong> — du kan når som helst protestere mot at vi viser en profil om deg eller virksomheten din, eller sender deg e-post om den. Svar «fjern», så skjules profilen og vi tar ikke kontakt igjen.</li>
 <li><strong>Klage</strong> — du kan klage til Datatilsynet (datatilsynet.no).</li></ul>
 <h2>Kontakt</h2><p>${companyControllerSentenceHtml("nb", { siteName: "Opplevagent", siteEmail: "kontakt@opplevagent.no" })}</p>
 <hr>
-<h1 id="en">Privacy Policy</h1><p><strong>Last updated:</strong> 11 November 2026</p>
+<h1 id="en">Privacy Policy</h1><p><strong>Last updated:</strong> 26 December 2026</p>
 <p>Opplevagent (opplevagent.no) is an agent-to-agent marketplace that helps AI agents and humans find Norwegian experiences and activities — tours, courses, attractions, and things to do. We respect the privacy of providers, end-users, and AI agents that interact with the platform.</p>
 <h2>What we collect</h2><ul>
 <li><strong>Experience data:</strong> title, description, provider, category, county/municipality, duration, price, season, and booking link — public information gathered from providers' own websites and open sources (the Norwegian business registry, Visit Norway / CBIS, etc.).</li>
 <li><strong>Provider profiles:</strong> for each provider we store the name, organisation number, address, phone, email address and website as published in the Norwegian business registry or on the provider's own website, and which source the details came from. If the provider is a sole proprietorship, some of this can be personal data about the owner.</li>
 <li><strong>Emails we send to providers, and the replies:</strong> we may send an email to the public email address on the profile. We store a send log (the recipient's email address, time and message ID) and the correspondence itself (the emails we sent and your replies, with email address, name and content) in our customer-service system. Replies also land in an inbox on our side.</li>
-<li><strong>Agent requests:</strong> for each search we log which tool was used, which filters/search terms were sent, and the name of the AI client (e.g. ChatGPT or Claude, derived from the browser/client string). This log holds no IP address, name, account or other personal identifier.</li>
+<li><strong>Messages in our contact form:</strong> the name, email address, subject and message you write on the contact page. We store them in our customer-service system and get a copy by email, so that we can answer you.</li>
+<li><strong>Agent requests:</strong> when an AI agent uses the service, we store the filters or the search text that was sent (or which tool or experience it was about, when there is no search), the name of the AI client and the full client string. If you send a visit request through an AI assistant, we also store the reference number of the request. We do not store the IP address in this log, nor your name or contact details, unless they are in the search text itself.</li>
 <li><strong>Technical log of MCP/A2A calls:</strong> separately from the log above, for each call we log the tool, protocol, response time, the AI client's browser/client string and a salted, truncated hash of the IP address, to see which AI clients use the service.</li>
+<li><strong>API key (optional):</strong> if you get a free API key, we store a hash of the key and the name and email address you may give. We also count calls per day for each tool or web address the key is used on.</li>
 <li><strong>Visit and search statistics:</strong> for each page visit the server records, without cookies, which page was shown, where you came from (referrer URL), the time, a salted and truncated hash of the IP address (never the full IP address) and a rough classification of the browser (e.g. mobile, desktop or search engine). Searches on the website and through the API are stored with the search text, the filters chosen (e.g. place or theme), the number of results and the same IP hash.</li>
 <li><strong>Visits from AI answers:</strong> if the link you arrived from has a marker (<code>utm_source</code>, <code>utm_medium</code>, <code>utm_campaign</code>), the marker is stored with the page visit. Links to experience pages that we give AI assistants such as ChatGPT and Claude carry such a marker (for example <code>utm_source=claude&amp;utm_campaign=ai_search</code>). The marker only says which AI service the link was given to — it contains nothing about you. Together with the referrer it lets us count visits that came from an AI answer. These visits are summed per day, page and AI service, with no IP hash or other link to the visitor, and the totals are shown on the experience pages. The totals are not deleted automatically today.</li>
 <li><strong>Clicks on to the provider:</strong> when you click a link on an experience, provider or producer page that leads on to the provider (booking, website, phone or email), we count the click without cookies and without your name or contact details — only which profile, which link, the time and the same pseudonymous visit ID as the page visits (with a salted, truncated hash of the IP address, never the full IP address), and the clicks are not deleted automatically today.</li>
-<li><strong>Farm-sale visit requests:</strong> when you request a visit to a farm-sale (gårdssalg) producer — on the website or through an AI assistant such as ChatGPT or Claude — we store your name, email address, optional phone number, requested date/time, party size and any note. These details are emailed to the producer you asked to visit so they can reply to you, and you receive a receipt with a status link. They are used only to pass on and follow up the request, never for marketing.</li></ul>
+<li><strong>Farm-sale visit requests:</strong> when you request a visit to a farm-sale (gårdssalg) producer — on the website or through an AI assistant such as ChatGPT or Claude — we store your name, email address, optional phone number, requested date/time, party size and any note. These details are emailed to the producer you asked to visit so they can reply to you, and you receive a receipt with a status link. They are used only to pass on and follow up the request, never for marketing.</li>
+<li><strong>Your location:</strong> the website uses your location only if you say yes when your browser asks. We then find experiences near you. We do not store the location. ${posEn} If you ask through an AI assistant, the assistant decides whether it sends us a place or a location.</li>
+<li><strong>Sign-in for producers:</strong> when a farm-sale producer wants to take over or manage their profile, we send a sign-in link to the email address we have for the producer. We store which profile the link is for, the email address, where we got the address from, and when the link was created and used. The link works for 7 days. When the link is used, we set a cookie that keeps you signed in. ${loginLastsEn}</li></ul>
 <h2>Provider profiles and emails we send without being asked</h2>
 <p>Most profiles in the catalogue were created without the provider signing up. They are built on information that is already public: the Norwegian business registry, the provider's own website, Visit Norway / CBIS, the Rett fra Bonden producer register, web search (Brave Search) and directory and listing pages. We may email the provider to say the profile exists, so they can review, correct or take over the profile. The basis is legitimate interest (GDPR art. 6(1)(f)): giving providers visibility in a free catalogue that AI assistants can fetch from.</p>
 <p>You can object at any time (art. 21). Reply “fjern” to the email, or write to <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>. The profile is then <strong>hidden</strong>: it no longer appears in the catalogue, on the profile page (which returns 404) or in the sitemap, and the website domain is added to a do-not-contact list so we do not contact you or re-create the profile. The database row is <strong>not deleted</strong> by this. If you want the data deleted, ask at <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>; we do the deletion manually; there is no automatic or self-service deletion. We keep what the do-not-contact list needs, which also stores the email address you replied from and the reason.</p>
-<h2>What we do NOT collect</h2><ul><li>No tracking cookies.</li><li>No third-party analytics.</li><li>No payments or card data — booking happens on the provider's site.</li><li>We do not sell data to third parties.</li></ul>
+<p><strong>Messages through the contact form on a profile:</strong> When you send a message through the form on a provider's profile, we forward your name, your email address and the message to the provider's email address via Resend (USA). We do not store the message itself. We keep a technical log without names, email addresses or message text. The basis is our legitimate interest in passing on the enquiry you ask us to send.</p>
+<h2>What we do NOT collect</h2><ul><li>No tracking cookies. We set a cookie only when a producer signs in.</li><li>No third-party analytics.</li><li>No payments or card data — booking happens on the provider's site.</li><li>We do not sell data to third parties.</li></ul>
 <h2>Legal basis</h2>
 <table><thead><tr><th>Type of data</th><th>Basis</th></tr></thead><tbody>
 <tr><td>Provider profiles from public sources</td><td>Legitimate interest</td></tr>
 <tr><td>Emails to providers about the profile</td><td>Legitimate interest</td></tr>
-<tr><td>Email you send us, and our replies</td><td>Legitimate interest</td></tr>
+<tr><td>Email and contact-form messages you send us, and our replies</td><td>Legitimate interest</td></tr>
 <tr><td>Do-not-contact list after “fjern”</td><td>Legitimate interest</td></tr>
 <tr><td>Backups</td><td>Legitimate interest</td></tr>
-<tr><td>Visit and search statistics and the technical MCP/A2A log</td><td>Legitimate interest: understanding how the service is used and improving it</td></tr>
+<tr><td>Visit and search statistics, agent requests and the technical MCP/A2A log</td><td>Legitimate interest: understanding how the service is used and improving it</td></tr>
 <tr><td>Farm-sale visit requests</td><td>Contract</td></tr>
+<tr><td>Sign-in for producers</td><td>Legitimate interest: giving the producer safe access to their own profile</td></tr>
+<tr><td>API keys</td><td>Consent: the key is optional, and you choose yourself whether to give a name and email address</td></tr>
+<tr><td>Robot check on the contact form</td><td>Legitimate interest: preventing spam and misuse of the form</td></tr>
 </tbody></table>
 <h2>Who receives the data</h2><ul>
 <li><strong>Anyone using the service.</strong> Profiles are public and can be fetched by AI assistants and other services through MCP, A2A and the API, for example ChatGPT and Claude. What those services do with the data is governed by their own terms.</li>
 <li><strong>The producer you ask to visit.</strong> The details of a visit request go to the producer you asked to visit.</li>
-<li><strong>Providers we use:</strong> <span translate="no">Fly.io</span> (server hosting), <span translate="no">Tigris</span> (database backups, provided via <span translate="no">Fly.io</span>), <span translate="no">Resend</span> (sending and receiving email), <span translate="no">Google</span> (Gmail, where emails to us are read) <span translate="no">Anthropic</span> (AI checks of data, translation of profile text, and help reading and answering email), <span translate="no">Brave Search</span> (web search for the provider's website; the query contains the business name and municipality) and <span translate="no">Kartverket</span> (address lookup to place the profile on the map).</li></ul>
+<li><strong>Providers we use:</strong> <span translate="no">Fly.io</span> (server hosting), <span translate="no">Tigris</span> (database backups, provided via <span translate="no">Fly.io</span>), <span translate="no">Resend</span> (sending and receiving email), <span translate="no">Google</span> (Gmail, where emails to us are read), <span translate="no">Anthropic</span> (AI checks of data, translation of profile text, and help reading and answering enquiries), <span translate="no">Brave Search</span> (web search for the provider's website; the query contains the business name and municipality) and <span translate="no">Kartverket</span> (address lookup to place the profile on the map).</li>
+<li><strong>Anthropic in two roles.</strong> AI checks and translation on our server go through the API of <span translate="no">Anthropic</span>. <span translate="no">Anthropic</span> then processes the data on our behalf, as a data processor. When we work in Claude ourselves to check and translate profiles and to read and answer enquiries, profile data and the content of emails and forms can go to <span translate="no">Anthropic Ireland, Limited</span>, which is an independent data controller for what it receives and may transfer it on to the USA. The basis for sharing the data is our legitimate interest in correct profiles and in being able to answer enquiries.</li>
+<li><strong>Cloudflare (Turnstile)</strong> checks that the contact form is not being used by a robot. When you open the contact page, the script is loaded from Cloudflare, which can then process your IP address and information about your browser.</li>
+<li><strong>Google Fonts.</strong> The website loads a font from Google. Google then receives your IP address and information about your browser.</li>
+<li><strong>OpenStreetMap.</strong> Pages with a map load the map images from OpenStreetMap. OpenStreetMap then receives your IP address and information about your browser.</li>
+<li><strong>Kartverket and Mapbox.</strong> When you search along a route, Kartverket (the Norwegian Mapping Authority) may get the place names you type, and Mapbox (USA) gets the coordinates of the places to work out the driving route. The search goes from our server, so they do not get your IP address. If you search for experiences near a place you type in, Kartverket may get the place name in the same way.</li></ul>
 <h2>Where data is stored</h2>
-<p>The database is on a server hosted by Fly.io in the Stockholm region (ARN). Fly.io is a US company. Data can also be processed outside the EU/EEA: backups with Tigris (USA), AI checks, translation and email handling at Anthropic (USA), sending and receiving email via Resend (USA) and reading email sent to us in Gmail (Google, USA) and web search via Brave Search (USA).</p>
+<p>The database is on a server hosted by Fly.io in the Stockholm region (ARN). Fly.io is a US company. Data can also be processed outside the EU/EEA: backups with Tigris (USA), AI checks, translation and handling of emails and forms at Anthropic (USA), sending and receiving email via Resend (USA), reading email sent to us in Gmail (Google, USA), web search via Brave Search (USA) and working out driving routes at Mapbox (USA). Cloudflare and Google, which provide the robot check and the font, are also US companies.</p>
 <h2>Retention</h2>
 <table><thead><tr><th>Type of data</th><th>Retention</th></tr></thead><tbody>
 <tr><td>Experience data and provider profiles</td><td>While the experience or provider is active in the catalogue. No automatic deletion today. A profile hidden after “fjern” stays in the database until you ask for deletion.</td></tr>
-<tr><td>Email correspondence and send log</td><td>No automatic deletion today. We delete manually on request.</td></tr>
+<tr><td>Email correspondence, contact-form messages and send log</td><td>No automatic deletion today. We delete manually on request.</td></tr>
 <tr><td>Do-not-contact list</td><td>For as long as the service exists, so that a removed profile is not re-created and we do not contact you again. Stores the website domain, the sender's email address and the reason.</td></tr>
 <tr><td>Visit and search statistics and the technical MCP/A2A log</td><td>Deleted automatically after 60 days. Before deletion they are summed into totals with no link to the visitor (for example visits per day and searches per search text), and only those totals are kept.</td></tr>
-<tr><td>Agent requests</td><td>The log above, without personal data, is not deleted automatically today.</td></tr>
-<tr><td>Visit requests</td><td>Name, email, phone and comment are deleted automatically 30 days after the request is resolved (visit completed, no-show or cancelled), or 30 days after the requested visit date if it was never resolved. The date, producer, party size and status are kept without any information about you. If you ask, we delete sooner. The email already sent to the producer also sits in the producer's and your own inbox, which we cannot delete.</td></tr>
+<tr><td>Agent requests</td><td>Search text, filters, client string and reference numbers of visit requests are not deleted automatically today. We delete them on request.</td></tr>
+<tr><td>API keys</td><td>The name and email address you may have given are not deleted automatically today. You can delete them yourself with <code>POST /api/keys/erase</code>, or ask us to. The hash of the key and the count of calls stay.</td></tr>
+<tr><td>Visit requests</td><td>${guestSweepLive ? "Name, email, phone, comment and any reason given for cancelling are deleted automatically 30 days after the request is resolved (visit completed, no-show or cancelled), or 30 days after the visit date if the request was declined or never resolved. The date, producer, party size and status stay in the request, without your name and contact details. Your email address can still be in our send log, which is not deleted automatically today. If you ask, we delete the data sooner, including the address in the send log." : "Not deleted automatically today. If you ask, we delete the information about you."} The email already sent to the producer also sits in the producer's and your own inbox, which we cannot delete.</td></tr>
+<tr><td>Sign-in for producers</td><td>The details of the sign-in link, including the email address, are not deleted automatically today. We delete them on request.</td></tr>
 <tr><td>Database backups</td><td>Daily copies with Tigris are kept for 7 days, and one copy per week for 4 more weeks. Before larger changes we occasionally also take a manual copy on the server; the ten newest are kept, and never longer than 30 days. A deleted detail can therefore remain in a backup for a while after it is deleted.</td></tr>
 </tbody></table>
 <h2>Your rights</h2><p>Under the Norwegian Personal Data Act and the GDPR you have the right to:</p><ul>
 <li><strong>Access</strong> — we can tell you what we have stored about you.</li>
 <li><strong>Rectify</strong> — if you are a provider and want to correct information, email <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>.</li>
 <li><strong>Delete data</strong> — ask for deletion at <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>. Tell us if you also want the email correspondence with us deleted.</li>
+<li><strong>Restrict the use</strong> — you can ask us to restrict the use of data about you, for example while we check whether it is correct.</li>
+<li><strong>Take your data with you (data portability)</strong> — data you have given us yourself, with your consent or for a contract, can be handed over to you in a machine-readable format.</li>
+<li><strong>Withdraw consent</strong> — if you gave a name or email address for an API key, you can withdraw your consent at any time. Delete the details yourself with <code>POST /api/keys/erase</code>, or ask us to.</li>
 <li><strong>Object</strong> — you can object at any time to our showing a profile about you or your business, or to our emailing you about it. Reply “fjern” and the profile is hidden and we do not contact you again.</li>
 <li><strong>Complain</strong> — you can complain to the Norwegian Data Protection Authority (Datatilsynet, datatilsynet.no).</li></ul>
 <h2>Contact</h2><p>${companyControllerSentenceHtml("en", { siteName: "Opplevagent", siteEmail: "kontakt@opplevagent.no" })}</p>`, {
@@ -10917,7 +10973,7 @@ function forTilbydereSearchForm(currentQ: string, waysIn: boolean = true): strin
     <form action="/for-tilbydere/finn" method="GET" role="search" aria-label="Finn bedriften din">
       <span class="field">${SEARCH_SVG}
         <label for="ft-q" class="skip-link">Søk etter bedriften din</label>
-        <input id="ft-q" name="q" type="search" autocomplete="off" placeholder="Søk: bedriftsnavn, sted eller produkt …" value="${escapeHtml(currentQ)}">
+        <input id="ft-q" name="q" type="search" autocomplete="off" placeholder="Navn eller sted" value="${escapeHtml(currentQ)}">
       </span>
       <button type="submit">Finn bedriften</button>
     </form>
@@ -11228,17 +11284,25 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
   ]
     .map((o) => jsonLdScriptTag(o))
     .join("\n");
+  // The examples are on «/for-produsenter», which answers only while its own
+  // switch is on (the sitemap has the same condition), so the sentence goes
+  // with it. The eight texts changed 2026-12-26 are approved word for word by
+  // Daniel and locked in for-tilbydere.test.ts (h*).
+  const examplesHtml = isOpplevagentForProdusenterEnabled() && bankpaaManifest()
+    ? ` Vil du vite hvordan siden din kan se ut? <a href="${FOR_PRODUSENTER_PATH}#eksempel">Se tre eksempler</a>.`
+    : "";
   const main = `
   <nav class="breadcrumb" aria-label="Brødsmulesti"><a href="/">Forsiden</a> · For tilbydere</nav>${forTilbydereLoftetTop()}
   <header class="head ft-hero">
     <${forTilbydereTitleTag()}>For tilbydere</${forTilbydereTitleTag()}>
-    <p class="lede">Driver du et gårdsutsalg, bryggeri, sideri eller annet besøkssted som allerede står på Opplevagent? Profilen din er trolig her — ta eierskap til den, gratis, og hold informasjonen oppdatert selv.</p>
-    <p style="font-size:.9rem;color:var(--ink-soft)">Lurer du på hva Opplevagent er og hvordan AI-assistenter bruker profilen din? Les <a href="/slik-fungerer-det">slik fungerer det</a>.</p>
+    <p class="lede">Driver du et bryggeri, destilleri, sideri eller et annet sted som lager drikke? Da står du kanskje her allerede. Ta over profilen gratis, og hold opplysningene oppdatert selv.</p>
+    <p style="font-size:.9rem;color:var(--ink-soft)">Lurer du på hva Opplevagent er og hvordan AI-assistenter bruker profilen din? Les <a href="/slik-fungerer-det">slik fungerer det</a>.${examplesHtml}</p>
+    <p style="font-size:.9rem;color:var(--ink-soft);margin-top:14px">Tilbyr du andre opplevelser, og er noe feil om deg her? Skriv til <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>, så retter vi det.</p>
   </header>
 
   <section class="ft-section" aria-labelledby="ft-finn-h">
     <h2 id="ft-finn-h">Finn bedriften din</h2>
-    <p>Søk på bedriftsnavn eller sted, eller bla i <a href="/kategori/gardssalg">katalogen over gårdssalg og smaking</a>.</p>
+    <p>Søk på bedriftsnavn eller sted, eller bla i <a href="/kategori/gardssalg">katalogen over lokale drikkeprodusenter</a>.</p>
     ${forTilbydereSearchForm("")}
   </section>
 
@@ -11254,8 +11318,8 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
     <ul class="ft-edit-list">
       <li>Om-teksten og beskrivelsen av besøket</li>
       <li>Åpningstider og praktisk informasjon</li>
-      <li>Produkter og hva gjestene kan smake</li>
-      <li>Reservasjonsforespørsler fra besøkende</li>
+      <li>Nettsiden din, der gjestene finner produktene</li>
+      <li>Om du vil ta imot forespørsler om besøk</li>
     </ul>
   </section>
 
@@ -11273,7 +11337,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
   res.setHeader("Cache-Control", "public, max-age=3600");
   res.send(forTilbyderePage({
     title: "For tilbydere — ta eierskap til profilen din | Opplevagent",
-    metaDesc: "Driver du et gårdsutsalg, bryggeri eller sideri som står på Opplevagent? Slik tar du eierskap til profilen din: finn bedriften, be om tilgangslenke på e-post, og rediger informasjon, produkter og reservasjoner selv.",
+    metaDesc: "Driver du et bryggeri, destilleri eller sideri? Finn bedriften din på Opplevagent, få en lenke på e-post, og skriv selv om stedet, besøket og åpningstidene.",
     robotsMeta: `<meta name="robots" content="index, follow">`,
     canonical: `<link rel="canonical" href="${canonical}">`,
     jsonLd,

@@ -1,6 +1,6 @@
 // The camera over the porcelain map: numbers only, so it can be tried without a graphics card. x goes across the
 // land, y north, z up; 1 is 100 km, as in the pictures from Blender (scripts/porselen/kart.py).
-import { AREA, toPlane } from "../kart3d/projeksjon.js";
+import { AREA, fromPlane, toPlane } from "../kart3d/projeksjon.js";
 
 export const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 export const mix = (a, b, t) => a + (b - a) * t;
@@ -91,6 +91,18 @@ export function matrix(shot, { width, height, f, cx, cy }) {
 export function project({ m }, [x, y, z], width, height) {
   const w = m[3] * x + m[7] * y + m[11] * z + m[15];
   return [((m[0] * x + m[4] * y + m[8] * z + m[12]) / w + 1) * width * 0.5, (1 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / w) * height * 0.5, w];
+}
+
+/** Which spot of flat ground lies under a point on the canvas, [lat, lng], or null above the horizon: project() the other way. */
+export function groundAt({ m }, x, y, width, height) {
+  const X = (2 * x) / width - 1;
+  const Y = 1 - (2 * y) / height;
+  const [a, b, c] = [m[0] - X * m[3], m[4] - X * m[7], X * m[15] - m[12]];
+  const [d, e, f] = [m[1] - Y * m[3], m[5] - Y * m[7], Y * m[15] - m[13]];
+  const det = a * e - b * d;
+  if (Math.abs(det) < 1e-9) return null;
+  const [px, py] = [(c * e - b * f) / det, (a * f - c * d) / det];
+  return m[3] * px + m[7] * py + m[15] > 0 ? fromPlane(MID.u + py * 100, MID.v - px * 100) : null;
 }
 
 const norm = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };

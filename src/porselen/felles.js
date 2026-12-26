@@ -63,6 +63,18 @@ export function el(tag, attrs = {}, ...children) {
   return e;
 }
 
+const PHONE = "M3.5 2A1.5 1.5 0 0 0 2 3.5v.5C2 9.3 6.7 14 12 14h.5A1.5 1.5 0 0 0 14 12.5v-1.38a1 1 0 0 0-.72-.96l-2.38-.67a1 1 0 0 0-1.08.42l-.66 1C8.07 10.32 5.68 7.93 5.09 6.84l1-.66A1 1 0 0 0 6.51 5.1L5.84 2.72A1 1 0 0 0 4.88 2H3.5Z";
+/** «22 11 00 99» with a handset, or null without a number. `label` for other words, «Ring 22 11 00 99». */
+export function callLink(phoneNumber, label = phoneNumber) {
+  if (!phoneNumber) return null;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [k, v] of [["viewBox", "0 0 16 16"], ["width", "15"], ["height", "15"], ["aria-hidden", "true"]]) svg.setAttribute(k, v);
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", PHONE); path.setAttribute("fill", "currentColor");
+  svg.append(path);
+  return el("a", { class: "ring", href: `tel:${phoneNumber.replace(/[^+\d]/g, "")}` }, svg, label);
+}
+
 /** The menu on phones closes when a link in it is chosen, on Escape, and when something else is pressed. */
 export function menu() {
   const m = $(".meny");

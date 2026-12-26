@@ -10,22 +10,27 @@
  *                                  so no address of ours is ever given a position.
  *
  * Both say of a clinic only what its card on /sok says (clinicCardParts).
+ *
+ *  GET /api/kart/tannlege/utvalg?  for the street map (2026-12-26-finn-tannlege-gatekart), while its switch is on: which
+ *                                  of them a list page lists, on all its pages together (dentalMapSelection), by org.nr
+ *                                  or id. `nokler` is null when that is everyone.
  */
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
 import { analyticsService, getVerticalFromHost } from "../services/analytics-service";
-import { isDentalKartEnabled } from "../services/dental-design-flags";
+import { isDentalGatekartEnabled, isDentalKartEnabled } from "../services/dental-design-flags";
 import { DENTAL_MAP_POINTS_TTL_MS, dentalMapEntries, dentalMapPoint } from "../services/dental-kart";
 import { planDentalSearch } from "../services/dental-query-parser";
 import { getDentalSearchGazetteer } from "../services/dental-search-gazetteer";
 import { countPublicDentalAgents, listPoststeder, listPublicDentalAgents, type DentalAgentRow } from "../services/dental-store";
 import { capFreeText } from "../utils/free-text";
 import { klinikknavn } from "../utils/klinikknavn";
-import { clinicCardParts, findStedGroup, stedFilter, titleCasePoststed } from "./dental-seo";
+import { clinicCardParts, dentalMapSelection, findStedGroup, stedFilter, titleCasePoststed } from "./dental-seo";
 
 export const DENTAL_KART_POINTS_PATH = "/api/kart/tannlege";
 export const DENTAL_KART_SEARCH_PATH = "/api/kart/tannlege/sok";
+export const DENTAL_KART_SELECTION_PATH = "/api/kart/tannlege/utvalg";
 
 /** Clinics in the list on the front page; the rest are gold on the map and rows on /sok. */
 export const DENTAL_KART_ROWS = 7;
@@ -106,6 +111,29 @@ export function dentalKartSearch(req: Request, res: Response, next: NextFunction
   }
 }
 
+export interface DentalKartSelection {
+  /** As many as the page says. */
+  antall: number;
+  /** Those the map can place, or null when the page has every clinic. */
+  nokler: string[] | null;
+}
+
+export function dentalKartSelection(req: Request, res: Response, next: NextFunction): void {
+  if (!onThisSite(req) || !isDentalGatekartEnabled()) return next();
+  try {
+    const filter = dentalMapSelection(req.query);
+    if (!filter) { res.status(404).json({ error: "no_such_page" }); return; }
+    const antall = countPublicDentalAgents(filter);
+    const everyone = antall === countPublicDentalAgents({});
+    res.setHeader("Cache-Control", "private, max-age=60");
+    res.json({ antall, nokler: everyone ? null : dentalMapEntries(filter, antall).map(keyOf) } satisfies DentalKartSelection);
+  } catch (err) {
+    console.error("[dental-kart] selection failed:", err);
+    res.setHeader("Cache-Control", "no-store");
+    res.status(500).json({ error: "selection_failed" });
+  }
+}
+
 /** [lat, lng, approx, name, key, place, phone, badges as «class|label»]. */
 export type DentalKartNearRow = [...DentalKartPoint, string, string, string[]];
 
@@ -163,5 +191,6 @@ export function __resetDentalKartPointsForTesting(): void {
 
 const router = Router();
 router.get(DENTAL_KART_SEARCH_PATH, dentalKartSearch);
+router.get(DENTAL_KART_SELECTION_PATH, dentalKartSelection);
 router.get(DENTAL_KART_POINTS_PATH, dentalKartPoints);
 export default router;

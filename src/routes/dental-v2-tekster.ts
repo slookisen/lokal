@@ -93,3 +93,30 @@ export const DENTAL_V2_TEKST = {
   },
   profil: { omtrent: "Omtrentlig plassering, ut fra postnummeret eller stedet." },
 } as const;
+
+/**
+ * The words of the street map (A2A dev-request
+ * 2026-12-26-finn-tannlege-gatekart). What must hold for a sentence to stay:
+ *  - `personvern`: the browser gets the map's pictures straight from
+ *    Kartverket, and asks for none before the map is opened
+ *    (src/porselen/gatekart.js; checked in a browser for the PR).
+ *  - `feilKart`: the clinics come from us, so they are there without it.
+ */
+export const DENTAL_GATEKART_TEKST = {
+  apne: "Zoom inn på gatekart",
+  tittel: "Klinikkene på kartet",
+  lukk: "Lukk",
+  inn: "Zoom inn",
+  ut: "Zoom ut",
+  eksakt: "Eksakt adresse",
+  omtrentlig: "Omtrentlig, bare postnummer",
+  omtrent: "Omtrentlig plassering, ut fra postnummeret eller stedet.",
+  her: (n: string) => `${n} klinikker her`,
+  ring: (nummer: string) => `Ring ${nummer}`,
+  se: "Se klinikken",
+  lukkKort: "Lukk klinikken",
+  henter: "Henter klinikkene …",
+  feilKlinikker: "Klinikkene kom ikke. Lukk kartet og prøv igjen.",
+  feilKart: "Kartverket svarer ikke akkurat nå, så gatene mangler. Klinikkene står der de skal.",
+  personvern: "gatekartet. Når du åpner det, henter nettleseren din kartbildene rett fra Kartverket. Kartverket får da IP-adressen din og ser hvilket område du ser på. Ingenting hentes derfra før du åpner gatekartet.",
+} as const;
