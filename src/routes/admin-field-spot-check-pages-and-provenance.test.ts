@@ -12,7 +12,7 @@
  * Page texts are written for these tests. The model is stubbed: what the new
  * wording makes the real model answer is measured in prod.
  * No network: globalThis.fetch serves the pages and api.anthropic.com.
- * Not wired into tests/test.ts yet. Standalone:
+ * Wired into tests/test.ts. Standalone:
  *   npx tsx src/routes/admin-field-spot-check-pages-and-provenance.test.ts
  */
 

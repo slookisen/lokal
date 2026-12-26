@@ -51884,6 +51884,26 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-12-22-dental-stikkprove-dommer-falske-avslag, part 1:
+// about pages first, side pages last; value_provenance for address and phone;
+// a judge prompt that does not assume a food producer. Own in-memory DB +
+// globalThis.fetch stub.
+runSerial(async () => {
+  console.log("\n── field spot-check: about pages first, value_provenance ──");
+  try {
+    const { runAdminFieldSpotCheckPagesAndProvenanceTests } = require("../src/routes/admin-field-spot-check-pages-and-provenance.test") as
+      typeof import("../src/routes/admin-field-spot-check-pages-and-provenance.test");
+    const pp = await runAdminFieldSpotCheckPagesAndProvenanceTests({ log: false });
+    passed += pp.passed;
+    failed += pp.failed;
+    for (const f of pp.failures) failures.push("admin-field-spot-check-pages-and-provenance: " + f);
+    console.log(`  admin-field-spot-check-pages-and-provenance: ${pp.passed} passed, ${pp.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-field-spot-check-pages-and-provenance: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-
 // ferske-skrivinger, del A: the field spot-check reads the field's recorded
 // source page (same site only), searches further same-site pages before an
