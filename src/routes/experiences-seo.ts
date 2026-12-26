@@ -196,6 +196,7 @@ import { gaaUtListe, gaaUtReise, gaaUtSok, slagNavn, type GaaUtValg, type Lenke 
 import { erBestilling, gaaUtOpplevelse, sammeSide } from "./opplevagent-opplevelse";
 import { typesideHode, typesideKropp, typesideTekst } from "./opplevagent-typeside";
 import { STEDSTYPE as BANKPAA_STEDSTYPE } from "./opplevagent-bankpaa-tekster";
+import { medLesekropp } from "./opplevagent-lesesider";
 import { forsideHode, forsideKropp } from "./opplevagent-forside-v3";
 import { profilHode, profilKropp } from "./opplevagent-profil-v2";
 // dev-request 2026-08-17-kontaktadresse-feilkilde-og-override, Skive C(b) /
@@ -10811,7 +10812,7 @@ function legalPage(title: string, bodyHtml: string, seo?: { canonicalPath: strin
 // the search pages put it in the address, so the sentence follows that switch.
 // It does not reach the send log (resend_webhook_events, email_delivery_events), and the page says that too.
 // How long the producer sign-in lasts follows GARDSSALG_OWNER_SESSION_SLIDING_ENABLED, like the cookie.
-router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: Response) => {
+router.get(["/privacy", "/privacy-policy", "/personvern"], (req: Request, res: Response) => {
   const guestSweepLive = process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE === "true";
   const posInBrowser = isOpplevagentForsideV3Enabled() && !!bankpaaManifest(); // as on «/»
   const posNb = `${posInBrowser ? "På forsiden blir den i nettleseren din. Ellers står den" : "Den står"} i adressen til siden, så deler du lenken, deler du også hvor du er.`;
@@ -10825,7 +10826,7 @@ router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: 
     : "It works for at most 7 days, and it is deleted when you sign out.";
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage("Personvern / Privacy", `<div class="lang"><a href="#en">English</a></div>
+  res.send(medLesekropp(legalPage("Personvern / Privacy", `<div class="lang"><a href="#en">English</a></div>
 <h1>Personvern</h1><p><strong>Sist oppdatert:</strong> 26. desember 2026</p>
 <p>Opplevagent (opplevagent.no) er en agent-til-agent-markedsplass som hjelper AI-agenter og mennesker med å finne norske opplevelser og aktiviteter — turer, kurs, severdigheter og ting å gjøre. Vi respekterer personvernet til tilbydere, brukere og AI-agenter som samhandler med plattformen.</p>
 <h2>Hva vi samler inn</h2><ul>
@@ -10963,13 +10964,13 @@ router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: 
 <h2>Contact</h2><p>${companyControllerSentenceHtml("en", { siteName: "Opplevagent", siteEmail: "kontakt@opplevagent.no" })}</p>`, {
     canonicalPath: "/personvern",
     metaDesc: "Personvernerklæring for Opplevagent: hvilke opplysninger vi samler inn, rettslig grunnlag, hvem som får dem, lagringstid og rettighetene dine. Også på engelsk.",
-  }));
+  }), "lukket", req.lang));
 });
 
-router.get(["/terms", "/terms-of-service", "/tos", "/vilkar"], (_req: Request, res: Response) => {
+router.get(["/terms", "/terms-of-service", "/tos", "/vilkar"], (req: Request, res: Response) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage("Vilkår / Terms of Service", `<div class="lang"><a href="#en">English</a></div>
+  res.send(medLesekropp(legalPage("Vilkår / Terms of Service", `<div class="lang"><a href="#en">English</a></div>
 <h1>Vilkår for bruk</h1><p><strong>Sist oppdatert:</strong> 9. oktober 2026</p>
 <p>Velkommen til Opplevagent (opplevagent.no). Disse vilkårene gjelder for alle som bruker plattformen — sluttbrukere, tilbydere og AI-agenter som kaller våre MCP- eller A2A-endepunkter. Ved å bruke tjenesten aksepterer du vilkårene.</p>
 <p>${companyOperatorSentence("nb")}</p>
@@ -10995,7 +10996,7 @@ router.get(["/terms", "/terms-of-service", "/tos", "/vilkar"], (_req: Request, r
 <h2>7. Governing law</h2><p>Norwegian law. Disputes resolved at the company's ordinary venue.</p>`, {
     canonicalPath: "/vilkar",
     metaDesc: "Vilkår for bruk av Opplevagent: hva tjenesten er, besøksforespørsler til gårdssalg, akseptabel og forbudt bruk, ansvar og gjeldende rett. Også på engelsk.",
-  }));
+  }), "lukket", req.lang));
 });
 
 // ═══════════════════════════════════════════════════════════
@@ -11015,10 +11016,10 @@ router.get(["/terms", "/terms-of-service", "/tos", "/vilkar"], (_req: Request, r
 // kind — see tests/test.ts for the assertion guarding this.
 // ═══════════════════════════════════════════════════════════
 
-router.get("/proveniens", (_req: Request, res: Response) => {
+router.get("/proveniens", (req: Request, res: Response) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage("Slik verifiserer vi dataene våre / How we verify our data", `<div class="lang"><a href="#en">English</a></div>
+  res.send(medLesekropp(legalPage("Slik verifiserer vi dataene våre / How we verify our data", `<div class="lang"><a href="#en">English</a></div>
 <h1>Slik verifiserer vi dataene våre</h1>
 <p>Opplevagent skraper ikke bare en nettside og publiserer det vi finner. Hver tilbyder og opplevelse kobles til hvor informasjonen kom fra, og tilbydere krysssjekkes mot en offentlig kilde før de får merket "verifisert". Her er de tre stegene.</p>
 <h2>1. Håndplukket utvalg</h2><p>Vi henter inn opplevelser fortløpende fra utvalgte kilder &mdash; ikke et åpent annonsemarked der hvem som helst kan legge inn en oppføring, men ekte norske tilbydere vi har plukket ut.</p>
@@ -11040,7 +11041,7 @@ router.get("/proveniens", (_req: Request, res: Response) => {
 <h2>Contact</h2><p>Questions about a listing? <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>. See also the <a href="/privacy">privacy policy</a>.</p>`, {
     canonicalPath: "/proveniens",
     metaDesc: "Slik verifiserer Opplevagent dataene: håndplukkede tilbydere, kontroll mot Brønnøysundregistrene og detaljer med kildehenvisning fra tilbyderens egen nettside.",
-  }));
+  }), "lukket", req.lang));
 });
 
 // ═══════════════════════════════════════════════════════════
@@ -11399,11 +11400,11 @@ export function renderForTilbydereFaqPage(): string {
   });
 }
 
-router.get("/for-tilbydere", (_req: Request, res: Response) => {
+router.get("/for-tilbydere", (req: Request, res: Response) => {
   if (isForTilbydereFaqEnabled()) {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=3600");
-    res.send(renderForTilbydereFaqPage());
+    res.send(medLesekropp(renderForTilbydereFaqPage(), "apen", req.lang));
     return;
   }
   const url = baseUrl();
@@ -11478,7 +11479,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
   </section>${guideLinksBlock("opplevagent", { className: "ft-section pg-links" })}${forTilbydereLoftetGreeting()}`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(forTilbyderePage({
+  res.send(medLesekropp(forTilbyderePage({
     title: "For tilbydere — ta eierskap til profilen din | Opplevagent",
     metaDesc: "Driver du et bryggeri, destilleri eller sideri? Finn bedriften din på Opplevagent, få en lenke på e-post, og skriv selv om stedet, besøket og åpningstidene.",
     robotsMeta: `<meta name="robots" content="index, follow">`,
@@ -11486,7 +11487,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
     jsonLd,
     main,
     extraCss: forTilbydereLoftetCss(),
-  }));
+  }), "apen", req.lang));
 });
 
 // GET /slik-rangerer-vi — «Slik rangerer vi» («Produsentløftet» P1-2): how
@@ -11495,12 +11496,12 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
 // a new factor). Norwegian, like the other provider pages. While
 // PRODUSENTLOFTET_ENABLED is off the route passes on, and the site's own 404
 // answers as before.
-router.get(SLIK_RANGERER_VI_PATH, (_req: Request, res: Response, next: NextFunction) => {
+router.get(SLIK_RANGERER_VI_PATH, (req: Request, res: Response, next: NextFunction) => {
   if (!isProdusentloftetEnabled()) return next();
   const meta = slikRangererViMeta("opplevagent", "no");
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(process.env, isOpplevagentForsideV3Enabled() && !!bankpaaManifest(), isOpplevagentGaaUtEnabled() && !!bankpaaManifest(), isOpplevagentOpplevelseV2Enabled() && !!bankpaaManifest()), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }));
+  res.send(medLesekropp(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(process.env, isOpplevagentForsideV3Enabled() && !!bankpaaManifest(), isOpplevagentGaaUtEnabled() && !!bankpaaManifest(), isOpplevagentOpplevelseV2Enabled() && !!bankpaaManifest()), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }), "lukket", req.lang));
 });
 
 // ═══════════════════════════════════════════════════════════
@@ -11527,7 +11528,7 @@ router.get(SLIK_RANGERER_VI_PATH, (_req: Request, res: Response, next: NextFunct
 // section) — same honesty discipline as /proveniens and the dark-launch
 // booking notice. Reuses forTilbyderePage()'s shell + FOR_TILBYDERE_CSS.
 // ═══════════════════════════════════════════════════════════
-router.get("/slik-fungerer-det", (_req: Request, res: Response) => {
+router.get("/slik-fungerer-det", (req: Request, res: Response) => {
   const url = baseUrl();
   const canonical = `${url}/slik-fungerer-det`;
   const jsonLd = [
@@ -11639,7 +11640,7 @@ router.get("/slik-fungerer-det", (_req: Request, res: Response) => {
   </section>`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(forTilbyderePage({
+  res.send(medLesekropp(forTilbyderePage({
     title: "Slik fungerer Opplevagent — for produsenter | Opplevagent",
     metaDesc:
       "Hvordan AI-assistenter finner og anbefaler norske drikkeprodusenter via Opplevagent, hva du får ved å overta profilen din, og hvordan påmelding til besøk fungerer. Gratis for produsenter.",
@@ -11647,7 +11648,7 @@ router.get("/slik-fungerer-det", (_req: Request, res: Response) => {
     canonical: `<link rel="canonical" href="${canonical}">`,
     jsonLd,
     main,
-  }));
+  }), "apen", req.lang));
 });
 
 // GET /for-tilbydere/finn?q= — search-your-business results. noindex,follow
@@ -11753,7 +11754,7 @@ router.get("/kontakt", (req: Request, res: Response) => {
   // them in English; the rest of the page is Norwegian-only, as before.
   const coLang = toSiteLang(req.lang);
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.send(`<!DOCTYPE html>
+  res.send(medLesekropp(`<!DOCTYPE html>
 <html lang="no">
 <head>
 <meta charset="UTF-8">
@@ -11877,7 +11878,7 @@ ${oaSiteFooter({})}
 })();
 </script>
 </body>
-</html>`);
+</html>`, "ring", req.lang));
 });
 
 // ═══════════════════════════════════════════════════════════
@@ -12101,7 +12102,7 @@ router.get(guidePaths("opplevagent"), (req: Request, res: Response, next: NextFu
   const canonical = `${baseUrl()}${guide.path}`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(forTilbyderePage({
+  res.send(medLesekropp(forTilbyderePage({
     title: `${guide.title} | Opplevagent`,
     metaDesc: guide.metaDescription,
     robotsMeta: `<meta name="robots" content="index, follow">`,
@@ -12109,7 +12110,7 @@ router.get(guidePaths("opplevagent"), (req: Request, res: Response, next: NextFu
     jsonLd: jsonLdScriptTag(guideFaqJsonLd(guide, canonical)),
     main: renderGuideContent(guide, { layout: "ft", aboutPage: true }),
     extraCss: guideCss("ft"),
-  }));
+  }), "ring", req.lang));
 });
 
 router.get("/guide-opplevelser-mcp", (req: Request, res: Response) => {
@@ -12228,7 +12229,7 @@ router.get("/guide-opplevelser-mcp", (req: Request, res: Response) => {
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(`<!doctype html>
+  res.send(medLesekropp(`<!doctype html>
 <html lang="${htmlLangAttr(lang)}">
 <head>
 <meta charset="utf-8">
@@ -12255,7 +12256,7 @@ ${jsonLdScripts}
 <nav class="gom-nav"><a class="brand" href="/">opplevagent.no</a></nav>
 ${content}
 </body>
-</html>`);
+</html>`, "ring", lang));
 });
 
 // ─── /reise — korridor-discovery langs en kjørerute (OpplevAgent) ────

@@ -40,10 +40,15 @@ export function medEnkelKropp(html: string, dor: Dor, innhold?: string): string 
   if (main === null) return html;
   // The page's own scripts stand after its content.
   const scripts = innhold === undefined ? (html.slice(to).match(/<script\b[^>]*>[\s\S]*?<\/script>/g) ?? []).join("\n") : "";
+  return enkelKropp(html, dor, main, scripts) ?? html;
+}
+
+/** The surroundings themselves. `lese`: for the pages people read (opplevagent-lesesider.ts), with their own styles on top. */
+export function enkelKropp(html: string, dor: Dor, main: string, scripts: string, lese = false): string | null {
   const files = `<link rel="preload" href="${fil("font/bricolage.woff2")}" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="${fil("css/enkel.css")}">`;
+<link rel="stylesheet" href="${fil(lese ? "css/lese.css" : "css/enkel.css")}">`;
   return medNyKropp(html, files, `<a class="hopp" href="#main">Hopp til innhold</a>
 ${topp("enkel")}
-<main id="main" class="enkel lys" tabindex="-1"><div class="dorside" aria-hidden="true">${bilde(BILDE[dor], "")}</div><div class="ark">${main}</div></main>
-${bunn()}${scripts ? `\n${scripts}` : ""}`) ?? html;
+<main id="main" class="enkel ${lese ? "lese " : ""}lys" tabindex="-1"><div class="dorside" aria-hidden="true">${bilde(BILDE[dor], "")}</div><div class="ark">${main}</div></main>
+${bunn()}${scripts ? `\n${scripts}` : ""}`);
 }
