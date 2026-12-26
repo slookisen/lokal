@@ -110,10 +110,12 @@ export function readKpiDays(db: Db, vertical: VerticalId, from: string, to: stri
     .flatMap((r) => { const summary = readRow<KpiDaySummary>(r.summary, `kpi_daily ${r.day} ${vertical}`); return summary ? [{ day: r.day, version: r.version, summary }] : []; });
 }
 
-export function readKpiDetails(db: Db, vertical: VerticalId, from: string, to: string): KpiDayDetail[] {
+/** `skip`: days to leave out. */
+export function readKpiDetails(db: Db, vertical: VerticalId, from: string, to: string, skip?: ReadonlySet<string>): KpiDayDetail[] {
   ensureKpiTables(db);
   return (db.prepare("SELECT day, detail FROM kpi_daily WHERE vertical = ? AND day >= ? AND day <= ? ORDER BY day")
-    .all(vertical, from, to) as Array<{ day: string; detail: string }>).flatMap((r) => readRow<KpiDayDetail>(r.detail, `kpi_daily ${r.day} ${vertical} (detail)`) ?? []);
+    .all(vertical, from, to) as Array<{ day: string; detail: string }>)
+    .filter((r) => !skip?.has(r.day)).flatMap((r) => readRow<KpiDayDetail>(r.detail, `kpi_daily ${r.day} ${vertical} (detail)`) ?? []);
 }
 
 // ── Snapshots ──────────────────────────────────────────────────────────
