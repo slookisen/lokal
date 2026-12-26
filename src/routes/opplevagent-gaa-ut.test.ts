@@ -38,7 +38,7 @@ export interface TestSummary {
 }
 
 /** The words of routes/opplevagent-gaa-ut-tekster.ts. To approve: move the date in when the owner has answered. */
-const ORD = { antall: 34, sha: "52fcf5effd2898c440d3935a494814f3", godkjent: null as string | null };
+const ORD = { antall: 35, sha: "f08db106b3cd97bbfdde34df5cd9cdfb", godkjent: null as string | null };
 
 const FLAG = "OPPLEVAGENT_GAA_UT_ENABLED";
 const ENV_KEYS = [
@@ -109,6 +109,14 @@ export async function runOpplevagentGaaUtTests(opts: { log?: boolean } = {}): Pr
     e({ slug: "uten-sted", title: "Tur uten sted", fylke: null, kommune: null });
     e({ slug: "nord", title: "Hvalsafari", category: "dyreliv_safari", fylke: "Nordland", kommune: "Andøy", duration_min: 1440 });
     e({ slug: "kokk", title: "Matkurs", category: "mat_drikke", kommune: "Bergen" });
+    // Shown under a shorter address than the stored one: its provider is in no register of organic producers.
+    e({ slug: "okologisk-setertur", title: "Økologisk setertur" }); Object.assign(rader[rader.length - 1], { slug: "setertur", title: "Setertur" });
+    // Two places with one name, and one without a kind.
+    e({ slug: "valer-1", title: "Skogstur", fylke: "Innlandet", kommune: "Våler" });
+    e({ slug: "valer-2", title: "Elvetur", fylke: "Østfold", kommune: "Våler" });
+    e({ slug: "uten-slag", title: "Noe annet", category: null as never, fylke: "Innlandet", kommune: "Lom" });
+    // Where some of them are.
+    for (let i = 0; i < 30; i++) db.prepare("UPDATE experiences SET loc_lat = ?, loc_lon = 5.32, geo_precision = 'address' WHERE slug = ?").run(60.39 + ((i * 7) % 30) / 100, `fjell-${i}`);
     // Not published: on no page.
     e({ slug: "skjult", title: "Skjult tur", verification_status: "pending_verify" }); rader.pop();
 
@@ -151,12 +159,16 @@ export async function runOpplevagentGaaUtTests(opts: { log?: boolean } = {}): Pr
       ["a county, page 2", "/fylke/Vestland?page=2", "= today"],
       ["a county, the nearest first", "/fylke/Vestland?lat=60.39&lng=5.32&sort=distance", "= today"],
       ["a county with one", "/fylke/Nordland", ["nord"]],
+      ["a county with one without a kind", "/fylke/Innlandet", ["innland", "valer-1", "uten-slag"]],
+      ["a name two counties have", "/kommune/Våler", ["valer-1", "valer-2"]],
+      ["a category in a name two counties have", "/kategori/natur_friluft/Våler", ["valer-1", "valer-2"]],
       ["a municipality", "/kommune/Bergen", alle((r) => r.kommune === "Bergen")],
       ["a municipality with one", "/kommune/Andøy", ["nord"]],
       ["a category in a municipality", "/kategori/natur_friluft/Voss", alle((r) => r.kommune === "Voss" && r.category === "natur_friluft")],
       ["the search, empty", "/sok", "= today"],
       ["the search", "/sok?q=fjelltur", "= today"],
       ["the search with a producer", "/sok?q=voss", "= today"],
+      ["the search for one with a shorter address", "/sok?q=setertur", ["setertur"]],
       ["the search in a category first", "/sok?q=bergen&category=kultur_historie", "= today"],
       ["the search with a mark", "/sok?q=bergen&gratis=1", "= today"],
       ["the search without hits", "/sok?q=zzzqqq", []],
@@ -190,14 +202,19 @@ export async function runOpplevagentGaaUtTests(opts: { log?: boolean } = {}): Pr
     const main = (s: string) => s.slice(s.indexOf("<main"), s.indexOf("</main>"));
     const data = (s: string) => (s.match(/<script type="application\/ld\+json"[^>]*>[\s\S]*?<\/script>/g) ?? []).join("\n");
     const tags = (s: string) => (s.match(/<(?:meta|link rel="(?:canonical|alternate|icon|manifest|describedby)|title)\b[^>]*>/g) ?? []).sort().join("\n");
-    const slugs = (s: string) => [...main(s).matchAll(/href="\/opplevelse\/([^"?#]+)"/g)].map((m) => decodeURIComponent(m[1]));
+    const slugs = (s: string) => [...main(s).matchAll(/href="\/opplevelse\/([^"?#']+)"/g)].map((m) => decodeURIComponent(m[1]));
     const once = (l: string[]) => [...new Set(l)];
+    // The map is the one of today, word for word, with its own script and names; the rest is checked without it.
+    const KART = /<div class="lys kartet"><div class="ramme">([\s\S]*?)<\/div><\/div>\n(?=<div class="lys etter">)/;
     const text = (s: string) => s.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ");
     const drawn = new Set([...css.matchAll(/\.([a-z][\w-]*)/gi)].map((m) => m[1]));
     // Names that say what a box is and look like the box itself. The first four belong to today's map and its list.
     const plain = new Set(["fylke-map-list", "map-list", "map-note", "reise-list-approx", "faq-list", "reise", "rf-range", "pos"]);
     pages.forEach(([name, , vil], i) => {
-      const [was, now] = [before[i], after[i]];
+      const was = before[i];
+      const kart = KART.exec(after[i].body)?.[1];
+      ok(kart === undefined ? !was.body.includes('id="fylke-map"') : was.body.includes(kart), `u2: ${name} has the map it has today, or none`, kart?.length);
+      const now = { ...after[i], body: after[i].body.replace(KART, "") };
       ok(now.status === 200 && ["cache-control", "content-type", "x-robots-tag", "vary", "link"].every((h) => now.headers[h] === was.headers[h]), `u2: ${name} answers with the same status and headers`, now.status);
       ok(now.body.startsWith(head(was.body)) && data(now.body) === data(was.body) && tags(now.body) === tags(was.body), `u2: ${name} has the same head and the same structured data`, [data(now.body).length, data(was.body).length]);
       ok(now.body.includes('<main id="main" class="ute"') && (now.body.match(/<h1\b/g) ?? []).length === 1 && now.body.includes('<header class="topp">') && now.body.includes('<footer class="bunn">'), `u2: ${name} has the menu, the footer and one <h1>`);
@@ -229,8 +246,18 @@ export async function runOpplevagentGaaUtTests(opts: { log?: boolean } = {}): Pr
     ok(page("a municipality").includes('href="/kategori/natur_friluft/Bergen"') === before[pages.findIndex((x) => x[0] === "a municipality")].body.includes('href="/kategori/natur_friluft/Bergen"'), "u3: a municipality links to the same category pages as today");
     ok(/data-f="b"[^>]*>Under 300 kroner/.test(page("a category")) && /<li data-f="bv">/.test(page("a category")) && page("a category").includes('aria-pressed="false"'), "u3: the marks over a list, and what they pick");
     ok(!page("a small category").includes("data-f=\"b\" aria") && !page("a small category").includes('class="velg"'), "u3: a short list has no marks");
-    ok(/<span id="antall">35<\/span> opplevelser i 5 kommuner\. Du bestiller hos tilbyderen\./.test(page("a category")), "u3: how many, and in how many municipalities", /<p class="ingress">.*?<\/p>/.exec(page("a category"))?.[0]);
-    ok(page("a county with one").includes('<span id="antall">Én</span> opplevelse. Du bestiller hos tilbyderen.'), "u3: one is one", /<p class="ingress">.*?<\/p>/.exec(page("a county with one"))?.[0]);
+    ok(/>38 opplevelser i 6 kommuner\. Du bestiller hos tilbyderen\.</.test(page("a category")) && />38 opplevelser i 6 kommuner\./.test(page("a category, page 2")), "u3: how many, and in how many municipalities, also on page 2", /<p class="ingress">.*?<\/p>/.exec(page("a category"))?.[0]);
+    ok(page("a county with one").includes('<p class="ingress">Én opplevelse. Du bestiller hos tilbyderen.</p>'), "u3: one is one", /<p class="ingress">.*?<\/p>/.exec(page("a county with one"))?.[0]);
+    ok(page("a category").includes('id="antall" data-en="Én opplevelse. Du bestiller hos tilbyderen." data-flere="{antall} opplevelser. Du bestiller hos tilbyderen."') && !page("a small category").includes('id="antall"'), "u3: what the line over the list says while a mark is on");
+    ok(rad("a name two counties have", "valer-2").includes("Østfold") && rad("a name two counties have", "valer-1").includes("Innlandet") && rad("a category in a name two counties have", "valer-2").includes("Østfold") && !page("a category in a municipality").includes('fakta-l">Vestland'), "u3: a name two counties have: each experience says which", rad("a name two counties have", "valer-2"));
+    ok(/<h2>Andre opplevelser<\/h2>[\s\S]*?uten-slag/.test(page("a county with one without a kind")) && !page("a county with one without a kind").includes("Andre steder"), "u3: an experience without a kind stands last, under its own heading");
+    const naer = page("a county, the nearest first");
+    const km = [...naer.matchAll(/fakta-l">([\d,]+) km/g)].map((m) => Number(m[1].replace(",", ".")));
+    ok(km.length > 5 && km.join() === [...km].sort((a, b) => a - b).join() && />\d+ opplevelser\. Du bestiller/.test(naer), "u3: the nearest first: each says how far, and no number of municipalities is said", [km.slice(0, 5), /<p class="ingress">.*?<\/p>/.exec(naer)?.[0]]);
+    ok(naer.includes('class="geo-note"') && naer.includes('class="sort-toggle"') && page("a county").includes('class="lys kartet"') && page("a county").includes('id="fylke-map"'), "u3: the two lines about the sorting, and the map of a county", [naer.includes("geo-note"), naer.includes("sort-toggle")]);
+    ok((await ask("/reise?from=x oninput=y")).body.includes('value="x oninput=y"') && !/<input type="range"[^>]*oninput/.test((await ask("/reise?from=x oninput=y")).body), "u3: «Langs ruten» keeps what was written, whatever it is");
+    pages.forEach(([name], i) => { if (after[i].body.includes('class="utsyn"')) ok(after[i].body.includes('<p class="bildenote">Bildet er laget på datamaskin</p>'), `u4: ${name} says that the picture is made on a computer`); });
+    ok(after.filter((r) => r.body.includes("bildenote")).length >= 12, "u4: and these are the entrance and the lists");
     ok(page("the search with a producer").includes("<h2>Produsenter</h2>") && page("the search with a producer").includes('href="/kategori/gardssalg/produsent/fossen-bryggeri"'), "u3: the search has the producers first");
     ok(page("the search in a category first").includes("<h2>Treff i Kultur og historie</h2>") && page("the search in a category first").includes('<input type="hidden" name="category" value="kultur_historie">'), "u3: what was asked for first stands first, and is asked for again");
     ok(/href="[^"]*gratis[^"]*" aria-current="true"|aria-current="true">/.test(page("the search with a mark")), "u3: the mark that is on is said to be on");
@@ -252,10 +279,11 @@ export async function runOpplevagentGaaUtTests(opts: { log?: boolean } = {}): Pr
     for (const name of ["a category", "a county", "a municipality", "a small category"]) {
       const deler = page(name).split('<section class="fylke"').slice(1).map((d) => ({ navn: /<h2>([^<]*)<\/h2>/.exec(d)?.[1] ?? "", titler: [...d.matchAll(/<b>([\s\S]*?)<\/b>/g)].map((m) => m[1]) }));
       ok(deler.length > 0 && deler.every((d) => d.titler.length > 0 && d.titler.join("|") === [...d.titler].sort((a, b) => a.localeCompare(b, "nb")).join("|")), `u10: ${name}: each group stands by name`, deler.map((d) => d.titler.slice(0, 4)));
-      if (name === "a category") ok(deler.length === 4 && deler.at(-1)?.navn === "Andre steder" && deler.slice(0, -1).map((d) => d.navn).join() === [...deler.slice(0, -1)].map((d) => d.navn).sort((a, b) => a.localeCompare(b, "nb")).join(), "u10: a category: the counties stand by name", deler.map((d) => d.navn));
+      if (name === "a category") ok(deler.length === 4 && deler[deler.length - 1]?.navn === "Andre steder" && deler.slice(0, -1).map((d) => d.navn).join() === [...deler.slice(0, -1)].map((d) => d.navn).sort((a, b) => a.localeCompare(b, "nb")).join(), "u10: a category: the counties stand by name", deler.map((d) => d.navn));
     }
-    for (const [sted, bilde] of [["Andøy", "ut-dyr"], ["Bergen", "port-annet"]] as const) {
-      const r = (await ask(`/kommune/${sted}`)).body;
+    // A page about a place has the road: a view of a kind could pass for the place.
+    for (const [sted, bilde] of [["/kommune/Andøy", "port-annet"], ["/fylke/Nordland", "port-annet"], ["/kategori/dyreliv_safari", "ut-dyr"]] as const) {
+      const r = (await ask(sted)).body;
       ok(new RegExp(`class="utsyn">[^>]*>?[\\s\\S]{0,400}?/${bilde}[.-]`).test(r) && new RegExp(`rel="preload"[^>]*/${bilde}[.-]`).test(r), `u10: ${sted}: the picture through the gate is ${bilde}, and it is the one that is fetched first`, [/class="utsyn">[\s\S]{0,260}/.exec(r)?.[0], /<link rel="preload"[^>]*>/.exec(r)?.[0]]);
     }
     const { GAA_UT } = require("./opplevagent-gaa-ut-tekster") as typeof import("./opplevagent-gaa-ut-tekster");

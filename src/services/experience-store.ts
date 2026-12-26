@@ -1106,11 +1106,15 @@ export function listPublishedExperiences(
 export type GaaUtRow = Pick<ExperienceCardRow, "slug" | "title" | "title_no" | "category" | "fylke" | "kommune" | "duration_min" | "price_from" | "price_band">
   & { duration_max: number | null; price_unit: string | null; season: string[] };
 
-/** Every published experience that matches, or those with these slugs: the same gate as listPublishedExperiences(), without its limit of 100. */
+/** Every published experience that matches, or those with these public slugs: the same gate as listPublishedExperiences(), without its limit of 100. */
 export function listGaaUtRows(which: BrowseFilter | { slugs: readonly string[] }): GaaUtRow[] {
   const db = getDb(VERTICAL);
   const { sql, params } = browseWhere("slugs" in which ? {} : which);
-  if ("slugs" in which) params.slugs = JSON.stringify(which.slugs);
+  if ("slugs" in which) {
+    // The pages know the public slug; the stored one can have an organic word more (experience-organic-public.ts).
+    const stored = db.prepare("SELECT 1 FROM experiences WHERE slug = ?");
+    params.slugs = JSON.stringify(which.slugs.flatMap((s) => (stored.get(s) ? [s] : storedSlugsForPublicSlug(s, db))));
+  }
   const rows = db
     .prepare(
       `SELECT e.provider_id AS provider_id, e.slug AS slug, e.title AS title, e.title_no AS title_no, e.category AS category, e.fylke AS fylke, e.kommune AS kommune,

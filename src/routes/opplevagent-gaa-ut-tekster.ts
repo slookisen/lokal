@@ -38,8 +38,9 @@ export const GAA_UT = {
   andreSteder: "Andre steder",
   velgFylke: "Velg fylke",
   velgSlag: "Velg hva du har lyst til",
+  bildet: "Bildet er laget på datamaskin",
   /** On «Slik rangerer vi», under «I lister uten søk»: the order these lists have. In place of the words of today, while the switch is on. */
-  rangering: "På siden med alle opplevelser kommer de vi er sikrest på opplysningene til, først, og deretter sorteres de etter tittel. På siden til en kategori, et fylke eller en kommune står opplevelsene i alfabetisk rekkefølge. Er de fra flere fylker eller av flere slag, står hver gruppe for seg. På sidene for fylke og kommune kan du velge «Nærmest deg først». Da sorteres de etter avstand.",
+  rangering: "På siden med alle opplevelser, og på side 2 og videre i de andre listene, kommer de vi er sikrest på opplysningene til, først, og deretter sorteres de etter tittel. På første side til en kategori, et fylke eller en kommune står alle opplevelsene i alfabetisk rekkefølge. Er de fra flere fylker eller av flere slag, står hver gruppe for seg. På sidene for fylke og kommune kan du velge «Nærmest deg først». Da sorteres de etter avstand.",
 } as const;
 
 /** Words the site has today, said on these pages too. */

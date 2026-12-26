@@ -79,7 +79,7 @@ if (merker.length) {
       n += k;
     }
     $(".ingen", liste).hidden = n > 0;
-    antall.textContent = f.length ? String(n) : alle;
+    antall.textContent = !f.length ? alle : n === 1 ? antall.dataset.en : antall.dataset.flere.replace("{antall}", n);
   };
   for (const b of merker) b.addEventListener("click", () => { b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true"); snevre(); });
 }
