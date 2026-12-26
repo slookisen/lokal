@@ -458,6 +458,28 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       wide("f1-w3", "Rogaland", ["egg egersund", "egg stavanger"], ["egg hamar"]);
       wide("f1-w4", "Lofoten", ["fisk svolvær", "fisk bergen"], []);
       wide("f1-w5", "Trøndelag", ["ost røros"], ["egg oslo"]);
+      // The neighbouring fylke is near; one that is all far away is another place (third review of lokal#1949).
+      const border = (id: string, city: string, lat: number, lng: number, stand: string[], go: string[]) => {
+        at(id, "Gården", city, lat, lng, []);
+        judge(id, stand, go);
+        at(`${id}-u`, "Gården", city, null, null, []); // the same town without a coordinate of its own
+        judge(`${id}-u`, stand, go);
+      };
+      border("f1-n1", "Oslo", 59.91, 10.75, ["honning akershus", "honning oslo", "honning østfold", "mat østlandet"], ["honning agder", "honning vestland", "fisk nordland", "mat vestlandet", "fisk nord-norge"]);
+      border("f1-n2", "Larvik", 59.05, 10.03, ["honning telemark", "honning vestfold", "mat sørlandet"], ["honning trøndelag", "fisk rogaland"]);
+      border("f1-n3", "Porsgrunn", 59.14, 9.66, ["honning vestfold", "honning telemark"], ["honning innlandet", "fisk nordland"]);
+      border("f1-n4", "Kragerø", 58.87, 9.41, ["fisk agder", "fisk telemark"], ["fisk vestland", "fisk troms"]);
+      // Beside a town, the neighbouring fylke only says where the town is; the town decides.
+      border("f1-n5", "Oslo", 59.91, 10.75, ["honning ås akershus", "honning lillestrøm, akershus", "honning trysil, oslo"], ["honning trysil", "honning trysil, innlandet"]);
+      border("f1-n6", "Tønsberg", 59.27, 10.41, ["reko buskerud", "reko telemark"], ["reko gol", "reko gol buskerud"]);
+      border("f1-n7", "Kragerø", 58.87, 9.41, ["fisk risør agder"], ["fisk farsund agder"]);
+      border("f1-n10", "Arendal", 58.46, 8.77, ["fisk farsund agder", "fisk agder"], ["fisk farsund"]); // its own fylke still counts
+      // A merged fylke or a landsdel is near when one of its fylker is, and far when all are.
+      border("f1-n8", "Kristiansand", 58.15, 8.0, ["mat vestlandet", "mat rogaland"], ["mat møre og romsdal", "mat viken"]);
+      border("f1-n9", "Drammen", 59.74, 10.2, ["mat viken", "mat vestfold og telemark"], ["mat troms og finnmark"]);
+      // Only a fylke is known: measured from that fylke.
+      wide("f1-w6", "Telemark", ["honning agder", "honning vestfold"], ["fisk nordland", "fisk finnmark"]);
+
       // A name that is two towns, with a producer in the other one.
       at("f1-h1", "Nordfisk", "Herøy", 65.97, 12.29, []);
       at("f1-h2", "Sørfisk", "Herøy", 62.32, 5.75, []);
