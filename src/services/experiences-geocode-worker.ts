@@ -62,6 +62,8 @@ export const EXPERIENCES_BBOX_REPAIR_JOB = "experiences-geocode-bbox-repair";
 export const EXPERIENCES_BBOX_REPAIR_MIN_INTERVAL_HOURS = 24;
 
 const VERTICAL = "experiences";
+/** Between two rows in Step F, as geocodeOne() waits between its own calls. */
+const KARTVERKET_PAUSE_MS = 350;
 
 // ── Fase 1b — is this free text actually an address? ─────────────────
 // dev-request 2026-07-25-reisesok-korridor-discovery-og-naerhetssok.
@@ -377,6 +379,9 @@ export type KartverketAddressHit = {
    */
   nummer: number | null;
   bokstav: string | null;
+  /** «Storgata» and «BODØ», for a caller that checks that the answer is the street and the kommune it asked for. */
+  adressenavn: string | null;
+  kommunenavn: string | null;
 };
 
 type RawKartverketAdresseResponse = {
@@ -387,6 +392,8 @@ type RawKartverketAdresseResponse = {
     poststed?: string | null;
     nummer?: number | null;
     bokstav?: string | null;
+    adressenavn?: string | null;
+    kommunenavn?: string | null;
   }>;
 };
 
@@ -404,6 +411,8 @@ function parseKartverketAddressHits(data: RawKartverketAdresseResponse): Kartver
       poststed: typeof a?.poststed === "string" ? a.poststed : null,
       nummer: typeof a?.nummer === "number" ? a.nummer : null,
       bokstav: typeof a?.bokstav === "string" ? a.bokstav : null,
+      adressenavn: typeof a?.adressenavn === "string" ? a.adressenavn : null,
+      kommunenavn: typeof a?.kommunenavn === "string" ? a.kommunenavn : null,
     });
   }
   return hits;
@@ -556,6 +565,52 @@ async function resolveMissingPostnummerViaKommune(
   const freeText = await queryKartverketFreeTextAddress(`${street}, ${kommune}`, fetchImpl);
   return pickUnambiguousKartverketHit(freeText.hits, street);
 }
+
+/** «KARASJOHKA - KARASJOK» is one kommune with two names: each of them, in lower case. */
+export function kommuneNames(s: string | null | undefined): string[] {
+  return (s ?? "").toLowerCase().split(/\s+[-–/]\s+|\//).map((x) => x.trim()).filter(Boolean);
+}
+
+/**
+ * Step F's look-up. With a postnummer (as good as always, see
+ * parseAddressLike), the answer must be that street, that number, that
+ * postnummer and the row's own kommune. The API's text search alone is not
+ * enough: «Olavs gate 5» gives St. Olavs gate 5, and a number the street does
+ * not have gives the ones that begin like it.
+ */
+async function findMeetingPoint(
+  address: { street: string; postnummer: string | null },
+  kommune: string | null,
+  fetchImpl: typeof fetch
+): Promise<KommuneDisambiguationResult> {
+  const { street, postnummer } = address;
+  if (!postnummer) return kommune ? resolveMissingPostnummerViaKommune(street, kommune, fetchImpl) : { status: "no_match" };
+  const number = parseTargetHouseNumber(street);
+  if (!number) return { status: "no_match" };
+  const { hits } = await fetchKartverketAddressHits(
+    `${KARTVERKET_ADRESSE_BASE}?sok=${encodeURIComponent(street)}&nummer=${number.nummer}&postnummer=${postnummer}&treffPerSide=50&utkoordsys=4258`,
+    fetchImpl
+  );
+  const plain = (s: string | null) => (s ?? "").toLowerCase().replace(/[.'’-]/g, " ").replace(/\s+/g, " ").trim();
+  const name = plain(street.trim().replace(/\s*\d{1,4}\s?[A-Za-z]?$/, ""));
+  const own = kommuneNames(kommune);
+  return pickUnambiguousKartverketHit(
+    hits.filter((h) =>
+      plain(h.adressenavn) === name && h.postnummer === postnummer &&
+      (own.length === 0 || kommuneNames(h.kommunenavn).some((n) => own.includes(n)))),
+    street
+  );
+}
+
+/**
+ * True for a row whose `meeting_point` is a whole street address with its
+ * source on record (experience-meeting-point-fact.ts): the place the provider
+ * sends guests to. It goes before the provider's own address, which can be an
+ * office somewhere else: Steps B and E leave the row alone, Step F looks it up.
+ */
+const GUEST_ADDRESS_SQL = `COALESCE(e.meeting_point GLOB '*[0-9A-Za-z], [0-9][0-9][0-9][0-9] *'
+              AND CASE WHEN json_valid(e.content_field_evidence)
+                       THEN json_extract(e.content_field_evidence, '$.meeting_point') END IS NOT NULL, 0)`;
 
 // ─── Step A's provider ladder (Geokoding fase 1, 2026-12-06) ─────────────
 
@@ -1054,6 +1109,7 @@ export async function experiencesGeocodeTick(
           WHERE e.loc_lat IS NULL
             AND e.geo_precision IS NULL
             AND e.provider_id IS NOT NULL
+            AND NOT ${GUEST_ADDRESS_SQL}
             AND p.lat IS NOT NULL
             AND p.lon IS NOT NULL
             AND p.geocode_confidence IS NOT NULL
@@ -1169,6 +1225,7 @@ export async function experiencesGeocodeTick(
            FROM experiences e
            JOIN experience_providers p ON p.id = e.provider_id
           WHERE e.geo_precision = 'kommune'
+            AND NOT ${GUEST_ADDRESS_SQL}
             AND p.lat IS NOT NULL
             AND p.lon IS NOT NULL
             AND p.geocode_confidence IS NOT NULL
@@ -1221,16 +1278,20 @@ export async function experiencesGeocodeTick(
   // reason as the agents worker: datetime('now') is 1-second granular and a
   // whole batch would collapse to one value, restoring the `id` tiebreaker and
   // with it the original defect.
+  //
+  // An address the provider gives guests, with its source (GUEST_ADDRESS_SQL),
+  // is taken whatever the provider's own address is. A self-registered sole
+  // trader's address stays private until the owner confirms it, as in B and E.
   const meetingPointRows = db
     .prepare(
-      `SELECT e.id AS id, e.meeting_point AS meeting_point, e.kommune AS kommune,
-              p.poststed AS poststed
+      `SELECT e.id AS id, e.meeting_point AS meeting_point, e.kommune AS kommune, e.geo_precision AS geo_precision
          FROM experiences e
          LEFT JOIN experience_providers p ON p.id = e.provider_id
-        WHERE e.geo_precision = 'kommune'
-          AND e.meeting_point IS NOT NULL
+        WHERE e.meeting_point IS NOT NULL
           AND e.meeting_point <> ''
-          AND (p.id IS NULL OR p.adresse IS NULL OR p.adresse = '')
+          AND NOT ${gardssalgEnkAddressHiddenSql("p")}
+          AND ((e.geo_precision = 'kommune' AND (p.id IS NULL OR p.adresse IS NULL OR p.adresse = ''))
+            OR (e.geo_precision IN ('kommune', 'sted') AND ${GUEST_ADDRESS_SQL}))
         ORDER BY (e.meeting_point_geocode_attempted_at IS NOT NULL),
                  e.meeting_point_geocode_attempted_at ASC,
                  e.id ASC
@@ -1240,14 +1301,14 @@ export async function experiencesGeocodeTick(
     id: string;
     meeting_point: string | null;
     kommune: string | null;
-    poststed: string | null;
+    geo_precision: string;
   }>;
 
   const upgradeFromMeetingPoint = db.prepare(
     `UPDATE experiences
         SET loc_lat = ?, loc_lon = ?, geo_precision = 'address',
             meeting_point_geocode_attempted_at = ?, updated_at = datetime('now')
-      WHERE id = ? AND geo_precision = 'kommune'`
+      WHERE id = ? AND geo_precision = ?`
   );
   const stampMeetingPointAttempt = db.prepare(
     `UPDATE experiences SET meeting_point_geocode_attempted_at = ? WHERE id = ?`
@@ -1272,18 +1333,14 @@ export async function experiencesGeocodeTick(
         stampAttempt(row.id);
         continue;
       }
-      const result = await geocodeOne(
-        parsed.street,
-        parsed.postnummer ?? "",
-        row.poststed ?? row.kommune ?? "",
-        deps
-      );
-      if (result.confidence === "no_match") {
+      const result = await findMeetingPoint(parsed, row.kommune, deps.fetchImpl ?? fetch);
+      await (deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(KARTVERKET_PAUSE_MS);
+      if (result.status !== "hit") {
         stats.meeting_point_no_match++;
         stampAttempt(row.id);
         continue;
       }
-      upgradeFromMeetingPoint.run(result.lat, result.lng, nextAttemptStamp(), row.id);
+      upgradeFromMeetingPoint.run(result.lat, result.lng, nextAttemptStamp(), row.id, row.geo_precision);
       stats.experiences_upgraded_to_address++;
       stats.experiences_upgraded_from_meeting_point++;
     } catch (err) {

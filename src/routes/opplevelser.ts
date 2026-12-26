@@ -41999,6 +41999,8 @@ router.post("/admin/experience-orgnr-job-run", requireAdmin, async (req: Request
 
 import { nameSimilarity } from "../services/name-matcher";
 import { getExperienceFactsProposalsStatus } from "../services/experience-facts-proposals-job";
+import { addressHints, experienceMeetingPointFactEnabled, sendsGuestsTo, textWithBlocks, validateMeetingPointAddress } from "../services/experience-meeting-point-fact";
+import { gardssalgEnkAddressHidden } from "../services/gardssalg-enk-address";
 import { wantsStoredTopUp, notInClause, mergeSample } from "./recently-enriched-sample";
 import { describeJudgeHttpError } from "../services/judge-error-body";
 import { findExpiredHold } from "../services/expired-address-hold";
@@ -42080,7 +42082,7 @@ const EXPERIENCE_FACTS_TITLE_NO_ENGLISH_WORDS = new Set([
   "tasting", "experience", "guided", "brewery", "farm", "tour", "tours",
 ]);
 
-export type ExperienceFactField = "min_age" | "group_min" | "group_max" | "age_suitability" | "languages" | "title_no";
+export type ExperienceFactField = "min_age" | "group_min" | "group_max" | "age_suitability" | "languages" | "title_no" | "meeting_point";
 
 /** The stored row as the validators and gates see it. */
 type ExperienceFactsRow = {
@@ -42092,6 +42094,13 @@ type ExperienceFactsRow = {
   group_max: number | null;
   age_suitability: string | null;
   languages: string | null;
+  meeting_point: string | null;
+  kommune: string | null;
+  fylke: string | null;
+  geo_precision: string | null;
+  provider_origin: string | null;
+  provider_organisasjonsform: string | null;
+  provider_visit_address_confirmed_at: string | null;
   category: string | null;
   content_source: string | null;
   content_field_evidence: string | null;
@@ -42108,7 +42117,10 @@ type ExperienceFactsRow = {
 const EXPERIENCE_FACTS_SELECT_COLUMNS =
   `e.id AS id, e.title AS title, e.title_no AS title_no, e.min_age AS min_age,
    e.group_min AS group_min, e.group_max AS group_max, e.age_suitability AS age_suitability,
-   e.languages AS languages, e.category AS category, e.content_source AS content_source,
+   e.languages AS languages, e.meeting_point AS meeting_point, e.kommune AS kommune, e.fylke AS fylke, e.geo_precision AS geo_precision,
+   p.origin AS provider_origin, p.organisasjonsform AS provider_organisasjonsform,
+   p.visit_address_confirmed_at AS provider_visit_address_confirmed_at,
+   e.category AS category, e.content_source AS content_source,
    e.content_field_evidence AS content_field_evidence, e.source_page_url AS source_page_url,
    e.provider_id AS provider_id, p.hjemmeside AS provider_hjemmeside,
    p.field_provenance AS provider_field_provenance, p.content_source AS provider_content_source,
@@ -42249,12 +42261,21 @@ export const FACT_VALIDATORS: Readonly<Record<ExperienceFactField, FactValidator
       return { ok: true, stored: t };
     },
   },
+  // «Gå ut», slice U5 (A2A dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser).
+  meeting_point: {
+    column: "meeting_point",
+    validate: (value, ctx) => validateMeetingPointAddress(value, ctx.excerpt, ctx.row),
+  },
 };
 
-const EXPERIENCE_FACT_FIELDS = Object.keys(FACT_VALIDATORS) as ExperienceFactField[];
+/** The fields in use: `meeting_point` only behind its own switch. */
+function experienceFactFields(): ExperienceFactField[] {
+  const all = Object.keys(FACT_VALIDATORS) as ExperienceFactField[];
+  return experienceMeetingPointFactEnabled() ? all : all.filter((f) => f !== "meeting_point");
+}
 
 function isExperienceFactField(f: string): f is ExperienceFactField {
-  return Object.prototype.hasOwnProperty.call(FACT_VALIDATORS, f);
+  return (experienceFactFields() as string[]).includes(f);
 }
 
 type ExperienceFactsItem = { id: string; field: string; value: unknown; excerpt: unknown; source_url: unknown };
@@ -42288,7 +42309,15 @@ function experienceFactsRowRejectReason(row: ExperienceFactsRow | undefined, fie
     provider: { producer_type: row.provider_producer_type, rfb_seed_source: row.provider_rfb_seed_source },
     category: row.category,
   });
-  if (!inScope) return "out_of_scope";
+  // The address of an experience is asked for in the whole published catalogue:
+  // «Gå ut» shows all of it. The other facts keep the 2026-09-18 scope rule.
+  if (!inScope && field !== "meeting_point") return "out_of_scope";
+  // A row that stands at an exact position keeps it: the page must not say one place and show another.
+  if (field === "meeting_point" && row.geo_precision !== "kommune" && row.geo_precision !== "sted") return row.geo_precision === "address" ? "position_already_exact" : "position_not_set";
+  // The owner's own address, until they say it is where guests come.
+  if (field === "meeting_point" && gardssalgEnkAddressHidden({
+    origin: row.provider_origin, organisasjonsform: row.provider_organisasjonsform, visit_address_confirmed_at: row.provider_visit_address_confirmed_at,
+  })) return "address_private";
   if (Number(row.facts_published) !== 1) return "not_published";
   if (isExperienceOwnerLocked(row)) return "owner_locked";
   if (row.provider_id && isGardssalgFieldOwnerLocked({ content_source: row.provider_content_source, field_provenance: row.provider_field_provenance }, field)) {
@@ -42376,7 +42405,7 @@ export async function applyExperienceFactsProposals(
   const reject = (it: ExperienceFactsItem, reason: string): void => {
     results.push({ id: it.id, field: it.field, result: "rejected", reason });
   };
-  const pageCache = new Map<string, Promise<{ ok: true; text: string; finalUrl: string } | { ok: false; reason: string }>>();
+  const pageCache = new Map<string, Promise<{ ok: true; text: string; html: string; finalUrl: string } | { ok: false; reason: string }>>();
   const fetchSourceText = (url: string, hjemmeside: string) => {
     let p = pageCache.get(url);
     if (!p) {
@@ -42384,7 +42413,7 @@ export async function applyExperienceFactsProposals(
         const r = await crFetchPage(url, opts.fetchImpl);
         if (!r.ok) return { ok: false as const, reason: `fetch_failed:${r.reason}` };
         if (expDcUrlHost(r.finalUrl || url) !== expDcUrlHost(hjemmeside)) return { ok: false as const, reason: "redirected_off_host" };
-        return { ok: true as const, text: gardssalgVisitNormalise(extractVisibleText(r.html)), finalUrl: r.finalUrl || url };
+        return { ok: true as const, text: gardssalgVisitNormalise(extractVisibleText(r.html)), html: r.html, finalUrl: r.finalUrl || url };
       })().catch((e: any) => ({ ok: false as const, reason: `fetch_error:${String(e?.message ?? e).slice(0, 80)}` }));
       pageCache.set(url, p);
     }
@@ -42420,6 +42449,7 @@ export async function applyExperienceFactsProposals(
     const page = await fetchSourceText(sourceUrl, hjemmeside);
     if (!page.ok) { reject(item, page.reason); continue; }
     if (!page.text.includes(gardssalgVisitNormalise(excerpt))) { reject(item, "evidence_not_found"); continue; }
+    if (field === "meeting_point" && !sendsGuestsTo(String(v.stored), textWithBlocks(page.html))) { reject(item, "not_given_as_the_place_to_meet"); continue; }
 
     const result: ExperienceFactsWriteResult = { id: item.id, field, result: dryRun ? "would_write" : "written" };
     results.push(result);
@@ -42497,20 +42527,29 @@ function resolveExperienceFactsCandidatesBudgets(env: Record<string, string | un
 // be written). Ordered by id; `after_id` pages through (`next_after_id`).
 // Each row carries the page text the server will check excerpts against.
 // Nothing is written or stamped here.
+//
+// `?field=meeting_point` (with its switch on) lists the rows of the whole
+// published catalogue that have no exact position, and gives the places in the
+// page that look like an address (`address_hints`) instead of the page text:
+// an address mostly stands in the footer, after the text's cap.
 router.get("/admin/experience-facts-candidates", requireAdmin, async (req: Request, res: Response) => {
   const rawLimit = parseInt(String(req.query?.limit ?? ""), 10);
   const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(EXPERIENCE_FACTS_CANDIDATES_MAX_LIMIT, rawLimit) : EXPERIENCE_FACTS_CANDIDATES_DEFAULT_LIMIT;
   const afterId = typeof req.query?.after_id === "string" ? req.query.after_id.slice(0, 200) : "";
   const db = getExpDb("experiences");
   const fetchImpl = (req.app?.get?.("experienceFactsFetchImpl") as typeof fetch | undefined) ?? undefined;
-  const anyEmpty = EXPERIENCE_FACT_FIELDS.map((c) => `(e.${c} IS NULL OR TRIM(CAST(e.${c} AS TEXT)) IN ('', 'null', '[]'))`).join(" OR ");
+  const fields = experienceFactFields();
+  const only = req.query?.field === "meeting_point" && fields.includes("meeting_point");
+  // The usual list is the same with the switch on: six fields, asked for with the page text.
+  const asked: ExperienceFactField[] = only ? ["meeting_point"] : fields.filter((f) => f !== "meeting_point");
+  const anyEmpty = asked.map((c) => `(e.${c} IS NULL OR TRIM(CAST(e.${c} AS TEXT)) IN ('', 'null', '[]'))`).join(" OR ");
   const scanned = db
     .prepare(
       `SELECT ${EXPERIENCE_FACTS_SELECT_COLUMNS}
          FROM experiences e
          LEFT JOIN experience_providers p ON p.id = e.provider_id
         WHERE ${PUBLISH_GATE_SQL}
-          AND ${experienceInScopeSql("e.category", "e.provider_id")}
+          AND ${only ? "e.geo_precision IN ('kommune', 'sted')" : experienceInScopeSql("e.category", "e.provider_id")}
           AND (e.content_source IS NULL OR e.content_source NOT IN ('manual','claim'))
           AND (${anyEmpty})
           AND e.id > ?
@@ -42520,7 +42559,7 @@ router.get("/admin/experience-facts-candidates", requireAdmin, async (req: Reque
     .all(afterId) as ExperienceFactsRow[];
   const eligible: Array<{ row: ExperienceFactsRow; empty: ExperienceFactField[] }> = [];
   for (const row of scanned) {
-    const empty = EXPERIENCE_FACT_FIELDS.filter((f) => experienceFactsRowRejectReason(row, f) === null);
+    const empty = asked.filter((f) => experienceFactsRowRejectReason(row, f) === null);
     if (empty.length === 0) continue;
     if (experienceFactsSourceRejectReason(row)) continue;
     eligible.push({ row, empty });
@@ -42539,6 +42578,8 @@ router.get("/admin/experience-facts-candidates", requireAdmin, async (req: Reque
     fetch_reason?: string;
     final_url?: string;
     page_text?: string;
+    kommune?: string | null;
+    address_hints?: string[];
   };
   const items: Item[] = [];
   const startedAt = Date.now();
@@ -42547,7 +42588,7 @@ router.get("/admin/experience-facts-candidates", requireAdmin, async (req: Reque
   const ROW_TIMEOUT = Symbol("row_timeout");
   const one = async ({ row, empty }: { row: ExperienceFactsRow; empty: ExperienceFactField[] }): Promise<void> => {
     const current: Partial<Record<ExperienceFactField, unknown>> = {};
-    for (const f of EXPERIENCE_FACT_FIELDS) if (!empty.includes(f)) current[f] = row[f];
+    for (const f of asked) if (!empty.includes(f)) current[f] = row[f];
     const sourceUrl = experienceFactsDefaultSourceUrl(row);
     const base = {
       id: row.id, title: row.title, title_no: row.title_no, provider_id: row.provider_id,
@@ -42562,7 +42603,8 @@ router.get("/admin/experience-facts-candidates", requireAdmin, async (req: Reque
       if (timer) clearTimeout(timer);
       if (raced === ROW_TIMEOUT) { items.push({ ...base, fetch_ok: false, fetch_reason: `time_budget:row>${perRowMs}ms` }); return; }
       if (!raced.ok) { items.push({ ...base, fetch_ok: false, fetch_reason: `fetch_failed:${raced.reason}` }); return; }
-      items.push({ ...base, fetch_ok: true, final_url: raced.finalUrl, page_text: extractVisibleText(raced.html).slice(0, EXPERIENCE_FACTS_PAGE_TEXT_CAP) });
+      const text = extractVisibleText(raced.html);
+      items.push({ ...base, fetch_ok: true, final_url: raced.finalUrl, ...(only ? { kommune: row.kommune, address_hints: addressHints(text) } : { page_text: text.slice(0, EXPERIENCE_FACTS_PAGE_TEXT_CAP) }) });
     } catch (e: any) {
       items.push({ ...base, fetch_ok: false, fetch_reason: `fetch_error:${String(e?.message ?? e).slice(0, 80)}` });
     }
@@ -42586,7 +42628,7 @@ router.get("/admin/experience-facts-candidates", requireAdmin, async (req: Reque
     time_budget_ms: budgetMs,
     per_row_timeout_ms: perRowMs,
     rules: {
-      fields: EXPERIENCE_FACT_FIELDS,
+      fields: asked,
       max_items_per_write: EXPERIENCE_FACTS_WRITE_MAX_ITEMS,
       max_source_fetches_per_write: EXPERIENCE_FACTS_WRITE_MAX_SOURCE_FETCHES,
       excerpt_min_chars: EXPERIENCE_FACTS_EXCERPT_MIN_CHARS,
