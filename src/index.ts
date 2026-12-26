@@ -38,7 +38,6 @@ import producerRoutes from "./routes/producer";
 import consumerRoutes from "./routes/consumer";
 import consumerKeysRoutes from "./routes/consumer-keys";
 import { consumerIdentity } from "./middleware/consumer-identity";
-import scanRoutes from "./routes/scan";
 import a2aRoutes from "./routes/a2a";
 import reservationRoutes from "./routes/reservation";
 import marketplaceRoutes from "./routes/marketplace";
@@ -849,8 +848,6 @@ app.use("/api/track", contactTrackingRoutes);
 app.use("/api/track", profileClickTrackRouter);
 app.use("/ut", contactRedirectRouter);
 app.use("/api/producers", producerRoutes);
-app.use("/api/producers", scanRoutes);
-app.use("/api/products", scanRoutes);
 app.use("/api", consumerRoutes);
 // dev-request 2026-07-13-agent-identity-usage-ledger, slice 1: self-service
 // consumer API-key issuance/revoke/erase. POST /api/keys is additionally
