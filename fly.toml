@@ -622,6 +622,36 @@ primary_region = 'arn'
   # No database change.
   DENTAL_DESIGN_V2_ENABLED = '1'
   DENTAL_FOR_KLINIKKER_ENABLED = '1'
+  # «Bank på», the new pages of Opplevagent for those who make drinks and those
+  # who want to visit them (A2A dev-request 2026-12-25-opplevagent-bank-paa-
+  # forside-produsentside-og-besoksside). The 422 texts and the 18 sentences in
+  # the films were approved word for word by Daniel on 2026-12-25
+  # (routes/opplevagent-bankpaa-tekster.test.ts holds them, and fails if a
+  # switch is on while one of them waits).
+  #   OPPLEVAGENT_FORSIDE_V3_ENABLED        «/» in Norwegian: every producer
+  #     behind a door that opens to the profile. Replaces the front page of
+  #     OPPLEVAGENT_FORSIDE_V2_ENABLED on «/»; that switch must stay on: /en
+  #     and the guide are still its. Also adds the approved sentences about
+  #     the doors to /slik-rangerer-vi.
+  #   OPPLEVAGENT_FOR_PRODUSENTER_ENABLED   /for-produsenter, with an invented
+  #     place on /for-produsenter/eksempel (404 before), and the address in the
+  #     sitemap.
+  #   OPPLEVAGENT_PROFIL_V2_ENABLED         the producers' profiles, with the
+  #     same facts and the same form as before.
+  #   OPPLEVAGENT_HANDVERKSFILM_ENABLED     three films about the craft, 39 to
+  #     42 seconds, on the front page and on /for-produsenter with its example,
+  #     fetched only when somebody presses.
+  # Titles, descriptions, canonical, structured data, llms.txt, the agent card,
+  # the API, MCP and A2A are as before. On for '1' or 'true', read per call
+  # (services/opplevagent-bankpaa-flags.ts). A Fly secret with the same name
+  # overrides a line. Rollback of one: set it to 'false' or remove the line;
+  # those pages are byte for byte as before on the next deploy, but
+  # /slik-rangerer-vi keeps 26 December 2026 as its day (it stands in
+  # routes/slik-rangerer-vi.ts). No database change.
+  OPPLEVAGENT_FORSIDE_V3_ENABLED = '1'
+  OPPLEVAGENT_FOR_PRODUSENTER_ENABLED = '1'
+  OPPLEVAGENT_PROFIL_V2_ENABLED = '1'
+  OPPLEVAGENT_HANDVERKSFILM_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'
