@@ -58693,3 +58693,20 @@ runSerial(async () => {
     failures.push("paraply: unexpected error: " + String(err?.message || err));
   }
 });
+
+// T18a (automatic confirmation of a new order, ORDER_AUTO_CONFIRM_ENABLED, dev-request
+// 2026-10-30-rfb-eierportal-testrunde-1) — own in-memory DB.
+runSerial(async () => {
+  console.log("\n── order-auto-confirm: automatic confirmation of new orders ──");
+  try {
+    const { runOrderAutoConfirmTests } = require("../src/services/order-auto-confirm.test") as typeof import("../src/services/order-auto-confirm.test");
+    const r = await runOrderAutoConfirmTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("order-auto-confirm: " + f);
+    console.log(`  order-auto-confirm: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("order-auto-confirm: unexpected error: " + String(err?.message || err));
+  }
+});
