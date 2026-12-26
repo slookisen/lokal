@@ -40,16 +40,21 @@ interface Answer { status: number; html: string; head: http.IncomingHttpHeaders 
 
 const LETTERS: Record<string, string> = { lt: "<", gt: ">", quot: '"', nbsp: " ", mdash: "—", ndash: "–", middot: "·", hellip: "…", laquo: "«", raquo: "»", copy: "©", amp: "&" };
 const letters = (s: string): string => s.replace(/&#(x?)([\da-f]+);/gi, (_, x, n) => String.fromCodePoint(parseInt(n, x ? 16 : 10))).replace(/&(\w+);/g, (m, k) => LETTERS[k] ?? m);
-const tight = (s: string): string => letters(s).replace(/\s+/g, "");
+export const tight = (s: string): string => letters(s).replace(/\s+/g, "");
 /** What a reader sees of it, and that without the menu and the foot, which are the site's own. */
-const whole = (h: string): string => h.replace(/<head[\s\S]*?<\/head>|<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<!--[\s\S]*?-->/g, " ");
-const middle = (h: string): string => whole(h).replace(/<nav class="nav"[\s\S]*?<\/nav>|<footer[\s\S]*<\/footer>/g, " ");
-const sentences = (part: string): string[] => part.split(/<[^>]+>/).map((s) => letters(s).replace(/\s+/g, " ").trim()).filter(Boolean);
-const links = (part: string): string[] => [...part.matchAll(/<a [^>]*href="([^"]+)"/g)].map((m) => letters(m[1]));
+export const whole = (h: string): string => h.replace(/<head[\s\S]*?<\/head>|<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<!--[\s\S]*?-->/g, " ");
+export const middle = (h: string): string => whole(h).replace(/<nav class="nav"[\s\S]*?<\/nav>|<footer[\s\S]*<\/footer>/g, " ");
+export const sentences = (part: string): string[] => part.split(/<[^>]+>/).map((s) => letters(s).replace(/\s+/g, " ").trim()).filter(Boolean);
+export const links = (part: string): string[] => [...part.matchAll(/<a [^>]*href="([^"]+)"/g)].map((m) => letters(m[1]));
 /** Forms, fields and buttons, but not how they look, and without the key of a claim: it is new every time. */
-const forms = (h: string): string => (middle(h).match(/<(?:form|input|button|textarea)\b[^>]*>/g) ?? []).filter((t) => !/id="v3-/.test(t)).map((t) => t.replace(/ (?:class|style)="[^"]*"/g, "")).join("");
-const inHead = (h: string, tag: RegExp): string => (/<head>[\s\S]*?<\/head>/.exec(h)?.[0].match(tag) ?? []).join();
-const isNew = (h: string): boolean => (h.match(/id="v3"/g) ?? []).length === 1 && /sd2-/.test(h);
+export const forms = (h: string): string => (middle(h).match(/<(?:form|input|button|textarea)\b[^>]*>/g) ?? []).filter((t) => !/id="v3-/.test(t)).map((t) => t.replace(/ (?:class|style)="[^"]*"/g, "")).join("");
+export const inHead = (h: string, tag: RegExp): string => (/<head>[\s\S]*?<\/head>/.exec(h)?.[0].match(tag) ?? []).join();
+export const isNew = (h: string): boolean => (h.match(/id="v3"/g) ?? []).length === 1 && /sd2-/.test(h);
+/** What a page with a key in its address must not have in the head. */
+export const TOLD = /<link rel="(?:canonical|alternate|manifest)"|property="og:|name="twitter:|application\/ld\+json|serviceWorker|install-prompt/;
+/** The page's own words, once each and in order: without the mark at the top of the old one, and what the new frame says itself. */
+const FRAME = ["Rett fra", "Bonden", "Rett fra Bonden", "Hjem", "/", "Høydedata: U.S. Geological Survey og NOAA, via Terrain Tiles. Kyst og grenser: Natural Earth."];
+export const told = (h: string): string => tight(sentences(middle(h)).filter((s) => !FRAME.includes(s)).join(""));
 
 export async function runRfbSmasiderV2Tests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
@@ -169,7 +174,6 @@ export async function runRfbSmasiderV2Tests(opts: { log?: boolean } = {}): Promi
       ok(ALL.every((p) => letters(inHead(on[p].html, tag)) === letters(inHead(off[p].html, tag))), `m2c: the same ${name}`, ALL.filter((p) => letters(inHead(on[p].html, tag)) !== letters(inHead(off[p].html, tag))).map((p) => [p, inHead(off[p].html, tag), inHead(on[p].html, tag)]));
     const HEADERS = ["cache-control", "referrer-policy", "x-robots-tag", "content-type"];
     ok(ALL.every((p) => HEADERS.every((h) => on[p].head[h] === off[p].head[h])), "m2d: the same headers", ALL.filter((p) => HEADERS.some((h) => on[p].head[h] !== off[p].head[h])));
-    const TOLD = /<link rel="(?:canonical|alternate|manifest)"|property="og:|name="twitter:|application\/ld\+json|serviceWorker|install-prompt/;
     ok(ALL.filter((p) => !PAID.includes(p)).every((p) => !TOLD.test(on[p].html)), "m2e: no address, nothing to share and no app to install in the head", ALL.filter((p) => !PAID.includes(p) && TOLD.test(on[p].html)));
 
     // ── m3 ──
@@ -180,9 +184,6 @@ export async function runRfbSmasiderV2Tests(opts: { log?: boolean } = {}): Promi
     const OURS = tight("Stans bevegelsen Hjem / Høydedata: U.S. Geological Survey og NOAA, via Terrain Tiles. Kyst og grenser: Natural Earth. På denne siden");
     const added = ALL.flatMap((p) => { const was = text(off[p].html) + OURS; return sentences(middle(on[p].html)).filter((s) => !was.includes(tight(s))).map((s) => [p.slice(0, 24), s]); });
     ok(added.length === 0, "m3b: and no word is new", added.slice(0, 8));
-    // Taken out of the page: the mark at the top of the old one, and what the new frame says itself. What is left is one text, said once and in the same order.
-    const FRAME = ["Rett fra", "Bonden", "Rett fra Bonden", "Hjem", "/", "Høydedata: U.S. Geological Survey og NOAA, via Terrain Tiles. Kyst og grenser: Natural Earth."];
-    const told = (h: string): string => tight(sentences(middle(h)).filter((s) => !FRAME.includes(s)).join(""));
     ok(SMALL.every((p) => told(on[p].html) === told(off[p].html)), "m3h: once each, and in the same order", SMALL.filter((p) => told(on[p].html) !== told(off[p].html)).map((p) => [p.slice(0, 24), told(off[p].html), told(on[p].html)]));
     const lostLinks = ALL.flatMap((p) => { const now = links(whole(on[p].html)); return links(whole(off[p].html)).filter((l) => !now.includes(l)).map((l) => [p.slice(0, 24), l]); });
     ok(lostLinks.length === 0, "m3c: every link too", lostLinks.slice(0, 8));

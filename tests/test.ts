@@ -58516,6 +58516,24 @@ runSerial(async () => {
   }
 });
 
+// The buyer's order page in the new look (the same A2A dev-request, N1), behind RFB_HANDEL_V2_ENABLED: off as before, on
+// with every sentence, link, form and button, and each press does the same. Own :memory: database and loopback server;
+// e-mail is stubbed; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The buyer's order page in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbOrdresideV2Tests } = require("../src/routes/rfb-ordreside-v2.test") as typeof import("../src/routes/rfb-ordreside-v2.test");
+    const r = await runRfbOrdresideV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-ordreside-v2: " + f);
+    console.log(`  rfb-ordreside-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-ordreside-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The short film on each of the two new pages (same A2A dev-request, S4), behind RFB_FORKLARINGSFILM_ENABLED: nothing
 // while off, nothing fetched before it is started, sent in parts, and the four films as they are. Loopback server.
 runSerial(async () => {
