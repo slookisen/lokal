@@ -418,8 +418,66 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       ask("f1-ukjent", "nærhetssøk", 3);
       eq(shown("f1-ukjent"), ["egg bodø"], "a producer without a known place is not judged on places");
 
+      const { getProfileActivity, getTopQueryTermsInRange } = require("./profile-activity-service") as typeof import("./profile-activity-service");
+      // The rule itself, term by term (first review of lokal#1949).
+      const { searchedTermRule } = require("./searched-terms-rule") as typeof import("./searched-terms-rule");
+      const judge = (id: string, stand: string[], go: string[]) => {
+        const rule = searchedTermRule(db as any, id);
+        for (const t of stand) ok(rule(t), `F1 rule: ${id} keeps «${t}»`);
+        for (const t of go) ok(!rule(t), `F1 rule: ${id} drops «${t}»`);
+      };
+      // Keys and phrases the server stores; one key alone is a word a person can type.
+      judge("f1-ukjent", ["honey", "egg, honning", "egg og ost"], ["honey, meat", "dairy, eggs", "local, fresh", "honey — local", "strukturert søk", "Strukturert søk", "annat", "other"]);
+      judge("f1-reko", ["røkt ål", "ål", "juletre gran", "honning moss", "tønsberg eller bergen", "egg oslo og tønsberg", "mat østlandet"],
+        ["egg kristiansand", "egg bergen", "mat vestlandet", "fisk lofoten", "fisk fosen", "egg troms"]);
+      // Without coordinates: what cannot be told stands.
+      at("f1-u1", "Potetgården", "Brandbu", null, null, ["vegetables"]);
+      at("f1-u2", "Tørrfiskbua", "Henningsvær", null, null, ["fish"]);
+      at("f1-u3", "Fiskebua", "Herøy", null, null, ["fish"]);
+      at("f1-u4", "Eggbua", "Ukjentgrenda", null, null, ["eggs"]);
+      judge("f1-u1", ["potet hadeland", "egg jevnaker", "egg roa"], ["egg bodø"]);
+      judge("f1-u2", ["tørrfisk lofoten"], ["fisk bergen"]);
+      judge("f1-u3", ["fisk ulsteinvik"], []);
+      judge("f1-u4", ["egg holmestrand"], []);
+      judge("f1-to", ["bær eiker", "bær hokksund", "bær lier"], ["bær bergen"]);
+      // A place with no known position, just across a fylke border, may be near.
+      at("f1-u5", "Fjellgården", "Røros", 62.57, 11.38, ["meat"]);
+      judge("f1-u5", ["egg os", "egg tolga", "egg vingelen"], ["egg farsund", "fisk averøya kristiansand"]);
+      // A region and a district far from the producer, and near it.
+      at("f1-u6", "Lofotfisk", "Svolvær", 68.23, 14.57, ["fish"]);
+      judge("f1-u6", ["fisk lofoten", "røkt ål"], ["fisk i ål", "potet hadeland", "egg toten"]);
+      // The Swedish page's button, and a stored city with a space after it.
+      at("f1-u7", "Ägg", "Skien ", 59.21, 9.61, ["eggs"]);
+      judge("f1-u7", ["egg Skien nord"], ["ägg Skien", "eggs Skien", "egg Skien"]);
+      // Odd stored categories never throw.
+      db.prepare("UPDATE agents SET categories = 'ikke json' WHERE id = 'f1-u7'").run();
+      judge("f1-u7", ["egg Skien"], []);
+      db.prepare("UPDATE agents SET categories = '{\"a\":1}' WHERE id = 'f1-u7'").run();
+      judge("f1-u7", ["egg Skien"], []);
+
+      // It runs on every profile page: many producers and 300 texts for other places must stay cheap.
+      // The time is generous (a slow CI machine); the first version, which read every producer per text, took 250–650 ms.
+      db.transaction(() => {
+        for (let i = 0; i < 1900; i++) at(`f1-many-${i}`, `Gård ${i}`, `Sted${i % 700}`, 59 + (i % 90) / 10, 6 + (i % 50) / 10, ["eggs", "meat"]);
+      })();
+      const towns = ["bodø", "tromsø", "alta", "narvik", "harstad", "mosjøen"];
+      const many = Array.from({ length: 300 }, (_, i) => `vare${i} ${towns[i % towns.length]}`);
+      searchedTermRule(db as any, "f1-reko")("oppvarming bodø");
+      const best = Math.min(...[0, 1, 2].map(() => {
+        const t0 = performance.now();
+        const rule = searchedTermRule(db as any, "f1-reko");
+        const kept = many.filter(rule).length;
+        ok(kept === 0, "F1 cost: 300 texts for towns far away are all left out");
+        return performance.now() - t0;
+      }));
+      ok(best < 150, `F1 cost: 300 texts against 1900 producers in under 150 ms (took ${best.toFixed(0)} ms)`);
+
+      // Rows beyond the first 30 are read, so a real search is found behind many button texts.
+      for (let i = 0; i < 40; i++) ask("f1-u1", `${"a".repeat(2 + (i % 20))}${i} bodø`, 2);
+      ask("f1-u1", "mandelpotet", 1);
+      eq(getTopQueryTermsInRange(db as any, "f1-u1", { from: "2026-11-01", to: "2026-11-30" }).map((t) => t.term), ["mandelpotet"], "a real search behind 40 texts for another place is found");
+
       // The profile's «Hva folk søker etter» follows the same rule.
-      const { getProfileActivity } = require("./profile-activity-service") as typeof import("./profile-activity-service");
       eq(getProfileActivity(db as any, "f1-fisk", "/produsent/x").topQueryTerms.map((t) => t.term), ["fersk fisk Hamar", "fisk brumunddal", "fisk hedmarken"], "the profile page shows the same three");
 
       db.prepare("DELETE FROM conversations WHERE id LIKE 'f1-%'").run();
