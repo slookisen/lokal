@@ -321,6 +321,17 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
       ]) {
         ok(!enk(adresse), `U19b: ENK, ${JSON.stringify(adresse)} (not a unit code as a word of its own) -> not private`);
       }
+      // Daniel, live 2026-12-26: a flat's number by its other names (A2A dev-request 2026-12-26-finn-tannlege-gatekart).
+      for (const adresse of [
+        "Leilighet 16, Prøvegata 1", "LEILIGHET 0702, PRØVEGATA 1", "Prøvegata 1, leilighet 103", "Prøvegata 1 leil 4", "Leil. 355, Prøvegata 12A", "Leilighetsnr. 4, Prøvegata 1", "Leilighetsnummer 4, Prøvegata 1",
+        "Hybel 509, Prøvegata 1", "Bolignummer 049, Prøvegata 1", "Bolignr H102, Prøvegata 1", "Bolignummer Ho3o3, Prøvegata 1", "c/o Testby Tannklinikk, Leilighet 16, Prøvegata 1",
+      ]) {
+        ok(enk(adresse), `U22: ENK, ${JSON.stringify(adresse)} (a flat's number) -> private`);
+        ok(!display.isPrivateEnkAddress({ organisasjonsform: "AS", adresse }), `U22b: AS, ${JSON.stringify(adresse)} -> not private (ENK only)`);
+      }
+      for (const adresse of ["Leilighetsveien 3", "Boligveien 5", "Hybelgata 2", "Leilavegen 4", "Leila Testdatters vei 1", "Leilsund 3", "Boligbyggets plass 1"]) {
+        ok(!enk(adresse), `U22c: ENK, ${JSON.stringify(adresse)} (a street) -> not private`);
+      }
       ok(enk("c/o Testby Tannklinikk, Prøvegata 5 H0101"), "U19c: a business «c/o» with a bare unit code -> private");
       eq([display.UNIT_CODE.test("Prøvegata 5 H0101"), display.CARE_OF.test("v/ Ola"), display.CARE_OF.test("c/o Ola"), display.CARE_OF.test("tv/ 2")], [true, true, true, false],
         "U20: the exported patterns (a probe reads them)");
