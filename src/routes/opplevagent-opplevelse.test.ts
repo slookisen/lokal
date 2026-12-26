@@ -31,7 +31,7 @@ import type { TestSummary } from "./opplevagent-gaa-ut.test";
 
 /** The words OPPLEVELSE in routes/opplevagent-gaa-ut-tekster.ts. The owner approved 30 of the words on the two lists on
  *  2026-12-26, word for word; `godkjent` is the date when all of this one are. */
-const ORD = { antall: 11, sha: "57ac288cee1d430576c747ea780c011e", godkjent: null as string | null };
+const ORD = { antall: 11, sha: "57ac288cee1d430576c747ea780c011e", godkjent: "2026-12-26" as string | null };
 
 const FLAG = "OPPLEVAGENT_OPPLEVELSE_V2_ENABLED";
 const GAA_UT = "OPPLEVAGENT_GAA_UT_ENABLED";

@@ -185,7 +185,7 @@ import { EXPERIENCE_TAGS, type ExperienceTag } from "../services/experience-tags
 import { opplevagentWebMcpScriptTags } from "../services/webmcp-flags";
 import { bankpaaManifest } from "../services/opplevagent-bankpaa-filer";
 import {
-  isOpplevagentForProdusenterEnabled, isOpplevagentForsideV3Enabled, isOpplevagentGaaUtEnabled, isOpplevagentOpplevelseV2Enabled, isOpplevagentProfilV2Enabled,
+  isOpplevagentForProdusenterEnabled, isOpplevagentForsideV3Enabled, isOpplevagentGaaUtEnabled, isOpplevagentOpplevelseV2Enabled, isOpplevagentProfilV2Enabled, isOpplevagentTypesiderV2Enabled,
 } from "../services/opplevagent-bankpaa-flags";
 import { dorTypeOf, listDorer, tarImotBesok } from "../services/opplevagent-dorer";
 import { isGamleSiderVidereEnabled, profilForKommune, profilForOpplevelse, profilForTilbyder } from "../services/opplevagent-gamle-sider";
@@ -194,6 +194,7 @@ import { FOR_PRODUSENTER_PATH, medNyKropp } from "./opplevagent-bankpaa-grunn";
 import { dorForBesok, medEnkelKropp, type Dor } from "./opplevagent-enkle-sider";
 import { gaaUtListe, gaaUtReise, gaaUtSok, slagNavn, type GaaUtValg, type Lenke } from "./opplevagent-gaa-ut";
 import { erBestilling, gaaUtOpplevelse, sammeSide } from "./opplevagent-opplevelse";
+import { typesideHode, typesideKropp, typesideTekst } from "./opplevagent-typeside";
 import { STEDSTYPE as BANKPAA_STEDSTYPE } from "./opplevagent-bankpaa-tekster";
 import { forsideHode, forsideKropp } from "./opplevagent-forside-v3";
 import { profilHode, profilKropp } from "./opplevagent-profil-v2";
@@ -6135,7 +6136,7 @@ function gardssalgCardTitleAndSted(p: GardssalgProviderRow): { title: string; st
   return { title: navn, sted: dbSted };
 }
 
-function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: number; ids?: string[] }): string | null {
+function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: number; ids?: string[]; lang?: Lang }): string | null {
   const typeSlug = opts.typeSlug ?? null;
   const typeDef = typeSlug ? GARDSSALG_TYPE_PAGES[typeSlug] : undefined;
   if (typeSlug && !typeDef) return null; // unknown slug — caller next()s
@@ -6144,7 +6145,12 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
   const PAGE_SIZE = 24;
   const providers = listGardssalgProviders(PAGE_SIZE, (page - 1) * PAGE_SIZE, typeFilter);
   const total = countGardssalgProviders(typeFilter);
-  opts.ids?.push(...providers.map((p) => p.id)); // «Med i AI-svar»: the producers on this page
+  // «Bank på» (routes/opplevagent-typeside.ts): the doors of this kind, all on one page, and new words in the head, while its switch is on.
+  let dorer: ReturnType<typeof listDorer> = [];
+  if (typeDef && opts.lang === "no" && isOpplevagentTypesiderV2Enabled()) try { ensureProviderSlugs(); dorer = listDorer(gardssalgCardTitleAndSted); } catch { /* the page of today */ }
+  const avTypen = (def: GardssalgTypePageDef) => dorer.filter((d) => d.type === dorTypeOf(def.producerTypes[0]));
+  const ny = typeDef ? typesideTekst(typeSlug, avTypen(typeDef).length) : null;
+  opts.ids?.push(...(ny ? listGardssalgProviders(1000, 0, typeFilter) : providers).map((p) => p.id)); // «Med i AI-svar»: the producers on this page
   // Empty type → null (caller next()s to the 404): a zero-provider type page
   // must never be a live, indexable thin page. The BASE catalog deliberately
   // keeps its pre-S3 zero-state render (kg-zero in tests/test.ts).
@@ -6272,7 +6278,7 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
 
   const url = "https://opplevagent.no";
   const canonical = `${url}${pagePath}`;
-  const pageTitle = typeDef ? typeDef.title : "Gårdssalg og smaking | Opplevagent";
+  const pageTitle = ny ? `${ny.h1} | Opplevagent` : typeDef ? typeDef.title : "Gårdssalg og smaking | Opplevagent";
   // SD-11 (dev-request 2026-10-17-integrasjonstest-oppfolging): the meta
   // description and the hero only promise booking while booking is live for
   // the vertical — the same collective flag as the homepage's #drikkested
@@ -6280,14 +6286,14 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
   // cards' «Se kontaktinfo» link (never an interest request — dev-request
   // 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av).
   const bookingLive = gardssalgBookingLive();
-  const metaDesc = typeDef
+  const metaDesc = ny ? ny.beskrivelse : typeDef
     ? (bookingLive ? typeDef.metaDesc : typeDef.metaDescPaused)
     : bookingLive
       ? "Besøk lokale drikkeprodusenter — bryggeri, sideri, mjød og mer. Book en smaking eller omvisning rett hos produsenten."
       : "Lokale drikkeprodusenter — bryggeri, sideri, mjød og mer. Se hva produsenten tilbyr og hvordan du tar kontakt.";
   // Type-page h1 = the <title> minus the brand suffix; base keeps its
   // pre-S3 hero copy byte-identically.
-  const heroH1 = typeDef ? typeDef.title.replace(/ \| Opplevagent$/, "") : "Lokale drikkeprodusenter";
+  const heroH1 = typeDef ? pageTitle.replace(/ \| Opplevagent$/, "") : "Lokale drikkeprodusenter";
   // Answer-first lede (GEO discipline, same pattern as
   // buildCategoryAnswerFirstOpening()): the type page opens by stating the
   // LIVE count upfront — total here is the real filtered count (>0, gated
@@ -6319,8 +6325,8 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
           "@type": "BreadcrumbList",
           itemListElement: [
             { "@type": "ListItem", position: 1, name: "Forsiden", item: `${url}/` },
-            { "@type": "ListItem", position: 2, name: "Gårdssalg og smaking", item: `${url}/kategori/gardssalg` },
-            { "@type": "ListItem", position: 3, name: typeDef.label, item: canonical },
+            ...(ny ? [] : [{ "@type": "ListItem", position: 2, name: "Gårdssalg og smaking", item: `${url}/kategori/gardssalg` }]),
+            { "@type": "ListItem", position: ny ? 2 : 3, name: typeDef.label, item: canonical },
           ],
         },
       ]
@@ -6339,7 +6345,7 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
   const breadcrumb = typeDef
     ? `<a href="/">Forsiden</a> · <a href="/opplevelser">Alle opplevelser</a> · <a href="/kategori/gardssalg">Gårdssalg og smaking</a> · ${escapeHtml(typeDef.label)}`
     : `<a href="/">Forsiden</a> · <a href="/opplevelser">Alle opplevelser</a> · Gårdssalg og smaking`;
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="no">
 <head>
 <meta charset="utf-8">
@@ -6422,6 +6428,11 @@ ${gardssalgStillSketchSvg()}
 ${oaSiteFooter({})}
 </body>
 </html>`;
+  if (!ny || !typeDef) return html;
+  const typer = Object.entries(GARDSSALG_TYPE_PAGES).map(([slug, def]) => ({ navn: def.label, href: `/kategori/gardssalg/${slug}`, antall: avTypen(def).length, her: slug === typeSlug }));
+  return medNyKropp(html, typesideHode(mapPoints.length > 0 ? FYLKE_MAP_CSS : ""), typesideKropp({
+    h1: ny.h1, beskrivelse: ny.beskrivelse, dorer: avTypen(typeDef), typer: typer.filter((t) => t.antall > 0), kart: renderGardssalgMapSection(mapPoints),
+  })) ?? html;
 }
 
 // A2A dev-request 2026-12-26-opplevagent-gamle-sider-nytt-design-og-videresending, G1
@@ -6492,7 +6503,7 @@ router.get("/kategori/gardssalg/:typeSlug", (req: Request, res: Response, next: 
   }
   if (!Object.hasOwn(GARDSSALG_TYPE_PAGES, raw)) return next();
   const ids: string[] = [];
-  const html = renderGardssalgCatalogPage({ typeSlug: raw, page: parsePage(req.query.page), ids });
+  const html = renderGardssalgCatalogPage({ typeSlug: raw, page: parsePage(req.query.page), ids, lang: req.lang });
   if (html === null) return next(); // empty type — 404-guarded, never a thin page
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
