@@ -1,6 +1,6 @@
 // Opplevagent's front page: the door to knock on, the craft step by step, and the street of doors.
 import { BACK, dorvakt } from "./dor.js";
-import { $, $$, bank, fil, fyll, glatt, grow, klipp, retning, rolig, side, siden, slag, spar, stopper, stoppet, vises } from "./felles.js";
+import { $, $$, bank, fil, fyll, glatt, grow, klipp, retning, rolig, side, siden, slag, snudd, spar, stopper, stoppet, vises } from "./felles.js";
 
 document.documentElement.classList.add("js");
 
@@ -10,15 +10,22 @@ const doorClip = $("video", inn);
 const KNOCKED = 1; // the clip starts with the knocks; the door moves from here
 const INSIDE = 6.2;
 let knocking = false;
+let framme = () => {}; // while the door goes up: straight to the room
 
+/** The clip that fits the window, when it is not there already. */
 function hentDor() {
-  if (doorClip.src || spar || rolig) return;
-  const src = klipp(`dor-${retning()}`);
-  if (!src) return;
+  const src = spar || rolig ? "" : klipp(`dor-${retning()}`);
+  if (doorClip.src === src) return;
+  if (!src) return doorClip.removeAttribute("src");
   doorClip.preload = "auto";
   doorClip.src = src;
 }
 siden(hentDor);
+snudd(() => {
+  doorClip.classList.remove("paa"); // the still picture under it fits the window
+  if (knocking) framme();
+  else hentDor();
+});
 
 /** The still picture: the closed door, or the room behind it. */
 function stille(name) {
@@ -38,29 +45,35 @@ $("#bank").onclick = async () => {
   inn.classList.add("banker");
   bank();
   await new Promise((r) => setTimeout(r, 980));
+  hentDor(); // the phone may have been turned
   inn.classList.remove("banker");
   inn.classList.add("apen");
   if (rolig || spar || !doorClip.src) {
     stille("dor-inne");
     return fremme();
   }
+  const inside = () => { if (inn.classList.contains("apen")) stille("dor-inne"); };
   let there = false;
   const done = () => {
     if (there) return;
     there = true;
     fremme();
   };
+  framme = () => {
+    if (there) return;
+    done();
+    doorClip.classList.remove("paa");
+    doorClip.pause();
+    inside();
+  };
   doorClip.currentTime = KNOCKED;
   doorClip.classList.add("paa");
   doorClip.play().then(() => {
+    setTimeout(inside, 400); // under the clip
     doorClip.onended = done;
     doorClip.ontimeupdate = () => { if (doorClip.currentTime > INSIDE) done(); };
-  }).catch(() => {
-    doorClip.classList.remove("paa");
-    stille("dor-inne");
-    done();
-  });
-  setTimeout(done, 9000);
+  }).catch(framme);
+  setTimeout(framme, 9000); // a slow line
 };
 $("#ut").onclick = () => {
   slag(0, .7, .6);
@@ -180,12 +193,14 @@ function vis(r, n) {
     vises(r.video).then(() => { if (r.shown === name && !stoppet()) r.video.classList.add("paa"); }).catch(() => {});
   }, 420);
 }
+const beveger = (r) => r.steps.some((s) => klipp(`bit/${s.dataset.f}-${retning()}`));
 for (const r of runs) {
-  if (!rolig && !spar && r.steps.some((s) => klipp(`bit/${s.dataset.f}-${retning()}`))) {
+  if (!rolig && !spar) {
     stopper($(".stopp", r.el), () => {
       runs.forEach(hvil);
       folg();
     });
+    $(".stopp", r.el).hidden = !beveger(r);
   }
   r.buttons.forEach((b, n) => {
     b.onclick = () => {
@@ -222,6 +237,14 @@ addEventListener("scroll", () => {
 addEventListener("resize", () => {
   folg();
   mal();
+});
+snudd(() => {
+  for (const r of runs) {
+    if (!rolig && !spar) $(".stopp", r.el).hidden = !beveger(r);
+    r.video.classList.remove("paa");
+    hvil(r);
+  }
+  folg();
 });
 folg();
 

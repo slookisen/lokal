@@ -148,8 +148,8 @@ export async function runProdusentloftetTests(opts: { log?: boolean } = {}): Pro
       "f-07f: the first two steps at the top of «For produsenter» (P1-01)");
     ok(JSON.stringify([pl.loftetTopText("rfb", "en").steps[0].text, pl.loftetTopText("rfb", "en").steps[1].text]) === JSON.stringify(["Many are listed already, without having done anything themselves.", "Take over the profile in a couple of minutes. Then you decide what it says: products, opening hours and contact details."]),
       "f-07g: …and in English (P1-05)");
-    ok(JSON.stringify([pl.loftetTopText("opplevagent", "no").steps[0].text, pl.loftetTopText("opplevagent", "no").steps[1].text]) === JSON.stringify(["Mange bryggerier, siderier og gårdsutsalg står oppført allerede, uten å ha gjort noe selv.", "Ta over profilen på et par minutter. Da bestemmer du hva som står der: produkter, åpningstider og praktisk informasjon."]),
-      "f-07h: the first two steps at the top of «For tilbydere» (P1-36)");
+    ok(JSON.stringify([pl.loftetTopText("opplevagent", "no").steps[0].text, pl.loftetTopText("opplevagent", "no").steps[1].text]) === JSON.stringify(["Mange bryggerier, siderier og gårdsutsalg står oppført allerede, uten å ha gjort noe selv.", "Ta over profilen på et par minutter. Da er det du som skriver om stedet, besøket og åpningstidene."]),
+      "f-07h: the first two steps at the top of «For tilbydere» (P1-36; the second as approved on 2026-12-26)");
     ok(!/PRODUSENTLOFTET_VARIANT|PRODUSENTLOFTET_SIGNATUR/.test(read("services/produsentloftet.ts") + read("../testmiljo.env")),
       "f-07b: no environment variable can change an approved text");
     ok(pl.rfbPriceAnswer("no").startsWith(pl.LOFTET_T1.no) && pl.rfbPriceAnswer("no").includes("minst 30 dager før") && pl.rfbPriceAnswer("no").includes("bare hvis du godtar den")

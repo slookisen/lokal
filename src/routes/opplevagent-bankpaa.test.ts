@@ -220,6 +220,10 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
       ok(b.body.startsWith(start(a.body)), `b2b: the ${name} starts with today's head, letter for letter`);
     }
     const now = await machine();
+    // «For tilbydere» sends the reader on to the examples on «/for-produsenter», which exists only while it is on. That sentence is the one difference.
+    const examples = ' Vil du vite hvordan siden din kan se ut? <a href="/for-produsenter#eksempel">Se tre eksempler</a>.';
+    ok(!old.machine["GET /for-tilbydere"].includes("/for-produsenter") && now["GET /for-tilbydere"].split(examples).length === 2, "b2c: «For tilbydere» links to the examples once, and only while they are there");
+    now["GET /for-tilbydere"] = now["GET /for-tilbydere"].replace(examples, "");
     for (const [k, v] of Object.entries(old.machine)) ok(now[k] === v, `b2c: ${k} is the same`, now[k] === v ? undefined : [v.length, now[k]?.length]);
     ok(Object.values(old.machine).join().includes("Åpen Dør Bryggeri") && old.machine["MCP initialize"].includes("protocolVersion"), "b2c: and they are real answers");
     const urls = (xml: string) => [...xml.matchAll(/<loc>([^<]*)<\/loc>/g)].map((m) => m[1]);

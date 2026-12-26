@@ -177,6 +177,7 @@ import { nettverkV2Css, reiseV2Css, renderNettverkV2, renderReiseV2, rfbSiderV2C
 import { PROFIL_TEKST, VEIEN_TEKST } from "./rfb-undersider-tekster";
 import { googleRouteUrl, VEIEN_LINK_ID, veienPanel } from "./rfb-veien-felt";
 import { isVeienDitEnabled } from "../services/veien-dit-service";
+import { isCartContactSweepLive } from "../services/cart-contact-sweep";
 import { kart3dEntryUrl } from "../services/rfb-kart-filer";
 import { mapNeighbours } from "../services/rfb-kart";
 import { groundUrl } from "../services/rfb-terreng";
@@ -4144,6 +4145,9 @@ router.get("/personvern", (req: Request, res: Response) => {
   const loginCookieNb = sliding
     ? `en innloggings-cookie for selgere som verifiserer en magisk lenke (httpOnly, utløper etter ${ownerSessionIdleDays()} dager uten bruk og senest etter ${ownerSessionMaxDays()} dager) eller et gårdssalg-eierskapskrav (httpOnly, utløper etter 7 dager)`
     : `en innloggings-cookie for selgere som verifiserer en magisk lenke eller et gårdssalg-eierskapskrav (httpOnly, utløper etter 7 dager)`;
+  // The nightly job deletes the buyers' contact details only while CART_CONTACT_SWEEP_LIVE is on
+  // (services/cart-contact-sweep.ts), so the page promises it only then. It does not reach the send log.
+  const buyerSweep = isCartContactSweepLive();
   const content = en ? `
   <section class="pv-hero">
     <h1>Privacy</h1>
@@ -4172,7 +4176,7 @@ router.get("/personvern", (req: Request, res: Response) => {
     <p>Links to producer pages that we give AI assistants such as ChatGPT and Claude carry a marker (for example <code>utm_source=claude&amp;utm_campaign=ai_search</code>). The marker only says which AI service the link was given to — it contains nothing about you. Together with the referrer it lets us count visits that came from an AI answer. These visits are summed per day, page and AI service, without the IP hash or any other link to the visitor, and the totals are shown on the producer pages.</p>
     <p>When you click a contact button on a producer page (email, phone, website or social media), we count the click: which producer, which button, the time, which source the visit came from (for example an AI answer) and the visit ID. The visit ID contains the same salted, truncated hash of your IP address as the page visits (never the full IP address). Unlike the page visits, contact clicks are not deleted automatically today. Producers see the number of clicks in their dashboard.</p>
     <p>We use only a small number of essential cookies: ${loginCookieEn}, and one or two cookies that remember your language choice — a cookie set when you use the language switcher (expires after 1 year), and a session-only cookie the server may set when you follow a language-specific link (cleared when you close your browser). We set no third-party analytics, advertising or tracking cookies such as Google Analytics — all analysis happens in our own database.</p>
-    <p>Your browser also remembers some choices for you: the language, your shopping list and whether you have stopped the motion on the page. If you are a producer, it also remembers your sign-in. All of this stays in your browser until you delete it. Where you came from, for example an AI answer, it remembers until you close the tab.</p>
+    <p>Your browser also remembers some choices for you: the language, your shopping list and whether you have stopped the motion on the page. If you are a producer, it also remembers your sign-in and a claim to a profile that you have started. All of this stays in your browser until you delete it. Where you came from, for example an AI answer, it remembers until you close the tab.</p>
 
     <h3>Search and AI queries</h3>
     <p>When you search for producers \u2014 via the website, ChatGPT, Claude MCP or the API \u2014 we store:</p>
@@ -4180,8 +4184,8 @@ router.get("/personvern", (req: Request, res: Response) => {
       <li>The text you searched for</li>
       <li>Selected category and city</li>
       <li>Number of results returned</li>
-      <li>Which protocol was used (API, MCP, A2A)</li>
-      <li>Pseudonymised IP hash (same method as for page visits)</li>
+      <li>Which channel was used (the website, API, MCP, A2A)</li>
+      <li>Pseudonymised IP hash and the same classification of the client as for page visits (so that searches by robots can be kept out of the figures)</li>
     </ul>
     <p>We store this to understand which searches give good results and to improve the service.</p>
     <p><strong>Searches can be shown openly:</strong> Searches from the search page and from AI assistants can be shown openly on the website, for example on the “Samtaler” (conversations) page. It shows the search text, the time, a producer that matched and which AI assistant asked when we recognise it, but not who you are. We hide email addresses and phone numbers that we recognise.</p>
@@ -4192,6 +4196,7 @@ router.get("/personvern", (req: Request, res: Response) => {
     <p>When an AI tool (e.g. ChatGPT or Claude) calls one of our MCP or A2A tools, we log — separately from the search log above, per call — which tool was used, which protocol (MCP/A2A), response time, and the caller's full browser/client string (User-Agent) — this is stored as-is, NOT hashed, unlike the page-visit hash above, so we can tell which AI clients actually use the service. We also store a salted IP hash (see “Security” below). This log is deleted automatically after 60 days (see “How long we keep data”).</p>
     <p>When you use ${brand} via ChatGPT or Claude, your request passes through that provider's own infrastructure (run by OpenAI or Anthropic respectively) before it ever reaches our server — we have no control over or visibility into how they handle your data before the call reaches us.</p>
     <p>The <code>lokal_geocode</code> tool (place name → coordinates) forwards your search text to the Norwegian Mapping Authority's public geocoding API (Kartverket, ws.geonorge.no) to look it up.</p>
+    <p><strong>API key (optional):</strong> If you get a free API key, we store a hash of the key and the name and email address you may give. We also count calls per day for each tool or web address the key is used on.</p>
 
     <h3>Producer profiles we create</h3>
     <p>Most profiles in the catalogue were created by us, without the producer signing up. They are built from information that is already public, including from the Brønnøysund Register Centre, Debio, Google Places, directories of local food and farm shops, web searches and the producer's own website or official Facebook page (see <a href="${localizedPath("/proveniens", lang)}" style="color:var(--green-700);">how we verify our data</a>). For each profile we store, among other things:</p>
@@ -4204,6 +4209,15 @@ router.get("/personvern", (req: Request, res: Response) => {
     <p>If the producer is a sole proprietorship, some of this can also be personal data about the owner, for example when the business carries the owner's name or address. The profile is public and can be fetched by AI assistants and other services (see “Who receives the data”).</p>
     <p>We may email the public email address on the profile to say that the profile exists and how it can be confirmed or corrected. If you reply “fjern” (remove) to that email, we delete the profile. The emails we have sent you and your replies (email address, name and content) are kept in our customer-service system and in a send log. They are not deleted automatically when the profile is removed, but you can ask us to delete them too. Translated versions of the profile text (English and Swedish) are deleted together with the profile. When a profile is removed on request, we keep some identifiers on a do-not-re-add list — for example website domain, email address and name — so the profile is not created again, and a log entry that the profile was deleted.</p>
 
+    <p><strong>Messages through the contact form on a profile:</strong> When you send a message through the form on a producer's profile, we forward your name, your email address and the message to the producer's email address via Resend (USA). We do not store the message itself. We keep a technical log without names, email addresses or message text. The basis is our legitimate interest in passing on the enquiry you ask us to send.</p>
+
+    <h3>Forms you send to us</h3>
+    <ul>
+      <li><strong>Our contact form:</strong> the name, email address, subject and message you write on the contact page. We store them in our customer-service system and get a copy by email, so that we can answer you.</li>
+      <li><strong>Tips about a producer:</strong> the name and the place you write. We store nothing about you together with the tip.</li>
+      <li><strong>When you ask us to create a profile:</strong> the name of the farm or business, the place, the link or phone number you give, and your email address. We use the email address to answer you and to check whether the request has been sent before or is blocked, and delete it from the request when the request has been dealt with. The name, the place and the link or phone number stay. If we have answered you by email, the address can still be in the send log.</li>
+    </ul>
+
     <h3>Sellers who register (claim)</h3>
     <p>When you register as a ${getConfig().domain_dictionary.entity} to manage your profile, we collect:</p>
     <ul>
@@ -4211,22 +4225,19 @@ router.get("/personvern", (req: Request, res: Response) => {
       <li>A 6-digit verification code sent to your email</li>
       <li>Claim token (cryptographic key for sign-in, expires after 30 days)</li>
     </ul>
-    <p>After verification you can yourself add and edit: address, opening hours, products, certifications, description, images and contact info. Everything you add is visible on your public profile page.</p>
+    <p>After verification you can yourself add and edit: address, opening hours, products, certifications, description and contact info. Everything you add is visible on your public profile page.</p>
 
     <h3>Sign-in</h3>
-    <p>We do not use passwords. Sign-in happens via a magic link sent to your email. The link is valid for 15 minutes and can only be used once. We do not store passwords because we do not have any.</p>
-
-    <h3>Images</h3>
-    <p>Sellers can upload profile pictures and product photos. These are stored on the server. If image scanning is enabled, the image may be sent to an external AI service (Anthropic Claude or OpenAI) for automatic product recognition.</p>
+    <p>We do not use passwords. You sign in with a link we send to your email. The link to the seller page, and the link you get when an ownership claim is approved, work for 15 minutes and can be used once. The link to the owner page works for 7 days. Once you have used it, it works for as long as the sign-in lasts, so do not pass it on. We do not store passwords because we do not have any.</p>
 
     <h3>AI at Anthropic</h3>
-    <p>We use AI services from <span translate="no">Anthropic</span> (Claude) to find and check public information about producers — for example whether a website or a register match belongs to the right business — to write short producer descriptions from the producer's own web pages, and to translate profile text into English and Swedish. Claude also helps us read and answer emails sent to us. Profile data, text from public web pages and the content of emails can then be processed by <span translate="no">Anthropic</span> in the USA. An AI assessment on its own never counts as confirmation of a field.</p>
+    <p>We use AI services from <span translate="no">Anthropic</span> (Claude) to find and check public information about producers — for example whether a website or a register match belongs to the right business — to write short producer descriptions from the producer's own web pages, and to translate profile text into English and Swedish. Claude also helps us read and answer emails and forms sent to us. Profile data, text from public web pages and the content of emails and forms can then be processed by <span translate="no">Anthropic</span> in the USA. <span translate="no">Anthropic</span> has two roles in this work, explained under “Who receives the data”. An AI assessment on its own never counts as confirmation of a field.</p>
 
     <h3>Conversations between agents</h3>
     <p>${brand} supports the A2A protocol (agent-to-agent). When an AI agent contacts a producer agent, the conversation text, status and any transaction info are stored in the database.</p>
 
     <h3>Shopping cart, orders and buyer token</h3>
-    <p>When you create a shopping cart (via the website or the MCP tools <code>lokal_cart_create</code> etc.) we store the cart's contents (chosen products and producers) and a capability token (buyer_ref) needed to manage it further — a cart is valid for 7 days. If you provide contact details when ordering (name, email, phone, delivery note), that is kept until the order is finally resolved (completed/declined/cancelled), then deleted automatically 30 days after that (or 30 days after submission if no real order was created). Your contact details are passed to a producer only if you agree to share them when you submit the order; otherwise no producer sees them. ${pp ? "We never charge a card ourselves: producers that take prepayment are paid through Stripe (see «Prepayment with Stripe» below), and there the producer also sees the email address you enter at Stripe." : "Orders carry no payment — we never charge a card."}${rc ? " When a producer confirms, declines or cancels your order, we email you a receipt at the address you gave." : ""} An order is sent by email only to producers who have verified their listing and opted in to receiving orders through the platform; for any other producer in the cart you get their public contact details and get in touch yourself.</p>
+    <p>When you create a shopping cart (via the website or the MCP tools <code>lokal_cart_create</code> etc.) we store the cart's contents (chosen products and producers) and a capability token (buyer_ref) needed to manage it further — a cart is valid for 7 days. ${buyerSweep ? "If you provide contact details when ordering (name, email, phone, delivery note), that is kept until the order is finally resolved (completed/declined/cancelled), then deleted automatically 30 days after that (or 30 days after submission if no real order was created)." : "If you provide contact details when ordering (name, email, phone, delivery note), we store them with the order. They are not deleted automatically today, but you can ask us to delete them."} Your contact details are passed to a producer only if you agree to share them when you submit the order; otherwise no producer sees them. ${pp ? "We never charge a card ourselves: producers that take prepayment are paid through Stripe (see «Prepayment with Stripe» below), and there the producer also sees the email address you enter at Stripe." : "Orders carry no payment — we never charge a card."}${rc ? " When a producer confirms, declines or cancels your order, we email you a receipt at the address you gave." : ""} An order is sent by email only to producers who have verified their listing and opted in to receiving orders through the platform; for any other producer in the cart you get their public contact details and get in touch yourself.</p>
 ${pp ? pp.section : ""}
 
     <h2>What we do not collect</h2>
@@ -4243,8 +4254,11 @@ ${pp ? pp.section : ""}
     <ul>
       <li><strong>Everyone who uses the service.</strong> Producer profiles are public. They are shown on the website and can be fetched by AI assistants and other services via MCP, A2A and the API, for example ChatGPT and Claude. What those services do with the data afterwards is governed by their own terms.</li>
       <li><strong>Producers you order from.</strong> Your contact details in an order go only to producers you have agreed to share them with (see “Shopping cart, orders and buyer token”).</li>
-      <li><strong>Providers we use:</strong> <span translate="no">Fly.io</span> (server hosting), <span translate="no">Tigris</span> (database backups, provided via <span translate="no">Fly.io</span>), <span translate="no">Anthropic</span> (AI checks, descriptions, translation, email handling and image scanning), <span translate="no">OpenAI</span> (image scanning), <span translate="no">Resend</span> (sending and receiving email) and <span translate="no">Google</span> (Gmail, where emails to us are read).</li>
+      <li><strong>Providers we use:</strong> <span translate="no">Fly.io</span> (server hosting), <span translate="no">Tigris</span> (database backups, provided via <span translate="no">Fly.io</span>), <span translate="no">Anthropic</span> (AI checks, descriptions, translation, and handling of emails and forms), <span translate="no">Resend</span> (sending and receiving email), <span translate="no">Google</span> (Gmail, where emails to us are read) and <span translate="no">Brave Search</span> (web search for the producer's website; the query contains the name and place of the business).</li>
+      <li><strong>Anthropic in two roles.</strong> AI checks and short descriptions on our server go through the API of <span translate="no">Anthropic</span>. <span translate="no">Anthropic</span> then processes the data on our behalf, as a data processor. When we work in Claude ourselves to check and translate profiles and to read and answer enquiries, profile data and the content of emails and forms can go to <span translate="no">Anthropic Ireland, Limited</span>, which is an independent data controller for what it receives and may transfer it on to the USA. The basis for sharing the data is our legitimate interest in correct profiles and in being able to answer enquiries.</li>
+      <li><strong>Cloudflare (Turnstile)</strong> checks that the contact form, the tip form or the form for asking us to create a profile is not being used by a robot. When you open a page with one of these forms, the script is loaded from Cloudflare, which can then process your IP address and information about your browser.</li>
       <li><strong><span translate="no">Kartverket</span></strong> receives words from the search when we look for a place, and the search text when the <code>lokal_geocode</code> tool is used.</li>
+      <li><strong><span translate="no">Kartverket</span> and <span translate="no">Mapbox</span>.</strong> When you search along a route, <span translate="no">Kartverket</span> (the Norwegian Mapping Authority) may get the place names you type, and <span translate="no">Mapbox</span> (USA) gets the coordinates of the places to work out the driving route. The search goes from our server, so they do not get your IP address.</li>
     </ul>
 
     <h2>Legal basis</h2>
@@ -4255,13 +4269,14 @@ ${pp ? pp.section : ""}
         <tr><td>Analytics (page visits, searches)</td><td>Legitimate interest</td><td>To improve the service. IP addresses are stored only as a salted hash (pseudonymised).</td></tr>
         <tr><td>Producer profiles from public sources</td><td>Legitimate interest</td><td>To give consumers and AI assistants an up-to-date overview of local food producers. The profile is built from information that is already public, and you can object at any time (see “Your rights”).</td></tr>
         <tr><td>Emails to producers about their profile</td><td>Legitimate interest</td><td>To say that the profile exists, and to make it possible to confirm, correct or remove it.</td></tr>
-        <tr><td>Emails you send us</td><td>Legitimate interest</td><td>To read, answer and follow up your enquiry.</td></tr>
+        <tr><td>Emails and forms you send us, and our replies</td><td>Legitimate interest</td><td>To read, answer and follow up your enquiry.</td></tr>
         <tr><td>AI at Anthropic</td><td>Legitimate interest</td><td>Correct information about the right business, short descriptions from the producer's own web pages, profiles in more than one language, and answers to enquiries.</td></tr>
         <tr><td>Backups</td><td>Legitimate interest</td><td>To be able to restore the service after an error or data loss.</td></tr>
+        <tr><td>Robot check on the forms</td><td>Legitimate interest</td><td>To prevent spam and misuse of the forms.</td></tr>
         <tr><td>Do-not-re-add list after removal</td><td>Legitimate interest</td><td>To respect your wish not to be added again.</td></tr>
         <tr><td>Seller registration</td><td>Consent</td><td>You actively provide data when you register. You can withdraw consent.</td></tr>
         <tr><td>Information you add to your profile yourself</td><td>Consent</td><td>You choose what to add, and you can remove it. Everything is visible on your profile page.</td></tr>
-        <tr><td>Image upload</td><td>Consent</td><td>You upload images yourself. Image scanning is optional.</td></tr>
+        <tr><td>API keys</td><td>Consent</td><td>The key is optional, and you choose yourself whether to give a name and email address.</td></tr>
         <tr><td>Pickup orders</td><td>Contract</td><td>To pass your order on to the producer you order from.</td></tr>
 ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     </table>
@@ -4270,9 +4285,11 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>The database is on a server hosted by <span translate="no">Fly.io</span> in the <span translate="no">Stockholm</span> region (ARN). <span translate="no">Fly.io</span> is a US company. Data can also be processed outside the EU/EEA in these cases:</p>
     <ul>
       <li>Database backups are stored with the storage service <span translate="no">Tigris</span>, provided via <span translate="no">Fly.io</span>. <span translate="no">Tigris</span> is a US company</li>
-      <li>AI checks, descriptions, translation and email handling take place at <span translate="no">Anthropic</span> (USA)</li>
-      <li>Email is sent and received via <span translate="no">Resend</span> (USA) — verification codes, magic links, orders and emails to producers — and emails to us are read in <span translate="no">Gmail</span> (<span translate="no">Google</span>, USA)</li>
-      <li>If image scanning is enabled, images may be sent to <span translate="no">Anthropic</span> (USA) or <span translate="no">OpenAI</span> (USA) for analysis</li>${pp ? `
+      <li>AI checks, descriptions, translation and handling of emails and forms take place at <span translate="no">Anthropic</span> (USA)</li>
+      <li>Web searches for the producer's website go through <span translate="no">Brave Search</span> (USA)</li>
+      <li>Driving routes are worked out at <span translate="no">Mapbox</span> (USA) when you search along a route</li>
+      <li>The robot check on the forms is provided by <span translate="no">Cloudflare</span>, which is a US company</li>
+      <li>Email is sent and received via <span translate="no">Resend</span> (USA) — verification codes, magic links, orders and emails to producers — and emails to us are read in <span translate="no">Gmail</span> (<span translate="no">Google</span>, USA)</li>${pp ? `
       ${pp.transfer}` : ""}
     </ul>
     <p>The source code is open and available on <a href="https://github.com/slookisen/lokal" style="color:var(--green-700);">GitHub</a>.</p>
@@ -4281,21 +4298,22 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <table class="pv-table">
       <thead><tr><th>Data type</th><th>Retention</th></tr></thead>
       <tbody>
-        <tr><td>Page-visit analytics</td><td>Individual page visits (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into daily counts per page, which contain no IP hash or other link to a visitor and are kept.</td></tr>
-        <tr><td>Search logs</td><td>Individual searches (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into daily counts per search text, without any link to who searched, and those counts are kept.</td></tr>
+        <tr><td>Page-visit analytics</td><td>Individual page visits (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into figures per day, week and month (number of page views, visits and unique visitors, per page, source and type of client), with no IP hash or other link to the visitor, and those figures are kept.</td></tr>
+        <tr><td>Search logs</td><td>Individual searches (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into figures per day, week and month per search text and per channel, without any link to who searched, and those figures are kept.</td></tr>
         <tr><td>Searches that can be shown openly</td><td>The search text, the time and the producers that matched, in “Samtaler” (conversations) and in the log behind it. We also store a pseudonymised IP hash and the full browser string, which shows the browser and the type of device, but do not show them. Not deleted automatically today.</td></tr>
         <tr><td>Visits from AI answers</td><td>Kept only as daily totals per page and AI service, with no IP hash or other link to the visitor. Not deleted automatically today.</td></tr>
         <tr><td>Contact clicks</td><td>Stored with the visit ID (which contains the salted IP hash). Not deleted automatically today.</td></tr>
-        <tr><td>Verification codes</td><td>Unverified claims expire after 7 days.</td></tr>
-        <tr><td>Magic links</td><td>Expire after 15 minutes. Used links older than 1 hour are auto-deleted.</td></tr>
+        <tr><td>Claims to take over a profile, and verification codes</td><td>The code works for 24 hours. The name, email address and phone number you gave are not deleted automatically today, not even when the claim is rejected or expires. We delete them on request.</td></tr>
+        <tr><td>Sign-in links</td><td>Expire after 15 minutes (the seller page and approved ownership claims) or 7 days (the owner page). Links that expired more than 1 hour ago are deleted the next time someone signs in on the seller page.</td></tr>
         <tr><td>Claim token (sign-in)</td><td>Expires after 30 days. Renewed at next sign-in.</td></tr>
         <tr><td>Producer profile</td><td>For as long as the profile is relevant to the catalogue. Profiles of businesses that have closed down or were registered by mistake are hidden, but stay in the database. If you ask us to remove the profile, we delete it; translated versions of the profile text are deleted with it.</td></tr>
-        <tr><td>Uploaded images</td><td>Stored until manually deleted.</td></tr>
-        <tr><td>MCP/A2A tool-call log</td><td>Deleted automatically after 60 days, in the same daily pass as page visits and searches. No daily counts are kept from this log.</td></tr>
-        <tr><td>Shopping cart (no contact details yet)</td><td>Valid 7 days, then rejected on use.</td></tr>
-        <tr><td>Buyer contact details (name/email/phone/note)</td><td>Deleted automatically 30 days after the order is finally resolved (completed/declined/cancelled), or 30 days after submission if no order was created.</td></tr>
+        <tr><td>API keys</td><td>The name and email address you may have given are not deleted automatically today. You can delete them yourself with <code>POST /api/keys/erase</code>, or ask us to. The hash of the key and the count of calls stay.</td></tr>
+        <tr><td>MCP/A2A tool-call log</td><td>Deleted automatically after 60 days, in the same daily pass as page visits and searches. From this log we keep only the number of searches per day, week and month per channel (MCP or A2A), with no client string, IP hash or other link to the caller.</td></tr>
+        <tr><td>Shopping cart (no contact details yet)</td><td>Valid 7 days, then rejected on use. The contents of carts and orders (products, producers, pickup time and status) are not deleted automatically today.</td></tr>
+        <tr><td>Buyer contact details (name/email/phone/note)</td><td>${buyerSweep ? "Deleted automatically 30 days after the order is finally resolved (completed/declined/cancelled), or 30 days after submission if no order was created. If we have emailed you about the order, your address can still be in our send log, which is not deleted automatically today." : "Not deleted automatically today. We delete it on request."}</td></tr>
         <tr><td>Database backups</td><td>Daily copies at <span translate="no">Tigris</span> are kept for 7 days, and one copy per week for 4 more weeks. Before larger changes we also sometimes take a manual copy on the server; the ten newest are kept, and never longer than 30 days. Deleted information can therefore remain in a backup for a while after it is deleted.</td></tr>
-        <tr><td>Email correspondence and send log</td><td>No automatic deletion today. We delete it on request.</td></tr>
+        <tr><td>Email correspondence, contact-form messages and send log</td><td>No automatic deletion today. We delete it on request.</td></tr>
+        <tr><td>Tips about producers and requests to create a profile</td><td>Your email address is deleted from the request when the request has been dealt with. The name, the place and the link or phone number stay and are not deleted automatically today. We delete them on request.</td></tr>
         <tr><td>Do-not-re-add list</td><td>For as long as the service exists, so a removed profile is not created again.</td></tr>
       </tbody>
     </table>
@@ -4306,6 +4324,8 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li><strong>Request access</strong> \u2014 we can tell you what we have stored about you</li>
       <li><strong>Correct errors</strong> \u2014 sellers can update their profile directly via the dashboard, and anyone else can contact us</li>
       <li><strong>Delete data</strong> \u2014 contact us, or reply \u201cfjern\u201d to an email from us, to have your profile removed. Tell us if you also want the email correspondence with us deleted</li>
+      <li><strong>Restrict the use</strong> \u2014 you can ask us to restrict the use of data about you, for example while we check whether it is correct</li>
+      <li><strong>Take your data with you (data portability)</strong> \u2014 data you have given us yourself, with your consent or for a contract, can be handed over to you in a machine-readable format</li>
       <li><strong>Object</strong> \u2014 you can object at any time to us showing a profile about you or your business, or to us emailing you about it. We then remove the profile or stop emailing you</li>
       <li><strong>Withdraw consent</strong> \u2014 for information you added yourself or agreed to, you can withdraw your consent at any time</li>
       <li><strong>File a complaint</strong> \u2014 you can complain to <span translate="no">Datatilsynet</span> (the Norwegian Data Protection Authority, datatilsynet.no) if you believe we are breaking the rules</li>
@@ -4326,7 +4346,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <h2>Changes to this policy</h2>
     <p>If we change how we handle data, we update this page. We have no newsletter or popup notifications \u2014 check this page if you're wondering.</p>
 
-    <p class="pv-updated">Last updated: 23 December 2026</p>
+    <p class="pv-updated">Last updated: 26 December 2026</p>
   </section>` : `
   <section class="pv-hero">
     <h1>Personvern</h1>
@@ -4355,7 +4375,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>Lenker til produsentsider som vi gir AI-assistenter som ChatGPT og Claude, har et merke (for eksempel <code>utm_source=claude&amp;utm_campaign=ai_search</code>). Merket sier bare hvilken AI-tjeneste lenken ble gitt til — det inneholder ingenting om deg. Sammen med referanse-URL-en lar det oss telle besøk som kom fra et AI-svar. Disse besøkene summeres per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende, og summene vises på produsentsidene.</p>
     <p>Når du klikker på en kontaktknapp på en produsentside (e-post, telefon, nettside eller sosiale medier), teller vi klikket: hvilken produsent, hvilken knapp, tidspunktet, hvilken kilde besøket kom fra (for eksempel et AI-svar) og besøks-ID-en. Besøks-ID-en inneholder den samme saltede, forkortede hashen av IP-adressen din som sidebesøkene (aldri hele IP-adressen). Til forskjell fra sidebesøkene slettes kontakt-klikk ikke automatisk i dag. Produsentene ser antallet klikk i oversikten sin.</p>
     <p>Vi bruker kun et fåtall nødvendige (essensielle) informasjonskapsler: ${loginCookieNb}, og én eller to cookies som husker språkvalget ditt — en cookie som settes når du bruker språkvelgeren (utløper etter 1 år), og en økt-cookie (session-cookie) som serveren kan sette når du følger en språkspesifikk lenke (slettes når du lukker nettleseren). Vi bruker ingen tredjeparts analyse-, annonse- eller sporingscookies som Google Analytics — all analyse skjer i vår egen database.</p>
-    <p>Nettleseren din husker også noen valg for deg: språket, handlelista di og om du har stanset bevegelsen på siden. Er du produsent, husker den også innloggingen din. Alt dette ligger i nettleseren til du sletter det. Hvor du kom fra, for eksempel et AI-svar, husker den til du lukker fanen.</p>
+    <p>Nettleseren din husker også noen valg for deg: språket, handlelista di og om du har stanset bevegelsen på siden. Er du produsent, husker den også innloggingen din og et påbegynt krav om en profil. Alt dette ligger i nettleseren til du sletter det. Hvor du kom fra, for eksempel et AI-svar, husker den til du lukker fanen.</p>
 
     <h3>Søk og AI-spørringer</h3>
     <p>Når du søker etter produsenter \u2014 enten via nettsiden, ChatGPT, Claude MCP eller API-et \u2014 lagrer vi:</p>
@@ -4376,6 +4396,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>Når et AI-verktøy (f.eks. ChatGPT eller Claude) kaller et av våre MCP- eller A2A-verktøy, logger vi — separat fra søkeloggen over, per kall — hvilket verktøy som ble brukt, hvilken protokoll (MCP/A2A), responstid, samt den kallende klientens fulle nettleser-/klient-streng (User-Agent) — denne lagres i klartekst, IKKE som hash, i motsetning til sidebesøk-hashen over, slik at vi kan se hvilke AI-klienter som faktisk bruker tjenesten. Vi lagrer også en saltet IP-hash (se «Sikkerhet» under). Denne loggen slettes automatisk etter 60 dager (se «Hvor lenge vi lagrer data»).</p>
     <p>Når du bruker ${brand} via ChatGPT eller Claude, går forespørselen din gjennom denne leverandørens egen infrastruktur (driftet av henholdsvis OpenAI eller Anthropic) før den i det hele tatt når vår server — vi har ingen kontroll over eller innsyn i hvordan de behandler dine data før kallet når oss.</p>
     <p>Verktøyet <code>lokal_geocode</code> (stedsnavn → koordinater) sender søketeksten din videre til Kartverkets offentlige geokodings-API (ws.geonorge.no) for oppslag.</p>
+    <p><strong>API-nøkkel (frivillig):</strong> Henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver nettadresse nøkkelen brukes på.</p>
 
     <h3>Produsentprofiler vi oppretter</h3>
     <p>De fleste profilene i katalogen har vi laget uten at produsenten har meldt seg på. De bygger på opplysninger som allerede er offentlige, blant annet fra Brønnøysundregistrene, Debio, Google Places, kataloger over lokalmat og gårdsutsalg, nettsøk og produsentens eget nettsted eller offisielle Facebook-side (se <a href="${localizedPath("/proveniens", lang)}" style="color:var(--green-700);">slik verifiserer vi dataene våre</a>). For hver profil lagrer vi blant annet:</p>
@@ -4389,6 +4410,13 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>Vi kan sende e-post til den offentlige e-postadressen på profilen for å fortelle at profilen finnes, og hvordan den kan bekreftes eller rettes. Svarer du «fjern» på e-posten, sletter vi profilen. E-postene vi har sendt deg og svarene dine (e-postadresse, navn og innhold) lagres i kundeservicesystemet vårt og i en utsendingslogg. De slettes ikke automatisk når profilen fjernes, men du kan be om at også de slettes. Oversatte utgaver av profilteksten (engelsk og svensk) slettes sammen med profilen. Når en profil fjernes etter ønske, beholder vi noen kjennetegn i en sperreliste \u2014 for eksempel nettstedsdomene, e-postadresse og navn \u2014 slik at profilen ikke opprettes på nytt, og en logg over at profilen ble slettet.</p>
     <p><strong>Meldinger via kontaktskjema på en profil:</strong> Når du sender en melding via skjemaet på en produsents profil, videresender vi navnet ditt, e-postadressen din og meldingen til produsentens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.</p>
 
+    <h3>Skjemaer du sender til oss</h3>
+    <ul>
+      <li><strong>Kontaktskjemaet vårt:</strong> navn, e-postadresse, emne og meldingen du skriver på kontaktsiden. Vi lagrer dem i kundeservicesystemet vårt og får en kopi på e-post, slik at vi kan svare deg.</li>
+      <li><strong>Tips om en produsent:</strong> navnet og stedet du skriver. Vi lagrer ingenting om deg sammen med tipset.</li>
+      <li><strong>Når du ber oss lage en profil:</strong> navnet på gården eller bedriften, stedet, lenken eller telefonnummeret du oppgir, og e-postadressen din. Vi bruker e-postadressen til å svare deg og til å sjekke om forespørselen er sendt før eller er sperret, og sletter den fra forespørselen når den er ferdig behandlet. Navnet, stedet og lenken eller telefonnummeret blir liggende. Har vi svart deg på e-post, kan adressen fortsatt ligge i utsendingsloggen.</li>
+    </ul>
+
     <h3>Selgere som registrerer seg (claim)</h3>
     <p>Når du som ${getConfig().domain_dictionary.entity} registrerer deg for å administrere din profil, samler vi inn:</p>
     <ul>
@@ -4396,22 +4424,19 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>En 6-sifret verifiseringskode sendt til din e-post</li>
       <li>Claim-token (kryptografisk nøkkel for pålogging, utløper etter 30 dager)</li>
     </ul>
-    <p>Etter verifisering kan du selv legge inn og redigere: adresse, åpningstider, produkter, sertifiseringer, beskrivelse, bilder og kontaktinfo. Alt du legger inn er synlig på din offentlige profilside.</p>
+    <p>Etter verifisering kan du selv legge inn og redigere: adresse, åpningstider, produkter, sertifiseringer, beskrivelse og kontaktinfo. Alt du legger inn er synlig på din offentlige profilside.</p>
 
     <h3>Innlogging</h3>
-    <p>Vi bruker ikke passord. Innlogging skjer via magisk lenke sendt til din e-post. Lenken er gyldig i 15 minutter og kan bare brukes én gang. Vi lagrer ikke passord fordi vi ikke har noen.</p>
-
-    <h3>Bilder</h3>
-    <p>Selgere kan laste opp profilbilder og produktbilder. Disse lagres på serveren. Hvis bildeskanning er aktivert, kan bildet sendes til en ekstern AI-tjeneste (Anthropic Claude eller OpenAI) for automatisk produktgjenkjenning.</p>
+    <p>Vi bruker ikke passord. Du logger inn med en lenke vi sender til e-posten din. Lenken til selgersiden, og lenken du får når et eierkrav er godkjent, virker i 15 minutter og kan brukes én gang. Lenken til eiersiden virker i 7 dager. Når du har brukt den, virker den like lenge som innloggingen, så ikke send den videre. Vi lagrer ikke passord fordi vi ikke har noen.</p>
 
     <h3>KI hos Anthropic</h3>
-    <p>Vi bruker KI-tjenester fra Anthropic (Claude) til å finne og kontrollere offentlige opplysninger om produsenter \u2014 for eksempel om et nettsted eller et registertreff hører til riktig virksomhet \u2014 til å skrive korte beskrivelser av produsenter ut fra deres egne nettsider, og til å oversette profiltekst til engelsk og svensk. Claude hjelper oss også med å lese og besvare e-post som sendes til oss. Da kan profilopplysninger, tekst fra offentlige nettsider og innholdet i e-poster behandles hos Anthropic i USA. En vurdering fra KI regnes aldri alene som bekreftelse av et felt.</p>
+    <p>Vi bruker KI-tjenester fra Anthropic (Claude) til å finne og kontrollere offentlige opplysninger om produsenter \u2014 for eksempel om et nettsted eller et registertreff hører til riktig virksomhet \u2014 til å skrive korte beskrivelser av produsenter ut fra deres egne nettsider, og til å oversette profiltekst til engelsk og svensk. Claude hjelper oss også med å lese og besvare e-post og skjemaer som sendes til oss. Da kan profilopplysninger, tekst fra offentlige nettsider og innholdet i e-poster og skjemaer behandles hos Anthropic i USA. Anthropic har to roller i dette arbeidet, og de er forklart under «Hvem som får opplysningene». En vurdering fra KI regnes aldri alene som bekreftelse av et felt.</p>
 
     <h3>Samtaler mellom agenter</h3>
     <p>${brand} støtter A2A-protokollen (agent-til-agent). Når en AI-agent kontakter en produsent-agent, lagres samtaletekst, status og eventuell transaksjonsinfo i databasen.</p>
 
     <h3>Handlekurv, bestilling og kjøpertoken</h3>
-    <p>Når du oppretter en handlekurv (via nettsiden eller MCP-verktøyene <code>lokal_cart_create</code> m.fl.) lagrer vi kurvens innhold (valgte produkter og produsenter) og et kapabilitetstoken (buyer_ref) som kreves for å styre kurven videre — en kurv er gyldig i 7 dager. Hvis du oppgir kontaktinfo ved bestilling (navn, e-post, telefon, leveringsmerknad), beholdes dette til bestillingen er endelig avgjort (levert/avvist/kansellert), og slettes deretter automatisk 30 dager senere (eller 30 dager etter innsending, hvis ingen faktisk bestilling ble opprettet). Kontaktinfoen din sendes videre til en produsent bare hvis du samtykker til det når du sender bestillingen; ellers ser ingen produsent den. ${pp ? "Vi belaster aldri kort selv: produsenter som tar imot forhåndsbetaling, får betalt via Stripe (se «Forhåndsbetaling med Stripe» under), og der ser produsenten også e-postadressen du oppgir hos Stripe." : "Bestillinger innebærer ingen betaling — vi belaster aldri kort."}${rc ? " Når produsenten bekrefter, avslår eller kansellerer bestillingen, sender vi deg en kvittering på e-postadressen du oppga." : ""} En bestilling sendes på e-post bare til produsenter som har verifisert profilen sin og takket ja til å motta bestillinger via plattformen; for øvrige produsenter i kurven får du deres offentlige kontaktinfo og tar kontakt selv.</p>
+    <p>Når du oppretter en handlekurv (via nettsiden eller MCP-verktøyene <code>lokal_cart_create</code> m.fl.) lagrer vi kurvens innhold (valgte produkter og produsenter) og et kapabilitetstoken (buyer_ref) som kreves for å styre kurven videre — en kurv er gyldig i 7 dager. ${buyerSweep ? "Hvis du oppgir kontaktinfo ved bestilling (navn, e-post, telefon, leveringsmerknad), beholdes dette til bestillingen er endelig avgjort (levert/avvist/kansellert), og slettes deretter automatisk 30 dager senere (eller 30 dager etter innsending, hvis ingen faktisk bestilling ble opprettet)." : "Hvis du oppgir kontaktinfo ved bestilling (navn, e-post, telefon, leveringsmerknad), lagrer vi den sammen med bestillingen. Den slettes ikke automatisk i dag, men du kan be oss slette den."} Kontaktinfoen din sendes videre til en produsent bare hvis du samtykker til det når du sender bestillingen; ellers ser ingen produsent den. ${pp ? "Vi belaster aldri kort selv: produsenter som tar imot forhåndsbetaling, får betalt via Stripe (se «Forhåndsbetaling med Stripe» under), og der ser produsenten også e-postadressen du oppgir hos Stripe." : "Bestillinger innebærer ingen betaling — vi belaster aldri kort."}${rc ? " Når produsenten bekrefter, avslår eller kansellerer bestillingen, sender vi deg en kvittering på e-postadressen du oppga." : ""} En bestilling sendes på e-post bare til produsenter som har verifisert profilen sin og takket ja til å motta bestillinger via plattformen; for øvrige produsenter i kurven får du deres offentlige kontaktinfo og tar kontakt selv.</p>
 ${pp ? pp.section : ""}
 
     <h2>Hva vi ikke samler inn</h2>
@@ -4428,8 +4453,11 @@ ${pp ? pp.section : ""}
     <ul>
       <li><strong>Alle som bruker tjenesten.</strong> Produsentprofilene er offentlige. De vises på nettsiden og kan hentes av KI-assistenter og andre tjenester via MCP, A2A og API-et, for eksempel ChatGPT og Claude. Hva disse tjenestene gjør videre med opplysningene, styres av deres egne vilkår.</li>
       <li><strong>Produsenter du bestiller fra.</strong> Kontaktinfoen din i en bestilling går bare til produsenter du har samtykket til (se «Handlekurv, bestilling og kjøpertoken»).</li>
-      <li><strong>Leverandører vi bruker:</strong> Fly.io (drift av serveren), Tigris (sikkerhetskopier av databasen, levert via Fly.io), Anthropic (KI-kontroll, beskrivelser, oversettelse, e-posthåndtering og bildeskanning), OpenAI (bildeskanning), Resend (sending og mottak av e-post) og Google (Gmail, der e-post til oss leses).</li>
-      <li><strong>Kartverket</strong> får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet <code>lokal_geocode</code> brukes.</li>${veien ? `
+      <li><strong>Leverandører vi bruker:</strong> Fly.io (drift av serveren), Tigris (sikkerhetskopier av databasen, levert via Fly.io), Anthropic (KI-kontroll, beskrivelser, oversettelse og håndtering av e-post og skjemaer), Resend (sending og mottak av e-post), Google (Gmail, der e-post til oss leses) og Brave Search (nettsøk etter produsentens nettside; søket inneholder virksomhetens navn og sted).</li>
+      <li><strong>Anthropic i to roller.</strong> KI-kontroll og korte beskrivelser på serveren vår går via API-et til Anthropic. Da behandler Anthropic opplysningene på våre vegne, som databehandler. Når vi selv arbeider i Claude med å kontrollere og oversette profiler og lese og besvare henvendelser, kan profilopplysninger og innholdet i e-poster og skjemaer gå til Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig for det de mottar, og som kan overføre det videre til USA. Grunnlaget for å dele opplysningene er vår berettigede interesse i riktige profiler og i å kunne svare på henvendelser.</li>
+      <li><strong>Cloudflare (Turnstile)</strong> sjekker at det ikke er en robot som bruker kontaktskjemaet, tipsskjemaet eller skjemaet der du ber oss lage en profil. Når du åpner en side med et av disse skjemaene, lastes skriptet fra Cloudflare, som da kan behandle IP-adressen din og opplysninger om nettleseren.</li>
+      <li><strong>Kartverket</strong> får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet <code>lokal_geocode</code> brukes.</li>
+      <li><strong>Kartverket og Mapbox.</strong> Når du søker langs en reiserute, kan Kartverket få stedsnavnene du skriver, og Mapbox (USA) får koordinatene til stedene for å regne ut kjøreruta. Søket går fra serveren vår, så de får ikke IP-adressen din.</li>${veien ? `
       <li>${VEIEN_TEKST.personvernMottaker.replace("Mapbox", "<strong>Mapbox</strong>")}</li>` : ""}
     </ul>
 
@@ -4441,13 +4469,14 @@ ${pp ? pp.section : ""}
         <tr><td>Analytikk (sidebesøk, søk)</td><td>Berettiget interesse</td><td>For å forbedre tjenesten. IP-adresser lagres bare som saltet hash (pseudonymisert).</td></tr>
         <tr><td>Produsentprofiler fra offentlige kilder</td><td>Berettiget interesse</td><td>Å gi forbrukere og KI-assistenter en oppdatert oversikt over lokale matprodusenter. Profilen bygger på opplysninger som allerede er offentlige, og du kan når som helst protestere (se «Dine rettigheter»).</td></tr>
         <tr><td>E-post til produsenter om profilen</td><td>Berettiget interesse</td><td>Å fortelle at profilen finnes, og gi mulighet til å bekrefte, rette eller fjerne den.</td></tr>
-        <tr><td>E-post du sender oss</td><td>Berettiget interesse</td><td>Å lese, svare på og følge opp henvendelsen.</td></tr>
+        <tr><td>E-post og skjemaer du sender oss, og svarene våre</td><td>Berettiget interesse</td><td>Å lese, svare på og følge opp henvendelsen.</td></tr>
         <tr><td>KI hos Anthropic</td><td>Berettiget interesse</td><td>Riktige opplysninger om riktig virksomhet, korte beskrivelser ut fra produsentens egne nettsider, profiler på flere språk og svar på henvendelser.</td></tr>
         <tr><td>Sikkerhetskopier</td><td>Berettiget interesse</td><td>Å kunne gjenopprette tjenesten etter feil eller tap av data.</td></tr>
+        <tr><td>Robotsjekk på skjemaene</td><td>Berettiget interesse</td><td>Å hindre spam og misbruk av skjemaene.</td></tr>
         <tr><td>Sperreliste etter fjerning</td><td>Berettiget interesse</td><td>Å respektere ønsket ditt om ikke å bli lagt inn igjen.</td></tr>
         <tr><td>Selgerregistrering</td><td>Samtykke</td><td>Du gir aktivt data når du registrerer deg. Du kan trekke tilbake samtykket.</td></tr>
         <tr><td>Opplysninger du selv legger inn på profilen</td><td>Samtykke</td><td>Du velger selv hva du legger inn, og kan fjerne det. Alt er synlig på profilsiden.</td></tr>
-        <tr><td>Bildeoppasting</td><td>Samtykke</td><td>Du laster selv opp bilder. Bildeskanning er valgfritt.</td></tr>
+        <tr><td>API-nøkler</td><td>Samtykke</td><td>Nøkkelen er frivillig, og du velger selv om du oppgir navn og e-postadresse.</td></tr>
         <tr><td>Hentebestillinger</td><td>Avtale</td><td>For å formidle bestillingen til produsenten du bestiller fra.</td></tr>
 ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     </table>
@@ -4456,9 +4485,11 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>Databasen ligger på en server hos Fly.io i Stockholm-regionen (ARN). Fly.io er et amerikansk selskap. Opplysninger kan også behandles utenfor EU/EØS i disse tilfellene:</p>
     <ul>
       <li>Sikkerhetskopier av databasen lagres hos lagringstjenesten Tigris, levert via Fly.io. Tigris er et amerikansk selskap</li>
-      <li>KI-kontroll, beskrivelser, oversettelse og e-posthåndtering skjer hos Anthropic (USA)</li>
-      <li>E-post sendes og mottas via Resend (USA) \u2014 verifiseringskoder, magiske lenker, bestillinger og e-post til produsenter \u2014 og e-post til oss leses i Gmail (Google, USA)</li>
-      <li>Hvis bildeskanning er aktivert, kan bilder sendes til Anthropic (USA) eller OpenAI (USA) for analyse</li>${pp ? `
+      <li>KI-kontroll, beskrivelser, oversettelse og håndtering av e-post og skjemaer skjer hos Anthropic (USA)</li>
+      <li>Nettsøk etter produsentens nettside går via Brave Search (USA)</li>
+      <li>Kjøreruter regnes ut hos Mapbox (USA) når du søker langs en reiserute</li>
+      <li>Robotsjekken på skjemaene leveres av Cloudflare, som er et amerikansk selskap</li>
+      <li>E-post sendes og mottas via Resend (USA) \u2014 verifiseringskoder, magiske lenker, bestillinger og e-post til produsenter \u2014 og e-post til oss leses i Gmail (Google, USA)</li>${pp ? `
       ${pp.transfer}` : ""}${veien ? `
       <li>${VEIEN_TEKST.personvernUtenfor}</li>` : ""}
     </ul>
@@ -4473,16 +4504,17 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
         <tr><td>Søk som kan vises åpent</td><td>Søketeksten, tidspunktet og produsentene som passet, i «Samtaler» og i loggen bak. Vi lagrer også en pseudonymisert IP-hash og hele nettleser-strengen, som viser nettleser og type enhet, men viser dem ikke. Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Besøk fra AI-svar</td><td>Lagres bare som summer per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende. Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Kontakt-klikk</td><td>Lagres med besøks-ID-en (som inneholder den saltede IP-hashen). Slettes ikke automatisk i dag.</td></tr>
-        <tr><td>Verifiseringskoder</td><td>Uverifiserte claims utløper etter 7 dager.</td></tr>
-        <tr><td>Magiske lenker</td><td>Utløper etter 15 minutter. Brukte lenker eldre enn 1 time slettes automatisk.</td></tr>
+        <tr><td>Krav om å overta en profil, og verifiseringskoder</td><td>Koden virker i 24 timer. Navnet, e-postadressen og telefonnummeret du oppga, slettes ikke automatisk i dag, heller ikke når kravet avslås eller utløper. Vi sletter på forespørsel.</td></tr>
+        <tr><td>Innloggingslenker</td><td>Utløper etter 15 minutter (selgersiden og godkjente eierkrav) eller 7 dager (eiersiden). Lenker som utløp for mer enn 1 time siden, slettes neste gang noen logger inn på selgersiden.</td></tr>
         <tr><td>Claim-token (innlogging)</td><td>Utløper etter 30 dager. Fornyes ved ny innlogging.</td></tr>
         <tr><td>Produsentprofil</td><td>Så lenge profilen er relevant for katalogen. Profiler for nedlagte eller feilregistrerte virksomheter skjules, men blir liggende i databasen. Ber du oss fjerne profilen, sletter vi den; oversatte utgaver av profilteksten slettes sammen med den.</td></tr>
-        <tr><td>Opplastede bilder</td><td>Lagres til de slettes manuelt.</td></tr>
+        <tr><td>API-nøkler</td><td>Navnet og e-postadressen du eventuelt oppga, slettes ikke automatisk i dag. Du kan slette dem selv med <code>POST /api/keys/erase</code>, eller be oss om det. Hashen av nøkkelen og tellingen av kall blir liggende.</td></tr>
         <tr><td>MCP/A2A-verktøykall-logg</td><td>Slettes automatisk etter 60 dager, i samme daglige kjøring som sidebesøk og søk. Fra denne loggen beholdes bare antall søk per dag, uke og måned per kanal (MCP eller A2A), uten klient-streng, IP-hash eller annen kobling til den som kalte.</td></tr>
-        <tr><td>Handlekurv (uten kontaktinfo ennå)</td><td>Gyldig i 7 dager, deretter avvist ved bruk.</td></tr>
-        <tr><td>Kjøperkontaktinfo (navn/e-post/telefon/merknad)</td><td>Slettes automatisk 30 dager etter bestillingen er endelig avgjort (levert/avvist/kansellert), eller 30 dager etter innsending hvis ingen bestilling ble opprettet.</td></tr>
+        <tr><td>Handlekurv (uten kontaktinfo ennå)</td><td>Gyldig i 7 dager, deretter avvist ved bruk. Innholdet i kurver og bestillinger (produkter, produsenter, hentetid og status) slettes ikke automatisk i dag.</td></tr>
+        <tr><td>Kjøperkontaktinfo (navn/e-post/telefon/merknad)</td><td>${buyerSweep ? "Slettes automatisk 30 dager etter bestillingen er endelig avgjort (levert/avvist/kansellert), eller 30 dager etter innsending hvis ingen bestilling ble opprettet. Har vi sendt deg e-post om bestillingen, kan adressen din fortsatt ligge i utsendingsloggen vår, som ikke slettes automatisk i dag." : "Slettes ikke automatisk i dag. Vi sletter på forespørsel."}</td></tr>
         <tr><td>Sikkerhetskopier av databasen</td><td>Daglige kopier hos Tigris beholdes i 7 dager, og én kopi per uke i 4 uker til. Før større endringer tar vi i tillegg av og til en manuell kopi på serveren; de ti nyeste beholdes, og ingen kopi lever lenger enn 30 dager. En slettet opplysning kan derfor ligge i en sikkerhetskopi en stund etter at den er slettet.</td></tr>
-        <tr><td>E-postkorrespondanse og utsendingslogg</td><td>Ingen automatisk sletting i dag. Vi sletter på forespørsel.</td></tr>
+        <tr><td>E-postkorrespondanse, meldinger i kontaktskjemaet og utsendingslogg</td><td>Ingen automatisk sletting i dag. Vi sletter på forespørsel.</td></tr>
+        <tr><td>Tips om produsenter og forespørsler om å lage en profil</td><td>E-postadressen din slettes fra forespørselen når den er ferdig behandlet. Navnet, stedet og lenken eller telefonnummeret blir liggende og slettes ikke automatisk i dag. Vi sletter på forespørsel.</td></tr>
         <tr><td>Sperreliste</td><td>Så lenge tjenesten finnes, slik at en fjernet profil ikke opprettes på nytt.</td></tr>
       </tbody>
     </table>
@@ -4493,6 +4525,8 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li><strong>Be om innsyn</strong> \u2014 vi kan fortelle deg hva vi har lagret om deg</li>
       <li><strong>Rette feil</strong> \u2014 selgere kan oppdatere profilen sin direkte via dashboardet, og alle andre kan kontakte oss</li>
       <li><strong>Slette data</strong> \u2014 kontakt oss, eller svar «fjern» på en e-post fra oss, for å få fjernet profilen. Si fra hvis du også vil ha slettet e-postkorrespondansen med oss</li>
+      <li><strong>Begrense bruken</strong> \u2014 du kan be oss om å begrense bruken av opplysninger om deg, for eksempel mens vi sjekker om de er riktige</li>
+      <li><strong>Få med deg opplysningene (dataportabilitet)</strong> \u2014 opplysninger du selv har gitt oss med samtykke eller for en avtale, kan du få utlevert i et maskinlesbart format</li>
       <li><strong>Protestere</strong> \u2014 du kan når som helst protestere mot at vi viser en profil om deg eller virksomheten din, eller mot at vi sender deg e-post om den. Da fjerner vi profilen eller slutter å sende e-post</li>
       <li><strong>Trekke tilbake samtykke</strong> \u2014 for opplysninger du selv har lagt inn eller samtykket til, kan du når som helst trekke samtykket tilbake</li>
       <li><strong>Klage</strong> \u2014 du kan klage til Datatilsynet (datatilsynet.no) hvis du mener vi bryter reglene</li>
@@ -4513,7 +4547,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <h2>Endringer i denne policyen</h2>
     <p>Hvis vi endrer hvordan vi behandler data, oppdaterer vi denne siden. Vi har ingen nyhetsbrev eller popup-varsler \u2014 sjekk denne siden hvis du lurer.</p>
 
-    <p class="pv-updated">Sist oppdatert: 23. desember 2026</p>
+    <p class="pv-updated">Sist oppdatert: 26. desember 2026</p>
   </section>`;
 
   res.send(shell(

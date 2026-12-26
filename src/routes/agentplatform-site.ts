@@ -119,8 +119,8 @@ export const SERVICES: Service[] = [
     pictures: ["paraply-nordlys-bred.webp", "paraply-nordlys-hoy.webp"],
     category: { nb: "Opplevelser", en: "Experiences" },
     description: {
-      nb: "Håndplukkede norske opplevelser og aktiviteter – fra hvalsafari og guidede turer til gårdssalg og matopplevelser.",
-      en: "Hand-picked Norwegian experiences and activities – from whale safaris and guided tours to farm sales and food experiences.",
+      nb: "Norske opplevelser og aktiviteter – fra hvalsafari og guidede turer til gårdssalg og matopplevelser.",
+      en: "Norwegian experiences and activities – from whale safaris and guided tours to farm sales and food experiences.",
     },
     countLabel: { nb: "opplevelser", en: "experiences" },
     shortLabel: { nb: "opplevelser", en: "experiences" },
@@ -364,9 +364,9 @@ const T = {
     pDescription:
       "Samarbeid med Agentplatform.no AS: gjør produsenter, opplevelser og andre lokale tilbud synlige for AI-assistenter. Tall, samarbeidsform og kontakt.",
     pKicker: "For partnere",
-    pH1: "Gjør tilbydere synlige der folk spør AI-assistenter",
+    pH1: "Gjør tilbyderne synlige når noen spør en AI-assistent",
     pLead:
-      "Vi samarbeider med plattformer, organisasjoner og bransjeaktører som representerer lokale tilbydere. Sammen sørger vi for at tilbudene blir funnet – både av folk som søker selv, og av ChatGPT, Claude og andre assistenter som søker for dem.",
+      "Vi samarbeider med plattformer, organisasjoner og bransjeaktører som representerer lokale tilbydere. Sammen sørger vi for at tilbudene blir funnet – både av mennesker som søker selv, og av ChatGPT, Claude og andre assistenter som søker for dem.",
     pCta: "Ta kontakt",
     pCtaSecondary: "Se tallene",
     pMailSubject: "Samarbeid",
@@ -420,7 +420,7 @@ const T = {
     langSwitchHref: "/en",
     langSwitchHreflang: "en",
     h1: ["Hvert lys er ", "lokal mat", ", ", "en opplevelse", " eller ", "en tannlege", "."],
-    lead: "Vi lager tre gratis oversikter over Norge, for folk og for AI-assistentene de spør.",
+    lead: "Vi har laget tre gratis tjenester som hjelper deg å finne fram, enten du søker selv eller spør en AI-assistent.",
     servicesLabel: "Tjenestene våre",
     stop: "Stans bevegelsen",
     start: "Start bevegelsen",
@@ -429,12 +429,12 @@ const T = {
     heroFactsOver: (n: string) => `Over ${n} oppføringer`,
     sumRest: "i tre tjenester.",
     visit: (name: string) => `Gå til ${name}`,
-    platformTitle: "Laget for måten folk leter på i dag",
+    platformTitle: "Laget for måten mennesker leter på i dag",
     platformLead:
-      "Stadig flere spør en AI-assistent i stedet for å søke selv. Tjenestene våre er laget for begge deler.",
+      "Stadig flere spør en AI-assistent i stedet for å søke selv. Tjenestene våre virker for begge deler.",
     pillars: [
       {
-        title: "Verifiserte tilbydere",
+        title: "Kontrollerte opplysninger",
         body: "Vi sjekker tilbyderne mot Brønnøysundregistrene og tilbydernes egne nettsider, og holder oppføringene oppdatert.",
       },
       {
@@ -454,8 +454,8 @@ const T = {
     devColDocs: "Dokumentasjon",
     aboutTitle: "Et norsk teknologiselskap",
     aboutBody: [
-      "Agentplatform.no AS ble stiftet i 2026 for å samle tjenestene under ett selskap. Vi utvikler programvare som gjør lokale tilbud lettere å finne – både for folk som søker selv, og for AI-assistentene de bruker.",
-      "Tjenestene deler én teknisk plattform. Driften støttes av egne AI-agenter som henter inn, kontrollerer og oppdaterer data, med menneskelig godkjenning der det betyr noe.",
+      "Agentplatform.no AS ble stiftet i 2026 for å samle tjenestene under ett selskap. Vi utvikler programvare som gjør lokale tilbud lettere å finne, både for mennesker som søker selv, og for AI-assistentene de bruker.",
+      "Tjenestene deler én teknisk plattform. Våre egne AI-agenter hjelper til med å hente inn, kontrollere og oppdatere opplysningene, og et menneske godkjenner der det er viktig.",
     ],
     factsTitle: "Selskapsinformasjon",
     factName: "Foretaksnavn",
@@ -568,7 +568,7 @@ const T = {
     langSwitchHref: "/",
     langSwitchHreflang: "nb",
     h1: ["Every light is ", "local food", ", ", "an experience", " or ", "a dentist", "."],
-    lead: "We make three free directories of Norway, for people and for the AI assistants they ask.",
+    lead: "We have built three free services that help you find what you are looking for, whether you search yourself or ask an AI assistant.",
     servicesLabel: "Our services",
     stop: "Stop the motion",
     start: "Start the motion",
@@ -579,10 +579,10 @@ const T = {
     visit: (name: string) => `Go to ${name}`,
     platformTitle: "Built for how people search today",
     platformLead:
-      "More and more people ask an AI assistant instead of searching themselves. Our services are built for both.",
+      "More and more people ask an AI assistant instead of searching themselves. Our services work for both.",
     pillars: [
       {
-        title: "Verified providers",
+        title: "Checked details",
         body: "We check providers against the Norwegian business register and their own websites, and keep listings up to date.",
       },
       {

@@ -23,6 +23,18 @@ export function toPlane(lat, lng) {
   return { u: x * Math.cos(THETA) + y * Math.sin(THETA), v: y * Math.cos(THETA) - x * Math.sin(THETA) };
 }
 
+/** The other way: where on the earth a point of the plane is, [lat, lng]. */
+export function fromPlane(u, v) {
+  const x = u * Math.cos(THETA) - v * Math.sin(THETA);
+  const y = u * Math.sin(THETA) + v * Math.cos(THETA);
+  const far = Math.hypot(x, y);
+  if (far < 1e-9) return [(LAT0 * 180) / Math.PI, (LNG0 * 180) / Math.PI];
+  const c = far / EARTH_KM;
+  const la = Math.asin(Math.cos(c) * Math.sin(LAT0) + (y * Math.sin(c) * Math.cos(LAT0)) / far);
+  const lng = LNG0 + Math.atan2(x * Math.sin(c), far * Math.cos(LAT0) * Math.cos(c) - y * Math.sin(LAT0) * Math.sin(c));
+  return [(la * 180) / Math.PI, (lng * 180) / Math.PI];
+}
+
 /** Column and row in the maps, 0-1; outside that range the place is off the map (Svalbard, for one). */
 export function toMap(u, v) {
   return { x: (u - AREA.u0) / (AREA.u1 - AREA.u0), y: (AREA.v1 - v) / (AREA.v1 - AREA.v0) };

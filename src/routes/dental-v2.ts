@@ -11,11 +11,12 @@
  * Every page is whole without script: the script only makes the map live.
  */
 import { DENTAL_PREVIEW_BADGE } from "../middleware/dental-forhandsvisning";
-import { isDentalForKlinikkerEnabled, isDentalPreview } from "../services/dental-design-flags";
+import { isDentalForKlinikkerEnabled, isDentalGatekartEnabled, isDentalPreview } from "../services/dental-design-flags";
 import { dentalMapPoint, type DentalMapRow } from "../services/dental-kart";
 import { porselenUrl } from "../services/dental-porselen-filer";
+import { serializeJsonForScript } from "../services/safe-script-json";
 import { dentalV2Css } from "./dental-v2-css";
-import { DENTAL_V2_TEKST as T } from "./dental-v2-tekster";
+import { DENTAL_GATEKART_TEKST, DENTAL_V2_TEKST as T } from "./dental-v2-tekster";
 
 export function esc(text: unknown): string {
   if (text === null || text === undefined) return "";
@@ -27,6 +28,7 @@ export const DENTAL_FOR_KLINIKKER_PATH = "/for-klinikker";
 /** Where its search answers: an endless room of addresses, so it is limited and never indexed. */
 export const DENTAL_FOR_KLINIKKER_FINN_PATH = "/for-klinikker/finn";
 
+const LENS = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="7.6" cy="7.6" r="5.6"/><path d="m11.8 11.8 4.4 4.4M7.6 5.2V10M5.2 7.6H10"/></svg>`;
 const PHONE = `<svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2A1.5 1.5 0 0 0 2 3.5v.5C2 9.3 6.7 14 12 14h.5A1.5 1.5 0 0 0 14 12.5v-1.38a1 1 0 0 0-.72-.96l-2.38-.67a1 1 0 0 0-1.08.42l-.66 1C8.07 10.32 5.68 7.93 5.09 6.84l1-.66A1 1 0 0 0 6.51 5.1L5.84 2.72A1 1 0 0 0 4.88 2H3.5Z" fill="currentColor"/></svg>`;
 export const IKON = { ring: PHONE } as const;
 
@@ -122,11 +124,39 @@ export function dentalV2Card(c: CardParts): string {
 
 // ─── A list with its map ─────────────────────────────────────
 
-/** The porcelain map beside a list: the still picture, which the script (src/porselen/side.js) makes live. Not read aloud: it shows what the list says. */
-export function dentalV2ListMap(): string {
+/** What the street map opens with (src/porselen/gatekart.js). */
+export interface GatekartValg {
+  /** Its heading. */
+  tittel: string;
+  /** Which clinics, as GET /api/kart/tannlege/utvalg reads it; "" is everyone. */
+  valg?: string;
+  /** Or one clinic alone, as a row of GET /api/kart/tannlege. */
+  klinikk?: [lat: number, lng: number, approx: 0 | 1, name: string, key: string, place: string, phone: string];
+}
+
+/** The button on the porcelain map that opens the street map; the script shows it. "" while the switch is off. */
+export function dentalV2GatekartButton(valg: GatekartValg): string {
+  return isDentalGatekartEnabled() ? `<button type="button" class="zoom" data-gatekart="${esc(JSON.stringify(valg))}" hidden>${LENS}${esc(DENTAL_GATEKART_TEKST.apne)}</button>` : "";
+}
+
+/** The street map's words, for the script. "" while the switch is off. */
+export function dentalV2GatekartWords(): string {
+  if (!isDentalGatekartEnabled()) return "";
+  const { personvern: _p, apne: _a, ...rest } = DENTAL_GATEKART_TEKST;
+  const words = { ...rest, her: rest.her("%"), ring: rest.ring("%"), en: T.treff.en, flere: T.treff.flere("%"), kart: T.treff.kart("%", "%") };
+  return `<script type="application/json" id="gk-tekst">${serializeJsonForScript(words)}</script>`;
+}
+
+/**
+ * The porcelain map: the still picture, which the script (src/porselen/side.js) makes live. Not read aloud: it shows
+ * what the list says. The button over it is.
+ */
+export function dentalV2Map(o: { note: string; noteShown: boolean; point?: string; gatekart: GatekartValg }): string {
   const still = porselenUrl("norge-hoy-liten.webp");
   if (!still) return "";
-  return `<div class="kartflate" data-kart aria-hidden="true"><img src="${still}" alt="" width="720" height="982" loading="lazy" decoding="async"><canvas></canvas><p class="note" hidden>${T.liste.sentrum}</p></div>`;
+  const button = dentalV2GatekartButton(o.gatekart);
+  const [all, each] = button ? ["", ' aria-hidden="true"'] : [' aria-hidden="true"', ""];
+  return `<div class="kartflate" data-kart${o.point ? ` data-p="${o.point}"` : ""}${all}><img src="${still}" alt="" width="720" height="982" loading="lazy" decoding="async"><canvas${each}></canvas>${o.note ? `<p class="note"${each}${o.noteShown ? "" : " hidden"}>${o.note}</p>` : ""}${button}</div>`;
 }
 
 export function dentalV2Script(entry: "side" | "forside" | "klinikker"): string {
@@ -147,6 +177,8 @@ export interface ListPageParts {
   after?: string;
   /** Over everything, under the heading (the search form). */
   top?: string;
+  /** Which clinics the page lists, for the street map: the query dentalMapSelection() (dental-seo.ts) reads. */
+  kart?: string;
 }
 
 export function dentalV2ListPage(p: ListPageParts): string {
@@ -159,7 +191,7 @@ export function dentalV2ListPage(p: ListPageParts): string {
     ${p.top ?? ""}
   </div></div>
   <div class="todelt">
-    ${dentalV2ListMap()}
+    ${dentalV2Map({ note: T.liste.sentrum, noteShown: false, gatekart: { tittel: p.h1, valg: p.kart ?? "" } })}
     <div>
       ${p.before ?? ""}
       ${p.meta ?? ""}
@@ -167,5 +199,5 @@ export function dentalV2ListPage(p: ListPageParts): string {
       ${p.after ?? ""}
     </div>
   </div>
-</main>${dentalV2Script("side")}`;
+</main>${dentalV2GatekartWords()}${dentalV2Script("side")}`;
 }

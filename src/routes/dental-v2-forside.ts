@@ -13,8 +13,8 @@ import { DENTAL_EMERGENCY_NOTICE } from "../config/dental-landing";
 import { isDentalForKlinikkerEnabled } from "../services/dental-design-flags";
 import { porselenUrl } from "../services/dental-porselen-filer";
 import { serializeJsonForScript } from "../services/safe-script-json";
-import { DENTAL_FOR_KLINIKKER_FINN_PATH, dentalV2Script, esc, IKON, tall } from "./dental-v2";
-import { DENTAL_V2_TEKST as T } from "./dental-v2-tekster";
+import { DENTAL_FOR_KLINIKKER_FINN_PATH, dentalV2GatekartButton, dentalV2GatekartWords, dentalV2Script, esc, IKON, tall } from "./dental-v2";
+import { DENTAL_GATEKART_TEKST, DENTAL_V2_TEKST as T } from "./dental-v2-tekster";
 
 export interface ForsideParts {
   total: number;
@@ -72,7 +72,7 @@ export const FORSIDE_CSS = `
 .f-scene canvas{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .4s}
 .f-hero.klar canvas{opacity:1}
 .f-hero.klar .f-still{opacity:0;transition:opacity .4s .6s}
-.f-ark{position:absolute;container-type:size}
+.f-ark{position:absolute;container-type:size;pointer-events:none}
 .f-still{display:block;width:100%;height:100%}
 .f-byer{--ark:1cqw;position:absolute;inset:0;margin:0;list-style:none;transition:opacity .3s}
 .f-byer li{position:absolute;left:var(--x);top:var(--y);white-space:nowrap;font-size:.92rem;line-height:1;pointer-events:auto}
@@ -116,6 +116,8 @@ export const FORSIDE_CSS = `
   .f-scene{position:absolute;inset:0}
   .f-ark{height:101%;aspect-ratio:1900/1500;top:-4.6%;left:74%;transform:translateX(-48%)}
   .f-gull{left:max(var(--ramme),calc((100vw - 1440px)/2 + var(--ramme)));bottom:62px}
+  .f-scene .zoom{right:max(var(--ramme),calc((100vw - 1440px)/2 + var(--ramme)));top:28px}
+  .f-hero:not(.har-treff) .f-scene .zoom{right:auto;top:auto;left:calc(max(var(--ramme),calc((100vw - 1440px)/2 + var(--ramme))) + 268px);bottom:50px}
 }
 @media(max-width:899px){
   .f-inn{padding-top:18px}
@@ -124,6 +126,8 @@ export const FORSIDE_CSS = `
   .f-scene{height:138vw;max-height:980px;margin-top:-6px}
   .f-ark{height:101%;aspect-ratio:1100/1500;top:-9.5%;left:50%;transform:translateX(-48%)}
   .f-gull{left:0;right:0;justify-content:center;bottom:42px}
+  .f-hero:not(.har-treff):has(.zoom){padding-bottom:76px}
+  .f-hero:not(.har-treff) .f-scene .zoom{right:auto;top:auto;left:50%;bottom:-24px;transform:translateX(-50%);white-space:nowrap}
   .f-hero.har-treff .f-scene{height:min(76vw,340px);margin:18px var(--ramme) 0;border-radius:24px;overflow:hidden;background:linear-gradient(158deg,#E3EFEA,#A6CDC0)}
   .f-treff{padding:22px 0 48px}
   .f-byer li{font-size:.86rem}
@@ -279,6 +283,7 @@ export function dentalForsideV2(p: ForsideParts): string {
       <canvas aria-hidden="true"></canvas>
       <div class="f-ark"><ul class="f-byer">${names.map((k) => `<li${k.left ? ` class="v"` : ""} style="--x:${k.bred[0]}%;--y:${k.bred[1]}%;--hx:${k.hoy[0]}%;--hy:${k.hoy[1]}%;--l:${k.line}"><a href="/sted/${k.slug}" data-sted="${k.slug}">${esc(k.name)}<span>${tall(k.count)}</span></a></li>`).join("")}</ul></div>
       <p class="f-gull">${T.forsiden.gull}</p>
+      ${dentalV2GatekartButton({ tittel: DENTAL_GATEKART_TEKST.tittel })}
       <div class="f-kartord" hidden></div>
     </div>
     <div class="f-inn f-svar"><div class="f-treff" aria-live="polite"></div></div>
@@ -336,5 +341,5 @@ export function dentalForsideV2(p: ForsideParts): string {
   </div>
 
   <details class="f-tall"><summary>${T.tall.tittel}</summary>${p.traffic}</details>
-</main><script type="application/json" id="f-tekst">${serializeJsonForScript(words)}</script>${dentalV2Script("forside")}`;
+</main>${dentalV2GatekartWords()}<script type="application/json" id="f-tekst">${serializeJsonForScript(words)}</script>${dentalV2Script("forside")}`;
 }

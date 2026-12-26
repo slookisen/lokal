@@ -58662,7 +58662,9 @@ runSerial(async () => {
     const { runDentalV2Tests } = require("../src/routes/dental-v2.test") as typeof import("../src/routes/dental-v2.test");
     const { runDentalV2TeksterTests } = require("../src/routes/dental-v2-tekster.test") as typeof import("../src/routes/dental-v2-tekster.test");
     const { runPorselenTests } = require("../src/porselen/porselen.test") as typeof import("../src/porselen/porselen.test");
-    for (const [name, run] of [["dental-v2", runDentalV2Tests], ["dental-v2-tekster", runDentalV2TeksterTests], ["porselen", runPorselenTests]] as const) {
+    const { runGatekartTests } = require("../src/porselen/gatekart.test") as typeof import("../src/porselen/gatekart.test");
+    const { runDentalGatekartTests } = require("../src/routes/dental-gatekart.test") as typeof import("../src/routes/dental-gatekart.test");
+    for (const [name, run] of [["dental-v2", runDentalV2Tests], ["dental-gatekart", runDentalGatekartTests], ["dental-v2-tekster", runDentalV2TeksterTests], ["porselen", runPorselenTests], ["gatekart", runGatekartTests]] as const) {
       const r = await run({ log: false });
       passed += r.passed;
       failed += r.failed;
@@ -58691,5 +58693,22 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("paraply: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// T18a (automatic confirmation of a new order, ORDER_AUTO_CONFIRM_ENABLED, dev-request
+// 2026-10-30-rfb-eierportal-testrunde-1) — own in-memory DB.
+runSerial(async () => {
+  console.log("\n── order-auto-confirm: automatic confirmation of new orders ──");
+  try {
+    const { runOrderAutoConfirmTests } = require("../src/services/order-auto-confirm.test") as typeof import("../src/services/order-auto-confirm.test");
+    const r = await runOrderAutoConfirmTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("order-auto-confirm: " + f);
+    console.log(`  order-auto-confirm: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("order-auto-confirm: unexpected error: " + String(err?.message || err));
   }
 });

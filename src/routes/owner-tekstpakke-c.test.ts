@@ -249,18 +249,20 @@ export async function runOwnerTekstpakkeCTests(opts: { log?: boolean } = {}): Pr
     {
       const url = "https://rettfrabonden.com/magic-link-verify?token=t";
       const SLIDING = "Når du har logget inn, holder du deg innlogget på denne enheten så lenge du bruker eierportalen minst én gang i måneden, men høyst i 90 dager.";
+      // dev-request 2026-12-26-rfb-eierlenke-epost-sier-en-gang: the link is not single use (p5-08/09).
+      const LINK = "Lenken virker i 7 dager. Når du har brukt den, virker den like lenge som innloggingen, så ikke send den videre.";
       const offText = emailMod.buildOwnerMagicLinkText(NAME, url);
       const offHtml = emailMod.buildOwnerMagicLinkHtml(NAME, url);
-      swap(offText, ["Trykk på lenken under for å logge inn på eierportalen for Test Gard Brreg:", "Lenken virker én gang og er gyldig i 7 dager."],
-        ["Klikk lenken under", "Lenken er gyldig i 7 dager.", "holder du deg innlogget"], "p5-01: flag off — the new text, no extra sentence (text)");
-      swap(offHtml, ["Trykk på lenken under for å logge inn på eierportalen for <strong>Test Gard Brreg</strong>.", "<p>Lenken virker én gang og er gyldig i 7 dager.</p>"],
-        ["Klikk lenken under", "Lenken er gyldig i 7 dager.", "holder du deg innlogget"], "p5-02: flag off — the new text, no extra sentence (HTML)");
+      swap(offText, ["Trykk på lenken under for å logge inn på eierportalen for Test Gard Brreg:", LINK],
+        ["Klikk lenken under", "Lenken er gyldig i 7 dager.", "én gang og er gyldig", "holder du deg innlogget"], "p5-01: flag off — the new text, no extra sentence (text)");
+      swap(offHtml, ["Trykk på lenken under for å logge inn på eierportalen for <strong>Test Gard Brreg</strong>.", `<p>${LINK}</p>`],
+        ["Klikk lenken under", "Lenken er gyldig i 7 dager.", "én gang og er gyldig", "holder du deg innlogget"], "p5-02: flag off — the new text, no extra sentence (HTML)");
       ok(offText.includes("Hvis du ikke ba om denne innloggingen, kan du trygt ignorere e-posten.") && offHtml.includes("Hvis du ikke ba om denne innloggingen, kan du trygt ignorere e-posten."),
         "p5-03: the «ignorer» sentence stands");
       process.env.OWNER_SESSION_SLIDING_ENABLED = "1";
       const onText = emailMod.buildOwnerMagicLinkText(NAME, url);
       const onHtml = emailMod.buildOwnerMagicLinkHtml(NAME, url);
-      ok(onText.includes(`Lenken virker én gang og er gyldig i 7 dager.\n\n${SLIDING}\n\nHvis du ikke ba om`), "p5-04: flag on — the extra sentence in the text part");
+      ok(onText.includes(`${LINK}\n\n${SLIDING}\n\nHvis du ikke ba om`), "p5-04: flag on — the extra sentence in the text part");
       ok(onHtml.includes(`<p>${SLIDING}</p>`), "p5-05: flag on — the extra sentence in the HTML part");
       process.env.OWNER_SESSION_SLIDING_ENABLED = "true";
       process.env.OWNER_SESSION_MAX_DAYS = "60";
@@ -268,6 +270,30 @@ export async function runOwnerTekstpakkeCTests(opts: { log?: boolean } = {}): Pr
       delete process.env.OWNER_SESSION_MAX_DAYS;
       delete process.env.OWNER_SESSION_SLIDING_ENABLED;
       eq(emailMod.buildOwnerMagicLinkText(NAME, url), offText, "p5-07: flag off again → byte-identical to the first off render");
+
+      // The code does what the sentence says: the same link logs in more than
+      // once, and logging out (the session ends) ends the link too.
+      const ownerPortal = require("./owner-portal") as typeof import("./owner-portal");
+      const app = (require("express") as typeof import("express"))();
+      app.use("/", ownerPortal.default);
+      const server = app.listen(0, "127.0.0.1");
+      try {
+        await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+        const base = `http://127.0.0.1:${(server.address() as import("net").AddressInfo).port}`;
+        for (const [flag, n] of [[undefined, "p5-08: flag off"], ["1", "p5-09: flag on"]] as const) {
+          if (flag) process.env.OWNER_SESSION_SLIDING_ENABLED = flag;
+          else delete process.env.OWNER_SESSION_SLIDING_ENABLED;
+          const link = ownerPortal.createOwnerLoginLink("ag-tpc", "gard-tpc@example.no", "request");
+          const open = async (): Promise<string | null> =>
+            (await fetch(`${base}/magic-link-verify?token=${link.token}`, { redirect: "manual" })).headers.get("location");
+          eq([await open(), await open()], ["/eier/ag-tpc/portal", "/eier/ag-tpc/portal"], `${n} — the same link works more than once`);
+          ownerPortal.revokeOwnerSessionToken(link.token);
+          eq(await open(), "/?error=invalid_token", `${n} — the link stops working when the session is ended`);
+        }
+      } finally {
+        delete process.env.OWNER_SESSION_SLIDING_ENABLED;
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
     }
 
     // ── 6. New address, «Profilen er nå din» ─────────────────────────────────
