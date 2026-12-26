@@ -470,6 +470,19 @@ export function norwegianTermsForEnglishQuery(query: string): string[] {
 }
 
 /**
+ * The Norwegian words for ONE English product name («honey» → honning,
+ * «goat cheese» → geiteost, geitost), or [] when the whole text is not an
+ * English name this glossary knows. Same index as
+ * norwegianTermsForEnglishQuery(), but the whole text must be the name: a
+ * lookup that matches product names on each returned word must not read
+ * «fresh eggs» as «fersk» or «egg» and offer «Fersk fisk».
+ */
+export function norwegianTermsForEnglishProduct(name: string): string[] {
+  const key = (name || "").toLowerCase().trim().replace(/\s+/g, " ");
+  return key ? [...(getReverseIndex().get(key) ?? [])] : [];
+}
+
+/**
  * True when `word` is an English food word this glossary knows.
  *
  * The producer-NAME branch in marketplace-registry.ts skips category words so
