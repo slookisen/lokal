@@ -59,6 +59,9 @@
  *      no money for them (no payment step at all). T18b-1: never an
  *      automatically confirmed order whose producer e-mail was not sent.
  *
+ *   5. T18b-3a: an owner who has cancelled many of the automatically confirmed
+ *      orders (order-auto-confirm-guard.ts) is reported to the admin once.
+ *
  * Every transition goes through the shared action layer (order-actions.ts,
  * actor role «system», channel «system_job»).
  *
@@ -73,6 +76,7 @@ import { buildOrderNotificationInput } from "./cart-service";
 import { sendOrderNotificationForOrder, sendAdminOrderAlert, type OrderNotifyOutcome } from "./order-notify-service";
 import { sendBuyerOrderReceipt } from "./order-receipt-service";
 import { applyOrderAction } from "./order-actions";
+import { AUTO_CONFIRM_GUARD_DAYS, claimAutoConfirmGuardAlerts } from "./order-auto-confirm-guard";
 import { autoCompleteDueMs, isOrderAutocompleteEnabled } from "./order-lifecycle";
 
 let _followupTestDb: any = null;
@@ -94,6 +98,8 @@ export interface OrderFollowupsResult {
   cancelled: number;
   /** Fase A1: orders closed automatically (completion_source 'auto'). */
   auto_completed: number;
+  /** T18b-3a: producers reported to the admin (step 5). */
+  guard_alerts: number;
   errors: number;
 }
 
@@ -138,7 +144,7 @@ export async function processOrderFollowups(
   const db = opts.db ?? _followupTestDb ?? getDb();
   const reminderMs = orderReminderHours(env) * 3600_000;
   const cancelMs = orderAutocancelHours(env) * 3600_000;
-  const out: OrderFollowupsResult = { examined: 0, retried: 0, receipts_retried: 0, reminders_sent: 0, cancelled: 0, auto_completed: 0, errors: 0 };
+  const out: OrderFollowupsResult = { examined: 0, retried: 0, receipts_retried: 0, reminders_sent: 0, cancelled: 0, auto_completed: 0, guard_alerts: 0, errors: 0 };
   const stamp = sqliteStamp(now);
 
   // 1. one re-send of a producer e-mail that failed, or (automatically
@@ -292,6 +298,22 @@ export async function processOrderFollowups(
         console.error(`[order-followups] auto-complete failed order=${o.id}:`, err);
       }
     }
+  }
+
+  // 5. T18b-3a: tell the admin once about an owner who cancels many of the
+  // automatically confirmed orders. Ids and counts only, no buyer data.
+  try {
+    for (const g of claimAutoConfirmGuardAlerts({ db, now, env })) {
+      out.guard_alerts++;
+      await sendAdminOrderAlert(
+        `${g.producer_name ?? "Ukjent produsent"} kansellerer mange automatisk bekreftede bestillinger`,
+        `Produsenten ${g.producer_name ?? "ukjent"} (${g.agent_id}) har kansellert ${g.cancelled} av de siste ${g.of} bestillingene som ble bekreftet automatisk de siste ${AUTO_CONFIRM_GUARD_DAYS} dagene.\n` +
+        "Eieren får spørsmål i «Mine ordrer» og «Mine valg» om å bekrefte hver bestilling selv. Ingenting er slått av.",
+      );
+    }
+  } catch (err) {
+    out.errors++;
+    console.error("[order-followups] auto-confirm guard failed:", err);
   }
   return out;
 }

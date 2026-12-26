@@ -19,6 +19,8 @@
  *   T18b1-3 the buyer's confirmation: one retry, one alert.
  *   T18b1-4 the automatic close of an order the producer was told about.
  *   T18b1-5 orders with confirm_source NULL behave as before.
+ *   T18b3a-1..6 the guard (3 of the last 10 cancelled by the producer), its two
+ *           pages, the admin alert, the numbers and prepayment producers.
  *   page-*  the badge on the three order pages.
  *
  * Standalone: npx tsx src/services/order-auto-confirm.test.ts
@@ -67,7 +69,7 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
   const ENV_KEYS = [
     FLAG, "ADMIN_NOTIFICATION_EMAIL", "ORDER_BUYER_RECEIPTS_ENABLED", "ORDER_CAP_OPEN_PENDING_PER_BUYER", "ORDER_CAP_NEW_PER_PRODUCER_PER_DAY",
     "ORDER_CAP_NOTICE_ENABLED", "ORDER_CAP_V2_ENABLED", "ORDER_OWNER_DAILY_CAP_ENABLED", "ORDER_CAP_NEW_PER_BUYER_PER_DAY",
-    "ORDER_CAP_PRODUCER_CEILING_PER_DAY", "PAYMENTS_ENABLED", "ORDER_NOTIFY_EMAIL_VERSION", "OWNER_FEATURES_ALLOWED_SUBJECTS",
+    "ORDER_CAP_PRODUCER_CEILING_PER_DAY", "PAYMENTS_ENABLED", "PAYMENTS_ALLOWED_AGENT_IDS", "ORDER_NOTIFY_EMAIL_VERSION", "OWNER_FEATURES_ALLOWED_SUBJECTS",
     "OWNER_FEATURE_TIERS", "OWNER_BETA_MODE", "STOCK_SOFT_EXPIRY_ENABLED", "SUPPLY_GRAPH_STALE_DAYS", "SUPPLY_GRAPH_HARD_STALE_DAYS",
     "ORDER_AUTOCOMPLETE_ENABLED", "ORDER_AUTOCOMPLETE_SINCE", "ORDER_AUTOCOMPLETE_GRACE_HOURS", "ORDER_AUTOCOMPLETE_DEFAULT_DAYS", "ORDER_CANCEL_DETAIL_RECEIPT_ENABLED", "ORDER_MESSAGES_ENABLED", "RFB_DISABLE_ORDER_FOLLOWUPS",
     "ORDER_REMINDER_HOURS", "ORDER_AUTOCANCEL_HOURS",
@@ -719,6 +721,200 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
       assertEq([r2b.retried, mails.length, stamps(confirmed), stamps(pending)], [1, 0, [false, true, false], [false, true, true]], "T18b1-5: a skipped retry of an ordinary pending order gives no alert, as before");
     }
     reset();
+
+    // ════ T18b-3a: the guard (3 of the last 10 cancelled by the producer) ════
+    {
+      const guard = require("./order-auto-confirm-guard") as typeof import("./order-auto-confirm-guard");
+      const adminOrders = require("../routes/admin-orders") as typeof import("../routes/admin-orders");
+      const T0 = Date.now();
+      const hoursAgo = (h: number) => sqlTs(T0 - h * 3600_000);
+      let g = 0;
+      /** An automatically confirmed order of `a`, created `h` hours ago. */
+      const auto = (h: number, status = "confirmed", reason: string | null = null, a = "a", source: string | null = "auto") => {
+        const id = `guard-${++g}`;
+        db.prepare(`INSERT INTO orders (id, agent_id, buyer_ref, status, fulfilment, confirm_token, cancel_reason, confirm_source, notify_sent_at, buyer_name, buyer_email, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, 'pickup', ?, ?, ?, ?, 'Kari Kjøper', 'kari@example.com', ?, ?)`)
+          .run(id, `ag-${a}`, `b-${id}`, status, `c-${id}`, reason, source, hoursAgo(h), hoursAgo(h), hoursAgo(h));
+        return id;
+      };
+      const mine = (h: number, a = "a") => auto(h, "cancelled", "producer_cancelled", a);
+      const clean = () => {
+        db.prepare("DELETE FROM orders").run();
+        db.prepare("DELETE FROM order_auto_confirm_guard").run();
+        clear();
+      };
+      const at = (h = 0) => ({ db, now: new Date(T0 + h * 3600_000) });
+      const q = (a = "a", h = 0) => guard.autoConfirmGuardFor(`ag-${a}`, at(h));
+      const guardRow = (a = "a") => db.prepare("SELECT kept_at, alerted_at FROM order_auto_confirm_guard WHERE agent_id = ?").get(`ag-${a}`) ?? null;
+      const TEXT = (n: number, m: number) => `Du har kansellert ${n} av de siste ${m} bestillingene som ble bekreftet automatisk. Vil du heller bekrefte hver bestilling selv?`;
+
+      // T18b3a-1: the rule.
+      db.pragma("foreign_keys = OFF");
+      clean();
+      assertEq(q(), null, "T18b3a-1: no orders → nothing to ask");
+      for (let i = 0; i < 8; i++) auto(20 + i);
+      mine(10); mine(9);
+      assertEq(q(), null, "T18b3a-1: 2 of 10 → nothing to ask");
+      mine(8);
+      assertEq(q(), { cancelled: 3, of: 10 }, "T18b3a-1: 3 of the last 10 → ask");
+      for (let i = 0; i < 7; i++) auto(5 - i * 0.1);
+      assertEq(q(), { cancelled: 3, of: 10 }, "T18b3a-1: still 3 of the last 10");
+      auto(1);
+      assertEq(q(), null, "T18b3a-1: the 11th newest does not count");
+      clean();
+      for (const h of [719, 718, 717]) mine(h);
+      assertEq([q(), q("a", 2)], [{ cancelled: 3, of: 3 }, { cancelled: 3, of: 3 }].map((x, i) => i === 0 ? x : null), "T18b3a-1: older than 30 days does not count");
+      clean();
+      mine(3); mine(2);
+      for (const [s, r] of [["cancelled", "buyer_cancelled"], ["cancelled", "no_show"], ["declined", null], ["completed", null]] as const) auto(1, s, r);
+      auto(1, "cancelled", "producer_cancelled", "a", null);
+      mine(1, "b");
+      assertEq(q(), null, "T18b3a-1: other reasons, manually confirmed orders and other producers do not count");
+      clean();
+      {
+        // Through the real flow: submit, confirmed automatically, «Jeg kan ikke levere likevel».
+        for (let i = 0; i < 3; i++) {
+          const id = await newOrder();
+          assertEq(state(id), ["confirmed", "auto"], `T18b3a-1: real order ${i + 1} is confirmed automatically`);
+          await actions.applyOrderAction(id, "cannot_deliver", { role: "seller", channel: "producer_page" }, { cancelDetail: "cannot_deliver" });
+        }
+        await settle();
+        assertEq(guard.autoConfirmGuardFor("ag-a", { db }), { cancelled: 3, of: 3 }, "T18b3a-1: three real cancellations → ask");
+      }
+
+      // T18b3a-2: off means as before; nothing is read with the flag off.
+      clean();
+      const five = (a = "a") => { for (const h of [5, 4, 3]) mine(h, a); auto(2, "confirmed", null, a); auto(1, "confirmed", null, a); };
+      five(); five("nocap");
+      process.env[FLAG] = "0";
+      {
+        const f = failing("SELECT");
+        assertEq([guard.autoConfirmGuardFor("ag-a", { db: f.p }), guard.claimAutoConfirmGuardAlerts({ db: f.p }), f.hits()], [null, [], 0], "T18b3a-2: flag off → nothing, and nothing is read");
+      }
+      process.env[FLAG] = "1";
+      entry.status = "coming_soon";
+      assertEq([q(), guard.claimAutoConfirmGuardAlerts(at())], [null, []], "T18b3a-2: «Kommer snart» → nothing");
+      entry.status = "live";
+      set("a", KEY, false);
+      assertEq([q(), guard.keepAutoConfirm("ag-a", at()), guardRow()], [null, false, null], "T18b3a-2: the owner has it off → nothing, nothing written");
+      set("a", KEY, true);
+      {
+        const f = failing("order_auto_confirm_guard");
+        assertEq([await quiet(() => guard.autoConfirmGuardFor("ag-a", { db: f.p })), f.hits()], [null, 1], "T18b3a-2: a read error → no question");
+      }
+
+      // T18b3a-4: the admin is told exactly once, without buyer data.
+      const r1 = await runAt(0);
+      const a1 = alerts();
+      assertEq([r1.guard_alerts, r1.errors, a1.map((m) => m.subject).sort()], [2, 0, ["Gård a", "Gård nocap"].map((n) => `${n} kansellerer mange automatisk bekreftede bestillinger`)], "T18b3a-4: one alert per producer");
+      assertTrue(a1.every((m) => m.text.includes("har kansellert 3 av de siste 5 bestillingene") && !/kari/i.test(m.subject + m.text + m.html)), "T18b3a-4: the numbers, no buyer data");
+      mine(0.5);
+      assertEq([(await runAt(1)).guard_alerts, (await runAt(2)).guard_alerts, alerts().length], [0, 0, 0], "T18b3a-4: later runs and another cancellation → no new alert");
+
+      // T18b3a-3: «Behold automatisk».
+      assertEq([guard.keepAutoConfirm("ag-a", at()), q(), guard.keepAutoConfirm("ag-a", at())], [true, null, false], "T18b3a-3: kept → the question is gone");
+      assertTrue(q("nocap") !== null, "T18b3a-3: another producer's question stands");
+      auto(-1); mine(-2); mine(-3);
+      assertEq(q("a", 4), null, "T18b3a-3: two cancellations after the answer → not yet");
+      mine(-4);
+      assertEq(q("a", 5), { cancelled: 3, of: 4 }, "T18b3a-3: a new series is asked about again, counting only what came after the answer");
+      assertEq([(await runAt(5)).guard_alerts, (await runAt(6)).guard_alerts], [1, 0], "T18b3a-3/4: and the admin is told once more");
+
+      // The pages, over HTTP.
+      clean();
+      five();
+      const http = require("http") as typeof import("http");
+      const express = require("express");
+      const ownerOrders = require("../routes/owner-orders") as typeof import("../routes/owner-orders");
+      const ownerFeatures = require("../routes/owner-features") as typeof import("../routes/owner-features");
+      await ownerOrders.ownerOrdersLimiter.resetKey("127.0.0.1");
+      ownerFeatures.__resetOwnerFeaturesRateLimitForTesting();
+      const cookie = (a: string) => {
+        db.prepare("INSERT INTO magic_links (id, email, token, agent_id, used, expires_at) VALUES (?, ?, ?, ?, 1, datetime('now', '+1 day'))").run(`ml-${a}`, `${a}@farm.example.no`, `tok-guard-${a}`, `ag-${a}`);
+        return `rfb_owner_session=tok-guard-${a}`;
+      };
+      const A = cookie("a"), B = cookie("b");
+      const app = express();
+      app.use("/", ownerFeatures.default);
+      app.use("/", ownerOrders.default);
+      const server = http.createServer(app);
+      await new Promise<void>((ok) => server.listen(0, "127.0.0.1", () => ok()));
+      try {
+        const call = async (method: string, path: string, ck: string | null, form?: Record<string, string>, headers: Record<string, string> = {}) => {
+          const res = await fetch(`http://127.0.0.1:${(server.address() as any).port}${path}`, {
+            method, redirect: "manual", headers: { ...(ck ? { cookie: ck } : {}), ...headers }, ...(form ? { body: new URLSearchParams(form) } : {}),
+          });
+          return { status: res.status, location: res.headers.get("location"), html: await res.text() };
+        };
+        const ORD = "/eier/ag-a/ordrer", VALG = "/eier/ag-a/valg", KEEP = `${VALG}/behold-automatisk`;
+        const pages = async () => [(await call("GET", ORD, A)).html, (await call("GET", VALG, A)).html];
+        const shows = (h: string) => [h.split("data-auto-confirm-guard=").length - 1, h.includes(TEXT(3, 5)), h.includes(">Bekreft selv i stedet</button>"), h.includes(">Behold automatisk</button>")];
+        const YES = [1, true, true, true], NO = [0, false, false, false];
+        const both = await pages();
+        assertEq(both.map(shows), [YES, YES], "T18b3a-3: the question stands on «Mine ordrer» and on the row in «Mine valg»");
+        process.env[FLAG] = "0";
+        assertEq((await pages()).map(shows), [NO, NO], "T18b3a-2: flag off → no question on either page");
+        process.env[FLAG] = "1";
+
+        const cross = await call("POST", KEEP, A, { fra: "valg" }, { origin: "https://evil.example", "sec-fetch-site": "cross-site" });
+        const refused = [(await call("POST", KEEP, null, { fra: "valg" })).status, (await call("POST", KEEP, B, { fra: "valg" })).status, cross.status];
+        db.prepare("UPDATE agents SET claimed_at = NULL, is_verified = 0 WHERE id = 'ag-a'").run();
+        refused.push((await call("POST", KEEP, A, { fra: "valg" })).status);
+        db.prepare("UPDATE agents SET claimed_at = '2026-10-01T00:00:00.000Z', is_verified = 1 WHERE id = 'ag-a'").run();
+        assertEq([refused, guardRow()], [[401, 403, 403, 403], null], "T18b3a-3: no session, another producer, another site, unverified owner → refused, nothing written");
+
+        const kept = await call("POST", KEEP, A, { fra: "ordrer" });
+        assertEq([kept.status, kept.location], [303, `${ORD}?done=automatisk`], "T18b3a-3: «Behold automatisk» goes back to «Mine ordrer»");
+        const after = (await call("GET", kept.location!, A)).html;
+        assertEq([after.includes("Bestillinger bekreftes fortsatt automatisk."), ...(await pages()).map(shows)], [true, NO, NO], "T18b3a-3: it says so, and the question is gone on both pages");
+        db.prepare("UPDATE order_auto_confirm_guard SET kept_at = NULL").run();
+        const keptValg = await call("POST", KEEP, A, { fra: "https://evil.example" });
+        assertTrue(keptValg.status === 303 && keptValg.location!.startsWith(`${VALG}?`) && keptValg.location!.includes("melding=automatisk_beholdt"), "T18b3a-3: any other `fra` goes back to «Mine valg»");
+        assertEq((await call("POST", KEEP, A, { fra: "valg" })).location!.includes("melding=ingen_endring"), true, "T18b3a-3: a second answer changes nothing");
+
+        // «Bekreft selv i stedet»: exactly the form on the page.
+        db.prepare("DELETE FROM order_auto_confirm_guard").run();
+        const form = /<form method="post" action="([^"]+)"[^>]*>((?:<input[^>]*>)*)<button[^>]*>Bekreft selv i stedet/.exec((await pages())[0]!)!;
+        const fields = Object.fromEntries([...form[2]!.matchAll(/name="([^"]+)" value="([^"]*)"/g)].map((m) => [m[1]!, m[2]!]));
+        const off = await call("POST", form[1]!, A, fields);
+        assertEq([off.status, /endret=\d+/.test(off.location!), rs.featureValue("rfb", "ag-a", KEY, { db }), q()], [303, true, false, null], "T18b3a-3: «Bekreft selv i stedet» switches the choice off, in the change log with «Angre»");
+        set("a", KEY, true);
+      } finally {
+        await new Promise<void>((ok) => { server.close(() => ok()); (server as any).closeAllConnections?.(); });
+      }
+
+      // T18b3a-5: the numbers in GET /admin/orders/pilot-status.
+      clean();
+      auto(1); auto(2, "completed"); mine(3); auto(4, "cancelled", "buyer_cancelled"); auto(5, "cancelled", "no_show", "b"); auto(6, "cancelled", "legacy");
+      auto(7, "cancelled", "producer_cancelled", "a", null); mine(24 * 31);
+      const prevKey = process.env.ADMIN_KEY;
+      process.env.ADMIN_KEY = "guard-test-key";
+      try {
+        const layer = (adminOrders.default as any).stack.find((l: any) => l.route?.path === "/pilot-status");
+        let status = 200, body: any = null;
+        const res: any = { status(c: number) { status = c; return res; }, json(b: any) { body = b; return res; }, setHeader() { return res; } };
+        layer.route.stack.slice(-1)[0].handle({ query: {}, headers: { "x-admin-key": "guard-test-key" }, get: () => "guard-test-key" }, res);
+        assertEq([status, body?.auto_confirm], [200, { enabled: true, window_days: 30, confirmed: 6, cancelled: { producer: 1, buyer: 1, no_show: 1, other: 1 } }], "T18b3a-5: pilot-status counts them");
+      } finally {
+        if (prevKey === undefined) delete process.env.ADMIN_KEY; else process.env.ADMIN_KEY = prevKey;
+      }
+
+      // T18b3a-6 (N1): a producer who can take prepayment is never bound without notice.
+      clean();
+      const pay = require("./payment-service") as typeof import("./payment-service");
+      assertEq(state(await newOrder()), ["confirmed", "auto"], "T18b3a-6: setup: without prepayment the order is confirmed");
+      db.prepare("INSERT INTO payment_accounts (id, agent_id, livemode, stripe_account_id, charges_enabled, details_submitted) VALUES ('pa-guard', 'ag-a', 0, 'acct_guard', 1, 1)").run();
+      pay.recordProducerTermsAcceptance(db, "ag-a", "trader");
+      process.env.PAYMENTS_ALLOWED_AGENT_IDS = "ag-a";
+      process.env.PAYMENTS_ENABLED = "1";
+      assertTrue(pay.canProducerTakePrepayment(db, "ag-a"), "T18b3a-6: setup: the producer can take prepayment");
+      assertEq(autoMod.autoConfirmOffered("ag-a", [{ product_id: "p-a", price: 30 }], { db }), false, "T18b3a-6: the buyer gets no notice");
+      assertManual(await submit(["p-a"]), null, "T18b3a-6: pay at pickup → an ordinary request");
+      delete process.env.PAYMENTS_ENABLED;
+      delete process.env.PAYMENTS_ALLOWED_AGENT_IDS;
+      db.pragma("foreign_keys = ON");
+      clean();
+    }
   } catch (err: any) {
     failed++;
     failures.push("✗ unexpected error: " + String(err?.stack || err?.message || err));

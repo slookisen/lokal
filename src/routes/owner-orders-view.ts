@@ -20,6 +20,8 @@ import { isOrderMessagesEnabled, listOrderMessages, orderTakesMessages, ORDER_ME
 import { OWNER_ORDERS_THEME_CSS, ownerThemeHtml } from "../owner-ui/tokens";
 import { OWNER_SHELL_MAIN_ID, OWNER_SHELL_TEXTS } from "../owner-ui/shell";
 import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
+import { AUTO_CONFIRM_GUARD_TEXTS, type AutoConfirmGuard } from "../services/order-auto-confirm-guard";
+import { autoConfirmGuardHtml } from "../owner-features/page";
 import { osloDay, osloDayStartUtc } from "../services/order-cap-notice";
 import {
   OWNER_CANCEL_SUMMARY, OWNER_ORDER_ACTION_LABELS, OWNER_ORDER_OVERVIEW_EMPTY, OWNER_ORDER_OVERVIEW_HEADING, OWNER_ORDERS_OFF_LINE,
@@ -671,6 +673,7 @@ export function bannerHtml(done: string, error: string, t12 = false): string {
   if (t12Text) return `<div class="mo-banner ok" role="status">${esc(t12Text)}</div>`;
   const labels: Record<string, string> = {
     confirmed: "Bestillingen er bekreftet.", declined: "Bestillingen er avslått.", cancelled: "Ordren er kansellert.", completed: "Bestillingen er registrert som hentet.", ready: "Bestillingen er oppdatert.",
+    automatisk: AUTO_CONFIRM_GUARD_TEXTS.kept,
   };
   return labels[done] ? `<div class="mo-banner ok" role="status">${esc(labels[done])}</div>` : "";
 }
@@ -688,7 +691,7 @@ export function renderOrdersPage(opts: {
   /** T6: the shared owner theme (dark mode, token classes); allowlisted subjects only. */
   ownerTheme?: boolean;
   /** T12: the cancellation component and the overview (allowlisted subjects only; absent = page as before). */
-  t12?: { overview: OwnerOrderOverview } | null;
+  t12?: { overview: OwnerOrderOverview; /** T18b-3a: many automatically confirmed orders cancelled. */ autoConfirmGuard?: AutoConfirmGuard | null } | null;
   /** T15a: the owner shell's markup (renderOwnerShellStart); absent = page as before. */
   ownerShellHtml?: string | null;
 }): string {
@@ -709,7 +712,7 @@ export function renderOrdersPage(opts: {
   const body = `
 ${backLink}<h1>Mine ordrer</h1>
 <p class="mo-sub">${esc(opts.producerName)}</p>
-${opts.t12 ? `${ownerOrderOverviewHtml(opts.t12.overview, opts.agentId)}\n` : ""}${bannerHtml(opts.done, opts.error, !!opts.t12)}
+${opts.t12 ? `${ownerOrderOverviewHtml(opts.t12.overview, opts.agentId)}\n` : ""}${bannerHtml(opts.done, opts.error, !!opts.t12)}${opts.t12?.autoConfirmGuard ? autoConfirmGuardHtml(opts.t12.autoConfirmGuard, opts.agentId, { box: "mo-banner warn", actions: "mo-actions", form: "mo-form", btn: "mo-btn mo-secondary" }, "ordrer") : ""}
 <nav class="mo-tabs" aria-label="Ordrer">${tabs}</nav>
 ${rows}${empty}`;
   return ordersShellWith(`Mine ordrer · ${opts.producerName}`,

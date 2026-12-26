@@ -63,6 +63,7 @@ import { OWNER_PAUSE_TABLE } from "../services/agent-visibility";
 import { orderReminderHours, orderAutocancelHours } from "../services/order-followups";
 import { isOrderCapNoticeEnabled, isOrderCapV2Enabled } from "../services/order-cap-notice";
 import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
+import { AUTO_CONFIRM_GUARD_TEXTS, autoConfirmGuardFor, keepAutoConfirm } from "../services/order-auto-confirm-guard";
 import { OWNER_AFFILIATION_HIDDEN_FIELD } from "./owner-audit-log";
 import { affiliationsPerItemEnabled, affiliationsSwitchOffAgentIds, debioSwitchOffAgentIds } from "../owner-features/enforce";
 import { producerAffiliationRows } from "../services/producer-affiliations";
@@ -238,6 +239,8 @@ router.put("/api/owner/:id/features/:key", (req: Request, res: Response) => {
 //                                       T9: ?fragment=<region>[,…] only those
 //                                       regions, unknown id → 404)
 //   POST /eier/:agentId/valg/sett       { key, value[, confirmed] } one entry
+//   POST /eier/:agentId/valg/behold-automatisk { fra } T18b-3a: «Behold
+//                                       automatisk» on the guard's question
 //   POST /eier/:agentId/valg/niva       { level, confirmed } apply a level
 //   POST /eier/:agentId/valg/angre      { batch } undo the newest change
 //   POST /eier/:agentId/valg/intro      { answer: yes|later|never } the
@@ -356,6 +359,8 @@ const PAGE_MESSAGES: Record<string, { ok: boolean; text: string }> = {
   ordre_epost_grense: { ok: false, text: "For mange forsøk. Prøv igjen om en time." },
   ordre_epost_feil: { ok: false, text: "Klarte ikke å sende bekreftelsen. Prøv igjen senere." },
   ordre_epost_av: { ok: false, text: "Adressen for bestillinger kan ikke endres her nå." },
+  // T18b-3a: «Behold automatisk».
+  automatisk_beholdt: { ok: true, text: AUTO_CONFIRM_GUARD_TEXTS.kept },
   // S3-2: one affiliation hidden / shown again.
   tilknytning_skjult: { ok: true, text: "Tilknytningen er skjult. Den vises ikke lenger på profilen din." },
   tilknytning_vist: { ok: true, text: "Tilknytningen vises igjen på profilen din." },
@@ -637,6 +642,7 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
       log,
       interest: readOwnerFeatureInterest(VERTICAL, agentId, db),
       orderable,
+      autoConfirmGuard: autoConfirmGuardFor(agentId, { db }),
       orderEmail,
       pauseUntil: resolvedKey("visibility.profile")?.value === false ? currentPauseUntil(agentId) : null,
       ordersReadMoreUrl: ORDERS_FAQ_URL,
@@ -733,6 +739,26 @@ router.post("/eier/:agentId/valg/sett", express.urlencoded({ extended: false }),
     return backTo(res, agentId, "melding=feil", anchor);
   } catch (e: any) {
     console.error("[owner-features] POST valg/sett failed:", e);
+    return backTo(res, String(req.params.agentId || ""), "melding=feil", anchor);
+  }
+});
+
+// T18b-3a: the owner keeps automatic confirmation. Answers back on the page the
+// question stood on; writes nothing when there is no question (any more).
+router.post("/eier/:agentId/valg/behold-automatisk", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  const anchor = ownerRowAnchor("orders.auto_confirm");
+  try {
+    const g = pageGate(req);
+    if (!g.ok) return g.send(res);
+    const guard = pageWriteGuard(req, g.token, anchor);
+    if (guard) return guard(res);
+    const kept = keepAutoConfirm(g.agentId);
+    if (kept) console.log(`[owner-features] owner keeps auto_confirm for agent ${g.agentId}`);
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+    if (body.fra === "ordrer") return res.redirect(303, `/eier/${encodeURIComponent(g.agentId)}/ordrer${kept ? "?done=automatisk" : ""}`);
+    return backTo(res, g.agentId, kept ? "melding=automatisk_beholdt" : "melding=ingen_endring", anchor);
+  } catch (e: any) {
+    console.error("[owner-features] POST valg/behold-automatisk failed:", e);
     return backTo(res, String(req.params.agentId || ""), "melding=feil", anchor);
   }
 });

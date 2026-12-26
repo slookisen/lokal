@@ -6428,6 +6428,23 @@ function initSchema(db: Database.Database): void {
     console.error("Migration orders.buyer_confirm_* (T18b-1) failed:", err);
   }
 
+  // T18b-3a (same dev-request; the guard around automatic confirmation,
+  // services/order-auto-confirm-guard.ts). One row per producer, UTC
+  // «YYYY-MM-DD HH:MM:SS»:
+  //   kept_at    : the owner answered «Behold automatisk».
+  //   alerted_at : the admin was told that the owner cancels many of them.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS order_auto_confirm_guard (
+        agent_id TEXT PRIMARY KEY,
+        kept_at TEXT,
+        alerted_at TEXT
+      );
+    `);
+  } catch (err) {
+    console.error("Migration order_auto_confirm_guard (T18b-3a) failed:", err);
+  }
+
   // B2 (dev-request 2026-10-28-rfb-bestillinger-fra-start-til-slutt-for-eier):
   // the stock-check reminder (services/stock-check-reminder.ts). Additive.
   //   stock_check_notices : one row per reserved reminder e-mail. The job
