@@ -226,6 +226,7 @@ import adminCrmChimeraContactsDiagnoseRoutes from "./routes/admin-crm-chimera-co
 import adminDentalHjemmesideCleanupRoutes from "./routes/admin-dental-hjemmeside-cleanup";
 import adminDentalMarkInactiveRoutes from "./routes/admin-dental-mark-inactive";
 import adminDentalContactFormOnlyRoutes from "./routes/admin-dental-contact-form-only";
+import adminEmailRevealWithheldRoutes from "./routes/admin-email-reveal-withheld";
 import adminExperiencesContactFormOnlyRoutes from "./routes/admin-experiences-contact-form-only";
 import adminDentalHjemmesideDiscoveryRoutes from "./routes/admin-dental-hjemmeside-discovery";
 import adminDentalCatalogClassRoutes from "./routes/admin-dental-catalog-class";
@@ -1204,6 +1205,10 @@ app.use("/admin/agents/drink-coverage", adminLimiter, adminDrinkCoverageRoutes);
 // write). Its own top-level path, NOT under /admin/agents: the pause is a
 // vertical-wide lever, not an agent-scoped one.
 app.use("/admin/enrichment-write-pause", adminLimiter, adminEnrichmentWritePauseRoutes);
+// GET /admin/email-reveal/withheld — read-only daily counts of answers with an
+// e-mail held back by the guard (dev-request
+// 2026-12-26-epostvern-teller-for-avviste-visninger).
+app.use("/admin/email-reveal", adminLimiter, adminEmailRevealWithheldRoutes);
 // POST /admin/agents/duplicate-merge — explicit-pair duplicate merge lever
 // (dev-request duplicate-merge lever). Same ordering rule as the siblings
 // above — mount BEFORE /admin/agents.
