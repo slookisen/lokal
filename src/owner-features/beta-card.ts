@@ -144,8 +144,8 @@ export function renderBetaCard(agentId: string, state: BetaCardState): string {
       <h2>${esc(BETA_TEXTS.offerCardTitle)}</h2>
       <p>${esc(BETA_TEXTS.offerCardIntro)}</p>
       <p style="margin-bottom:6px;color:#737373;font-size:0.88rem;">${esc(BETA_TEXTS.offerCardFeaturesLead)}</p>
-      ${featureList(state.features, false)}
-      <p><a href="${esc(BETA_TERMS_HREF)}">${esc(BETA_TEXTS.offerTermsLinkLabel)}</a></p>
+      ${featureList(state.features, false)}${BETA_TERMS_HREF === null ? "" : `
+      <p><a href="${esc(BETA_TERMS_HREF)}">${esc(BETA_TEXTS.offerTermsLinkLabel)}</a></p>`}
       <form method="post" action="/eier/${id}/beta/pa" style="margin-top:12px;">
         <label style="display:flex;gap:8px;align-items:flex-start;margin-bottom:12px;">
           <input type="checkbox" name="vilkar" value="1" required>

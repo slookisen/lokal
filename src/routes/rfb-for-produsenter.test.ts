@@ -138,6 +138,7 @@ export async function runRfbForProdusenterTests(opts: { log?: boolean } = {}): P
       }
     }
     assertTrue(no.body.includes('href="/teknologi"') && en.body.includes('href="/en/teknologi"'), "#synlighet links /teknologi in the page language");
+    assertTrue([["no", no.body, "/teknologi"], ["en", en.body, "/en/teknologi"]].every(([lang, html, to]) => html.includes(`<a href="${to}">${require(`../i18n/locales/${lang}.json`).tech.title}</a>`)), "#synlighet calls /teknologi by the title that page has");
     assertTrue(no.body.includes('href="/personvern"') && en.body.includes('href="/en/personvern"'), "#personvern links /personvern in the page language");
     assertTrue(no.body.includes('href="/kontakt"') && en.body.includes('href="/en/kontakt"'), "#kontakt links /kontakt in the page language");
 

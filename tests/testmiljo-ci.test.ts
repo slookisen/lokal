@@ -581,9 +581,24 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
 
     // ── 3a. Main pages, and the profiles they link to ───────────────────
     // The first version of the site sends an old link on to the search, before express.static would answer with the file.
-    for (const [old, to] of [["/app", "/sok"], ["/app.html", "/sok"], ["/en/app", "/en/sok"]]) {
+    // So do the pages that came after it, to the page that took over (A2A dev-request 2026-12-26-rfb-gamle-sider-nytt-design, N0).
+    const producersPage = /^(1|true)$/.test(appEnv.FOR_PRODUSENTER_PAGE_ENABLED ?? "");
+    for (const [old, to] of [
+      ["/app", "/sok"], ["/app.html", "/sok"], ["/en/app", "/en/sok"],
+      ["/agent", "/sok"], ["/agent.html", "/sok"], ["/en/agent", "/en/sok"],
+      ["/dashboard", producersPage ? "/for-produsenter" : "/selger"], ["/dashboard.html", producersPage ? "/for-produsenter" : "/selger"], ["/en/dashboard", producersPage ? "/en/for-produsenter" : "/selger"],
+      ["/eier", "/selger"], ["/logo.png", "/logo-512.png"],
+    ]) {
       const sent = await request(port, RFB_HOST, old);
-      check(sent.status === 301 && sent.headers.location === to, `tmci-4: ${RFB_HOST}${old} sends to the search`, `${sent.status} ${sent.headers.location}`);
+      check(sent.status === 301 && sent.headers.location === to, `tmci-4: ${RFB_HOST}${old} sends to ${to}`, `${sent.status} ${sent.headers.location}`);
+      if (sent.status !== 301) continue;
+      const there = await request(port, RFB_HOST, String(sent.headers.location));
+      check(there.status === 200, `tmci-4: and ${to} is there`, `${there.status} ${there.headers.location ?? ""}`);
+    }
+    const titleOf = async (p: string) => /<title>([^<]*)<\/title>/.exec((await request(port, RFB_HOST, p)).body)?.[1] ?? "";
+    for (const lang of ["", "/en"]) {
+      const [how, tech] = [await titleOf(`${lang}/hvordan-det-fungerer`), await titleOf(`${lang}/teknologi`)];
+      check(!!how && !!tech && how.split(/ [|—] /)[0] !== tech.split(/ [|—] /)[0], `tmci-4: ${lang}/hvordan-det-fungerer and ${lang}/teknologi have a title each`, `${how} / ${tech}`);
     }
     for (const [host, pages] of Object.entries(MAIN_PAGES)) {
       const profiles = new Set<string>();

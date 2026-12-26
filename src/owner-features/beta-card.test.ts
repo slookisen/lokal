@@ -127,6 +127,8 @@ export async function runBetaCardTests(opts: { log?: boolean } = {}): Promise<Te
       const htmlOffer = bc.betaCardHtml(NORMAL, true, offer, db);
       check("offer card html: has the opt-in form + terms checkbox", htmlOffer.includes(`/eier/${NORMAL}/beta/pa`) && htmlOffer.includes('name="vilkar"') && htmlOffer.includes("required"));
       check("offer card html: is clearly placeholder (AC8)", htmlOffer.includes("[PLASSHOLDER]"));
+      const texts = require("./beta-texts") as typeof import("./beta-texts");
+      check("offer card html: no link to terms that are not written", texts.BETA_TERMS_HREF === null && !/<a\s/.test(htmlOffer), htmlOffer);
       // Hidden: pilot owner, unverified owner, missing id, no beta feature.
       check("hidden: pilot owner never sees the card", bc.betaCardState(PILOT, true, offer, db).kind === "hidden");
       check("hidden: unverified owner (isVerified=false)", bc.betaCardState(NORMAL, false, offer, db).kind === "hidden");

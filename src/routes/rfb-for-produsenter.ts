@@ -544,7 +544,7 @@ function sectionsNo(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
     {
       id: "synlighet", menu: "Synlighet", title: "Slik finner kundene deg",
       intro: `
-      <p>Profilen din vises på rettfrabonden.com, i søket og på sidene for stedet ditt. AI-assistenter kan også lese den. De tekniske detaljene står på <a href="${tech}">Hvordan det fungerer</a>.</p>${pl ? `
+      <p>Profilen din vises på rettfrabonden.com, i søket og på sidene for stedet ditt. AI-assistenter kan også lese den. De tekniske detaljene står på siden <a href="${tech}">Teknologien bak Rett fra Bonden</a>.</p>${pl ? `
       <p>Rekkefølgen i søk og lister er forklart på <a href="${ranking}">Slik rangerer vi</a>.</p>` : ""}`,
       qa: [
         { q: "Hvordan finner AI-assistenter meg?", a: `Vi har åpne grensesnitt ${pl ? "" : "(MCP, A2A og et API) "}som AI-assistenter som ChatGPT og Claude kan bruke når noen spør etter lokal mat. Profilsiden har også strukturerte data som søkemotorer og AI-tjenester kan lese.` },
@@ -734,7 +734,7 @@ function sectionsEn(f: ForProdusenterFacts, registry: OwnerFeatureEntry[] = OWNE
     {
       id: "synlighet", menu: "Visibility", title: "How customers find you",
       intro: `
-      <p>Your profile is shown on rettfrabonden.com, in search and on the pages for your area. AI assistants can read it too. The technical details are on <a href="${tech}">How it works</a>.</p>${pl ? `
+      <p>Your profile is shown on rettfrabonden.com, in search and on the pages for your area. AI assistants can read it too. The technical details are in <a href="${tech}">The technology behind Rett fra Bonden</a>.</p>${pl ? `
       <p>The order in search and lists is explained on <a href="${ranking}">How we rank</a>.</p>` : ""}`,
       qa: [
         { q: "How do AI assistants find me?", a: `We have open interfaces ${pl ? "" : "(MCP, A2A and an API) "}that AI assistants such as ChatGPT and Claude can use when someone asks for local food. The profile page also has structured data that search engines and AI services can read.` },
