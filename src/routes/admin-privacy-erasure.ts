@@ -28,6 +28,8 @@
 //   crm_outbox              thread_id IN threads OR contact_id IN contacts
 //   crm_retro_tagging_audit thread_id IN threads
 //   crm_untriaged           from_email
+//   inbound_email_attachments from_email, or on one of those messages/mails
+//                            (rows here, files on disk after the transaction)
 //   outreach_sent_log       recipient_email
 //   rfb_marketing_send_ledger recipient_email
 //   resend_webhook_events   email
@@ -67,6 +69,7 @@ import { createHmac, randomUUID } from "crypto";
 import type Database from "better-sqlite3";
 import { getDb } from "../database/init";
 import { normalizeEmail } from "../services/blocklist-service";
+import { deleteStoredFiles } from "../services/inbound-attachments";
 import { SUPPRESSING_BOUNCE_TYPES_SQL } from "../services/privacy-suppression";
 
 const router = Router();
@@ -121,8 +124,20 @@ interface TableSpec {
   suppression?: boolean;
 }
 
+const INBOUND_LOG_WHERE =
+  `LOWER(TRIM(from_email)) = ? OR crm_thread_id IN (${THREADS})` +
+  ` OR instr(LOWER(COALESCE(to_emails, '')), '"' || ? || '"') > 0` +
+  ` OR instr(LOWER(COALESCE(cc_emails, '')), '"' || ? || '"') > 0`;
+const ATTACHMENTS_WHERE =
+  `LOWER(TRIM(from_email)) = ? OR crm_message_id IN (${MESSAGES})` +
+  ` OR inbound_log_id IN (SELECT id FROM inbound_email_log WHERE ${INBOUND_LOG_WHERE})`;
+
 // Deletion order: children first, parents last.
 export const ERASURE_TABLES: readonly TableSpec[] = [
+  // Files the person sent us (S1, skriv til oss) — first, while the messages
+  // and the inbound log they are found through still exist. The files on disk
+  // are removed right after the transaction (deleteStoredFiles).
+  { table: "inbound_email_attachments", where: ATTACHMENTS_WHERE, params: 6 },
   { table: "email_delivery_events", where: `LOWER(TRIM(email)) = ? OR crm_message_id IN (${MESSAGES})`, params: 2 },
   { table: "crm_outbox", where: `thread_id IN (${THREADS}) OR contact_id IN (${CONTACTS})`, params: 2 },
   { table: "crm_actions", where: `thread_id IN (${THREADS}) OR contact_id IN (${CONTACTS})`, params: 2 },
@@ -146,10 +161,7 @@ export const ERASURE_TABLES: readonly TableSpec[] = [
   // quoted element), or the e-mail may sit on one of the person's threads.
   {
     table: "inbound_email_log",
-    where:
-      `LOWER(TRIM(from_email)) = ? OR crm_thread_id IN (${THREADS})` +
-      ` OR instr(LOWER(COALESCE(to_emails, '')), '"' || ? || '"') > 0` +
-      ` OR instr(LOWER(COALESCE(cc_emails, '')), '"' || ? || '"') > 0`,
+    where: INBOUND_LOG_WHERE,
     params: 4,
   },
   { table: "crm_threads", where: `contact_id IN (${CONTACTS})`, params: 1 },
@@ -235,8 +247,14 @@ export function applyErasure(
   email: string,
   includeSuppression: boolean,
   requestedBy: string | null,
-): { counts: Record<string, number>; total: number; audit_id: string } {
+): { counts: Record<string, number>; total: number; audit_id: string; files_left: number } {
+  let storedFiles: string[] = [];
   const tx = db.transaction(() => {
+    storedFiles = (
+      db
+        .prepare(`SELECT stored_name AS n FROM inbound_email_attachments WHERE stored_name IS NOT NULL AND (${ATTACHMENTS_WHERE})`)
+        .all(...Array.from({ length: 6 }, () => email)) as Array<{ n: string }>
+    ).map((r) => r.n);
     const counts: Record<string, number> = {};
     for (const spec of ERASURE_TABLES) {
       if (spec.suppression && !includeSuppression) continue;
@@ -259,7 +277,10 @@ export function applyErasure(
     );
     return { counts, total, audit_id: auditId };
   });
-  return tx();
+  const result = tx();
+  // Only once the rows are gone for good. A file that could not be removed now
+  // has no row left and is taken by the daily sweep.
+  return { ...result, files_left: deleteStoredFiles(storedFiles) };
 }
 
 let inFlight = false;
@@ -324,7 +345,7 @@ router.post("/erasure-by-email", (req: Request, res: Response) => {
     console.log(
       `[privacy-erasure] apply audit_id=${result.audit_id} total=${result.total} include_suppression=${includeSuppression}`,
     );
-    res.json({ success: true, dry_run: false, ...base, counts: result.counts, total: result.total, audit_id: result.audit_id });
+    res.json({ success: true, dry_run: false, ...base, counts: result.counts, total: result.total, audit_id: result.audit_id, ...(result.files_left ? { files_left: result.files_left } : {}) });
   } catch (err: any) {
     res.status(500).json({ success: false, error: String(err?.message || err) });
   } finally {

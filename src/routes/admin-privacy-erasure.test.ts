@@ -163,6 +163,8 @@ function seed(db: Database.Database): void {
     JSON.stringify([TARGET_NORM]),
   );
   // Linked ONLY by the thread: a colleague writing on the target's thread.
+  // S1 (skriv til oss): a file on a mail the person was only copied on, and one on somebody else's.
+  db.prepare(`INSERT INTO inbound_email_attachments (id, inbound_log_id, crm_message_id, from_email, filename, status, reason) VALUES ('att-cc', 'inb-cc', 'rsnd-em-cc', 'third@example.no', 'a.pdf', 'rejected', 'too_large'), ('att-other', 'inb-lookalike', 'rsnd-em-la', 'third@example.no', 'b.pdf', 'rejected', 'too_large')`).run();
   db.prepare(`INSERT INTO inbound_email_log (id, email_id, from_email, to_emails, cc_emails, subject, crm_thread_id, forward_payload) VALUES ('inb-thread', 'em-th', 'colleague@example.no', '["kontakt@rettfrabonden.com"]', '[]', 's', 'th-t', '{"textContent":"x"}')`).run();
   db.prepare(`INSERT INTO inbound_email_log (id, email_id, from_email, to_emails, cc_emails, subject) VALUES ('inb-lookalike', 'em-la', 'third@example.no', ?, '[]', 's')`).run(
     JSON.stringify(["x" + TARGET_NORM]),
@@ -175,6 +177,7 @@ function seed(db: Database.Database): void {
 }
 
 const EXPECTED_TARGET_COUNTS: Record<string, number> = {
+  inbound_email_attachments: 1,
   email_delivery_events: 2,
   crm_outbox: 2,
   crm_actions: 2,
@@ -311,7 +314,7 @@ export async function runAdminPrivacyErasureTests(opts: { log?: boolean } = {}):
     assertEq(audit[0]?.email_hash, mod.erasureAddressHash(TARGET_NORM), "audit stores keyed hash");
     assertTrue(!JSON.stringify(audit[0]).includes("example.no"), "audit never stores the address");
     assertEq(JSON.parse(audit[0]?.counts_json || "{}"), EXPECTED_TARGET_COUNTS, "audit per-table counts");
-    assertEq(audit[0]?.total_rows, 30, "audit total (20 + 3 inbound_email_log rows + crm_thread_flags + crm_thread_aliases, S1; + cs_reply_proposals, S2; + cs_change_requests, S4; + contact_form_receipts, S5; + 2 crm_message_delivery, S3)");
+    assertEq(audit[0]?.total_rows, 31, "audit total (20 + 3 inbound_email_log rows + inbound_email_attachments + crm_thread_flags + crm_thread_aliases, S1; + cs_reply_proposals, S2; + cs_change_requests, S4; + contact_form_receipts, S5; + 2 crm_message_delivery, S3)");
     assertEq(audit[0]?.include_suppression, 0, "audit include_suppression=0");
     assertTrue(typeof audit[0]?.requested_at === "string" && audit[0].requested_at.length > 0, "audit when");
 

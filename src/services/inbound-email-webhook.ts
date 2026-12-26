@@ -31,6 +31,11 @@
 // (crm_status 'pilot_skipped') and is forwarded as «[Pilot] <subject>» with
 // NO Inbound-ID marker, so the CS pipeline (FORWARD_SUBJECT_RE / marker
 // ingest) cannot recognise or process it.
+//
+// Attachments (dev-request 2026-12-26-skriv-til-oss-paa-eiersidene, S1): with
+// INBOUND_ATTACHMENTS_ENABLED on, the files on an e-mail are fetched, checked
+// and stored (inbound-attachments.ts) and follow the Gmail copy, or are named
+// in it. A failure there never stops the registration or the forward.
 
 import type { Request, Response } from "express";
 import { getDb } from "../database/init";
@@ -50,6 +55,13 @@ import {
   updateInboundLog,
 } from "./cs-inbound";
 import { ingestDmarcAttachmentsFromInbound } from "./dmarc-reports";
+import {
+  attachmentNames,
+  forwardAttachmentPlan,
+  inboundAttachmentsEnabled,
+  processInboundAttachments,
+  type ProcessedAttachment,
+} from "./inbound-attachments";
 
 export const INBOUND_FETCH_TIMEOUT_MS = 8000;
 
@@ -100,6 +112,10 @@ export interface InboundEmailDeps {
   timeoutMs?: number;
   /** Test seam: overrides CS_INBOUND_SERVER_INGEST_ENABLED. */
   serverIngest?: boolean;
+  /** Test seam: overrides INBOUND_ATTACHMENTS_ENABLED. */
+  attachments?: boolean;
+  /** Test seam: waits between tries for an attachment. */
+  retryDelaysMs?: readonly number[];
 }
 
 /** True when this email_id was already seen (and records it otherwise). */
@@ -232,6 +248,7 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
     const headers = readInboundHeaders(data, fetched);
     const automated = classifyAutomated({ subject, fromEmail, headers });
     const routing = deriveInboundVertical([...toEmails, ...ccEmails]);
+    let inCrmThread = false;
     if (logId) {
       try {
         updateInboundLog(logId, {
@@ -265,6 +282,7 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
             sentAt: createdAt,
             headers,
           });
+          inCrmThread = true;
           if (reg.status === "registered") {
             updateInboundLog(logId, { crm_status: "registered", crm_thread_id: reg.threadId, crm_linked_by: reg.linkedBy });
             console.log(
@@ -304,6 +322,40 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
       }
     }
 
+    // ── Attachments (S1) ────────────────────────────────────────────
+    // After the registration, before the forward. Its own try: never affects
+    // either. Machine reports are handled above.
+    let files: ProcessedAttachment[] = [];
+    let unfetchedFiles: string[] = [];
+    if (deps.attachments ?? inboundAttachmentsEnabled()) {
+      try {
+        if (pilot || (!logId && automated.kind !== "report")) {
+          unfetchedFiles = attachmentNames(fetched, data);
+        } else if (logId && automated.kind !== "report") {
+          files = await processInboundAttachments({
+            inboundLogId: logId,
+            crmMessageId: `rsnd-${(typeof emailId === "string" && emailId) || logId}`,
+            emailId: typeof emailId === "string" && emailId ? emailId : null,
+            fromEmail,
+            data,
+            fetched,
+            resendKey,
+            fetchImpl,
+            timeoutMs: deps.timeoutMs ?? INBOUND_FETCH_TIMEOUT_MS,
+            bounce: automated.kind === "bounce",
+            retryDelaysMs: deps.retryDelaysMs,
+          });
+          if (files.length) {
+            console.log(`[Inbound] Attachments: ${files.filter((f) => f.status === "stored").length} stored, ${files.filter((f) => f.status !== "stored").length} not`);
+          }
+        }
+      } catch (attErr) {
+        console.error("[Inbound] attachment handling failed:", attErr);
+        // Still say that there were files.
+        try { unfetchedFiles = attachmentNames(fetched, data); } catch { /* nothing to name */ }
+      }
+    }
+
     // ── Forward to the admin inbox ─────────────────────────────────
     // Sender email for reply-to (format: "Name <email@domain.com>")
     const senderEmail = typeof from === "string" ? (from.match(/<([^>]+)>/)?.[1] || from) : undefined;
@@ -330,7 +382,12 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
     const fwdFrom = oneLine(from);
     const fwdTo = oneLine(Array.isArray(to) ? to.join(", ") : to);
     const fwdSubject = oneLine(subject);
-    const forwardOptions = {
+    const plan = forwardAttachmentPlan(files, inCrmThread);
+    const unfetched = unfetchedFiles.map((n) => `- ${n}: ikke hentet`);
+    const listText = (lines: string[]): string => (lines.length ? `\n\nVedlegg:\n${lines.join("\n")}` : "");
+    const listHtml = (lines: string[]): string =>
+      lines.length ? `<div style="border-top:1px solid #ccc;margin-top:16px;padding-top:8px;color:#666;font-size:13px;"><strong>Vedlegg:</strong><br>${lines.map(escapeHtml).join("<br>")}</div>` : "";
+    const buildForward = (lines: string[]) => ({
       to: forwardTo,
       subject: pilot ? `[Pilot] ${fwdSubject}` : `[Innkommende] ${fwdSubject} (fra ${fwdFrom})`,
       htmlContent: `
@@ -339,11 +396,15 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
           <strong>Til:</strong> ${fwdTo}<br>
           <strong>Emne:</strong> ${fwdSubject}${markerTopHtml}
         </div>
-        ${bodyHtml}
+        ${bodyHtml}${listHtml(lines)}
         ${markerHtml}
       `,
-      textContent: `Videresent fra: ${fwdFrom}\nTil: ${fwdTo}\nEmne: ${fwdSubject}${markerTopText}\n\n${bodyText}${markerText}`,
+      textContent: `Videresent fra: ${fwdFrom}\nTil: ${fwdTo}\nEmne: ${fwdSubject}${markerTopText}\n\n${bodyText}${listText(lines)}${markerText}`,
       replyTo: senderEmail,
+    });
+    const forwardOptions = {
+      ...buildForward([...plan.lines, ...unfetched]),
+      ...(plan.attachments.length ? { attachments: plan.attachments } : {}),
     };
 
     const send = deps.sendEmail ?? ((o) => emailService.sendEmail(o));
@@ -371,7 +432,8 @@ export async function handleInboundEmailWebhook(req: Request, res: Response, dep
             forward_status: "failed",
             forward_attempts: 1,
             forward_error: err.slice(0, 500),
-            forward_payload: JSON.stringify(forwardOptions),
+            // Text only: the files stay in the CRM, not base64 in the database.
+            forward_payload: JSON.stringify(buildForward([...plan.linesWithoutFiles, ...unfetched])),
           });
         } catch (e) { console.error("[Inbound] log update failed:", e); }
       }

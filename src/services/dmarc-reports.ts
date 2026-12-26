@@ -560,7 +560,8 @@ function looksLikeReportFile(a: AttachmentMeta): boolean {
   return /\.(gz|zip)$/.test(f) || /(gzip|zip)/.test(ct);
 }
 
-async function readCapped(res: any, max: number): Promise<Buffer | null> {
+/** The response body, or null when it is over `max` bytes. */
+export async function readCapped(res: any, max: number): Promise<Buffer | null> {
   const len = Number(res?.headers?.get?.("content-length"));
   if (Number.isFinite(len) && len > max) return null;
   const body = res?.body;

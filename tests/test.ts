@@ -46332,6 +46332,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-12-26-skriv-til-oss-paa-eiersidene: S1 (vedlegg på innkommende e-post) ──");
+  try {
+    const { runInboundAttachmentsTests } = require("../src/services/inbound-attachments.test") as
+      typeof import("../src/services/inbound-attachments.test");
+    const iat = await runInboundAttachmentsTests({ log: false });
+    passed += iat.passed;
+    failed += iat.failed;
+    for (const f of iat.failures) failures.push("inbound-attachments: " + f);
+    console.log(`  inbound-attachments: ${iat.passed} passed, ${iat.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("inbound-attachments: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ inbound-attachments: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-11-26-innsyn-i-levering: point 1 (DMARC-rapportene leses, AK1+AK2) ──");
   try {
     const { runDmarcReportsTests } = require("../src/services/dmarc-reports.test") as
