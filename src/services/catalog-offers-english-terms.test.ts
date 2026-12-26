@@ -97,6 +97,22 @@ export async function runCatalogOffersEnglishTermsTests(opts: { log?: boolean } 
     eq(shown(await find("honning")), [["honning", "Honning"], ["honning-2", "Lynghonning"]], "«honning»: as before");
     eq(shown(await find("fisk")), [["fersk-fisk", "Fersk fisk"]], "«fisk»: as before");
 
+    // ── Several words for one name: the best match over all of them, the sent word included ──
+    producer("honningol", ["Honey beer"]);
+    eq(shown(await find("honey")).at(-1), ["honningol", "Honey beer"], "«honey» also finds a product whose own name is English");
+    producer("storfe", ["Storfebein", "Storfekjøtt"]);
+    eq(shown(await find("beef")), [["storfe", "Storfekjøtt"]], "«beef»: the best match over the Norwegian words, not the last one's");
+    // «ost» may end a word of a row in its own category; the category is the Norwegian word's.
+    producer("brunost", ["Brunost"]);
+    db.prepare("UPDATE products SET category = 'ost' WHERE agent_id = 'brunost'").run();
+    eq(shown(await find("cheese")).some(([agent]) => agent === "brunost"), true, "«cheese» finds «Brunost», as «ost» does");
+    eq(shown(await find("cheese")), shown(await find("ost")), "«cheese» gives the same as «ost»");
+    // A producer that lists only the category.
+    producer("gront", ["Grønnsaker"]);
+    db.prepare("UPDATE products SET price_nok = NULL WHERE agent_id = 'gront'").run();
+    const vegetables = await find("vegetables");
+    eq([vegetables.offers.length, vegetables.category_matches?.map((c) => c.producer.agent_id), vegetables.searched_as?.includes("grønnsaker")], [0, ["gront"], true], "«vegetables»: a category answer also names the Norwegian words");
+
     // LIKE signs in the text are plain characters, also beside a translation.
     eq(shown(await find("hone_")), [], "«hone_» is no wildcard");
   } finally {
