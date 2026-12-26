@@ -574,7 +574,13 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
         "Cloudflare (Turnstile) sjekker at det ikke er en robot som bruker kontaktskjemaet, tipsskjemaet eller skjemaet der du ber oss lage en profil.",
         "Kontaktskjemaet vårt: navn, e-postadresse, emne og meldingen du skriver på kontaktsiden. Vi lagrer dem i kundeservicesystemet vårt og får en kopi på e-post, slik at vi kan svare deg.",
         "Tips om en produsent: navnet og stedet du skriver. Vi lagrer ingenting om deg sammen med tipset.",
-        "Vi bruker e-postadressen bare til å svare deg, og sletter den fra forespørselen når den er ferdig behandlet. Har vi svart deg på e-post, kan adressen fortsatt ligge i utsendingsloggen.",
+        "Vi bruker e-postadressen til å svare deg og til å sjekke om forespørselen er sendt før eller er sperret, og sletter den fra forespørselen når den er ferdig behandlet. Navnet, stedet og lenken eller telefonnummeret blir liggende. Har vi svart deg på e-post, kan adressen fortsatt ligge i utsendingsloggen.",
+        "Claude hjelper oss også med å lese og besvare e-post og skjemaer som sendes til oss. Da kan profilopplysninger, tekst fra offentlige nettsider og innholdet i e-poster og skjemaer behandles hos Anthropic i USA.",
+        "KI-kontroll, beskrivelser, oversettelse og håndtering av e-post og skjemaer skjer hos Anthropic (USA)",
+        "Når du søker langs en reiserute, kan Kartverket få stedsnavnene du skriver, og Mapbox (USA) får koordinatene til stedene for å regne ut kjøreruta. Søket går fra serveren vår, så de får ikke IP-adressen din.",
+        "Kjøreruter regnes ut hos Mapbox (USA) når du søker langs en reiserute",
+        "Hvilken kanal som ble brukt (nettsiden, API, MCP, A2A)", "Pseudonymisert IP-hash og samme klassifisering av klienten som for sidebesøk (slik at søk fra roboter kan holdes utenfor tallene)",
+        "Begrense bruken \u2014 du kan be oss om å begrense bruken av opplysninger om deg", "Få med deg opplysningene (dataportabilitet) \u2014 opplysninger du selv har gitt oss med samtykke eller for en avtale",
         "Brave Search (nettsøk etter produsentens nettside; søket inneholder virksomhetens navn og sted)",
         "Nettsøk etter produsentens nettside går via Brave Search (USA)", "Robotsjekken på skjemaene leveres av Cloudflare, som er et amerikansk selskap",
       ]],
@@ -583,7 +589,13 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
         "Cloudflare (Turnstile) checks that the contact form, the tip form or the form for asking us to create a profile is not being used by a robot.",
         "Our contact form: the name, email address, subject and message you write on the contact page. We store them in our customer-service system and get a copy by email, so that we can answer you.",
         "Tips about a producer: the name and the place you write. We store nothing about you together with the tip.",
-        "We use the email address only to answer you, and delete it from the request when the request has been dealt with. If we have answered you by email, the address can still be in the send log.",
+        "We use the email address to answer you and to check whether the request has been sent before or is blocked, and delete it from the request when the request has been dealt with. The name, the place and the link or phone number stay. If we have answered you by email, the address can still be in the send log.",
+        "Claude also helps us read and answer emails and forms sent to us. Profile data, text from public web pages and the content of emails and forms can then be processed by Anthropic in the USA.",
+        "AI checks, descriptions, translation and handling of emails and forms take place at Anthropic (USA)",
+        "When you search along a route, Kartverket (the Norwegian Mapping Authority) may get the place names you type, and Mapbox (USA) gets the coordinates of the places to work out the driving route. The search goes from our server, so they do not get your IP address.",
+        "Driving routes are worked out at Mapbox (USA) when you search along a route",
+        "Which channel was used (the website, API, MCP, A2A)", "Pseudonymised IP hash and the same classification of the client as for page visits (so that searches by robots can be kept out of the figures)",
+        "Restrict the use \u2014 you can ask us to restrict the use of data about you", "Take your data with you (data portability) \u2014 data you have given us yourself, with your consent or for a contract",
         "Brave Search (web search for the producer's website; the query contains the name and place of the business)",
         "Web searches for the producer's website go through Brave Search (USA)", "The robot check on the forms is provided by Cloudflare, which is a US company",
       ]],
@@ -595,9 +607,84 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     }
     assertTrue(/<td>E-post og skjemaer du sender oss, og svarene våre<\/td><td>Berettiget interesse<\/td>/.test(no.html) && /<td>Emails and forms you send us, and our replies<\/td><td>Legitimate interest<\/td>/.test(en.html),
       "/personvern: both languages state the basis for forms sent to us");
-    assertTrue(/<td>Tips om produsenter og forespørsler om å lage en profil<\/td><td>E-postadressen din slettes fra forespørselen når den er ferdig behandlet\. Resten slettes ikke automatisk i dag\./.test(no.html) &&
-      /<td>Tips about producers and requests to create a profile<\/td><td>Your email address is deleted from the request when the request has been dealt with\. The rest is not deleted automatically today\./.test(en.html),
+    assertTrue(/<td>Tips om produsenter og forespørsler om å lage en profil<\/td><td>E-postadressen din slettes fra forespørselen når den er ferdig behandlet\. Navnet, stedet og lenken eller telefonnummeret blir liggende og slettes ikke automatisk i dag\./.test(no.html) &&
+      /<td>Tips about producers and requests to create a profile<\/td><td>Your email address is deleted from the request when the request has been dealt with\. The name, the place and the link or phone number stay and are not deleted automatically today\./.test(en.html),
       "/personvern: both languages state how long tips and requests are kept");
+
+    // Review of lokal#1945 (2026-12-26).
+    assertTrue(/isBlocked\(\{ email: input\.email \}\)/.test(requests) && /return \{ status: "duplicate" \}/.test(requests) && /r\.reply_email\) === wanted/.test(requests),
+      "code: the address of a profile request is also compared with the blocklist and with the open requests");
+    assertTrue(/<td>Robotsjekk på skjemaene<\/td><td>Berettiget interesse<\/td>/.test(no.html) && /<td>Robot check on the forms<\/td><td>Legitimate interest<\/td>/.test(en.html),
+      "/personvern: both languages state the basis of the robot check");
+    assertTrue(/<td>Bildeopplasting<\/td>/.test(no.html) && !/Bildeoppasting/.test(no.html), "/personvern (no): «Bildeopplasting» is spelled right");
+    const corridor = read("services", "route-corridor-service.ts");
+    assertTrue(/api\.mapbox\.com\/directions\/v5\/mapbox\/driving\//.test(corridor) && /geocodingService\.geocode\(opts\.from\)/.test(corridor) && /await this\.lookupKartverket\(key\)/.test(read("services", "geocoding-service.ts")),
+      "code: a route search asks Mapbox from the server, and place names we do not know are looked up at Kartverket");
+
+    // The retention tables: the same rows in the same order, and the same facts in each row.
+    const history = read("services", "traffic-history-compute.ts");
+    assertTrue(/analytics_mcp_calls is pruned after 60 days/.test(history) && /lookups\.mcp, a2a: lookups\.a2a/.test(history) && /period TEXT NOT NULL,\s*-- 'day' \| 'week' \| 'month'/.test(read("database", "init.ts")),
+      "code: counts from the MCP/A2A log are kept per day, week and month, per channel");
+    const retention = (html: string): Array<[string, string]> => {
+      const table = html.slice(html.search(/<h2>(Hvor lenge vi lagrer data|How long we keep data)<\/h2>/)).split("</table>")[0]!;
+      return [...table.matchAll(/<tr><td>([\s\S]*?)<\/td><td>([\s\S]*?)<\/td><\/tr>/g)].map((m) => [m[1]!.replace(/<[^>]+>/g, ""), m[2]!.replace(/<[^>]+>/g, "")]);
+    };
+    const SAME_ROW: Array<[string, string]> = [
+      ["Sidebesøk-analytikk", "Page-visit analytics"], ["Søkelogger", "Search logs"], ["Søk som kan vises åpent", "Searches that can be shown openly"],
+      ["Besøk fra AI-svar", "Visits from AI answers"], ["Kontakt-klikk", "Contact clicks"], ["Verifiseringskoder", "Verification codes"], ["Magiske lenker", "Magic links"],
+      ["Claim-token (innlogging)", "Claim token (sign-in)"], ["Produsentprofil", "Producer profile"], ["Opplastede bilder", "Uploaded images"],
+      ["MCP/A2A-verktøykall-logg", "MCP/A2A tool-call log"], ["Handlekurv (uten kontaktinfo ennå)", "Shopping cart (no contact details yet)"],
+      ["Kjøperkontaktinfo (navn/e-post/telefon/merknad)", "Buyer contact details (name/email/phone/note)"], ["Sikkerhetskopier av databasen", "Database backups"],
+      ["E-postkorrespondanse, meldinger i kontaktskjemaet og utsendingslogg", "Email correspondence, contact-form messages and send log"],
+      ["Tips om produsenter og forespørsler om å lage en profil", "Tips about producers and requests to create a profile"], ["Sperreliste", "Do-not-re-add list"],
+    ];
+    /** What a row promises, in a form the two languages share. */
+    const NEVER = /slettes ikke automatisk|ikke slettes automatisk|Ingen automatisk sletting|not deleted automatically|No automatic deletion/gi;
+    const facts = (s: string): string => JSON.stringify({
+      numbers: (s.match(/\d+/g) ?? []).sort(),
+      dayWeekMonth: /dag, uke og måned|day, week and month/.test(s),
+      perChannel: /per kanal|per channel/.test(s),
+      ipHash: /IP-hash|IP hash/.test(s),
+      deletedByItself: /slettes automatisk|deleted automatically|auto-deleted/i.test(s.replace(NEVER, "")),
+      notDeletedByItself: s.search(NEVER) >= 0,
+      onRequest: /på forespørsel|on request|Ber du oss|If you ask us/.test(s),
+      sendLog: /utsendingslogg/.test(s) || /send log/.test(s),
+    });
+    const sweepBefore = process.env.CART_CONTACT_SWEEP_LIVE;
+    try {
+      for (const live of [undefined, "false", "1", "true"]) {
+        if (live === undefined) delete process.env.CART_CONTACT_SWEEP_LIVE;
+        else process.env.CART_CONTACT_SWEEP_LIVE = live;
+        const [n, e] = [say("no"), say("en")];
+        const [rowsNo, rowsEn] = [retention(n.html), retention(e.html)];
+        assertEq(JSON.stringify(rowsNo.map((r, i) => [r[0], rowsEn[i]?.[0]])), JSON.stringify(SAME_ROW), `/personvern, sweep ${live ?? "unset"}: the retention tables have the same rows in both languages`);
+        assertEq(rowsEn.length, SAME_ROW.length, `/personvern, sweep ${live ?? "unset"}: no extra retention row in English`);
+        for (const [i, [label, said]] of rowsNo.entries()) assertEq(facts(rowsEn[i]?.[1] ?? ""), facts(said), `/personvern, sweep ${live ?? "unset"}: «${label}» says the same in both languages`);
+        const buyer = [rowsNo, rowsEn].map((rows) => rows.find((r) => /^(Kjøperkontaktinfo|Buyer contact details)/.test(r[0]))![1]);
+        if (live === "true") {
+          assertTrue(/^Slettes automatisk 30 dager etter/.test(buyer[0]!) && /Har vi sendt deg e-post om bestillingen, kan adressen din fortsatt ligge i utsendingsloggen vår, som ikke slettes automatisk i dag\.$/.test(buyer[0]!) &&
+            /^Deleted automatically 30 days after/.test(buyer[1]!) && /If we have emailed you about the order, your address can still be in our send log, which is not deleted automatically today\.$/.test(buyer[1]!) &&
+            /slettes deretter automatisk 30 dager senere/.test(n.text) && /then deleted automatically 30 days after that/.test(e.text),
+            "/personvern, sweep on: both languages promise 30 days, and say that the address can stay in the send log");
+        } else {
+          assertTrue(buyer[0] === "Slettes ikke automatisk i dag. Vi sletter på forespørsel." && buyer[1] === "Not deleted automatically today. We delete it on request." &&
+            /lagrer vi den sammen med bestillingen\. Den slettes ikke automatisk i dag, men du kan be oss slette den\./.test(n.text) && /we store them with the order\. They are not deleted automatically today, but you can ask us to delete them\./.test(e.text) &&
+            !/automatisk 30 dager/.test(n.text) && !/automatically 30 days/.test(e.text),
+            `/personvern, sweep ${live ?? "unset"}: neither language promises that buyers' contact details are deleted by themselves`);
+        }
+        const mcp = [rowsNo, rowsEn].map((rows) => rows.find((r) => /^MCP\/A2A/.test(r[0]))![1]);
+        assertTrue(/beholdes bare antall søk per dag, uke og måned per kanal \(MCP eller A2A\)/.test(mcp[0]!) && /we keep only the number of searches per day, week and month per channel \(MCP or A2A\), with no client string, IP hash or other link to the caller\./.test(mcp[1]!) && !/No daily counts/.test(e.text),
+          "/personvern: both languages say what is kept from the MCP/A2A log");
+      }
+    } finally {
+      if (sweepBefore === undefined) delete process.env.CART_CONTACT_SWEEP_LIVE;
+      else process.env.CART_CONTACT_SWEEP_LIVE = sweepBefore;
+    }
+    // The send log: a delivery stores the recipient, the sweep of orders does not reach it, and the one job that can delete from it only counts today.
+    const { resolvePrivacyRetentionMode } = require("../services/privacy-retention") as typeof import("../services/privacy-retention");
+    const retentionMode = (flyToml.match(/^\s*PRIVACY_RETENTION_MODE\s*=\s*['"]([^'"]*)['"]/m) || [])[1];
+    assertTrue(/INTO email_delivery_events \(svix_id, resend_email_id, email,/.test(read("services", "resend-webhook.ts")) && !/email_delivery_events|resend_webhook_events/.test(cartSweepSrc) && resolvePrivacyRetentionMode(retentionMode ?? "") !== "apply",
+      "code: a delivered mail leaves the address in the send log, and nothing deletes it automatically today");
   }
 
   return { passed, failed, failures };
