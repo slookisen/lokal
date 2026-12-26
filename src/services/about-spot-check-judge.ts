@@ -171,13 +171,13 @@ export function neutralizePromptDelimiters(text: string): string {
   return (text || "").replace(/[<>]/g, " ");
 }
 
-function buildPrompt(rawAbout: string, rawPages: AboutJudgePage[]): string {
+function buildPrompt(rawAbout: string, rawPages: AboutJudgePage[], maxPageChars: number): string {
   const about = neutralizePromptDelimiters(rawAbout);
   const pages = rawPages.map((p) => ({
     url: neutralizePromptDelimiters(p.url).replace(/"/g, "%22"),
     text: neutralizePromptDelimiters(p.text),
   }));
-  const caps = allotPageBudgets(pages.map((p) => p.text.length), ABOUT_JUDGE_TOTAL_PAGE_CHARS);
+  const caps = allotPageBudgets(pages.map((p) => p.text.length), maxPageChars);
   const pageBlocks = pages
     .map((p, i) => `<side nr="${i + 1}" url="${p.url}">\n${p.text.slice(0, caps[i])}\n</side>`)
     .join("\n\n");
@@ -248,6 +248,9 @@ export async function judgeAboutAgainstPages(
   params: {
     about: string;
     pages: AboutJudgePage[];
+    /** Characters of page text sent, all pages together. Only the spot-check's
+     *  second look sets it (about-spot-check-pages.ts); unset = as before. */
+    maxPageChars?: number;
   },
   // Optional extra abort signal (refreshHomepageContent bounds the call by
   // its own deadline); an abort reads as a timeout. Absent = unchanged.
@@ -262,7 +265,7 @@ export async function judgeAboutAgainstPages(
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) return { ok: false, failure: "unavailable", reason: "ANTHROPIC_API_KEY mangler" };
 
-  const prompt = buildPrompt(about, pages);
+  const prompt = buildPrompt(about, pages, params.maxPageChars ?? ABOUT_JUDGE_TOTAL_PAGE_CHARS);
   const cacheKey = createHash("sha256").update(`${ABOUT_SPOT_CHECK_JUDGE_MODEL}\n${prompt}`).digest("hex");
   const hit = verdictCache.get(cacheKey);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return { ...hit.verdict, cached: true };

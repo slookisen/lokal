@@ -60,6 +60,13 @@ import {
   judgePageTextFromHtml,
   type AboutJudgeVerdict,
 } from "../services/about-spot-check-judge";
+import {
+  claimIsInText,
+  firstLookText,
+  secondLookText,
+  spotCheckPageText,
+  type SpotCheckJudgeText,
+} from "../services/about-spot-check-pages";
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchPage, visibleTextOf } from "../services/fetch-page";
 import {
   FIELD_SPOT_CHECK_MAX_EXTRA_PAGES,
@@ -227,6 +234,24 @@ export function isAboutFailureParaphraseOnly(
   return { paraphraseOnly: facts.length >= ABOUT_FACT_MIN_FACTS && absent.length === 0, facts, absent };
 }
 
+/** A NOT_SUPPORTED verdict, without the claims the stored text does not make
+ *  (claimIsInText): the judge sometimes rejects something it made up itself.
+ *  Such a claim is no finding about the text. When nothing else was rejected
+ *  the verdict says nothing either way: `unverifiable`, never `match`. */
+function countedRejection(about: string, claims: readonly string[]): {
+  status: "mismatch" | "unverifiable";
+  claims: string[];
+  note: string;
+} {
+  const counted = claims.filter((c) => claimIsInText(c, about));
+  const ignored = claims.filter((c) => !counted.includes(c));
+  return {
+    status: counted.length > 0 || ignored.length === 0 ? "mismatch" : "unverifiable",
+    claims: counted,
+    note: ignored.length > 0 ? ` (not counted, the stored text does not say it: ${ignored.map((c) => `"${c}"`).join("; ")})` : "",
+  };
+}
+
 /**
  * The about spot-check's second stage. Called with the deterministic result
  * (checkAboutSpotCheckSubstantiated over root + subpages) and the pages that
@@ -241,7 +266,9 @@ export function isAboutFailureParaphraseOnly(
  *                         matched_page_kind = the page the model named (else
  *                         the root);
  *       not supported  -> `mismatch`, the unsupported claims listed in the
- *                         reason and in `unsupported_claims`;
+ *                         reason and in `unsupported_claims`; a claim the
+ *                         stored text does not make is not counted, and when
+ *                         only such claims were rejected -> `unverifiable`;
  *       judge failed   -> (no key / timeout / network / non-200 / unparseable
  *                         or ambiguous reply) the deterministic verdict stands,
  *                         EXCEPT that a paraphrase-only failure
@@ -256,7 +283,7 @@ export async function resolveAboutSpotCheck(
   about: string | null | undefined,
   deterministic: FieldSpotCheckResult,
   pages: readonly SpotCheckFetchedPage[],
-  deps: { judge?: typeof judgeAboutAgainstPages } = {},
+  deps: { judge?: typeof judgeAboutAgainstPages; firstLook?: () => SpotCheckJudgeText } = {},
 ): Promise<AboutSpotCheckOutcome> {
   const base: AboutSpotCheckOutcome = {
     ...deterministic,
@@ -267,7 +294,9 @@ export async function resolveAboutSpotCheck(
   const text = (about ?? "").trim();
   if (deterministic.status !== "mismatch" || !text || pages.length === 0) return base;
 
-  const judgePages = pages.map((p) => ({ url: p.url, text: judgePageTextFromHtml(p.html) }));
+  // One entry per page, plus possibly the text they share: a best_page beyond
+  // `pages` is that text, and the match is then reported on the root.
+  const judgePages = (deps.firstLook ?? (() => firstLookText(pages)))().pages;
   let verdict: AboutJudgeVerdict;
   try {
     verdict = await (deps.judge ?? judgeAboutAgainstPages)({ about: text, pages: judgePages });
@@ -291,15 +320,16 @@ export async function resolveAboutSpotCheck(
           `${verdict.reason ? ` — ${verdict.reason}` : ""}${verdict.cached ? " (cached verdict)" : ""} | ${detNote}`,
       };
     }
-    const claims = verdict.unsupportedClaims;
+    const { status, claims, note } = countedRejection(text, verdict.unsupportedClaims);
     return {
       ...base,
-      status: "mismatch",
+      status,
       judge: "llm",
       unsupported_claims: claims,
       reason:
         `llm_judge: not supported by the fetched pages — ` +
-        (claims.length > 0 ? `unsupported claim(s): ${claims.map((c) => `"${c}"`).join("; ")}` : "no claim list given") +
+        (claims.length > 0 ? `unsupported claim(s): ${claims.map((c) => `"${c}"`).join("; ")}` : "no claim left that counts") +
+        note +
         `${verdict.reason ? ` — ${verdict.reason}` : ""} | ${detNote}`,
     };
   }
@@ -339,7 +369,9 @@ export async function resolveAboutSpotCheck(
 //   2. about: before a judge-confirmed mismatch stands, the claims the judge
 //      found unsupported are searched for on further same-site pages linked
 //      from the pages already fetched; pages with a lexical hit are added
-//      and the judge is asked ONE more time (at most two judge calls);
+//      together with the unread parts of the fetched pages where the claims'
+//      words stand (about-spot-check-pages.ts), and the judge is asked ONE
+//      more time (at most two judge calls);
 //   3. phone: before a mismatch stands, the number is searched for on the
 //      same kind of further pages (kind "other" on a hit);
 //   4. a mismatch carries mismatch_kind (see MismatchKind).
@@ -413,7 +445,8 @@ function extraSearchNote(fetched: number, notChecked: number, label: string): st
 
 /**
  * about, judge-confirmed mismatch: search the unsupported claims on further
- * same-site pages and give the judge ONE more look with the pages that hit.
+ * same-site pages, and in the parts of the fetched pages the first look had
+ * no room for, and give the judge ONE more look with what was found added.
  * A deterministic match on a hit page settles it without a second call.
  * Returns the outcome unchanged (reason annotated) when nothing hits or the
  * second judge call fails. Exported for tests.
@@ -427,6 +460,7 @@ export async function expandAboutMismatch(
     deadline: number;
     judge: typeof judgeAboutAgainstPages;
     maxPages?: number;
+    firstLook?: () => SpotCheckJudgeText;
   },
 ): Promise<AboutSpotCheckOutcome> {
   const claims = first.unsupported_claims;
@@ -439,9 +473,12 @@ export async function expandAboutMismatch(
     maxPages: ctx.maxPages ?? FIELD_SPOT_CHECK_MAX_EXTRA_PAGES,
     urlsTried,
   });
-  const hits = extra.filter((p) => pageHitsClaims(judgePageTextFromHtml(p.html), claims));
-  const note = extraSearchNote(extra.length, notChecked, `${hits.length} with a claim hit`);
-  if (hits.length === 0) return { ...first, urls_tried: urlsTried, reason: `${first.reason}${note}` };
+  const hits = extra.filter((p) => pageHitsClaims(spotCheckPageText(p.html), claims));
+  const second = secondLookText((ctx.firstLook ?? (() => firstLookText(pages)))(), claims, hits);
+  const note =
+    extraSearchNote(extra.length, notChecked, `${hits.length} with a claim hit`) +
+    (second.excerpts > 0 ? ` | unread text with a claim's words on ${second.excerpts} of the pages already fetched` : "");
+  if (hits.length === 0 && second.excerpts === 0) return { ...first, urls_tried: urlsTried, reason: `${first.reason}${note}` };
 
   // A hit page that carries the text outright needs no model.
   for (const p of hits) {
@@ -460,11 +497,9 @@ export async function expandAboutMismatch(
     }
   }
 
-  const all = [...pages, ...hits];
-  const judgePages = all.map((p) => ({ url: p.url, text: judgePageTextFromHtml(p.html) }));
   let verdict: AboutJudgeVerdict;
   try {
-    verdict = await ctx.judge({ about, pages: judgePages });
+    verdict = await ctx.judge({ about, pages: second.pages, maxPageChars: second.maxPageChars });
   } catch (err: any) {
     verdict = { ok: false, failure: "error", reason: `judge threw: ${String(err?.message || err)}` };
   }
@@ -476,30 +511,35 @@ export async function expandAboutMismatch(
     };
   }
   if (verdict.supported) {
-    // The match needed the further pages: report it as "other", on the page
-    // the model named when that is one of them, else the first hit page.
-    const best = verdict.bestPage !== null ? all[verdict.bestPage] : undefined;
-    const page = best && best.kind === "other" ? best : hits[0]!;
+    // The match needed what the second look added: report it on the page the
+    // model named when that is a further page, or when text further down on the
+    // fetched pages was added; else on the first hit page (the root without one).
+    const firstNew = second.pages.length - hits.length;
+    const at = verdict.bestPage;
+    const best = at === null ? undefined : at >= firstNew ? hits[at - firstNew] : second.excerpts > 0 ? pages[at] : undefined;
+    const page = best ?? hits[0] ?? pages[0]!;
     return {
       ...first,
       status: "match",
       judge: "llm",
       unsupported_claims: [],
       checked_url: page.url,
-      matched_page_kind: "other",
+      matched_page_kind: page.kind,
       urls_tried: urlsTried,
       reason:
         `llm_judge (second look, with ${hits.length} further same-site page(s)): every factual claim is supported` +
         `${verdict.reason ? ` — ${verdict.reason}` : ""}${note} | first look: ${first.reason}`,
     };
   }
+  const rejected = countedRejection(about, verdict.unsupportedClaims);
   return {
     ...first,
-    unsupported_claims: verdict.unsupportedClaims,
+    status: rejected.status,
+    unsupported_claims: rejected.claims,
     urls_tried: urlsTried,
     reason:
       `llm_judge (second look, with ${hits.length} further same-site page(s)): not supported — unsupported claim(s): ` +
-      `${verdict.unsupportedClaims.map((c) => `"${c}"`).join("; ")}${verdict.reason ? ` — ${verdict.reason}` : ""}${note}` +
+      `${rejected.claims.map((c) => `"${c}"`).join("; ")}${rejected.note}${verdict.reason ? ` — ${verdict.reason}` : ""}${note}` +
       ` | first look: ${first.reason}`,
   };
 }
@@ -1035,13 +1075,16 @@ export async function spotCheckStoredField(input: SpotCheckStoredFieldInput): Pr
   if (finalRootKey) siteKeys.add(finalRootKey);
 
   const judge = input.judge ?? currentFieldSpotCheckJudge();
+  // Both looks of the about judge start from the same text; built once.
+  let look: SpotCheckJudgeText | undefined;
+  const firstLook = (): SpotCheckJudgeText => (look ??= firstLookText(fetchedPages));
   let result: AboutSpotCheckOutcome =
     fieldName === "about"
-      ? await resolveAboutSpotCheck(fieldValue, deterministic, fetchedPages, { judge })
+      ? await resolveAboutSpotCheck(fieldValue, deterministic, fetchedPages, { judge, firstLook })
       : { ...deterministic, judge: "deterministic", unsupported_claims: [], judge_failure: null };
   if (result.status === "mismatch" && fetchedPages.length > 0) {
     if (fieldName === "about" && result.judge === "llm" && result.unsupported_claims.length > 0) {
-      result = await expandAboutMismatch(String(fieldValue ?? "").trim(), result, fetchedPages, { siteKeys, deadline, judge });
+      result = await expandAboutMismatch(String(fieldValue ?? "").trim(), result, fetchedPages, { siteKeys, deadline, judge, firstLook });
     } else if (fieldName === "phone") {
       result = await expandPhoneMismatch(fieldValue, result, fetchedPages, { siteKeys, deadline });
     }
