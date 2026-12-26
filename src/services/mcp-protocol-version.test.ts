@@ -119,7 +119,7 @@ export function runMcpProtocolVersionTests(opts: { log?: boolean } = {}): Promis
     //
     // The asymmetry matters. Under-claiming costs a connection that could have
     // worked. OVER-claiming — saying we speak 2026-07-28 when the SDK cannot —
-    // routes a modern client into `-32000 Server not initialized`, an error we
+    // routes a modern client into `-32001 Session not found`, an error we
     // advertised our way into. So `modernEraSupported` must be a measurement of
     // the SDK, never a statement of intent.
     // ═══════════════════════════════════════════════════════════════
@@ -130,7 +130,8 @@ export function runMcpProtocolVersionTests(opts: { log?: boolean } = {}): Promis
       "mpv15: …which is false on SDK 1.30.0 (dist/esm/types.js byte-identical to 1.29.0; the 07-27 release predates the spec going Current). If this fails, criterion 1 just became buildable — that is the signal, not a broken test");
     assertTrue(!d.modernEraSupported ? /does NOT yet support/.test(d.note) : /Supports the 2026-07-28 era/.test(d.note),
       "mpv16: the human-readable note AGREES with the flag — a card whose prose contradicts its field is worse than one with no prose");
-    assertTrue(!d.modernEraSupported ? d.note.includes("Server not initialized") : true,
+    const sessionError = (require("./mcp-session-protocol") as typeof import("./mcp-session-protocol")).MCP_SESSION_NOT_FOUND_BODY.error;
+    assertTrue(!d.modernEraSupported ? d.note.includes(`HTTP 404, JSON-RPC error ${sessionError.code} "${sessionError.message}"`) : true,
       "mpv17: …and names the exact error a modern client will get, so the reader does not have to discover it by hitting it");
 
     // ═══════════════════════════════════════════════════════════════
