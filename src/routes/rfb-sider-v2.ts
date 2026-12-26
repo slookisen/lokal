@@ -24,7 +24,7 @@ const VIEWS: Record<string, string> = {
   "/om": "gry", "/teknologi": "natt", "/hvordan-det-fungerer": "sor", "/slik-rangerer-vi": "vest", "/slik-teller-vi": "midt",
   "/proveniens": "fjell", "/personvern": "natt", "/kjopsvilkar": "sor", "/produsentvilkar": "fjell", "/betaling": "sor",
   "/guide-mat-ai": "nord", "/guide-bli-funnet-av-ai": "nord", "/guide-reko-uten-nettside": "midt", "/guide-sju-opplysninger": "vest",
-  "/kontakt": "vest", "/tips-oss": "midt", "/lag-profilen": "sor",
+  "/kontakt": "vest", "/tips-oss": "midt", "/lag-profilen": "sor", "/vilkar": "natt",
 };
 /** The pages that are a form beside the words. */
 const FORMS = new Set(["/kontakt", "/tips-oss", "/lag-profilen"]);

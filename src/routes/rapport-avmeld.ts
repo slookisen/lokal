@@ -58,6 +58,7 @@ import {
 import type { SetOwnerFeatureResult } from "../owner-features/resolve";
 import { getOwnerFeature, ownerFeatureRegistryFor, ownerFeatureStatus } from "../owner-features/registry";
 import { isOwnerMonthlyReportSendEnabled } from "../services/owner-report-flag";
+import { smasideV2, smasiderV2 } from "./rfb-smasider-v2";
 
 const router = Router();
 
@@ -91,7 +92,8 @@ function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function page(title: string, body: string): string {
+function page(req: Request, title: string, body: string): string {
+  if (smasiderV2(req)) return smasideV2({ title, robots: "noindex,nofollow" }, body);
   return `<!doctype html><html lang="nb"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>${esc(title)}</title>
 <style>body{margin:0;background:#FEFAE0;color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;line-height:1.6}
@@ -106,8 +108,8 @@ function noStore(res: Response): void {
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
 }
 
-function notFound(res: Response): Response {
-  return res.status(404).send(page("Fant ikke siden", `<h1>Fant ikke siden</h1>
+function notFound(req: Request, res: Response): Response {
+  return res.status(404).send(page(req, "Fant ikke siden", `<h1>Fant ikke siden</h1>
 <p>Lenken virker ikke. Skriv til <a href="mailto:${CONTACT}">${CONTACT}</a>, så hjelper vi deg.</p>`));
 }
 
@@ -214,13 +216,13 @@ function mountUnsubscribe(k: UnsubKind): void {
     noStore(res);
     const agentId = k.verify(String(req.params.token || ""));
     try {
-      if (!agentId || !agentExists(agentId)) return notFound(res);
+      if (!agentId || !agentExists(agentId)) return notFound(req, res);
     } catch (err) {
       console.error(`[${k.log}] lookup failed:`, err instanceof Error ? err.message : "error");
-      return res.status(500).send(page("Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
+      return res.status(500).send(page(req, "Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
     }
     // Read-only: shows the confirmation form, writes nothing.
-    return res.status(200).send(page(k.title, `<h1>${esc(k.question)}</h1>
+    return res.status(200).send(page(req, k.title, `<h1>${esc(k.question)}</h1>
 <p>${esc(k.confirm)} Profilen din blir ikke endret eller slettet.</p>
 <form method="post" action=""><button type="submit">${esc(k.button)}</button></form>
 ${mineValgLine(agentId)}`));
@@ -230,22 +232,22 @@ ${mineValgLine(agentId)}`));
     noStore(res);
     // The form button and the RFC 8058 one-click body (List-Unsubscribe=One-Click) do the same.
     const agentId = k.verify(String(req.params.token || ""));
-    if (!agentId) return notFound(res);
+    if (!agentId) return notFound(req, res);
     let result: SetOwnerFeatureResult;
     try {
       result = k.record(resolveDb(), agentId);
     } catch (err) {
       console.error(`[${k.log}] write failed:`, err instanceof Error ? err.message : "error");
-      return res.status(500).send(page("Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
+      return res.status(500).send(page(req, "Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
     }
-    if (result.kind === "not_found" || result.kind === "unknown_key") return notFound(res);
+    if (result.kind === "not_found" || result.kind === "unknown_key") return notFound(req, res);
     if (result.kind !== "ok") {
       // Kill switch or admin lock: say so plainly; nothing was changed.
       console.error(`[${k.log}] not recorded: ${result.kind}${result.kind === "blocked" ? `/${result.block}` : ""}`);
-      return res.status(409).send(page("Ikke registrert", `<h1>Vi kunne ikke registrere avmeldingen</h1>
+      return res.status(409).send(page(req, "Ikke registrert", `<h1>Vi kunne ikke registrere avmeldingen</h1>
 <p>Skriv til <a href="mailto:${CONTACT}">${CONTACT}</a>, ${esc(k.conflict)}.</p>`));
     }
-    return res.status(200).send(page("Avmeldt", `<h1>${esc(k.doneTitle)}</h1>
+    return res.status(200).send(page(req, "Avmeldt", `<h1>${esc(k.doneTitle)}</h1>
 <p>${esc(k.done)} Profilen din er ikke endret eller slettet.</p>
 ${mineValgLine(agentId)}`));
   });

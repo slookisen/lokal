@@ -20,6 +20,7 @@ import {
   isUnsubscribed,
   type UnsubscribeVertical,
 } from "../services/avmeld-service";
+import { smasideV2, smasiderV2 } from "./rfb-smasider-v2";
 
 const router = Router();
 
@@ -36,7 +37,9 @@ function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function page(title: string, body: string): string {
+/** `v`: whose e-mail the link is from. Opplevagent's pages keep their look (rfb-smasider-v2.ts is ours alone). */
+function page(req: Request, v: UnsubscribeVertical, title: string, body: string): string {
+  if (v === "rfb" && smasiderV2(req)) return smasideV2({ title, robots: "noindex,nofollow" }, body);
   return `<!doctype html><html lang="no"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>${esc(title)}</title>
 <style>body{margin:0;background:#FEFAE0;color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;line-height:1.6}
@@ -52,6 +55,8 @@ function brandCopy(v: UnsubscribeVertical): { brand: string; contact: string } {
     : { brand: "Rett fra Bonden", contact: "kontakt@rettfrabonden.com" };
 }
 
+const verticalOfHost = (req: Request): UnsubscribeVertical => (/(^|\.)opplevagent\.no$/.test(req.hostname || "") ? "experiences" : "rfb");
+
 function noStore(res: Response): void {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Referrer-Policy", "no-referrer");
@@ -63,12 +68,13 @@ router.get("/avmeld/:token", avmeldLimiter, (req: Request, res: Response) => {
   const parsed = verifyUnsubscribeToken(String(req.params.token || ""));
   if (!parsed) {
     // Unknown token → no platform known; the host tells which contact address to show.
-    const c = brandCopy(/(^|\.)opplevagent\.no$/.test(req.hostname || "") ? "experiences" : "rfb").contact;
-    return res.status(400).send(page("Ugyldig lenke", `<h1>Ugyldig lenke</h1><p>Avmeldingslenken er ugyldig. Skriv til <a href="mailto:${c}">${c}</a>, så hjelper vi deg.</p>`));
+    const v = verticalOfHost(req);
+    const c = brandCopy(v).contact;
+    return res.status(400).send(page(req, v, "Ugyldig lenke", `<h1>Ugyldig lenke</h1><p>Avmeldingslenken er ugyldig. Skriv til <a href="mailto:${c}">${c}</a>, så hjelper vi deg.</p>`));
   }
   // Read-only: shows the confirmation form, writes nothing.
   const { brand } = brandCopy(parsed.vertical);
-  return res.status(200).send(page("Avmelding", `<h1>Vil du ikke høre fra oss?</h1>
+  return res.status(200).send(page(req, parsed.vertical, "Avmelding", `<h1>Vil du ikke høre fra oss?</h1>
 <p>Bekreft, så sender vi ikke flere e-poster om ${brand} til denne adressen. Profilen din blir ikke slettet.</p>
 <form method="post" action=""><button type="submit">Bekreft avmelding</button></form>`));
 });
@@ -77,14 +83,14 @@ router.post("/avmeld/:token", avmeldLimiter, express.urlencoded({ extended: fals
   if (!outreachUnsubscribeEnabled()) return res.status(404).send("Not found");
   noStore(res);
   const parsed = verifyUnsubscribeToken(String(req.params.token || ""));
-  if (!parsed) return res.status(400).send(page("Ugyldig lenke", `<h1>Ugyldig lenke</h1><p>Avmeldingslenken er ugyldig.</p>`));
+  if (!parsed) return res.status(400).send(page(req, verticalOfHost(req), "Ugyldig lenke", `<h1>Ugyldig lenke</h1><p>Avmeldingslenken er ugyldig.</p>`));
   try {
     if (!isUnsubscribed(parsed.email)) suppressEmail(parsed.email);
   } catch (err) {
     console.error("[avmeld] suppress failed:", err instanceof Error ? err.message : String(err));
-    return res.status(500).send(page("Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
+    return res.status(500).send(page(req, parsed.vertical, "Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
   }
-  return res.status(200).send(page("Avmeldt", `<h1>Du er avmeldt</h1><p>Vi sender ikke flere e-poster om ${brandCopy(parsed.vertical).brand} til denne adressen. Profilen din er ikke slettet.</p>`));
+  return res.status(200).send(page(req, parsed.vertical, "Avmeldt", `<h1>Du er avmeldt</h1><p>Vi sender ikke flere e-poster om ${brandCopy(parsed.vertical).brand} til denne adressen. Profilen din er ikke slettet.</p>`));
 });
 
 export default router;

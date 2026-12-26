@@ -58556,6 +58556,24 @@ runSerial(async () => {
   }
 });
 
+// The small pages reached from an e-mail, and /vilkar, in the new look (A2A dev-request 2026-12-26-rfb-gamle-sider-nytt-
+// design, N2), behind RFB_SMASIDER_V2_ENABLED: off as before, on with every sentence, link and form, and no key on the
+// page. Own :memory: database and loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The small pages from an e-mail in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbSmasiderV2Tests } = require("../src/routes/rfb-smasider-v2.test") as typeof import("../src/routes/rfb-smasider-v2.test");
+    const r = await runRfbSmasiderV2Tests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-smasider-v2: " + f);
+    console.log(`  rfb-smasider-v2: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-smasider-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The short film on each of the two new pages (same A2A dev-request, S4), behind RFB_FORKLARINGSFILM_ENABLED: nothing
 // while off, nothing fetched before it is started, sent in parts, and the four films as they are. Loopback server.
 runSerial(async () => {
