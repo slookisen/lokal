@@ -312,6 +312,9 @@ export function monthAbbr(m: number, lang: Lang): string {
   return arr[m] || String(m);
 }
 
+/** The rows whose description applyPublishedTranslations() has put in English. */
+const inEnglish = new WeakSet<object>();
+
 /**
  * Daniel 2026-09-03: related/featured/search/city/category cards on /en showed
  * Norwegian descriptions — the cards read agents.description straight from
@@ -321,9 +324,6 @@ export function monthAbbr(m: number, lang: Lang): string {
  * off), so with the flag off every list renders byte-identically. Norwegian:
  * no-op. Mutates the passed objects (they are per-request rows).
  */
-/** The rows whose description applyPublishedTranslations() has put in English. */
-const inEnglish = new WeakSet<object>();
-
 export function applyPublishedTranslations<T extends { id: string; description?: string | null; about?: string | null }>(
   rows: T[],
   lang: Lang,
@@ -7802,7 +7802,8 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
               // Show venue annotation when this isn't a venue page itself.
               const venueAnno = !isVenue ? ` &middot; <a href="${localizedPath("/produsent/" + slugify(r.venue_name), lang)}">${escapeHtml(r.venue_name)}</a>` : "";
               const loc = r.location_text ? ` (${escapeHtml(r.location_text)})` : "";
-              return `<li><strong>${escapeHtml(date)}</strong>${timeStr} &mdash; ${escapeHtml(r.event_name)}${loc}${venueAnno}</li>`;
+              const what = `${escapeHtml(r.event_name)}${loc}`;
+              return `<li><strong>${escapeHtml(date)}</strong>${timeStr} &mdash; ${D ? `<span lang="nb">${what}</span>` : what}${venueAnno}</li>`;
             }).join("");
             // dev-request 2026-09-24-ai-sok-bli-svaret-rfb, slice B2:
             // schema.org Event per row with a name + start date. Same

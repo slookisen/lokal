@@ -11,6 +11,10 @@ export const esc = (s: unknown): string =>
   String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 export const fill = (text: string, values: Record<string, string | number>): string =>
   text.replace(/\{(\w+)\}/g, (all, key: string) => (key in values ? String(values[key]) : all));
+/** Goods by name; one that is in Norwegian on a page that is not says so. */
+const namedGoods = (names: string[], nb: string[] = []): string => names.map((n) => (nb.includes(n) ? `<span lang="nb">${esc(n)}</span>` : esc(n))).join(", ");
+/** What stands under a producer's name in the conversation: the goods, and the place. */
+export const hitGoods = (h: { products: string[]; productsNb?: string[]; place: string }): string => [namedGoods(h.products, h.productsNb), esc(h.place)].filter(Boolean).join(" · ");
 export const num = (n: number, lang: string = "no"): string => n.toLocaleString(lang === "en" ? "en-GB" : "nb-NO");
 
 /** The browser needs the picture that fits: tall on a phone held upright, wide otherwise. */

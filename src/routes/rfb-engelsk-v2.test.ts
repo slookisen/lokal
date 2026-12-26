@@ -121,11 +121,12 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
       knowledgeService.upsertKnowledge(a.id, { email: "post@garden.example", phone: "99 88 77 66", address: "Testvegen 7", ...knowledge } as any);
       return (ids[name] = a.id);
     };
-    mk("Mjosa Mat", "Hamar", [60.8, 11.07], ["vegetables", "honey"], { products: [{ name: "Poteter", category: "vegetables" }, { name: "Lynghonning", category: "honey" }], openingHours: [{ day: "monday", open: "10:00", close: "16:00" }] });
+    mk("Mjosa Mat", "Hamar", [60.8, 11.07], ["vegetables", "honey"], { products: [{ name: "Poteter", category: "vegetables" }, { name: "Lynghonning", category: "honey" }], openingHours: [{ day: "monday", open: "10:00", close: "16:00" }], certifications: ["Nyt Norge"] });
     mk("Gudbrandsdal Ost", "Hamar", [60.81, 11.05], ["dairy"], { about: "Vi lager ost av melk fra egne kyr. Kom gjerne innom." });
     mk("Toten Frukt", "Hamar", [60.7, 10.9], ["fruit"], {}, "kommune");
     // Three who sell honey: the search leaves the place when it finds fewer near it.
-    mk("Ringsaker Bier", "Ringsaker", [60.88, 10.94], ["honey"], { products: [{ name: "Sommerhonning", category: "honey" }] });
+    mk("Ringsaker Bier", "Ringsaker", [60.88, 10.94], ["honey"], { products: [{ name: "Økologisk sommerhonning", category: "honey" }] });
+    db.prepare("UPDATE agents SET debio_verified = 1 WHERE id = ?").run(ids["Ringsaker Bier"]); // approved, so «økologisk» is said, also in English
     mk("Romedal Bier", "Stange", [60.75, 11.27], ["honey"], { products: [{ name: "Skoghonning", category: "honey" }] });
     const src = (db.prepare("SELECT description FROM agents WHERE id = ?").get(ids["Toten Frukt"]) as { description: string }).description;
     db.prepare("INSERT INTO profile_translations (platform, entity_type, entity_id, field, lang, source_text, source_hash, translated_text, status, published_at) VALUES ('rfb','agent',?,'description','en',?,?,?,'published',datetime('now'))")
@@ -137,6 +138,7 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
     const alone = mk("Testlag", "Hamar", [60.79, 11.06], []);
     db.prepare("UPDATE agents SET umbrella_type = 'industry_org', description = '' WHERE id = ?").run(alone);
     for (const [name, to] of [["Mjosa Mat", network], ["Toten Frukt", network], ["Mjosa Mat", place]]) db.prepare("INSERT INTO agent_affiliations (producer_id, umbrella_id, status, source, labels, created_at) VALUES (?, ?, 'active', 'admin', '[]', datetime('now'))").run(ids[name], to);
+    db.prepare("INSERT INTO bm_market_events (venue_agent_id, event_slug, event_name, location_text, start_at, source_url) VALUES (?, 'x', 'Høstmarked', 'Stortorget', datetime('now', '+3 days'), 'https://x.example.invalid')").run(place);
     (marketplaceRegistry as any).invalidateCache?.();
 
     const app = express();
@@ -205,7 +207,7 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
     /** What the new look says in another way, in Norwegian too: how many, the mark of the owner, «View profile», and where the text is Norwegian. */
     const SAID_ELSE = /^(?:Verified by owner|Original text in Norwegian|View profile →|\d+ producers? →|Map|Show on (?:map|Google Maps)|Others in|› .*|Search results for .*|Products \(\d+\)|Part of: .*|(?:Dairy|Eggs|Vegetables|Fruit)(?:, (?:Dairy|Eggs|Vegetables|Fruit))*)$/;
     /** What the English page had in Norwegian. */
-    const WAS_NORWEGIAN = /^(?:Kontakt$|Marked-nettverk|Salgsvenue|Bransjeorganisasjon|Lokallag|Markedsplasser|Produsenter i|Hamar · \d+ (?:produsenter|markedsplasser)|\d+ (?:produsenter|markedsplasser)|Ingen produsenter er|Beskrivelse av denne|Populære kategorier her|Vi (?:har|fant) ikke|Ingen av stedene)/;
+    const WAS_NORWEGIAN = /^(?:Kontakt$|Marked-nettverk|Salgsvenue|Bransjeorganisasjon|Lokallag|Markedsplasser|Produsenter i|Hamar · \d+ (?:produsenter|markedsplasser)|\d+ (?:produsenter|markedsplasser)|Ingen produsenter er|Beskrivelse av denne|Populære kategorier her|Kommende markedsdager|Vi (?:har|fant) ikke|Ingen av stedene)/;
     /** «The neighbours» on the map stand for the others in the same place, as on the Norwegian profile; a profile that is not there names those like it with the place only. */
     const own = (p: string): string => (PROFILES.includes(p) ? off[p].html.replace(/<section class="rp-sec" aria-labelledby="rp-other-local[\s\S]*?<\/section>|<div class="rel-grid">[\s\S]*?<\/div><\/div>/g, " ") : GONE.includes(p) ? off[p].html.replace(/<div class="pc-tags">[\s\S]*?<\/div>/g, " ") : off[p].html);
     const lost = PLAIN.flatMap((p) => { const now = tight(words(on[p].html)); return sentences(own(p)).filter((s) => !now.includes(tight(s)) && !SAID_ELSE.test(s) && !WAS_NORWEGIAN.test(s)).map((s) => [p, s]); })
@@ -227,11 +229,13 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
     const strayed = PAGES.flatMap((p) => links(on[p].html).filter((l) => /^\/(?!en(?:\/|\?|$))/.test(l) && !ONLY_NORWEGIAN.test(l) && !links(off[p].html).includes(l)).map((l) => [p, l]));
     ok(strayed.length === 0, "n4c: a link of the new look leads to the English page where there is one", strayed.slice(0, 12));
     ok(on["/en/hamar"].html.includes('lang="nb"') && words(on["/en/hamar"].html).includes(DELER_EN.norskeTekster) && words(on["/en/hamar"].html).includes("Toten Frukt sells apples and pears"), "n4d: the producers' own Norwegian is marked, and a translation of it is used");
-    ok(words(on["/en/hamar"].html).includes("Popular categories here are ") && words(on["/en/hamar"].html).includes(DELER_EN.taKontakt), "n4e: the line about the place is in English");
+    ok(words(on["/en/hamar"].html).includes(DELER_EN.vanligeVarer.split("{")[0]) && words(on["/en/hamar"].html).includes(DELER_EN.taKontakt), "n4e: the line about the place is in English");
     ok(/<p class="pf2-kilde" title="[^"]+">[^<]*Original text in Norwegian/.test(on["/en/produsent/gudbrandsdal-ost"].html), "n4f: a profile says where its text is the original");
     const said = [["/en/produsent/testmarked", DELER_EN.nettverk], ["/en/produsent/testtorg", DELER_EN.salgssted], ["/en/produsent/testlag", DELER_EN.bransjeorganisasjon], ["/en/produsent/testlag", DELER_EN.ingenMedlemmer.replace("{navn}", "Testlag")], ["/en/produsent/testlag", DELER_EN.ingenBeskrivelse], ["/en/xyqzwvby", SIDE_EN.tomt], ["/en/produsent/mjosa-mat", PROFIL_EN.naboene], ["/en/produsent/mjosa-mat", PROFIL_EN.veien], ["/en/for-produsenter", PRODUSENT_EN.B1], ["/en", KJOPER_EN.K1]]
       .filter(([p, s]) => !words(on[p].html).includes(s));
     ok(said.length === 0, "n4g: the parts of the page have their English words", said);
+    ok(/<h[23][^>]*>Certifications</.test(on["/en/produsent/mjosa-mat"].html) && !/Sertifiseringer/.test(on["/en/produsent/mjosa-mat"].html), "n4h: and so has the heading over the certificates");
+    ok(on["/en/produsent/testtorg"].html.includes('<span lang="nb">Høstmarked (Stortorget)</span>'), "n4i: a market day's own name is marked as Norwegian", /bm-events-list[\s\S]{0,300}/.exec(on["/en/produsent/testtorg"].html)?.[0]);
 
     // ── n5 ──
     const points = JSON.parse((await get("/en/api/kart/rfb")).html);
@@ -239,6 +243,8 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
     ok(points.count === nbPoints.count && points.points.every((p: any, i: number) => p.path === `/en${nbPoints.points[i].path}` && p.id === nbPoints.points[i].id && p.lat === nbPoints.points[i].lat), "n5a: the map has the same lights, with the way to the English profiles", points.points.map((p: any) => p.path));
     const card = async (name: string, at = "/en"): Promise<any> => JSON.parse((await get(`${at}/api/kart/rfb/kort/${ids[name]}`)).html);
     const [mat, ost, frukt] = [await card("Mjosa Mat"), await card("Gudbrandsdal Ost"), await card("Toten Frukt")];
+    const [bier, romedal] = [await card("Ringsaker Bier"), await card("Romedal Bier")];
+    ok(bier.goods.join() === "Organic summer honey" && bier.goods_nb === undefined && romedal.goods.join() === "Skoghonning" && romedal.goods_nb.join() === "Skoghonning" && (await card("Romedal Bier", "")).goods_nb === undefined, "n5i: goods with no English word say they are Norwegian", [bier, romedal]);
     ok(mat.goods.join() === "Potatoes,Heather honey" && (await card("Mjosa Mat", "")).goods.join() === "Poteter,Lynghonning", "n5b: a card has its goods in the page's language", mat);
     ok(ost.about_lang === "nb" && /selger mat|lager ost/.test(ost.about) && (await card("Gudbrandsdal Ost", "")).about_lang === undefined, "n5c: the producer's own text is marked as Norwegian", ost);
     ok(/sells apples and pears/.test(frukt.about) && frukt.about_lang === undefined, "n5d: and a published translation is used, unmarked", frukt);
@@ -265,7 +271,16 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
     const talk = /<section class="v3-samtale[\s\S]*?<\/section>/.exec(on["/en"].html)?.[0] ?? "";
     const nbTalk = /<section class="v3-samtale[\s\S]*?<\/section>/.exec((await get("/")).html)?.[0] ?? "";
     const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Oslo", day: "numeric", month: "long", year: "numeric" }).format(new Date());
-    ok(words(talk).includes(KJOPER_EN.K7.replace("{vare}", "honey").replace("{sted}", "Hamar")) && words(talk).includes(KJOPER_EN.K10.replace("{dato}", day)) && /\bhoney\b/i.test(words(talk).replace(/near Hamar\?/, "")), "n7b: the conversation on the front page is in English, with the day it was fetched", words(talk));
+    ok(words(talk).includes(KJOPER_EN.K7.replace("{vare}", "honey").replace("{sted}", "Hamar")) && words(talk).includes(KJOPER_EN.K10.replace("{dato}", day)), "n7b: the conversation on the front page is in English, with the day it was fetched", words(talk));
+    const goodsIn = (html: string): string[] => [...html.matchAll(/<\/b><span>([\s\S]*?) · [^<]*<\/span><\/a>/g)].map((m) => m[1]);
+    const SAID: Record<string, string> = { Lynghonning: "Heather honey", Skoghonning: '<span lang="nb">Skoghonning</span>', "Økologisk sommerhonning": "Organic summer honey" };
+    const goodsOf = [goodsIn(nbTalk).map((g) => SAID[g]), goodsIn(talk), goodsIn(on["/en/for-produsenter"].html)].map((g) => g.join());
+    ok(goodsIn(nbTalk).length === 2 && goodsOf[1] === goodsOf[0] && goodsOf[2] === goodsOf[0], "n7d: the goods have their English names in it, on both pages", goodsOf);
+    const { conversationOfTheDayIn } = require("../services/rfb-samtale") as typeof import("../services/rfb-samtale");
+    const { hitGoods } = require("./rfb-nye-forsider-grunn") as typeof import("./rfb-nye-forsider-grunn");
+    const lines = new Set<string>();
+    for (let round = 0; round < 3; round++) for (const h of (await conversationOfTheDayIn("en", Date.now() + round * CONVERSATION_EXAMPLES.length * 86_400_000))?.hits ?? []) lines.add(hitGoods(h).split(" · ")[0]);
+    ok([...lines].sort().join() === Object.values(SAID).sort().join(), "n7e: and one with no English name says that it is Norwegian", [...lines]);
     ok(links(talk).filter((l) => /produsent/.test(l)).join() === links(nbTalk).filter((l) => /produsent/.test(l)).map((l) => `/en${l}`).join() && links(nbTalk).some((l) => /produsent/.test(l)), "n7c: with the same producers as the Norwegian one, and the way to their English profiles", [links(talk), links(nbTalk)]);
 
     // ── n8 ── with the films and the panel's script built, whatever this machine has

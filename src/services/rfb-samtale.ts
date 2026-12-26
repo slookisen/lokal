@@ -16,13 +16,14 @@
  */
 import { CONVERSATION_EXAMPLES, type ConversationExample } from "../config/rfb-samtale-eksempler";
 import { getDb } from "../database/init";
-import { publicFieldChoicesForMany } from "../owner-features/enforce";
+import { debioSwitchOffAgentIds, publicFieldChoicesForMany } from "../owner-features/enforce";
 import { getAgentKnowledgeSummary, isCategoryLabelProduct } from "../routes/mcp";
 import { dailySelection, osloDayIndex } from "../routes/rfb-forside-v2";
 import { showableProductName } from "../routes/rfb-webmcp";
 import { activeVettedListableSql, isAsPublicView, notOwnerHiddenSql, ownerHiddenAgentIds } from "./agent-visibility";
 import { translateProductName } from "../i18n/product-glossary";
 import { VARER_EN, type SideLang } from "../routes/rfb-engelske-tekster";
+import { knowledgeService } from "./knowledge-service";
 import { producerPath } from "./rfb-kart";
 import { runSokSearch } from "./rfb-sok-search";
 
@@ -33,6 +34,8 @@ export interface ConversationHit {
   place: string;
   /** Up to two of the producer's listed products that name the goods. */
   products: string[];
+  /** Those of them that are in Norwegian, on a page that is not. */
+  productsNb?: string[];
 }
 
 export interface DailyConversation {
@@ -102,9 +105,15 @@ const dateOf = (nowMs: number, locale: string): string =>
 export async function conversationOfTheDayIn(lang: SideLang, nowMs: number = Date.now()): Promise<DailyConversation | null> {
   const c = await conversationOfTheDay(nowMs);
   if (!c || lang === "no") return c;
+  const debioOff = debioSwitchOffAgentIds(c.hits.map((h) => h.id));
   return {
     ...c, goods: VARER_EN[c.goods] ?? c.goods, date: dateOf(nowMs, "en-GB"),
-    hits: c.hits.map((h) => ({ ...h, path: producerPath(h.name, lang), products: h.products.map((p) => translateProductName(p, lang)) })),
+    hits: c.hits.map((h) => {
+      // «Økologisk» is said in English of the approved ones only, as on the profile and the map's card.
+      const organicAllowed = knowledgeService.getAgentInfo(h.id, { debioSwitchOff: debioOff.has(h.id) })?.agent?.debioVerified === true;
+      const products = h.products.map((p) => translateProductName(p, lang, { organicAllowed }));
+      return { ...h, path: producerPath(h.name, lang), products, productsNb: products.filter((p, n) => p === h.products[n]) };
+    }),
   };
 }
 

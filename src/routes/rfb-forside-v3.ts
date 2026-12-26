@@ -25,7 +25,7 @@ import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
 import { filmCss, filmSection } from "./rfb-forklaringsfilm";
 import { groundCredit, kartkortButton, kartkortCss, kartkortForScript } from "./rfb-kartkort";
 import { sidemaalingAddress } from "./rfb-sidemaaling";
-import { esc, fill, num, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
+import { esc, fill, hitGoods, num, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { adresse, tekster, type SideLang } from "./rfb-engelske-tekster";
 
 export interface GoodsCount {
@@ -144,7 +144,7 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
           <p class="v3-leter" aria-hidden="true"><i></i><i></i><i></i><span>${esc(K.K8)}</span></p>
           <div class="v3-boble v3-hun">
             <p>${esc(K.K9)}</p>
-            ${c.hits.map((h) => `<a href="${esc(h.path)}"><b translate="no">${esc(h.name)}</b><span>${esc([h.products.join(", "), h.place].filter(Boolean).join(" · "))}</span></a>`).join("\n            ")}
+            ${c.hits.map((h) => `<a href="${esc(h.path)}"><b translate="no">${esc(h.name)}</b><span>${hitGoods(h)}</span></a>`).join("\n            ")}
           </div>
           <p class="v3-merknad">${esc(fill(K.K10, { dato: c.date }))} <a href="${esc(i.samtalerHref)}">${esc(T.questionAll)}</a></p>` : `
           <p class="v3-merknad"><a href="${esc(i.samtalerHref)}">${esc(T.questionAll)}</a></p>`;

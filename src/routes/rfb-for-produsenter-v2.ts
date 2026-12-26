@@ -23,7 +23,7 @@ import { SELGER_AI_SJEKK_TEXTS, SELGER_PROFILE_REQUEST_TEXTS } from "./rfb-ai-sj
 import { RFB_KART_POINTS_PATH } from "./rfb-kart";
 import { filmCss, filmSection } from "./rfb-forklaringsfilm";
 import { sidemaalingAddress } from "./rfb-sidemaaling";
-import { esc, fill, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
+import { esc, fill, hitGoods, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
 import { adresse, PROFILFORESPORSEL_EN, SJEKK_EN, tekster, type SideLang, type Tekster } from "./rfb-engelske-tekster";
 
 export interface ForProdusenterV2Input {
@@ -113,7 +113,7 @@ export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
           <p class="p2-sporsmal">${esc(fill(B.B2, { vare: c.goods, sted: c.place }))}</p>
           <div class="p2-treff">
             <p>${esc(K.K9)}</p>
-            ${c.hits.map((h) => `<a href="${esc(h.path)}"><b translate="no">${esc(h.name)}</b><span>${esc([h.products.join(", "), h.place].filter(Boolean).join(" · "))}</span></a>`).join("\n            ")}
+            ${c.hits.map((h) => `<a href="${esc(h.path)}"><b translate="no">${esc(h.name)}</b><span>${hitGoods(h)}</span></a>`).join("\n            ")}
           </div>
           <p class="p2-merknad">${esc(fill(K.K10, { dato: c.date }))}</p>` : "";
   const { B3, B4 } = B;

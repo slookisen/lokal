@@ -187,6 +187,8 @@ export function mapNeighbours(agentId: string, count: number, lang: "no" | "en" 
 export interface MapCard {
   /** The goods the profile lists, by name, without prices; at most MAP_CARD_GOODS. */
   goods: string[];
+  /** Those of them that are in Norwegian, on a page that is not. */
+  goods_nb?: string[];
   /** The start of the profile's own text, for a producer that lists no goods; "" for none. */
   about: string;
   /** The language of `about`, on a page that has another one. */
@@ -232,7 +234,10 @@ export function mapCard(agentId: string, lang: "no" | "en" = "no"): MapCard | nu
   }
   if (goods.size) {
     const shown = [...goods.values()];
-    return { goods: lang === "no" ? shown : shown.map((name) => translateProductName(name, lang, { organicAllowed: info.agent?.debioVerified === true })), about: "" };
+    if (lang === "no") return { goods: shown, about: "" };
+    const said = shown.map((name) => translateProductName(name, lang, { organicAllowed: info.agent?.debioVerified === true }));
+    const nb = said.filter((name, n) => name === shown[n]);
+    return { goods: said, ...(nb.length ? { goods_nb: nb } : {}), about: "" };
   }
   const translated = getPublishedProfileTranslations(getDb(), "rfb", "agent", agentId, lang); // none for the Norwegian pages
   const [text, inEnglish] = [[knowledge.description, translated.description], [knowledge.about, translated.about]].find(([t]) => t && !isJunkDescription(t)) ?? [];
