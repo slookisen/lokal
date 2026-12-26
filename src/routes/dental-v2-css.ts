@@ -153,6 +153,11 @@ input[type=text],input[type=email],input[type=search],textarea,select{background
 .kartflate img{position:absolute;height:128%;top:-10%;left:50%;transform:translateX(-50%);transition:opacity .5s}
 .kartflate.klar img{opacity:0;transition:opacity .4s .6s}
 .kartflate .note{position:absolute;left:10px;bottom:10px;max-width:min(30ch,calc(100% - 20px));padding:8px 13px 9px;border-radius:14px;background:var(--porselen);box-shadow:0 1px 2px rgba(10,46,42,.1),0 10px 22px -14px rgba(10,46,42,.5);font-size:.84rem;line-height:1.35;color:var(--blekk);text-wrap:balance;pointer-events:none}
+.zoom{position:absolute;z-index:4;right:10px;top:10px;display:inline-flex;align-items:center;gap:9px;min-height:46px;padding:0 16px 0 13px;border:0;border-radius:14px;background:var(--porselen);box-shadow:0 1px 2px rgba(10,46,42,.1),0 12px 24px -14px rgba(10,46,42,.6);font-weight:560;font-size:.98rem;cursor:pointer;transition:background .15s,color .15s}
+.zoom:hover{background:var(--blekk);color:#fff}
+.zoom[hidden]{display:none}
+.zoom svg{flex:none}
+.trykk{cursor:zoom-in}
 @media(min-width:1000px){
   .todelt{grid-template-columns:minmax(0,1.18fr) minmax(0,1fr);gap:44px;align-items:start}
   .todelt>.kartflate{order:2;position:sticky;top:92px;height:min(760px,calc(100vh - 124px))}

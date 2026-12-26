@@ -647,6 +647,14 @@ primary_region = 'arn'
   # No database change.
   DENTAL_DESIGN_V2_ENABLED = '1'
   DENTAL_FOR_KLINIKKER_ENABLED = '1'
+  # The street map that opens from the porcelain map, zoomed in to the clinic's
+  # door (A2A dev-request 2026-12-26-finn-tannlege-gatekart). On from
+  # 2026-12-26: Daniel approved its texts word for word and said yes to turning
+  # it on that day (routes/dental-v2-tekster.test.ts). Needs
+  # DENTAL_DESIGN_V2_ENABLED. Its pictures go from Kartverket straight to the
+  # visitor's browser, and only once somebody opens it; /personvern says so
+  # while it is on. Rollback: '0' or remove the line. No database change.
+  DENTAL_GATEKART_ENABLED = '1'
   # «Bank på», the new pages of Opplevagent for those who make drinks and those
   # who want to visit them (A2A dev-request 2026-12-25-opplevagent-bank-paa-
   # forside-produsentside-og-besoksside). The 422 texts and the 18 sentences in

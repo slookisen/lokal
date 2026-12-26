@@ -58662,7 +58662,9 @@ runSerial(async () => {
     const { runDentalV2Tests } = require("../src/routes/dental-v2.test") as typeof import("../src/routes/dental-v2.test");
     const { runDentalV2TeksterTests } = require("../src/routes/dental-v2-tekster.test") as typeof import("../src/routes/dental-v2-tekster.test");
     const { runPorselenTests } = require("../src/porselen/porselen.test") as typeof import("../src/porselen/porselen.test");
-    for (const [name, run] of [["dental-v2", runDentalV2Tests], ["dental-v2-tekster", runDentalV2TeksterTests], ["porselen", runPorselenTests]] as const) {
+    const { runGatekartTests } = require("../src/porselen/gatekart.test") as typeof import("../src/porselen/gatekart.test");
+    const { runDentalGatekartTests } = require("../src/routes/dental-gatekart.test") as typeof import("../src/routes/dental-gatekart.test");
+    for (const [name, run] of [["dental-v2", runDentalV2Tests], ["dental-gatekart", runDentalGatekartTests], ["dental-v2-tekster", runDentalV2TeksterTests], ["porselen", runPorselenTests], ["gatekart", runGatekartTests]] as const) {
       const r = await run({ log: false });
       passed += r.passed;
       failed += r.failed;
