@@ -58713,6 +58713,22 @@ runSerial(async () => {
   }
 });
 
+// T18b-2 (the buyer's notice in every channel, same dev-request) — own in-memory DB.
+runSerial(async () => {
+  console.log("\n── order-auto-confirm-notice: the buyer is told before submitting ──");
+  try {
+    const { runOrderAutoConfirmNoticeTests } = require("../src/services/order-auto-confirm-notice.test") as typeof import("../src/services/order-auto-confirm-notice.test");
+    const r = await runOrderAutoConfirmNoticeTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("order-auto-confirm-notice: " + f);
+    console.log(`  order-auto-confirm-notice: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("order-auto-confirm-notice: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // KPIs per site on /admin/dashboard (A2A dev-request
 // 2026-12-26-kpi-dashbord-per-nettsted): how a day is counted, the job, the
 // comparison rules, the number control, the improvement list, the API and the

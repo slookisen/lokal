@@ -49,7 +49,7 @@ import { emailService, EmailOptions } from "./email-service";
 import { isOrderAutocompleteEnabled } from "./order-lifecycle";
 import { PRICE_BY_AGREEMENT, PARTIAL_SUM_LABEL } from "./order-pricing";
 import { formatOsloDayLabel, formatOsloDayMonthLabel } from "./order-cap-notice";
-import { OWNER_DAILY_CAP_DRAFT_TEXTS } from "../owner-features/order-texts";
+import { OWNER_DAILY_CAP_DRAFT_TEXTS, OWNER_ORDER_ACTION_LABELS } from "../owner-features/order-texts";
 import type { StockCheckEmailInput } from "./stock-check-reminder";
 import { stockSoftExpiryActiveFor } from "./stock-soft-expiry";
 import { getSupplyGraphHardStaleDays } from "./supply-graph";
@@ -246,8 +246,9 @@ export const AUTO_CONFIRMED_MAIL_TEXTS = {
   link: "Se bestillingen",
   noAnswer: "Du trenger ikke svare.",
   autoClose: "Bestillingen avsluttes av seg selv etter henting.",
-  cannotDeliverLead: "Har du ikke varen likevel?",
-  cannotDeliver: "Kan ikke levere",
+  cannotDeliverLead: "Har du ikke varen?",
+  // T18b-2: the same words as the button on the order page the link opens.
+  cannotDeliver: OWNER_ORDER_ACTION_LABELS.cancel_cannot_deliver,
   cannotDeliverHelp: "Lenken åpner bestillingen. Når du kansellerer den der, får kunden beskjed med en gang.",
 } as const;
 

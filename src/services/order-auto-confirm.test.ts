@@ -249,7 +249,7 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
     assertEq([toProducer().length, toProducer()[0]?.subject], [1, `Ny bestilling, bekreftet automatisk — ${okRef}`], "T18a-2: the producer gets one e-mail with the fixed subject");
     const pm = toProducer()[0]!;
     for (const [part, s] of [["text", pm.text], ["html", pm.html]] as const) {
-      assertTrue(s.includes("Kan ikke levere") && s.includes(`/produsent/ordre/${row(okId).confirm_token}/kompakt`) && s.includes("Se bestillingen"), `T18a-2: the ${part} has the order link and «Kan ikke levere»`);
+      assertTrue(s.includes("Har du ikke varen?") && s.includes("Jeg kan ikke levere likevel") && s.includes(`/produsent/ordre/${row(okId).confirm_token}/kompakt`) && s.includes("Se bestillingen"), `T18a-2: the ${part} has the order link and «Jeg kan ikke levere likevel», as the button on the order page`);
       assertTrue(!/Bekreft eller avslå|bekrefte eller avslå|Se og bekreft|ble ikke bekreftet/.test(s), `T18a-2: the ${part} does not ask the producer to confirm`);
       assertTrue(s.includes("Kunden betaler deg når varene hentes."), `T18a-2: the ${part} keeps the payment line`);
     }
@@ -263,7 +263,7 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
     assertEq([again.orders.map((o: any) => [o.order_id, o.status]), mails.length], [[[okId, "confirmed"]], 0], "T18a-2: a repeated submit answers with the real status and sends nothing");
     process.env.ORDER_NOTIFY_EMAIL_VERSION = "v1";
     const v1 = await submit(["p-a"]);
-    assertEq([toProducer()[0]?.subject, /avslår du ordren/.test(toProducer()[0]!.html + toProducer()[0]!.text), toProducer()[0]!.text.includes("Kan ikke levere")],
+    assertEq([toProducer()[0]?.subject, /avslår du ordren/.test(toProducer()[0]!.html + toProducer()[0]!.text), toProducer()[0]!.text.includes("Jeg kan ikke levere likevel")],
       [`Ny bestilling, bekreftet automatisk — ${v1.orders[0].order_id.slice(0, 8)}`, false, true], "T18a-2: the v1 template too");
     delete process.env.ORDER_NOTIFY_EMAIL_VERSION;
     process.env.ORDER_AUTOCOMPLETE_ENABLED = "1";
@@ -388,7 +388,7 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
     await settle(); mails.length = 0;
     const r1 = await run();
     assertEq([r1.retried, r1.errors, toProducer().map((m) => m.subject)], [1, 0, [`Ny bestilling, bekreftet automatisk — ${f1Ref}`]], "T18a-5: one retry with the new template, and none for a manually confirmed order");
-    assertEq([toProducer()[0]!.text.includes("Kan ikke levere"), /avslå/i.test(toProducer()[0]!.text), !!row(f1Id).notify_sent_at], [true, false, true], "T18a-5: the same content, and the send is recorded");
+    assertEq([toProducer()[0]!.text.includes("Jeg kan ikke levere likevel"), /avslå/i.test(toProducer()[0]!.text), !!row(f1Id).notify_sent_at], [true, false, true], "T18a-5: the same content, and the send is recorded");
     mails.length = 0;
     const r2 = await run(200);
     assertEq([r2.retried, mails.filter((m) => m.text.includes(f1Ref)).length, state(f1Id), row(f1Id).reminder_sent_at], [0, 0, ["confirmed", "auto"], null], "T18a-5: never again, and no reminder or cancellation for it");

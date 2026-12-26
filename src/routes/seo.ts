@@ -107,6 +107,7 @@ import { umbrellaHasContent, indexableUmbrellas, shownUmbrellaType } from "../se
 import { buildRatingJsonLd, buildOfferPolicyJsonLd, formatRatingDisplay, producerPageProductNodes } from "../services/structured-data-policy";
 import { isHandelisteEnabled, buildHandelistePage, HANDELISTE_PATH_NO, HANDELISTE_PATH_EN, HANDELISTE_MAX_ITEMS, handelisteOrderHref, ORDER_BUTTON_LABEL } from "./handleliste-page";
 import { findProducerOrderables } from "../services/catalog-offers";
+import { withAutoConfirmNotices } from "../services/order-auto-confirm";
 import { isPaymentsEnabled, isPaymentsLifecycleActive } from "../services/payment-service";
 import { renderBetalingContent, renderPrepaymentPrivacy, BETALING_PATH } from "./rfb-betaling";
 import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
@@ -5790,7 +5791,7 @@ router.get([HANDELISTE_PATH_NO, HANDELISTE_PATH_EN], (req: Request, res: Respons
       : null;
     // S-D2: a contact-form-only producer's e-mail is null in the pre-selected
     // offers (CONTACT_FORM_RFB on; switch off → the same offers, flag not read).
-    const page = buildHandelistePage(lang, orderables ? { producer_name: orderables.producer.name, offers: withContactFormOnlyProducerEmailNull(orderables.offers) } : null);
+    const page = buildHandelistePage(lang, orderables ? { producer_name: orderables.producer.name, offers: withAutoConfirmNotices(withContactFormOnlyProducerEmailNull(orderables.offers)) } : null);
     const noPath = HANDELISTE_PATH_NO;
     const localized = lang === "en" ? "/en" + HANDELISTE_PATH_EN : noPath;
     res.setHeader("Cache-Control", "no-store");

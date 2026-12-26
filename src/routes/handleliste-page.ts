@@ -40,6 +40,8 @@ import { serializeJsonForScript } from "../services/safe-script-json";
 import { isOrderCapNoticeEnabled, isOrderCapV2Enabled, isOwnerDailyCapEnabled, orderCapBuyerNotice } from "../services/order-cap-notice";
 import { buyerOrderCapNotice } from "../owner-features/order-texts";
 import { stockSoftExpiryBuyerTemplate, stockSoftExpiryEnabled } from "../services/stock-soft-expiry";
+import { AUTO_CONFIRM_BUYER_NOTICE } from "../services/order-auto-confirm";
+import { isOrderAutoConfirmEnabled } from "../services/order-lifecycle";
 import type { Offer } from "../services/catalog-offers";
 
 export function isHandelisteEnabled(): boolean {
@@ -521,7 +523,19 @@ const CLIENT_SCRIPT = `
         foodNodes(c.offer).forEach(function(n){ box.appendChild(n); });
       });
     }
-    group(C.summary_order, orderable);
+    // T18b-2: a producer that confirms right away, only when it holds for every item chosen from it.
+    function agentOf(c){ return String((c.offer.producer || {}).agent_id || ''); }
+    var notAuto = {};
+    orderable.forEach(function(c){ if (!C.__auto_notice || c.offer.auto_confirm !== true) notAuto[agentOf(c)] = true; });
+    var auto = orderable.filter(function(c){ return !notAuto[agentOf(c)]; });
+    group(C.summary_order, orderable.filter(function(c){ return !!notAuto[agentOf(c)]; }));
+    group(C.__auto_summary, auto);
+    var told = {};
+    auto.forEach(function(c){
+      if (told[agentOf(c)]) return;
+      told[agentOf(c)] = true;
+      box.appendChild(mk('div', { cls: 'hl-msg hl-auto', text: String(C.__auto_notice).split('{produsent}').join(String(c.offer.producer.name || '')) }));
+    });
     group(C.summary_contact, contact);
     state.hasOrders = orderable.length > 0;
     msg('hl-msg3', '');
@@ -592,10 +606,15 @@ const CLIENT_SCRIPT = `
     (res.payments || []).forEach(function(p){ if (p && p.order_id) pays[p.order_id] = p; });
     var plain = (res.orders || []).filter(function(o){ return !pays[o.order_id]; });
     var prepaid = (res.orders || []).filter(function(o){ return !!pays[o.order_id]; });
-    if (plain.length) {
-      box.appendChild(mk('div', { cls: 'hl-msg hl-ok' }, [mk('strong', { text: C.sent_h }), mk('div', { text: C.sent_p })]));
-      plain.forEach(function(o){ box.appendChild(mk('div', { cls: 'hl-meta', text: String(o.producer_name || '') + (o.total_nok != null ? ' — ' + o.total_nok + ' kr' : '') })); });
+    function sent(h, p, list){
+      if (!list.length) return;
+      box.appendChild(mk('div', { cls: 'hl-msg hl-ok' }, [mk('strong', { text: h }), mk('div', { text: p })]));
+      list.forEach(function(o){ box.appendChild(mk('div', { cls: 'hl-meta', text: String(o.producer_name || '') + (o.total_nok != null ? ' — ' + o.total_nok + ' kr' : '') })); });
     }
+    // T18b-2: an order the producer already confirmed is never shown as awaiting confirmation.
+    var isConfirmed = function(o){ return !!C.__auto_h && o.status === 'confirmed'; };
+    sent(C.__auto_h, C.__auto_p, plain.filter(isConfirmed));
+    sent(C.sent_h, C.sent_p, plain.filter(function(o){ return !isConfirmed(o); }));
     if (prepaid.length) {
       box.appendChild(mk('h3', { text: C.pay_h }));
       box.appendChild(mk('p', { cls: 'hl-hint', text: C.pay_p }));
@@ -709,6 +728,26 @@ const PREPAY_COPY: Record<"no" | "en", Record<string, string>> = {
 };
 
 /**
+ * T18b-2: a producer that confirms orders right away (orders.auto_confirm).
+ * Only merged into the copy while ORDER_AUTO_CONFIRM_ENABLED is on; without
+ * these keys the client script treats every order as before.
+ */
+const AUTO_CONFIRM_COPY: Record<"no" | "en", Record<string, string>> = {
+  no: {
+    __auto_notice: AUTO_CONFIRM_BUYER_NOTICE.no,
+    __auto_summary: "Bestilles direkte hos produsenten (bekreftes med en gang)",
+    __auto_h: "Bestillingen er bekreftet",
+    __auto_p: "Bestillingen er bindende. Du får bekreftelsen på e-posten du oppga, og betaler ved henting.",
+  },
+  en: {
+    __auto_notice: AUTO_CONFIRM_BUYER_NOTICE.en,
+    __auto_summary: "Ordered directly from the producer (confirmed right away)",
+    __auto_h: "The order is confirmed",
+    __auto_p: "The order is binding. You will get the confirmation at the e-mail you gave, and you pay at pickup.",
+  },
+};
+
+/**
  * Skive 3 (dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel):
  * «Bestill for henting» on /produsent/:slug links here with ?produsent=<agent_id>.
  * The route resolves it server-side (catalog-offers.ts findProducerOrderables:
@@ -764,7 +803,7 @@ export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect 
     : {};
   // B2b-1: the soft-expiry buyer text, only with STOCK_SOFT_EXPIRY_ENABLED on — off, the copy is unchanged.
   const softCopy = stockSoftExpiryEnabled() ? { __stock_soft: stockSoftExpiryBuyerTemplate(lang === "en" ? "en" : "no") } : {};
-  const copy = { ...c, ...payHow, ...capCopy, ...softCopy, __lang: lang, __max_items: HANDELISTE_MAX_ITEMS, __initial: HANDELISTE_OFFERS_INITIAL, ...pre };
+  const copy = { ...c, ...payHow, ...capCopy, ...softCopy, ...(isOrderAutoConfirmEnabled() ? AUTO_CONFIRM_COPY[lang === "en" ? "en" : "no"] : {}), __lang: lang, __max_items: HANDELISTE_MAX_ITEMS, __initial: HANDELISTE_OFFERS_INITIAL, ...pre };
   const e = escapeText;
   const content = `
   <main class="hl-wrap">
