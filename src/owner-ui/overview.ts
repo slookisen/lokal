@@ -26,6 +26,7 @@
 
 import { OWNER_NEWS_CONSENT_TEXT, OWNER_NEWS_PLACEMENT_OVERVIEW } from "../owner-features/news-consent";
 import { OWNER_SHELL_TEXTS, ownerShellLinks, type OwnerActionCounts, type OwnerShellLinks } from "./shell";
+import { ownerMessageBoxHelpHtml } from "./message-box";
 import { OWNER_GET_STARTED_CSS, renderOwnerGetStarted, type OwnerGetStartedView } from "./get-started";
 
 export type { OwnerActionCounts } from "./shell";
@@ -120,6 +121,8 @@ export interface OwnerOverviewStat {
 
 export interface OwnerOverviewModel {
   agentId: string;
+  /** «Skriv til oss» is on this page: the help line links to it. Absent = the address, as before. */
+  messageBoxHref?: string;
   /** The public profile's slug (/produsent/<slug>). */
   profileSlug: string;
   visibility: OwnerOverviewVisibility;
@@ -307,8 +310,8 @@ export function renderOwnerOverview(m: OwnerOverviewModel): string {
       </section>`;
   }
 
-  // 8. Help.
-  const help = `<p class="ow-ov-help" data-ov="help">${esc(T.helpBefore)}<a href="mailto:${esc(T.helpEmail)}">${esc(T.helpEmail)}</a>${esc(T.helpAfter)}</p>`;
+  // 8. Help. With «Skriv til oss» on the page: a link to it instead of the address.
+  const help = m.messageBoxHref ? `<p class="ow-ov-help" data-ov="help">${ownerMessageBoxHelpHtml(m.messageBoxHref)}</p>` : `<p class="ow-ov-help" data-ov="help">${esc(T.helpBefore)}<a href="mailto:${esc(T.helpEmail)}">${esc(T.helpEmail)}</a>${esc(T.helpAfter)}</p>`;
 
   if (simple) {
     const getStarted = renderOwnerGetStarted(m.agentId, simple.getStarted);

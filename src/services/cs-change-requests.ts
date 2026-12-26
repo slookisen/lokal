@@ -58,6 +58,7 @@ import {
   gardssalgOwnerLockReason,
 } from "./experience-store";
 import { OWNER_REQUEST_AUTHORITIES } from "./cs-owner-request";
+import { isOwnerPageThread, ownerPageAuthority } from "./owner-page-messages";
 import { parseAddressUnit } from "./opplevagent-address-unit";
 import { geocodeOne } from "./dental-geocode-worker";
 import { isPlausibleNorwayCoord } from "./geo-distance";
@@ -791,7 +792,7 @@ export function loadTarget(vertical: ChangeVertical, targetId: string): Target |
 
 export interface AuthorityResult {
   ok: boolean;
-  authority: "registered_email" | "own_domain" | "none";
+  authority: "registered_email" | "own_domain" | "logged_in_owner" | "none";
   reason: string | null;
 }
 
@@ -799,6 +800,13 @@ export interface AuthorityResult {
  * May this request be executed without Daniel? Only when the requester is
  * the profile's registered address or on its own domain AND the request is an
  * e-mail from that address on our thread (never the contact form alone).
+ *
+ * A thread from the owner page («Skriv til oss») has its own rule: the
+ * logged-in owner's message there is enough, proved by the row only the owner
+ * route writes and by the ownership as it is now (ownerPageAuthority). Not for
+ * a removal and not for a change of the profile's e-mail address. Anything
+ * else in such a thread must be an e-mail the server itself received, so a row
+ * filed through /admin/crm/ingest gives nothing there.
  */
 export function checkAuthority(input: {
   vertical: ChangeVertical;
@@ -807,6 +815,8 @@ export function checkAuthority(input: {
   threadId: string | null;
   evidenceMessageId: string | null;
   kind?: ChangeKind;
+  /** The fields the request changes. */
+  fields?: readonly string[];
 }): AuthorityResult {
   const requester = blocklist.normalizeEmail(input.requesterEmail);
   const none = (reason: string): AuthorityResult => ({ ok: false, authority: "none", reason });
@@ -817,12 +827,27 @@ export function checkAuthority(input: {
   const thread = db.prepare("SELECT id, vertical_id FROM crm_threads WHERE id = ?").get(input.threadId) as { id: string; vertical_id: string } | undefined;
   if (!thread) return none("ingen_traad");
   if (thread.vertical_id !== input.vertical) return none("feil_plattform");
+  const ownerPage = isOwnerPageThread(input.threadId);
+  let ownerPageReason: string | null = null;
+  if (ownerPage) {
+    if (input.kind === "removal") ownerPageReason = "eiersiden_gir_ikke_fullmakt_til_fjerning";
+    else if (!input.fields) ownerPageReason = "felt_ikke_oppgitt";
+    else if (input.fields.includes("email")) ownerPageReason = "eiersiden_gir_ikke_fullmakt_til_ny_e-post";
+    else {
+      const o = ownerPageAuthority({
+        vertical: input.vertical, targetId: input.target.id, registeredEmails: input.target.emails,
+        requesterEmail: requester, threadId: input.threadId, messageId: input.evidenceMessageId,
+      });
+      if (o.ok) return { ok: true, authority: "logged_in_owner", reason: null };
+      ownerPageReason = o.reason;
+    }
+  }
   // A removal cannot be undone after 24 h: its evidence must be an e-mail the
   // SERVER received (Resend inbound). That is proven by the server's own
   // inbound_email_log row (written only by the webhook) whose message id the
   // CRM message carries — never by raw_metadata, which /admin/crm/ingest
   // stores as the caller sent it.
-  const serverOnly = input.kind === "removal";
+  const serverOnly = input.kind === "removal" || ownerPage;
   const msg = db
     .prepare(
       `SELECT m.id FROM crm_messages m WHERE m.thread_id = ? AND m.direction = 'in' AND LOWER(TRIM(m.from_email)) = ?
@@ -837,7 +862,7 @@ export function checkAuthority(input: {
         LIMIT 1`,
     )
     .get(...([input.threadId, requester, ...(input.evidenceMessageId ? [input.evidenceMessageId] : [])] as unknown[])) as { id: string } | undefined;
-  if (!msg) return none(serverOnly ? "fjerning_krever_serverregistrert_e-post" : "ingen_melding_fra_avsender_i_traaden");
+  if (!msg) return none(ownerPageReason ? ownerPageReason : serverOnly ? "fjerning_krever_serverregistrert_e-post" : "ingen_melding_fra_avsender_i_traaden");
   if (input.target.emails.includes(requester)) return { ok: true, authority: "registered_email", reason: null };
   const d = domainOf(requester);
   if (isOwnBusinessDomain(d) && input.target.domains.includes(d!)) return { ok: true, authority: "own_domain", reason: null };
@@ -927,6 +952,7 @@ export function createChangeRequest(input: CreateChangeRequestInput, deps: { env
     threadId: input.threadId,
     evidenceMessageId: input.evidence?.messageId ?? null,
     kind: input.kind,
+    fields: Object.keys(changes),
   });
   // One open request per profile and kind: a retried apply must not create a
   // second one (two removals of one profile would defeat «cancel»).
@@ -1238,7 +1264,7 @@ const FAILED_CALL = (e: any): HttpResult => ({ status: 0, body: String(e?.messag
  */
 function ownerAuthorityHolds(r: ChangeRequestRow, target: Target, evidenceMessageId: string | null): { ok: boolean; reason: string | null; authority: string } {
   if (!OWNER_REQUEST_AUTHORITIES.includes(r.authority)) return { ok: false, reason: `fullmakt_${r.authority}`, authority: r.authority };
-  const now = checkAuthority({ vertical: r.vertical, target, requesterEmail: r.requester_email, threadId: r.thread_id, evidenceMessageId, kind: r.kind });
+  const now = checkAuthority({ vertical: r.vertical, target, requesterEmail: r.requester_email, threadId: r.thread_id, evidenceMessageId, kind: r.kind, fields: Object.keys(readChanges(r.changes).fields) });
   if (!now.ok || !OWNER_REQUEST_AUTHORITIES.includes(now.authority)) return { ok: false, reason: `fullmakt_holder_ikke_lenger: ${now.reason ?? now.authority}`, authority: now.authority };
   return { ok: true, reason: null, authority: now.authority };
 }
@@ -1323,6 +1349,23 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
     addressPlan = { street: a.street, postnummer: a.postnummer, poststed: a.poststed, lat: geo.lat, lon: geo.lon, confidence: geo.confidence };
     addStep(r.id, "geocode", true, { ...addressPlan, ikke_lagret: a.ignored }, now);
   }
+  const evidence = (() => {
+    try {
+      return JSON.parse(r.evidence ?? "{}") as { messageId?: string };
+    } catch {
+      return {};
+    }
+  })();
+  // Asked for on the owner page: the ownership is checked again here, with
+  // nothing written yet. An owner whose access was withdrawn has no authority.
+  if (r.authority === "logged_in_owner") {
+    const still = ownerAuthorityHolds(r, target, evidence.messageId ?? null);
+    addStep(r.id, "owner_page_authority", still.ok, still, now);
+    if (!still.ok) {
+      setStatus(r.id, "approval_needed", still.reason, {}, now, "executing");
+      return;
+    }
+  }
   const snapshot: Record<string, { old: string | null; new?: unknown; old_columns?: unknown }> = {};
   for (const f of Object.keys(changes)) snapshot[f] = prior && f in prior ? prior[f] : { old: dbValue(r.vertical, r.target_id, f) };
   if (addressPlan) {
@@ -1334,13 +1377,6 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
   // The old list, exactly as stored, is what a rollback writes back.
   if (productsNext) snapshot.products = { old: productsOld, new: productsNext };
   getDb().prepare("UPDATE cs_change_requests SET snapshot = ? WHERE id = ?").run(JSON.stringify(snapshot), r.id);
-  const evidence = (() => {
-    try {
-      return JSON.parse(r.evidence ?? "{}") as { messageId?: string };
-    } catch {
-      return {};
-    }
-  })();
   const source = `crm-thread:${r.thread_id ?? "-"} cs-change-request:${r.id}`;
   const meta = { locked_at: now.toISOString(), by: "rfb-customer-service", thread_id: r.thread_id, request_summary: `cs-change-request ${r.id}` };
 
@@ -1357,7 +1393,7 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
     }
     if (productsNext) know.products = productsNext;
     if (changes.phone !== undefined) {
-      know.owner_relay_evidence = { channel: "email", ref: evidence.messageId ?? r.thread_id ?? r.id, received_at: r.created_at };
+      know.owner_relay_evidence = { channel: r.authority === "logged_in_owner" ? "portal" : "email", ref: evidence.messageId ?? r.thread_id ?? r.id, received_at: r.created_at };
     }
     const base = `/api/marketplace/agents/${encodeURIComponent(r.target_id)}`;
     for (const [route, body] of [["description", desc], ["patch", patch], ["knowledge", know]] as const) {

@@ -95,7 +95,9 @@ export interface NeedsReplyThread {
   age_hours: number;
   level: NeedsReplyLevel;
   /** S5: where the conversation came from — the public contact form, or e-mail. */
-  source?: "kontaktskjema" | "e-post";
+  source?: "kontaktskjema" | "eierside" | "e-post";
+  /** «Skriv til oss»: the profile whose logged-in owner wrote (from the server's own rows, not the thread id). */
+  owner_page?: { target_id: string } | null;
   /** S2: the thread's latest open reply proposal, if any (status + why it stopped). */
   proposal?: { id: string; status: string; block_reason: string | null; created_at: string } | null;
 }
@@ -183,7 +185,8 @@ export function computeNeedsReply(opts: { vertical?: string | null; limit?: numb
        SELECT t.id AS thread_id, t.vertical_id AS vertical, t.subject, t.status, t.category,
               c.email AS contact_email, c.name AS contact_name, c.id AS contact_id, c.type AS contact_type,
               strftime('%Y-%m-%dT%H:%M:%SZ', h.jd) AS last_inbound_at, t.last_outbound_at,
-              (julianday('now') - h.jd) * 24.0 AS age_hours
+              (julianday('now') - h.jd) * 24.0 AS age_hours,
+              (SELECT p.target_id FROM owner_page_messages p WHERE p.thread_id = t.id ORDER BY p.created_at DESC LIMIT 1) AS owner_target
          FROM crm_threads t
          JOIN crm_contacts c ON c.id = t.contact_id
          JOIN h ON h.thread_id = t.id
@@ -202,11 +205,12 @@ export function computeNeedsReply(opts: { vertical?: string | null; limit?: numb
         ORDER BY h.jd ASC
         LIMIT ${limit}`,
     )
-    .all(...params) as Array<Omit<NeedsReplyThread, "level">>;
+    .all(...params) as Array<Omit<NeedsReplyThread, "level"> & { owner_target: string | null }>;
 
-  const threads: NeedsReplyThread[] = rows.map((r) => {
+  const threads: NeedsReplyThread[] = rows.map(({ owner_target, ...r }) => {
     const age = Math.max(0, round1(Number(r.age_hours) || 0));
-    return { ...r, age_hours: age, level: needsReplyLevel(age), source: r.thread_id.startsWith("kontakt-") ? "kontaktskjema" : "e-post" };
+    const source = owner_target ? "eierside" : r.thread_id.startsWith("kontakt-") ? "kontaktskjema" : "e-post";
+    return { ...r, age_hours: age, level: needsReplyLevel(age), source, ...(owner_target ? { owner_page: { target_id: owner_target } } : {}) };
   });
 
   const untriagedRows = db

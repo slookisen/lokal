@@ -17,6 +17,7 @@
 //     e-mail to the admin: what came in per platform, what went out, what
 //     still needs a reply (with age), what is parked, and what failed.
 
+import { ownerPageDigestLines, purgeOwnerPageRows } from "./owner-page-messages";
 import { getDb } from "../database/init";
 import { emailService } from "./email-service";
 import { computeNeedsReply, computeReplyWithin24h, NeedsReplyReport, ReplyWithin24hReport } from "./crm-needs-reply";
@@ -275,6 +276,7 @@ export async function runCsWatchdog(
   let purged = 0;
   try {
     purged = purgeInboundLog(now);
+    purgeOwnerPageRows(now);
   } catch (e: any) {
     env.error(`purgeInboundLog: ${String(e?.message ?? e)}`);
   }
@@ -893,6 +895,14 @@ export function buildDailyDigest(now: Date = new Date()): { subject: string; tex
   } catch (e: any) {
     console.error("[cs-daily-digest] Resend pulse query failed — digest goes out without the pulse line:", String(e?.message ?? e));
   }
+  // «Skriv til oss» on the owner pages: a few numbers while the box is on.
+  // Off → no line, body unchanged. A failing query never stops the digest.
+  try {
+    const ownerLines = ownerPageDigestLines(now);
+    if (ownerLines.length > 0) lines.push("", ...ownerLines);
+  } catch (e: any) {
+    console.error("[cs-daily-digest] owner-page numbers failed — digest goes out without them:", String(e?.message ?? e));
+  }
   const buyer = buyerRepliesDigest(now);
   if (buyer) {
     lines.push("");
@@ -1133,6 +1143,7 @@ export async function tickCsWatchdog(
       // The watchdog purges on every run; with it off, purge once a day here.
       try {
         purgeInboundLog(now);
+        purgeOwnerPageRows(now);
         ranPurge = true;
       } catch (e) {
         console.error("[cs-watchdog] purge failed:", e);

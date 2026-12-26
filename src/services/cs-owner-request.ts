@@ -18,7 +18,8 @@
 //       * targets exactly this provider,
 //       * is being executed right now (status «executing» — claimed by the
 //         server's own worker),
-//       * has authority «registered_email» or «own_domain» (set by
+//       * has authority «registered_email», «own_domain» or «logged_in_owner»
+//         (written on the owner page, owner-page-messages.ts) (set by
 //         checkAuthority when the request was filed; a Daniel approval
 //         rewrites it to «approved», which does not count), and
 //       * asks for exactly this field with exactly this value.
@@ -36,7 +37,7 @@ export interface OwnerRequestContext {
 }
 
 /** The only authorities that make a change request the owner's own. */
-export const OWNER_REQUEST_AUTHORITIES: readonly string[] = ["registered_email", "own_domain"];
+export const OWNER_REQUEST_AUTHORITIES: readonly string[] = ["registered_email", "own_domain", "logged_in_owner"];
 
 export function ownerRequestSource(changeRequestId: string): string {
   return `owner-request via cs-change-request ${changeRequestId}`;

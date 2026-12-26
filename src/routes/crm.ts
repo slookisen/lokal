@@ -44,6 +44,7 @@ import { computeNeedsReply, markNoReplyNeeded } from "../services/crm-needs-repl
 import { buildDailyDigest, csDailyDigestEnabled, csWatchdogEnabled, INBOUND_LOG_RETENTION_DAYS } from "../services/cs-watchdog";
 import { csChangeRequestsEnabled } from "../services/cs-change-requests";
 import { contactReceiptEnabled } from "../services/contact-form-cs";
+import { ownerPageMessagesMode, ownerPageStats, ownerPageTargets } from "../services/owner-page-messages";
 import {
   REPLY_KINDS,
   csAutosendEnabled,
@@ -374,7 +375,22 @@ router.get("/threads", (req, res) => {
 router.get("/threads/:id", (req, res) => {
   const detail = crmService.getThreadDetail(req.params.id);
   if (!detail) return res.status(404).json({ error: "not found" });
-  res.json(detail);
+  // «Skriv til oss»: which messages the logged-in owner wrote, and for which profile.
+  const ownerPage = ownerPageTargets(req.params.id);
+  res.json(ownerPage.length > 0 ? { ...detail, owner_page: ownerPage } : detail);
+});
+
+// ─── GET /admin/crm/owner-page-stats ─────────────────────────
+// «Skriv til oss» on the owner pages, last ?days= (default 30): owners who
+// opened an owner page, messages, time to first reply, share without Daniel.
+// Counts only, per platform.
+router.get("/owner-page-stats", (req, res) => {
+  try {
+    const days = parseInt(String(req.query.days ?? "30"), 10);
+    res.json({ mode: ownerPageMessagesMode(), days: Number.isFinite(days) ? days : 30, platforms: ownerPageStats({ days }) });
+  } catch (err: any) {
+    res.status(500).json({ error: String(err?.message ?? "owner-page-stats failed") });
+  }
 });
 
 // ─── POST /admin/crm/threads/:id/status ──────────────────────

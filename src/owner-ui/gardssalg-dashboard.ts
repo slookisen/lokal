@@ -23,6 +23,7 @@
 
 import { OWNER_SHELL_CSS, OWNER_SHELL_MAIN_ID, OWNER_SHELL_MAIN_OPEN, OWNER_SHELL_TEXTS } from "./shell";
 import { OWNER_TOKENS } from "./tokens";
+import { ownerMessageBoxHelpHtml } from "./message-box";
 
 /** Every owner-facing text of the shell — tekstpakke OA-3 part 1.1, verbatim. */
 export const GARDSSALG_DASHBOARD_TEXTS = {
@@ -96,8 +97,10 @@ export function renderGardssalgDashboardStart(slug: string, current: GardssalgDa
  * page and, last, «Trenger du hjelp? …» exactly once (the single place the
  * help line is rendered, so every tab has it and none has it twice).
  */
-export function wrapGardssalgDashboard(slug: string, current: GardssalgDashboardTab, body: string, contactEmail: string): string {
-  return `${renderGardssalgDashboardStart(slug, current)}${OWNER_SHELL_MAIN_OPEN}${body}<p data-gardssalg-help="1">${gardssalgDashboardHelpHtml(contactEmail)}</p></main>`;
+export function wrapGardssalgDashboard(slug: string, current: GardssalgDashboardTab, body: string, contactEmail: string, messageBoxHref: string | null = null): string {
+  // «Skriv til oss» on for this owner: the help line links to the box on «Oversikt».
+  const help = messageBoxHref ? ownerMessageBoxHelpHtml(messageBoxHref) : gardssalgDashboardHelpHtml(contactEmail);
+  return `${renderGardssalgDashboardStart(slug, current)}${OWNER_SHELL_MAIN_OPEN}${body}<p data-gardssalg-help="1">${help}</p></main>`;
 }
 
 /** «Trenger du hjelp? Skriv til …» with the address as a mailto link. */
