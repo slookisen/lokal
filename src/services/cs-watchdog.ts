@@ -26,6 +26,7 @@ import { getJobLastCompletedAt, markJobCompleted } from "./boot-job-gate";
 import { BUYER_REPLY_KIND, parkPendingWhenAutosendOff, recoverExpiredLeases } from "./cs-reply-proposals";
 import { failedReplyDeliveries } from "./crm-delivery-status";
 import { contactRejectionsSince } from "./contact-form-cs";
+import { sweepInboundAttachments } from "./inbound-attachments";
 import { dmarcDigestLine, dmarcFailuresLast24h } from "./dmarc-reports";
 import { resendPulseDigestLine, resendWebhookPulse, type ResendWebhookPulse } from "./resend-webhook-pulse";
 import { profileRequestDigestLines, profileRequestQueueAges } from "./profile-requests";
@@ -174,6 +175,12 @@ export function purgeInboundLog(now: Date = new Date()): number {
   const r = db
     .prepare(`DELETE FROM inbound_email_log WHERE julianday(received_at) < julianday(?) - ?`)
     .run(now.toISOString(), INBOUND_LOG_RETENTION_DAYS);
+  // Files whose CRM message is deleted go with it. Never lets the log purge fail.
+  try {
+    sweepInboundAttachments(now);
+  } catch (e) {
+    console.error("[cs-watchdog] attachment sweep failed:", e);
+  }
   return r.changes;
 }
 

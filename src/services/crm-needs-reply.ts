@@ -23,6 +23,7 @@
 import { failedReplyDeliveries } from "./crm-delivery-status";
 import { getDb } from "../database/init";
 import { crmService } from "./crm-service";
+import { attachmentsByMessage, attachmentsForInboundThreadId, type AttachmentView } from "./inbound-attachments";
 import type { Actor } from "./crm-service";
 
 // ─── Shared SQL fragments ────────────────────────────────────────────
@@ -98,6 +99,8 @@ export interface NeedsReplyThread {
   source?: "kontaktskjema" | "e-post";
   /** S2: the thread's latest open reply proposal, if any (status + why it stopped). */
   proposal?: { id: string; status: string; block_reason: string | null; created_at: string } | null;
+  /** Files on the inbound messages nobody has answered yet (absent when there are none). */
+  attachments?: AttachmentView[];
 }
 
 /** S2: an outbound reply that did not get out (failed, or outcome unknown). */
@@ -119,6 +122,8 @@ export interface NeedsReplyUntriaged {
   created_at: string;
   age_hours: number;
   level: NeedsReplyLevel;
+  /** Files on the parked e-mail (absent when there are none). */
+  attachments?: AttachmentView[];
 }
 
 export interface NeedsReplyReport {
@@ -223,6 +228,30 @@ export function computeNeedsReply(opts: { vertical?: string | null; limit?: numb
     const age = Math.max(0, round1(Number(r.age_hours) || 0));
     return { ...r, age_hours: age, level: needsReplyLevel(age) };
   });
+
+  // Files the customer sent: they must be read, or at least mentioned in the reply.
+  try {
+    if (db.prepare("SELECT 1 FROM inbound_email_attachments LIMIT 1").get()) {
+      const unanswered = db.prepare(
+        `SELECT m.id FROM crm_messages m
+          WHERE m.thread_id = ? AND m.direction = 'in'
+            AND ${INBOUND_JD_SQL("m")} > COALESCE(
+              (SELECT MAX(julianday(o.sent_at)) FROM crm_messages o WHERE o.thread_id = m.thread_id AND ${DELIVERED_OUTBOUND_SQL("o")}), 0)`,
+      );
+      for (const t of threads) {
+        const files = attachmentsByMessage(t.thread_id);
+        if (files.size === 0) continue;
+        const list = (unanswered.all(t.thread_id) as Array<{ id: string }>).flatMap((m) => files.get(m.id) ?? []);
+        if (list.length) t.attachments = list;
+      }
+      for (const u of untriaged) {
+        const list = attachmentsForInboundThreadId(u.thread_id);
+        if (list.length) u.attachments = list;
+      }
+    }
+  } catch {
+    // inbound_email_attachments missing (pre-migration DB)
+  }
 
   const byVertical: Record<string, number> = {};
   for (const t of threads) byVertical[t.vertical] = (byVertical[t.vertical] ?? 0) + 1;
