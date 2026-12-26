@@ -1787,7 +1787,7 @@ export function registerTools(
     "lokal_stats",
     {
       title: "Platform statistics",
-      description: "Get Lokal platform statistics — total agents, cities covered, interactions.",
+      description: "Get Rett fra Bonden platform statistics — total agents, cities covered, interactions.",
       inputSchema: {},
       _meta: rfbToolStepMeta("lokal_stats"),
       annotations: {

@@ -310,7 +310,7 @@ ChatGPT app — Rett fra Bonden: ${RFB_CHATGPT_APP_URL}
 
 ## Claude
 
-Claude (custom connector, Customize → Connectors → Add custom connector) — Rett fra Bonden: ${RFB_CLAUDE_CONNECTOR_URL}
+Claude (Claude's connector directory) — Rett fra Bonden: ${RFB_CLAUDE_CONNECTOR_URL}
 
 ## Kontakt
 
