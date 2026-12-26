@@ -429,9 +429,9 @@ const T = {
     heroFactsOver: (n: string) => `Over ${n} oppføringer`,
     sumRest: "i tre tjenester.",
     visit: (name: string) => `Gå til ${name}`,
-    platformTitle: "Laget for måten vi leter på i dag",
+    platformTitle: "Laget for måten mennesker leter på i dag",
     platformLead:
-      "Stadig flere spør en AI-assistent i stedet for å søke selv. Hos oss kan du gjøre begge deler.",
+      "Stadig flere spør en AI-assistent i stedet for å søke selv. Tjenestene våre virker for begge deler.",
     pillars: [
       {
         title: "Kontrollerte opplysninger",
@@ -579,7 +579,7 @@ const T = {
     visit: (name: string) => `Go to ${name}`,
     platformTitle: "Built for how people search today",
     platformLead:
-      "More and more people ask an AI assistant instead of searching themselves. With our services you can do both.",
+      "More and more people ask an AI assistant instead of searching themselves. Our services work for both.",
     pillars: [
       {
         title: "Checked details",
