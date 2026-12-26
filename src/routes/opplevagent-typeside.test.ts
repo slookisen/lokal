@@ -186,6 +186,7 @@ export async function runOpplevagentTypesideTests(opts: { log?: boolean } = {}):
     ok(kart(after[0].body).length > 500 && kart(after[0].body) === kart(before[0].body) && after[0].body.includes(".fylke-map{") && !kart(after[3].body), "t5: the map is today's, and there is none without a position");
     ok([0, 3].every((i) => ["dorerLaget", "regel1", "regel2", "regel3"].every((k) => after[i].body.includes(`>${(require("./opplevagent-bankpaa-tekster") as typeof import("./opplevagent-bankpaa-tekster")).FORSIDE[k as "regel1"]}</p>`))), "t5: that the doors are made on a computer, and the three rules of a visit");
     ok(after[0].body.includes('<a href="#gardssalg-map-h">Se stedene på kart</a>') && after[0].body.includes('id="gardssalg-map-h"') && !after[3].body.includes("gardssalg-map-h"), "t5: a way down to the map, where there is one");
+    ok(/\.typeside \.dorer li\{content-visibility:visible\}/.test(css), "t5: the doors have their real height from the start, so that the way down ends at the map and not past it");
     const drawn = new Set([...css.matchAll(/\.([a-z][\w-]*)/gi)].map((m) => m[1]));
     pages.forEach((name, i) => {
       const missing = [...new Set([...after[i].body.slice(after[i].body.indexOf("<body>")).replace(/<(svg|script)[\s\S]*?<\/\1>/g, "").matchAll(/class="([^"]+)"/g)].flatMap((m) => m[1].split(/\s+/)))].filter((c) => !drawn.has(c) && !["dot", "dot-address", "dot-kommune", "map-loading"].includes(c));
@@ -198,6 +199,21 @@ export async function runOpplevagentTypesideTests(opts: { log?: boolean } = {}):
     // ── t6: the rest ──
     const restAfter = await read(rest);
     rest.forEach((name, i) => ok(restAfter[i].body === restBefore[i].body && restAfter[i].status === restBefore[i].status && restAfter[i].headers.location === restBefore[i].headers.location, `t6: ${name} is as before`, [restBefore[i].status, restAfter[i].status]));
+
+    // ── «Med i AI-svar» ──
+    const { getDb: hoved } = require("../database/init") as typeof import("../database/init");
+    const levert = require("../services/profile-ai-deliveries") as typeof import("../services/profile-ai-deliveries");
+    const talt = () => { levert.flushAiDeliveries(); return (hoved().prepare("SELECT profile_id FROM profile_ai_deliveries WHERE vertical_id = 'experiences' AND channel = 'ai_page_list' ORDER BY profile_id").all() as Array<{ profile_id: string }>).map((r) => r.profile_id); };
+    levert.__resetAiDeliveriesForTesting();
+    const chatgpt = { "User-Agent": "Mozilla/5.0 (compatible; ChatGPT-User/1.0; +https://openai.com/bot)" };
+    await ask(pages[0], chatgpt);
+    ok(JSON.stringify(talt()) === JSON.stringify([...BRYGGERIER.map((b) => b.id), "farlig"].sort()), "t3: an assistant that reads the page is counted for every producer on it, and for no hidden one", talt());
+    hoved().prepare("DELETE FROM profile_ai_deliveries").run();
+    levert.__resetAiDeliveriesForTesting();
+    setEnv(FLAG, null);
+    await ask(pages[0], chatgpt);
+    ok(talt().length === 24, "t1: off, for the 24 on today's page", talt().length);
+    setEnv(FLAG, "1");
 
     // ── t7: the preview ──
     const flags = require("../services/opplevagent-bankpaa-flags") as typeof import("../services/opplevagent-bankpaa-flags");
@@ -216,7 +232,7 @@ export async function runOpplevagentTypesideTests(opts: { log?: boolean } = {}):
     const sha = crypto.createHash("sha256").update(ord.join("\n")).digest("hex").slice(0, 32);
     ok(ord.length === ORD.antall && sha === ORD.sha, "t8: the words are the ones on the owner's list", [ord.length, sha]);
     const fly = fs.readFileSync(path.join(__dirname, "../../fly.toml"), "utf8");
-    ok(ORD.godkjent !== null || !new RegExp(`^\\s*${FLAG}\\s*=`, "m").test(fly), "t8: the switch is not in fly.toml while the words wait for the owner");
+    ok(ORD.godkjent !== null || !new RegExp(`^\\s*["']?${FLAG}["']?\\s*=`, "m").test(fly), "t8: the switch is not in fly.toml while the words wait for the owner");
     for (const t of ord) ok(!FORBUDT.some((re) => re.test(t.toLowerCase())) && !/smaking|gratis|gårdssalg/i.test(t), `t8: «${t.slice(0, 40)}» keeps the owner's rules`);
   } catch (err) {
     ok(false, "the tests threw", (err as Error).stack);

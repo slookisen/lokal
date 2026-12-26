@@ -9,6 +9,8 @@
 .typeside .status{margin-top:20px;font-size:16px;color:var(--dis)}.typeside .status a{display:inline-block;padding:10px 0;margin-left:12px;color:var(--krem);font-weight:600}
 .laget{margin-top:26px;font-size:16px;color:var(--dis);text-align:center}
 html:not(.js) .typeside .dorer .hus .b{display:block}
+/* Dørene har full høyde med én gang (forside.css gjetter den): ellers bommer «Se stedene på kart» på kartet. */
+.typeside .dorer li{content-visibility:visible}
 .regler{border-top:1px solid #0000002b;padding-block:clamp(40px,7vh,72px)}.regler .ramme{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px 5vw}
 .kartet{--ink-soft:#3b322b;--ink:var(--blekk);--mist:var(--jord);--fjord-900:#0f2e29;--fjord-700:#0f5a50;--canvas-2:var(--krem2);--line:#0000002b;--r-md:3px;padding-block:clamp(48px,8vh,88px)}
 .kartet .map-section{margin:0}.kartet .map-section h2{font-size:clamp(30px,3.1vw,48px);font-weight:750;color:inherit;margin-bottom:18px}.kartet .map-legend,.kartet .map-attribution-note,.kartet .map-noscript{font-size:16px}.kartet .fylke-map{height:min(70svh,560px)}.kartet .fylke-map .map-loading{font-size:16px}
