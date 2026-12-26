@@ -37,7 +37,7 @@ button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer;ba
 
 dialog.film{border:0;padding:0;background:#000;color:var(--krem);width:min(96vw,170svh);max-width:none;max-height:none}dialog.film::backdrop{background:#030706f0}dialog.film video{display:block;width:100%;max-height:min(86svh,calc(100svh - 64px));aspect-ratio:16/9;background:#000}dialog.film .linje{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:8px 8px 8px 18px;font-weight:600}dialog.film .linje button{min-height:44px;padding:0 16px;font-weight:600;text-decoration:underline;text-underline-offset:4px}
 @media(max-aspect-ratio:4/5){dialog.film{width:min(100vw,52svh)}dialog.film video{aspect-ratio:9/16;max-height:min(88svh,calc(100svh - 64px))}}
-@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0s!important}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition:none!important}}
 
 .lys{background:var(--krem);color:var(--blekk)}
 input:focus,input:focus-within,textarea:focus{outline:3px solid var(--lys);outline-offset:3px}.lys input:focus{outline-color:#0f5a50}.bank input:focus,.bank textarea:focus{outline-color:var(--lys)}

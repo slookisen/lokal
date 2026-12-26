@@ -362,6 +362,21 @@ primary_region = 'arn'
   EXPERIENCE_ORGNR_JOB_ENABLED = 'true'
   GARDSSALG_WEBSITE_VERIFICATION_JOB_ENABLED = 'true'
   GARDSSALG_WEBSITE_REVIEW_QUEUE_PARK_JOB_ENABLED = 'true'
+  # Guest contact on Opplevagent's visit requests, deleted after 30 days (A2A
+  # dev-request 2026-10-23-opplevagent-besoksforesporsler-automatisk-sletting,
+  # lokal#1455; Daniel 2026-12-25: make the switch PR, he merges). Turns the
+  # once-daily job in the 03:00 UTC window (src/index.ts,
+  # services/gardssalg-guest-contact-sweep.ts) from counting to deleting: name,
+  # e-mail, phone and comment go 30 days after a request is resolved, or 30
+  # days after the wished visit date if it never was. Date, producer, party
+  # size and status stay. opplevagent.no/personvern already says so (Norwegian
+  # and English). The first run also takes the older rows that are over the
+  # limit; the count is at GET /admin/gardssalg/guest-contact-sweep/dry-run.
+  # On only for the exact string 'true'. A Fly secret with the same name
+  # overrides this line. Rollback: set it to 'false' or remove the line; the
+  # job then only counts again. WHAT IS DELETED CANNOT BE RESTORED by the
+  # rollback. Off in testmiljo.env (FLAG_FILE_PROD_EXCEPTIONS).
+  GARDSSALG_GUEST_CONTACT_SWEEP_LIVE = 'true'
   # /mat/<kategori>/<sted> landing pages for Rett fra Bonden (A2A dev-request
   # 2026-09-24-ai-sok-bli-svaret-rfb, slice B6, lokal#1355; Daniel live
   # 2026-12-14, register item 74: turn it on). Pure page render, no network,

@@ -34,7 +34,7 @@ export interface TestSummary {
 
 /** Group: number of texts, checksum, and the day the owner approved them word for word (null: waiting).
  *  On 2026-12-25 he approved the list of 420, and later that day the eleven that were changed or added
- *  when every door was to be one that can be opened. */
+ *  when every door was to be one that can be opened. In the evening he approved the 18 inside the films. */
 const LISTE: Record<string, { antall: number; sha: string; godkjent: string | null }> = {
   FELLES: { antall: 27, sha: "57731b08ca5e8b619573388c46f8a854", godkjent: "2026-12-25" },
   HANDVERK: { antall: 42, sha: "6fa95991493f9eb34e92c3c502d99cc6", godkjent: "2026-12-25" },
@@ -48,6 +48,7 @@ const LISTE: Record<string, { antall: number; sha: string; godkjent: string | nu
   EKSEMPEL_SKRIPT: { antall: 9, sha: "5294012c07c8a39c7d1f6f0185312c38", godkjent: "2026-12-25" },
   PROFIL: { antall: 28, sha: "21595f6dc00f4a876c07f1e974c190aa", godkjent: "2026-12-25" },
   PROFIL_SKRIPT: { antall: 5, sha: "6aae61c539439a44b445b7e3f35ae853", godkjent: "2026-12-25" },
+  FILMORD: { antall: 18, sha: "aaa9d6364f2149b2ff1b36f759826399", godkjent: "2026-12-25" },
 };
 
 /** What the rules are about. Read as whole words or beginnings of words, whatever the case. */

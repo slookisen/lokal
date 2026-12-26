@@ -15,7 +15,10 @@ export const fyll = (text, values) => text.replace(/\{(\w+)\}/g, (whole, name) =
 export const rolig = matchMedia("(prefers-reduced-motion:reduce)").matches;
 export const spar = Boolean(navigator.connection?.saveData) || /2g/.test(navigator.connection?.effectiveType || "");
 /** The upright version of a picture or clip is for windows narrower than 4:5. */
-export const retning = () => (matchMedia("not all and (min-aspect-ratio:4/5)").matches ? "h" : "b");
+const upright = matchMedia("not all and (min-aspect-ratio:4/5)");
+export const retning = () => (upright.matches ? "h" : "b");
+/** When the phone is turned. The still pictures follow by themselves, the clips do not. */
+export const snudd = (fn) => upright.addEventListener("change", fn);
 /** When the page has loaded and the browser has time to spare. */
 export const siden = (fn) => addEventListener("load", () => (window.requestIdleCallback || setTimeout)(fn, { timeout: 2500 }));
 /**
