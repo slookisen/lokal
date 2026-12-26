@@ -4306,7 +4306,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
         <tr><td>Searches that can be shown openly</td><td>The search text, the time and the producers that matched, in “Samtaler” (conversations) and in the log behind it. We also store a pseudonymised IP hash and the full browser string, which shows the browser and the type of device, but do not show them. Not deleted automatically today.</td></tr>
         <tr><td>Visits from AI answers</td><td>Kept only as daily totals per page and AI service, with no IP hash or other link to the visitor. Not deleted automatically today.</td></tr>
         <tr><td>Contact clicks</td><td>Stored with the visit ID (which contains the salted IP hash). Not deleted automatically today.</td></tr>
-        <tr><td>Verification codes</td><td>Unverified claims expire after 7 days.</td></tr>
+        <tr><td>Claims to take over a profile, and verification codes</td><td>The code works for 24 hours. The name, email address and phone number you gave are not deleted automatically today, not even when the claim is rejected or expires. We delete them on request.</td></tr>
         <tr><td>Sign-in links</td><td>Expire after 15 minutes (the seller page and approved ownership claims) or 7 days (the owner page). Links that expired more than 1 hour ago are deleted the next time someone signs in on the seller page.</td></tr>
         <tr><td>Claim token (sign-in)</td><td>Expires after 30 days. Renewed at next sign-in.</td></tr>
         <tr><td>Producer profile</td><td>For as long as the profile is relevant to the catalogue. Profiles of businesses that have closed down or were registered by mistake are hidden, but stay in the database. If you ask us to remove the profile, we delete it; translated versions of the profile text are deleted with it.</td></tr>
@@ -4510,7 +4510,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
         <tr><td>Søk som kan vises åpent</td><td>Søketeksten, tidspunktet og produsentene som passet, i «Samtaler» og i loggen bak. Vi lagrer også en pseudonymisert IP-hash og hele nettleser-strengen, som viser nettleser og type enhet, men viser dem ikke. Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Besøk fra AI-svar</td><td>Lagres bare som summer per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende. Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Kontakt-klikk</td><td>Lagres med besøks-ID-en (som inneholder den saltede IP-hashen). Slettes ikke automatisk i dag.</td></tr>
-        <tr><td>Verifiseringskoder</td><td>Uverifiserte claims utløper etter 7 dager.</td></tr>
+        <tr><td>Krav om å overta en profil, og verifiseringskoder</td><td>Koden virker i 24 timer. Navnet, e-postadressen og telefonnummeret du oppga, slettes ikke automatisk i dag, heller ikke når kravet avslås eller utløper. Vi sletter på forespørsel.</td></tr>
         <tr><td>Innloggingslenker</td><td>Utløper etter 15 minutter (selgersiden og godkjente eierkrav) eller 7 dager (eiersiden). Lenker som utløp for mer enn 1 time siden, slettes neste gang noen logger inn på selgersiden.</td></tr>
         <tr><td>Claim-token (innlogging)</td><td>Utløper etter 30 dager. Fornyes ved ny innlogging.</td></tr>
         <tr><td>Produsentprofil</td><td>Så lenge profilen er relevant for katalogen. Profiler for nedlagte eller feilregistrerte virksomheter skjules, men blir liggende i databasen. Ber du oss fjerne profilen, sletter vi den; oversatte utgaver av profilteksten slettes sammen med den.</td></tr>

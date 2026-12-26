@@ -621,9 +621,15 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     assertTrue(/api\.mapbox\.com\/directions\/v5\/mapbox\/driving\//.test(corridor) && /geocodingService\.geocode\(opts\.from\)/.test(corridor) && /await this\.lookupKartverket\(key\)/.test(read("services", "geocoding-service.ts")),
       "code: a route search asks Mapbox from the server, and place names we do not know are looked up at Kartverket");
 
+    const knowledge = read("services", "knowledge-service.ts");
+
+    // Ownership claims: the code lives 24 hours, and nothing prunes the claimant's details.
+    assertTrue(/export const CLAIM_CODE_VALID_HOURS = 24;/.test(knowledge), "code: a verification code works for 24 hours");
+    assertTrue(no.text.includes("Koden virker i 24 timer. Navnet, e-postadressen og telefonnummeret du oppga, slettes ikke automatisk i dag") && en.text.includes("The code works for 24 hours. The name, email address and phone number you gave are not deleted automatically today") && !/Uverifiserte claims|Unverified claims/.test(no.text + en.text),
+      "/personvern: both languages give the code its real lifetime and say the claimant's details stay");
+
     // Sign-in links: 15 minutes for the seller page and an approved claim, 7 days for the owner page.
     const portal = read("routes", "owner-portal.ts");
-    const knowledge = read("services", "knowledge-service.ts");
     assertTrue(/const MAGIC_LINK_VALID_HOURS = 7 \* 24;/.test(portal) && /const OWNER_CLAIM_LINK_VALID_MS = 15 \* 60 \* 1000;/.test(portal) && /createMagicLink[\s\S]{0,1500}?Date\.now\(\) \+ 15 \* 60 \* 1000/.test(knowledge),
       "code: the owner-page link lives 7 days, the seller link and the claim-approval link 15 minutes");
     assertTrue(/verifyMagicLink[\s\S]{0,2500}?DELETE FROM magic_links WHERE datetime\(expires_at\) < datetime\('now', '-1 hour'\)/.test(knowledge),
@@ -641,7 +647,7 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     };
     const SAME_ROW: Array<[string, string]> = [
       ["Sidebesøk-analytikk", "Page-visit analytics"], ["Søkelogger", "Search logs"], ["Søk som kan vises åpent", "Searches that can be shown openly"],
-      ["Besøk fra AI-svar", "Visits from AI answers"], ["Kontakt-klikk", "Contact clicks"], ["Verifiseringskoder", "Verification codes"], ["Innloggingslenker", "Sign-in links"],
+      ["Besøk fra AI-svar", "Visits from AI answers"], ["Kontakt-klikk", "Contact clicks"], ["Krav om å overta en profil, og verifiseringskoder", "Claims to take over a profile, and verification codes"], ["Innloggingslenker", "Sign-in links"],
       ["Claim-token (innlogging)", "Claim token (sign-in)"], ["Produsentprofil", "Producer profile"], ["Opplastede bilder", "Uploaded images"],
       ["MCP/A2A-verktøykall-logg", "MCP/A2A tool-call log"], ["Handlekurv (uten kontaktinfo ennå)", "Shopping cart (no contact details yet)"],
       ["Kjøperkontaktinfo (navn/e-post/telefon/merknad)", "Buyer contact details (name/email/phone/note)"], ["Sikkerhetskopier av databasen", "Database backups"],
