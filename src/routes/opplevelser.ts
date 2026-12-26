@@ -42405,7 +42405,7 @@ export async function applyExperienceFactsProposals(
   const reject = (it: ExperienceFactsItem, reason: string): void => {
     results.push({ id: it.id, field: it.field, result: "rejected", reason });
   };
-  const pageCache = new Map<string, Promise<{ ok: true; text: string; blocks: string; finalUrl: string } | { ok: false; reason: string }>>();
+  const pageCache = new Map<string, Promise<{ ok: true; text: string; html: string; finalUrl: string } | { ok: false; reason: string }>>();
   const fetchSourceText = (url: string, hjemmeside: string) => {
     let p = pageCache.get(url);
     if (!p) {
@@ -42413,7 +42413,7 @@ export async function applyExperienceFactsProposals(
         const r = await crFetchPage(url, opts.fetchImpl);
         if (!r.ok) return { ok: false as const, reason: `fetch_failed:${r.reason}` };
         if (expDcUrlHost(r.finalUrl || url) !== expDcUrlHost(hjemmeside)) return { ok: false as const, reason: "redirected_off_host" };
-        return { ok: true as const, text: gardssalgVisitNormalise(extractVisibleText(r.html)), blocks: textWithBlocks(r.html), finalUrl: r.finalUrl || url };
+        return { ok: true as const, text: gardssalgVisitNormalise(extractVisibleText(r.html)), html: r.html, finalUrl: r.finalUrl || url };
       })().catch((e: any) => ({ ok: false as const, reason: `fetch_error:${String(e?.message ?? e).slice(0, 80)}` }));
       pageCache.set(url, p);
     }
@@ -42449,7 +42449,7 @@ export async function applyExperienceFactsProposals(
     const page = await fetchSourceText(sourceUrl, hjemmeside);
     if (!page.ok) { reject(item, page.reason); continue; }
     if (!page.text.includes(gardssalgVisitNormalise(excerpt))) { reject(item, "evidence_not_found"); continue; }
-    if (field === "meeting_point" && !sendsGuestsTo(String(v.stored), page.blocks)) { reject(item, "not_given_as_the_place_to_meet"); continue; }
+    if (field === "meeting_point" && !sendsGuestsTo(String(v.stored), textWithBlocks(page.html))) { reject(item, "not_given_as_the_place_to_meet"); continue; }
 
     const result: ExperienceFactsWriteResult = { id: item.id, field, result: dryRun ? "would_write" : "written" };
     results.push(result);

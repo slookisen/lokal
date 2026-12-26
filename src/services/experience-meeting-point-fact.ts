@@ -37,20 +37,25 @@ const WHOLE_ADDRESS = new RegExp(`^${L}[${L}\\d .'’/-]{1,60} \\d{1,4} ?[A-Za-z
 const ADDRESS_IN_TEXT = new RegExp(`\\p{Lu}[${L}.'’-]*(?: [${L}\\d.'’-]+){0,3} \\d{1,4} ?[A-Za-z]?,? \\d{4} \\p{Lu}[${L}-]+`, "gu");
 const POST_BOX = /\b(?:post)?boks\b|\bbox\b|\bp\W?b\b/iu;
 
-/** The words that say guests meet there. A visiting address or «finn oss» is not enough: for a tour it is mostly the office. */
+/** The words that say guests meet there. A visiting address, «finn oss» or «møt oss» is not enough: for a tour it is mostly the office. */
 const MEET_HERE =
-  "oppmøte(?:t|sted(?:et)?|adressen?|punkt(?:et)?)?|møte(?:sted(?:et)?|plass(?:en)?|punkt(?:et)?)|møt (?:opp|oss)|vi møtes|meeting (?:point|place)|we meet|meet us";
+  "oppmøte(?:t|sted(?:et)?|adressen?|punkt(?:et)?)?|møte(?:sted(?:et)?|plass(?:en)?|punkt(?:et)?)|møt opp|vi møtes|meeting (?:point|place)|we meet";
 /** All that may stand between those words and the address: «Oppmøte kl. 10.00 er i Havnegata 7», or a heading and
  *  the paragraph under it. Another address, a name or a sentence may not: then it is somebody else's address. */
-const BETWEEN = "(?:[\\s,:–—¦-]+(?:er|på|i|ved|hos|vår|is|at|in|our|adressen?|address|kl\\.? ?\\d{1,2}(?:[.:]\\d{2})?))*[\\s,:–—¦-]+";
+const BETWEEN = "(?:[\\s,:–—¦↵-]+(?:er|på|i|ved|hos|vår|is|at|in|our|adressen?|address|kl\\.? ?\\d{1,2}(?:[.:]\\d{2})?))*[\\s,:–—¦↵-]+";
 /** In the same sentence, before the words… */
 const DENIED_BEFORE = /(?<!\p{L})(?:ikke|ikkje|ingen|aldri|tidligere|gamle?|gammelt|unntatt|not|no|never|don.t|former|old|previous|except)(?!\p{L})/iu;
 /** …or after the address: «er ikke lenger i bruk», «- kun kontor». */
 const DENIED_AFTER = /(?<!\p{L})(?:ikke|ikkje|tidligere|stengt|privat|not|no longer|former|closed|private)(?!\p{L})|kontor|office/iu;
-const SENTENCE_END = /[.!?](?=\s|$)|[¦‖]/u;
+/** …or a little later: «Oppmøte: … . Gjelder ikke lenger.» */
+const TAKEN_BACK = /gjelder ikke|gjeld ikkje|(?:har|er) flyttet|no longer|(?:have|has) moved/iu;
+/** «1. mai» ends no sentence, and a line break only does after the address, when no bracket follows. */
+const STOP = "[.!?](?=\\s|$)(?<!\\d\\.(?=\\s+\\p{Ll}))|[¦‖]";
+const SENTENCE_END = new RegExp(STOP, "u");
+const SENTENCE_OR_LINE_END = new RegExp(`${STOP}|↵(?!\\s*\\()`, "u");
 
 const quote = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const written = (address: string): string => `${quote(address).replace(", ", ",?[ ¦]+")}(?![${L}\\d-])`;
+const written = (address: string): string => `${quote(address).replace(", ", ",?[ ¦↵]+")}(?![${L}\\d-])`;
 
 /** True when the text sends guests to this address, in the words right before it, and takes nothing back around it. */
 export function sendsGuestsTo(address: string, text: string): boolean {
@@ -58,28 +63,76 @@ export function sendsGuestsTo(address: string, text: string): boolean {
   for (const m of flat.matchAll(new RegExp(`(?<![${L}])(?:${MEET_HERE})(${BETWEEN})${written(address)}`, "giu"))) {
     // «Oppmøte: Ved Dammen 5» is not «Dammen 5»: a word with a capital belongs to the address.
     if (/\p{Lu}/u.test(m[1])) continue;
-    const before = flat.slice(Math.max(0, m.index - 120), m.index).split(new RegExp(SENTENCE_END, "gu")).pop() ?? "";
-    const after = flat.slice(m.index + m[0].length, m.index + m[0].length + 120).split(SENTENCE_END)[0];
-    if (!DENIED_BEFORE.test(before) && !DENIED_AFTER.test(after)) return true;
+    const before = flat.slice(Math.max(0, m.index - 120), m.index).split(SENTENCE_END).pop() ?? "";
+    const after = flat.slice(m.index + m[0].length, m.index + m[0].length + 120);
+    if (!DENIED_BEFORE.test(before) && !DENIED_AFTER.test(after.split(SENTENCE_OR_LINE_END)[0]) && !TAKEN_BACK.test(after.split("‖")[0])) return true;
   }
   return false;
 }
 
+/** Tags that stand inside a sentence. */
+const INLINE = new Set("a abbr b bdi bdo big cite em font i link mark meta q small span strong style sub sup time u wbr".split(" "));
+/** Tags that start or end a paragraph, a heading, a line in a list or a cell. */
+const BLOCK = new Set("address blockquote center dd div dl dt figcaption figure h1 h2 h3 h4 h5 h6 hr li p tbody td th tr".split(" "));
+/** Not words on the page, or words that are struck out. */
+const UNSEEN = new Set("del noscript s script strike style template title".split(" "));
+
 /**
- * A page's text with its blocks still visible: «¦» where one ends or begins,
- * «‖» where what comes next is something else (a map, a menu, the footer, an
- * empty box a script fills, or more than three blocks). A heading «Oppmøte»
- * over a map must not take the address in the footer.
+ * A page's text with its blocks still visible: «↵» where a line breaks, «¦»
+ * where a block ends or begins, «‖» where what comes next can be something
+ * else: any tag that is not on the two lists above (a map, a picture, a menu,
+ * the footer), an empty box a script fills, something taken out, or more than
+ * three blocks. A heading «Oppmøte» over a map must not take the address in
+ * the footer. What cannot be read ends the text: an address is then refused,
+ * never guessed. One pass, so a broken page costs no more than a whole one.
  */
 export function textWithBlocks(html: string): string {
-  const other = "iframe|footer|header|nav|aside|section|article|main|form|button|input|select|map|object|embed|video|canvas|ul|ol|table";
-  const marked = (html || "")
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<(div|figure)\b[^>]*>\s*<\/\1>/gi, " ‖ ")
-    .replace(new RegExp(`</?(?:${other})\\b[^>]*>|</a>`, "gi"), " ‖ ")
-    .replace(/<\/?(?:p|div|h[1-6]|li|dl|dt|dd|tr|td|th|br|hr|address|figure|figcaption|blockquote)\b[^>]*>/gi, " ¦ ");
-  return extractVisibleText(marked).replace(/¦(?: ¦){3,}/g, "‖");
+  const out: string[] = [];
+  const src = html || "";
+  const low = src.toLowerCase();
+  let words = 0; // how many pieces of text so far
+  let last = ""; // the tag right before this one, while no text stands between
+  const boxes: Record<string, number[]> = { div: [], figure: [] }; // `words` when each open box began
+  const say = (text: string) => { if (/\S/.test(text.replace(/&(?:nbsp|#160|#xa0);/gi, " "))) { words++; last = ""; } out.push(text); };
+  let at = 0;
+  while (at < src.length) {
+    const lt = src.indexOf("<", at);
+    say(src.slice(at, lt < 0 ? undefined : lt));
+    if (lt < 0) break;
+    if (src.startsWith("<!--", lt)) {
+      const end = src.indexOf("-->", lt + 4);
+      if (end < 0) break;
+      out.push(" ");
+      at = end + 3;
+      continue;
+    }
+    if (!/[a-z/!?]/.test(low[lt + 1] ?? "")) { say(" "); at = lt + 1; continue; } // «a < b»
+    // The end of the tag: a «>» inside a quoted value is not it.
+    let gt = lt + 1, q = "", prev = "";
+    for (; gt < src.length; gt++) {
+      const c = src[gt];
+      if (q) { if (c === q) q = ""; }
+      else if (c === ">") break;
+      else if ((c === '"' || c === "'") && prev === "=") q = c;
+      if (!/\s/.test(c)) prev = c;
+    }
+    if (gt >= src.length) break;
+    const [, close, name] = /^<(\/?)([^\s/>]*)/.exec(low.slice(lt, Math.min(gt + 1, lt + 60)))!;
+    at = gt + 1;
+    if (!close && UNSEEN.has(name)) {
+      let end = low.indexOf(`</${name}`, at);
+      while (end >= 0 && !/[\s/>]/.test(low[end + 2 + name.length] ?? "")) end = low.indexOf(`</${name}`, end + 2); // </s> is not </span>
+      out.push(name === "style" ? " " : " ‖ ");
+      if (end < 0) break;
+      at = end;
+      continue;
+    }
+    if (!close) boxes[name]?.push(words);
+    const empty = close !== "" && (name === "span" ? last === "span" : boxes[name]?.pop() === words);
+    last = close ? "" : name;
+    out.push(empty || (close && name === "a") ? " ‖ " : name === "br" ? " ↵ " : INLINE.has(name) ? " " : BLOCK.has(name) ? " ¦ " : " ‖ ");
+  }
+  return extractVisibleText(out.join("")).replace(/[¦↵](?: [¦↵]){3,}/g, "‖");
 }
 
 export function validateMeetingPointAddress(

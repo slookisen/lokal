@@ -352,8 +352,15 @@ export function runExperienceFactsProposalsTests(opts: { log?: boolean } = {}): 
           "ja-lenke": `<p>Oppmøte: <a href="https://kart.example">${H}</a></p><footer>Kontor: Sjøgata 1</footer>`,
           "nei-kart": `<h2>Oppmøte</h2><iframe src="https://kart.example"></iframe><footer>${H}</footer>`, "nei-tomt-kart": `<h2>Oppmøte</h2><div id="kart"></div>${H}`, "nei-meny": `<nav><ul><li><a href="#o">Oppmøte</a></li></ul></nav><div>${H}</div>`,
           "nei-menylenke": `<div><a href="#o">Oppmøte</a> ${H}</div>`, "nei-langt-unna": `<div><div><h2>Oppmøte</h2></div></div><div><p>${H}</p></div>`, "nei-ikke": `<p>Ikke oppmøte: ${H}</p>`, "nei-ikke-lenger": `<p>Vi har ikke lenger oppmøte i ${H}</p>`,
+          // What stands between is not text: the title of the page, a picture, a map in any wrapping, a menu, something struck out.
+          "nei-tittel": `<html><head><title>Bodø Tur - Oppmøte</title></head><body><div class="topp">${H}</div><p>Turen starter ved kaia.</p></body></html>`, "nei-bilde": `<div><h2>Oppmøte</h2><img src="kart.png"></div><div>${H}</div>`,
+          ...Object.fromEntries(["<script src='map.js'></script>", "<svg><path d='M0 0'/></svg>", "<span id='map'></span>", "<google-map></google-map>", "<noscript>Kart</noscript>", "<div><p>&nbsp;</p></div>", "<picture></picture>", "<label>Post</label>", "<del>Kaia</del>", "<s>Kaia</s>", "<img alt=\"a > b\">", "<!--", "<img src='kart.png'>", "<input>"].map((x, i) => [`nei-mellom-${i}`, `<h2>Oppmøte</h2>${x}<p>${H}</p>`])),
+          "nei-stroket": `<p><del>Oppmøte: ${H}</del></p>`, "nei-stroket-2": `<p><s>Før <span>var</span> oppmøte: ${H}</s></p>`, "nei-tomt-kart-2": `<b>Oppmøte</b><div id="kart">&nbsp;</div>${H}`, "nei-i-bildetekst": `<img alt="x > Oppmøte: ${H}">`, "nei-linje-ikke": `<p>Vi har ikke<br>oppmøte i ${H}</p>`, "nei-linje-kontor": `<p>Oppmøte: ${H}<br>(kun kontor)</p>`, "nei-dato": `<p>Ikke lenger, fra 1. mai, oppmøte i ${H}</p>`,
+          "nei-etterpaa": `<p>Oppmøte: ${H}. Gjelder ikke lenger.</p>`, "nei-moet-oss": `<h2>Møt oss</h2><p>Oppmøte ved kaia.</p><p>${H}</p>`,
+          "ja-linje-etter": `<p>Oppmøte: ${H}<br>Kontoret er stengt i påsken.</p>`, "ja-ikon": `<p><i class="ikon"></i> <b>Oppmøte:</b> <i class="ikon"></i> <span class="adr">${H}</span></p>`, "ja-stil": `<h3>Oppmøte</h3><style>p{color:red}</style><!-- her --><p>${H}</p>`,
           "nei-kontor": `<p>Oppmøte: ${H} - kun kontor</p>`, "nei-flyttet": `<p>Oppmøte: ${H} gjelder ikke lenger.</p>`,
         };
+        const visible = (require("../services/search-enrich") as typeof import("../services/search-enrich")).extractVisibleText;
         const stubbed = globalThis.fetch;
         globalThis.fetch = (async (url: string | URL | Request) => {
           if (String(url).startsWith("https://tur.example.no")) {
@@ -422,8 +429,9 @@ export function runExperienceFactsProposalsTests(opts: { log?: boolean } = {}): 
         assertEq(reasonOf(missing, "t-bare", "meeting_point"), "rejected:evidence_not_found", "d14: an excerpt the page does not have is refused");
 
         for (const [side, html] of Object.entries(PAGES)) {
-          const label = html.includes("Møtested") ? "Møtested" : html.includes("Oppmøte:") ? "Oppmøte:" : html.includes("oppmøte:") ? "oppmøte:" : html.includes("oppmøte i") ? "oppmøte i" : "Oppmøte";
-          const r1 = await write([{ ...at("t-bare", H, `${label} ${side === "ja-linje" ? "Havnegata 7 8006 Bodø" : H}`), source_url: `https://tur.example.no/${side}` }]);
+          // The best quote there is: from the word to the address, as the page has it.
+          const text = visible(html), end = /Havnegata 7,? 8006 Bodø/.exec(text)!, from = Math.max(...["Møtested", "Oppmøte", "oppmøte", "Møt oss"].map((w) => text.lastIndexOf(w, end.index)));
+          const r1 = await write([{ ...at("t-bare", H, text.slice(from, end.index + end[0].length)), source_url: `https://tur.example.no/${side}` }]);
           assertEq(reasonOf(r1, "t-bare", "meeting_point"), side.startsWith("ja") ? "would_write" : "rejected:not_given_as_the_place_to_meet", `d14b: the page decides, not the piece quoted from it: ${side}`);
         }
 
@@ -441,7 +449,7 @@ export function runExperienceFactsProposalsTests(opts: { log?: boolean } = {}): 
         for (const nei of ["Oppmøte ved kaia kl. 10. Kontor: Havnegata 7, 8006 Bodø", "Meeting point is at the pier. Our office: Havnegata 7, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø. Arrangør: Bodø Tur AS, Havnegata 7, 8006 Bodø",
           "Sesongen starter i mai. Bodø Tur AS, Havnegata 7, 8006 Bodø", "Book 24 h before departure. Bodø Tur AS, Havnegata 7, 8006 Bodø", "Oppmøte er IKKE på kontoret i Havnegata 7, 8006 Bodø", "Oppmøte er ikke i Havnegata 7, 8006 Bodø",
           "Møt opp ved kaia. Daglig leder Kari Nordmann, privat: Havnegata 7, 8006 Bodø", "Oppmøte: se kart. Leveringsadresse: Havnegata 7, 8006 Bodø", "Oppmøte se kart Post: Havnegata 7, 8006 Bodø", "Tidligere oppmøte: Havnegata 7, 8006 Bodø",
-          "Besøksadresse: Havnegata 7, 8006 Bodø", "Finn oss: Havnegata 7, 8006 Bodø", "Visiting address: Havnegata 7, 8006 Bodø", "Oppmøte: Havnegata 7, 8006 Bodø (kun kontor)", "Please don't meet us at Havnegata 7, 8006 Bodø", "Det er ingen oppmøte i Havnegata 7, 8006 Bodø", "Oppmøte: Havnegata 7, 8006 Bodø er ikke lenger i bruk", "Finn oss på Facebook. Havnegata 7, 8006 Bodø", "Finn oss på Facebook, Havnegata 7, 8006 Bodø", "Havnegata 7, 8006 Bodø. Oppmøte ved kaia.",
+          "Besøksadresse: Havnegata 7, 8006 Bodø", "Finn oss: Havnegata 7, 8006 Bodø", "Møt oss: Havnegata 7, 8006 Bodø", "Visiting address: Havnegata 7, 8006 Bodø", "Oppmøte: Havnegata 7, 8006 Bodø (kun kontor)", "Please don't meet us at Havnegata 7, 8006 Bodø", "Det er ingen oppmøte i Havnegata 7, 8006 Bodø", "Oppmøte: Havnegata 7, 8006 Bodø er ikke lenger i bruk", "Finn oss på Facebook. Havnegata 7, 8006 Bodø", "Finn oss på Facebook, Havnegata 7, 8006 Bodø", "Havnegata 7, 8006 Bodø. Oppmøte ved kaia.",
           "Ikke oppmøte: Havnegata 7, 8006 Bodø"]) assertEq(v("Havnegata 7, 8006 Bodø", nei), "not_given_as_the_place_to_meet", `d19: not «${nei}»`);
         for (const [cut, page] of [["vnegata 7, 8006 Bodø", "Oppmøte: Havnegata 7, 8006 Bodø"], ["Havnegata 7, 8006 Bo", "Oppmøte: Havnegata 7, 8006 Bodø"], ["Havnegata 7, 8006 Bodø", "Oppmøte: Havnegata 7B, 8006 Bodø"]]) assertEq(v(cut, page), "address_not_in_excerpt", `d19b: «${cut}» is not all of «${page}»`);
         for (const [cut, page] of [["Olavs gate 5, 8006 Bodø", "Oppmøte: St. Olavs gate 5, 8006 Bodø"], ["Strandgate 5, 8006 Bodø", "Oppmøte: Nedre Strandgate 5, 8006 Bodø"], ["Dammen 5, 8006 Bodø", "Oppmøte: Ved Dammen 5, 8006 Bodø"]]) assertEq(v(cut, page), "not_given_as_the_place_to_meet", `d19c: «${cut}» is not all of «${page}»`);
