@@ -177,6 +177,7 @@ function seed(db: Database.Database): void {
 }
 
 const EXPECTED_TARGET_COUNTS: Record<string, number> = {
+  inbound_email_attachments: 1,
   email_delivery_events: 2,
   crm_outbox: 2,
   crm_actions: 2,
@@ -188,7 +189,6 @@ const EXPECTED_TARGET_COUNTS: Record<string, number> = {
   cs_change_requests: 1,
   cs_reply_proposals: 1,
   inbound_email_log: 3,
-  inbound_email_attachments: 1,
   crm_threads: 2,
   crm_contacts: 2,
   crm_untriaged: 1,
