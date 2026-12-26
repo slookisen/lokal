@@ -745,7 +745,7 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
       };
       const at = (h = 0) => ({ db, now: new Date(T0 + h * 3600_000) });
       const q = (a = "a", h = 0) => guard.autoConfirmGuardFor(`ag-${a}`, at(h));
-      const guardRow = (a = "a") => db.prepare("SELECT kept_at, alerted_at FROM order_auto_confirm_guard WHERE agent_id = ?").get(`ag-${a}`) ?? null;
+      const guardRow = (a = "a") => db.prepare("SELECT kept_at, alerted_at FROM order_auto_confirm_guard WHERE agent_id = ?").get(`ag-${a}`) as any ?? null;
       const TEXT = (n: number, m: number) => `Du har kansellert ${n} av de siste ${m} bestillingene som ble bekreftet automatisk. Vil du heller bekrefte hver bestilling selv?`;
 
       // T18b3a-1: the rule.
@@ -812,13 +812,27 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
       assertEq([(await runAt(1)).guard_alerts, (await runAt(2)).guard_alerts, alerts().length], [0, 0, 0], "T18b3a-4: later runs and another cancellation → no new alert");
 
       // T18b3a-3: «Behold automatisk».
-      assertEq([guard.keepAutoConfirm("ag-a", at()), q(), guard.keepAutoConfirm("ag-a", at())], [true, null, false], "T18b3a-3: kept → the question is gone");
+      assertEq([guard.keepAutoConfirm("ag-a", at(0.1)), q(), guard.keepAutoConfirm("ag-a", at(0.1))], [true, null, false], "T18b3a-3: kept → the question is gone");
       assertTrue(q("nocap") !== null, "T18b3a-3: another producer's question stands");
       auto(-1); mine(-2); mine(-3);
       assertEq(q("a", 4), null, "T18b3a-3: two cancellations after the answer → not yet");
       mine(-4);
       assertEq(q("a", 5), { cancelled: 3, of: 4 }, "T18b3a-3: a new series is asked about again, counting only what came after the answer");
       assertEq([(await runAt(5)).guard_alerts, (await runAt(6)).guard_alerts], [1, 0], "T18b3a-3/4: and the admin is told once more");
+
+      // N1: the owner answered before the admin was told; a new series is still reported.
+      clean();
+      five();
+      assertEq([guard.keepAutoConfirm("ag-a", at()), (await runAt(0)).guard_alerts, guardRow()?.alerted_at], [true, 0, null], "T18b3a-4: answered before the job ran → no alert for that series");
+      for (const h of [-1, -2, -3]) mine(h);
+      assertEq([(await runAt(4)).guard_alerts, (await runAt(5)).guard_alerts], [1, 0], "T18b3a-4: … and one alert for the next series");
+      // N4: locked on by the admin → the owner cannot answer, so no question.
+      clean();
+      five();
+      db.prepare("UPDATE owner_feature_settings SET admin_locked = 1 WHERE subject_id = 'ag-a' AND key = ?").run(KEY);
+      assertEq([rs.featureValue("rfb", "ag-a", KEY, { db }), q()], [true, null], "T18b3a-2: locked on by the admin → no question");
+      db.prepare("UPDATE owner_feature_settings SET admin_locked = 0 WHERE subject_id = 'ag-a' AND key = ?").run(KEY);
+      assertTrue(q() !== null, "T18b3a-2: unlocked → the question again");
 
       // The pages, over HTTP.
       clean();
