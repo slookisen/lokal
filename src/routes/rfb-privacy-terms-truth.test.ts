@@ -637,6 +637,53 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     assertTrue(no.text.includes("Lenken til eiersiden virker i 7 dager.") && en.text.includes("The link to the owner page works for 7 days.") && !/Lenken er gyldig i 15 minutter|The link is valid for 15 minutes/.test(no.text + en.text),
       "/personvern: both languages give the owner-page link its real lifetime");
 
+    // Images: no page has an upload field, and the producer's own pages do not offer images. The API keeps the files
+    // in a temporary folder, removes none of them itself, and can pass them on to Anthropic or OpenAI.
+    const scan = read("routes", "scan.ts");
+    const vision = read("services", "vision-provider.ts");
+    const sources = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? sources(path.join(dir, e.name)) : /\.(ts|js|html)$/.test(e.name) && !/\.test\.ts$/.test(e.name) ? [path.join(dir, e.name)] : []);
+    const uploadFields = sources(path.join(__dirname, "..")).filter((f) => /<input[^>]*type=\\?["']?file\b/i.test(fs.readFileSync(f, "utf8")));
+    assertEq(uploadFields.length, 0, "code: no page has a file field");
+    assertTrue(/const uploadDir = "\/tmp\/lokal-uploads";/.test(scan) && /multer\.diskStorage/.test(scan) && !/unlink|rmSync|fs\.rm\b/.test(scan + vision),
+      "code: images sent to the API land in a temporary folder and are not deleted by a timer");
+    assertTrue(/https:\/\/api\.anthropic\.com\/v1\/messages/.test(vision) && /https:\/\/api\.openai\.com\/v1\//.test(vision), "code: the images can go to Anthropic or OpenAI");
+    for (const [lang, page, said] of [
+      ["no", no, ["Nettsiden har ingen opplasting av bilder i dag. API-et kan ta imot bilder for å kjenne igjen produkter. Bildene legges i en midlertidig mappe på serveren og kan sendes til en ekstern AI-tjeneste (Anthropic Claude eller OpenAI).", "Ligger i en midlertidig mappe på serveren, uten fast slettefrist. Vi sletter på forespørsel.", "Du velger selv om du sender bilder til API-et."]],
+      ["en", en, ["The website has no image upload today. The API can accept images to recognise products. The images are placed in a temporary folder on the server and may be sent to an external AI service (Anthropic Claude or OpenAI).", "Placed in a temporary folder on the server, with no fixed deletion date. We delete them on request.", "You choose yourself whether to send images to the API."]],
+    ] as Array<["no" | "en", { html: string; text: string }, string[]]>)
+      assertTrue(said.every((s) => page.text.includes(s)) && !/Selgere kan laste opp|laster selv opp bilder|beskrivelse, bilder|Sellers can upload|upload images yourself|description, images/.test(page.text),
+        `/personvern (${lang}): says where images come from and go, and no longer that producers upload them`);
+
+    // API keys: what is stored, what the count holds, and what an erase removes.
+    const keyRoutes = read("routes", "consumer-keys.ts");
+    const identity = read("middleware", "consumer-identity.ts");
+    assertTrue(/INSERT INTO consumer_api_keys \(key_hash, label, contact_email, rate_tier\)/.test(keyRoutes) && /INSERT INTO consumer_usage_ledger \(key_id, endpoint_or_tool, day, call_count\)/.test(identity) && /return `\$\{req\.method\} \$\{req\.path\}`;/.test(identity),
+      "code: a key stores a hash, a name and an email address, and calls are counted per day and tool or address");
+    assertTrue(/router\.post\("\/keys\/erase"/.test(keyRoutes) && /SET label = NULL, contact_email = NULL, deleted_at = datetime\('now'\)/.test(keyRoutes) &&
+      !sources(path.join(__dirname, "..")).some((f) => /DELETE FROM consumer_(api_keys|usage_ledger)/.test(fs.readFileSync(f, "utf8"))),
+      "code: an erase removes the name and the address, and nothing deletes the key's hash or its count");
+    assertTrue(no.text.includes("API-nøkkel (frivillig): Henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver adresse nøkkelen brukes på.") &&
+      en.text.includes("API key (optional): If you get a free API key, we store a hash of the key and the name and email address you may give. We also count calls per day for each tool or address the key is used on."),
+      "/personvern: both languages say what an API key stores");
+    assertTrue(no.html.includes("<tr><td>API-nøkler</td><td>Navnet og e-postadressen du eventuelt oppga, slettes ikke automatisk i dag. Du kan slette dem selv med <code>POST /api/keys/erase</code>, eller be oss om det. Hashen av nøkkelen og tellingen av kall blir liggende.</td></tr>") &&
+      en.html.includes("<tr><td>API keys</td><td>The name and email address you may have given are not deleted automatically today. You can delete them yourself with <code>POST /api/keys/erase</code>, or ask us to. The hash of the key and the count of calls stay.</td></tr>") &&
+      /<td>API-nøkler<\/td><td>Samtykke<\/td>/.test(no.html) && /<td>API keys<\/td><td>Consent<\/td>/.test(en.html),
+      "/personvern: both languages say how the name and address on an API key are deleted, what stays, and the basis");
+
+    // Carts and orders: only the buyer (or a producer's answer) changes them, and the nightly job clears contact details only.
+    const deletesOrders = sources(path.join(__dirname, "..")).filter((f) => /DELETE FROM (carts|orders|order_items|order_events)\b/.test(fs.readFileSync(f, "utf8")));
+    assertEq(deletesOrders.length, 0, "code: nothing deletes carts or orders");
+    assertTrue(!/DELETE FROM/.test(cartSweepSrc), "code: the nightly job for buyers' contact details deletes no rows");
+    assertTrue(no.text.includes("Innholdet i kurver og bestillinger (produkter, produsenter, hentetid og status) slettes ikke automatisk i dag.") && en.text.includes("The contents of carts and orders (products, producers, pickup time and status) are not deleted automatically today."),
+      "/personvern: both languages say that carts and orders stay");
+
+    // What the browser remembers for a producer: the sign-in, and a claim that is waiting for its code.
+    const sellerPage = read("public", "selger.html");
+    assertTrue(/localStorage\.setItem\('lokal_session'/.test(sellerPage) && /localStorage\.setItem\('rfb_open_claim'/.test(sellerPage), "code: the seller page keeps the sign-in and an open claim in the browser");
+    assertTrue(no.text.includes("Er du produsent, husker den også innloggingen din og et påbegynt krav om en profil.") && en.text.includes("If you are a producer, it also remembers your sign-in and a claim to a profile that you have started."),
+      "/personvern: both languages say that the browser remembers a started claim");
+
     // The retention tables: the same rows in the same order, and the same facts in each row.
     const history = read("services", "traffic-history-compute.ts");
     assertTrue(/analytics_mcp_calls is pruned after 60 days/.test(history) && /lookups\.mcp, a2a: lookups\.a2a/.test(history) && /period TEXT NOT NULL,\s*-- 'day' \| 'week' \| 'month'/.test(read("database", "init.ts")),
@@ -648,7 +695,7 @@ export async function runRfbPrivacyTermsTruthTests(opts: { log?: boolean } = {})
     const SAME_ROW: Array<[string, string]> = [
       ["Sidebesøk-analytikk", "Page-visit analytics"], ["Søkelogger", "Search logs"], ["Søk som kan vises åpent", "Searches that can be shown openly"],
       ["Besøk fra AI-svar", "Visits from AI answers"], ["Kontakt-klikk", "Contact clicks"], ["Krav om å overta en profil, og verifiseringskoder", "Claims to take over a profile, and verification codes"], ["Innloggingslenker", "Sign-in links"],
-      ["Claim-token (innlogging)", "Claim token (sign-in)"], ["Produsentprofil", "Producer profile"], ["Opplastede bilder", "Uploaded images"],
+      ["Claim-token (innlogging)", "Claim token (sign-in)"], ["Produsentprofil", "Producer profile"], ["Bilder sendt til API-et", "Images sent to the API"], ["API-nøkler", "API keys"],
       ["MCP/A2A-verktøykall-logg", "MCP/A2A tool-call log"], ["Handlekurv (uten kontaktinfo ennå)", "Shopping cart (no contact details yet)"],
       ["Kjøperkontaktinfo (navn/e-post/telefon/merknad)", "Buyer contact details (name/email/phone/note)"], ["Sikkerhetskopier av databasen", "Database backups"],
       ["E-postkorrespondanse, meldinger i kontaktskjemaet og utsendingslogg", "Email correspondence, contact-form messages and send log"],
