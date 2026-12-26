@@ -108,9 +108,10 @@ export async function runGardssalgGuestContactSweepTests(opts: { log?: boolean }
 
     // Personvern text.
     const seoSrc = fs.readFileSync(require.resolve("../routes/experiences-seo"), "utf8");
-    assertTrue(seoSrc.includes("Navn, e-post, telefon og kommentar slettes automatisk 30 dager etter at forespørselen er avgjort (gjennomført besøk, uteblitt eller kansellert), eller 30 dager etter ønsket besøksdato hvis den aldri ble avgjort. Dato, produsent, antall personer og status beholdes uten opplysninger om deg. Ber du om det, sletter vi tidligere."), "personvern: new Norwegian sentence");
+    assertTrue(seoSrc.includes("Navn, e-post, telefon og kommentar slettes automatisk 30 dager etter at forespørselen er avgjort (gjennomført besøk, uteblitt eller kansellert), eller 30 dager etter ønsket besøksdato hvis forespørselen ble avslått eller aldri ble avgjort. Dato, produsent, antall personer og status beholdes uten navnet ditt og kontaktopplysningene dine. Skrev du eller produsenten en grunn ved avlysning, beholdes den også. Den slettes ikke automatisk i dag."), "personvern: new Norwegian sentence")
+    assertTrue(!/beholdes uten opplysninger om deg|kept without any information about you/.test(seoSrc), "personvern: no claim that what is kept holds nothing about the guest (cancel_reason stays)");
     assertTrue(!/Besøksforespørsler<\/td><td>Ingen automatisk sletting i dag/.test(seoSrc), "personvern: old visit-request text gone");
-    assertTrue(seoSrc.includes("<strong>Sist oppdatert:</strong> 25. desember 2026") && seoSrc.includes("<strong>Last updated:</strong> 25 December 2026"), "personvern: updated dates");
+    assertTrue(seoSrc.includes("<strong>Sist oppdatert:</strong> 26. desember 2026") && seoSrc.includes("<strong>Last updated:</strong> 26 December 2026"), "personvern: updated dates");
 
     // Admin dry-run route.
     const prevKey = process.env.ADMIN_KEY;

@@ -189,7 +189,7 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
   assertTrue(/utsendingslogg/.test(noT) && /send log/.test(enT) && /korrespondansen/.test(noT) && /correspondence/.test(enT),
     "both parts say the send log and the correspondence are stored");
   assertTrue(/kontakt@opplevagent\.no/.test(noT) && /kontakt@opplevagent\.no/.test(enT), "deletion/objection contact address is on the page in both parts");
-  assertTrue(/25\. desember 2026/.test(noT) && /25 December 2026/.test(enT), "both parts show the updated date, 25 December 2026");
+  assertTrue(/26\. desember 2026/.test(noT) && /26 December 2026/.test(enT), "both parts show the updated date, 26 December 2026");
 
   // 1b. AI-answer marker (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 6).
   {
@@ -335,6 +335,13 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
     assertTrue(/Meldinger i kontaktskjemaet vårt: navn, e-postadresse, emne og meldingen/.test(noT) && /Messages in our contact form: the name, email address, subject and message/.test(enT), "both parts describe our own contact form");
     assertTrue(/på våre vegne, som databehandler/.test(noT) && /Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig/.test(noT) &&
       /on our behalf, as a data processor/.test(enT) && /Anthropic Ireland, Limited, which is an independent data controller/.test(enT), "both parts state Anthropic's two roles");
+    // Profile text is translated in Claude, not through the API (fly.toml: Daniel 2026-09-03).
+    assertTrue(/PROFILE_TRANSLATIONS_ENABLED = 'false'/.test(flyToml) && /PROFILE_TRANSLATIONS_WORKER_ENABLED = 'false'/.test(flyToml) &&
+      /arbeider i Claude med å kontrollere og oversette profiler og lese og besvare e-post/.test(noT) && /work in Claude ourselves to check and translate profiles and to read and answer email/.test(enT),
+      "the API translates no profile text, and both parts say we translate profiles in Claude");
+    assertTrue(/<td>E-post og meldinger i kontaktskjemaet du sender oss, og svarene våre<\/td><td>Berettiget interesse<\/td>/.test(no) && /<td>Email and contact-form messages you send us, and our replies<\/td><td>Legitimate interest<\/td>/.test(en) &&
+      /<td>E-postkorrespondanse, meldinger i kontaktskjemaet og utsendingslogg<\/td><td>Ingen automatisk sletting i dag/.test(no) && /<td>Email correspondence, contact-form messages and send log<\/td><td>No automatic deletion today/.test(en),
+      "both tables (basis and retention) name the contact-form messages");
     assertTrue(/Meldinger via kontaktskjema på en profil:/.test(noT) && /Messages through the contact form on a profile:/.test(enT), "both parts have the paragraph on messages to a provider");
 
     assertTrue(/const gsLive = process\.env\.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE === "true"/.test(indexSrc) && /sweepExpiredGardssalgGuestContact\([^;]*!gsLive\s*\)/.test(indexSrc),
@@ -352,11 +359,14 @@ export async function runOpplevagentPrivacyTruthTests(opts: { log?: boolean } = 
           `sweep switch ${off ?? "unset"}: neither part promises automatic deletion of visit requests`);
       }
       const [n = "", e = ""] = rows("true");
-      assertTrue(/slettes automatisk 30 dager etter/.test(n) && /ved avlysning: den slettes ikke automatisk i dag/.test(n) &&
-        /deleted automatically 30 days after/.test(e) && /when cancelling: it is not deleted automatically today/.test(e),
+      assertTrue(/slettes automatisk 30 dager etter/.test(n) && /Skrev du eller produsenten en grunn ved avlysning, beholdes den også\. Den slettes ikke automatisk i dag\./.test(n) && /hvis forespørselen ble avslått eller aldri ble avgjort/.test(n) &&
+        /deleted automatically 30 days after/.test(e) && /wrote a reason when cancelling, it is kept too\. It is not deleted automatically today\./.test(e) && /if the request was declined or never resolved/.test(e),
         "sweep switch true: both parts state 30 days, and that the cancel reason is kept");
       assertTrue(!/cancel_reason\s*=/.test(src("..", "services", "gardssalg-guest-contact-sweep.ts")),
         "ground truth: the sweep does not clear cancel_reason (update /personvern when it does)");
+      assertTrue(/SET pre_status = 'provider_declined', respond_token_used_at/.test(src("..", "services", "booking-store.ts")) &&
+        /RESOLVED_STATUSES: ReadonlySet<string> = new Set\(\["confirmed_attended", "no_show", "cancelled"\]\)/.test(src("..", "services", "gardssalg-guest-contact-sweep.ts")),
+        "ground truth: a declined request keeps status «reserved», so its 30 days run from the requested visit date, as the page says");
     } finally {
       if (prev === undefined) delete process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE;
       else process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE = prev;
