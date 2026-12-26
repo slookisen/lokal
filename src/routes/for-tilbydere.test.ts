@@ -41,6 +41,10 @@
  *      folds its pass/fail counts into the `npm test` summary.
  */
 
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 export interface TestSummary {
   passed: number;
   failed: number;
@@ -370,6 +374,55 @@ export function runForTilbydereTests(opts: { log?: boolean } = {}): Promise<Test
         kontakt.body.includes('href="/for-tilbydere"'),
         "g2: /kontakt now renders the shared chrome, which includes the For-tilbydere link"
       );
+
+      // ── (h) the eight texts Daniel approved word for word on 2026-12-26
+      // (A2A daniel-responses/2026-12-26-live-for-tilbydere-atte-tekster.md).
+      // A changed word is a new text he has to see first.
+      {
+        const filer = require("../services/opplevagent-bankpaa-filer") as typeof import("../services/opplevagent-bankpaa-filer");
+        const flags = ["PRODUSENTLOFTET_ENABLED", "OPPLEVAGENT_FOR_PRODUSENTER_ENABLED", "FOR_TILBYDERE_FAQ_ENABLED"] as const;
+        const prev = flags.map((k) => process.env[k]);
+        const built = fs.mkdtempSync(path.join(os.tmpdir(), "ft-bankpaa-"));
+        fs.writeFileSync(path.join(built, "manifest.json"), JSON.stringify({ version: "0123456789", files: {} }));
+        const missing = path.join(built, "not-built");
+        const plain = (html: string): string => html.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/g, " ").replace(/<[^>]+>/g, "").replace(/\s+/g, " ");
+        const mainOf = (html: string): string => (html.match(/<main[\s\S]*<\/main>/) || [""])[0];
+        const EXAMPLES = "Vil du vite hvordan siden din kan se ut? Se tre eksempler.";
+        const render = (producerPage: string, dir: string): string => {
+          process.env.PRODUSENTLOFTET_ENABLED = "1";
+          process.env.OPPLEVAGENT_FOR_PRODUSENTER_ENABLED = producerPage;
+          delete process.env.FOR_TILBYDERE_FAQ_ENABLED;
+          filer.__setBankpaaDirForTesting(dir);
+          return invokeRoute(router, "/for-tilbydere", {}, "/for-tilbydere").body;
+        };
+        try {
+          const html = render("1", built);
+          const main = mainOf(html);
+          const text = plain(main);
+          const li = [...(main.match(/<ul class="ft-edit-list">[\s\S]*?<\/ul>/) || [""])[0].matchAll(/<li>([^<]*)<\/li>/g)].map((m) => m[1]);
+          assertTrue(text.includes("Riktig. Ta over profilen på et par minutter. Da er det du som skriver om stedet, besøket og åpningstidene."), "h1: the step «Riktig» at the top");
+          assertTrue(main.includes('<p class="lede">Driver du et bryggeri, destilleri, sideri eller et annet sted som lager drikke? Da står du kanskje her allerede. Ta over profilen gratis, og hold opplysningene oppdatert selv.</p>'), "h2: the opening names those who can take over a profile");
+          assertTrue(text.includes(`slik fungerer det. ${EXAMPLES}`) && main.includes('<a href="/for-produsenter#eksempel">Se tre eksempler</a>.'), "h3a: the examples on «/for-produsenter»");
+          assertTrue(text.includes("Tilbyr du andre opplevelser, og er noe feil om deg her? Skriv til kontakt@opplevagent.no, så retter vi det."), "h3b: the address for everyone else");
+          assertTrue(main.includes('Søk på bedriftsnavn eller sted, eller bla i <a href="/kategori/gardssalg">katalogen over lokale drikkeprodusenter</a>.'), "h4: the link to the list");
+          assertTrue(main.includes('placeholder="Navn eller sted"') && finnEmpty.body.includes('placeholder="Navn eller sted"'), "h5: the search field, here and on /for-tilbydere/finn");
+          assertTrue(JSON.stringify(li) === JSON.stringify(["Om-teksten og beskrivelsen av besøket", "Åpningstider og praktisk informasjon", "Nettsiden din, der gjestene finner produktene", "Om du vil ta imot forespørsler om besøk"]), `h6/h7: what the owner can edit (got ${JSON.stringify(li)})`);
+          assertTrue(html.includes('<meta name="description" content="Driver du et bryggeri, destilleri eller sideri? Finn bedriften din på Opplevagent, få en lenke på e-post, og skriv selv om stedet, besøket og åpningstidene.">'), "h8: the text in the search results");
+          // The rule for alcohol advertising: the page promises no tasting, and no list of products on the profile.
+          assertTrue(!/smak/i.test(main) && !/smak/i.test((html.match(/<meta name="description"[^>]*>/) || [""])[0]), "h9: nothing on the page speaks of tasting");
+          assertTrue(!/hva som står der: produkter|sted eller produkt|Produkter og/.test(html), "h10: the old promises about products are gone");
+          // The examples live on a page with its own switch: no dead link while it is off or not built.
+          const off = render("0", built);
+          const notBuilt = render("1", missing);
+          assertTrue(!off.includes("/for-produsenter") && !plain(off).includes("Se tre eksempler"), "h11: «/for-produsenter» off: no link to it");
+          assertTrue(!notBuilt.includes("/for-produsenter") && !plain(notBuilt).includes("Se tre eksempler"), "h12: …and none while its files are not built");
+          assertTrue(plain(mainOf(off)) === text.replace(` ${EXAMPLES}`, ""), "h13: …and nothing else on the page changes with that switch");
+        } finally {
+          flags.forEach((k, i) => { if (prev[i] === undefined) delete process.env[k]; else process.env[k] = prev[i]; });
+          filer.__setBankpaaDirForTesting(null);
+          fs.rmSync(built, { recursive: true, force: true });
+        }
+      }
     } catch (err: any) {
       failed++;
       failures.push("for-tilbydere: unexpected error: " + String(err?.stack || err?.message || err));
