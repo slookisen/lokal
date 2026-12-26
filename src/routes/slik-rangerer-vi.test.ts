@@ -748,6 +748,7 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         const flyFlag = (env.get(FLAG) || [])[0], flyDay = (env.get(pl.SLIK_RANGERER_VI_OPPDATERT_ENV) || [])[0];
         if (pl.isProdusentloftetEnabled({ [FLAG]: flyFlag } as NodeJS.ProcessEnv)) {
           const written = /^\d{4}-\d{2}-\d{2}$/.test(flyDay ?? "") ? pl.publishedDateText("X_OPPDATERT", "2000-01-01", { X_OPPDATERT: flyDay } as NodeJS.ProcessEnv) : null;
+          ok(written !== null && written.no !== "1. januar 2000", `s-00n2: the day in fly.toml is a day in the calendar, written YYYY-MM-DD (${flyDay})`);
           same(mod.slikRangererViLastUpdated("opplevagent", { [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: flyDay } as NodeJS.ProcessEnv), String(flyDay) > mod.SLIK_RANGERER_VI_TEXT_DATE.opplevagent ? written : { no: "26. desember 2026", en: "26 December 2026" },
             "s-00o: with the switch on in fly.toml, SLIK_RANGERER_VI_OPPDATERT stands with it and is the day the page says, unless the text was changed after it");
           const later = String(flyDay) > mod.SLIK_RANGERER_VI_TEXT_DATE.rfb ? written : { no: "25. desember 2026", en: "25 December 2026" };
