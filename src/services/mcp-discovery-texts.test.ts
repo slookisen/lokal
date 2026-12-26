@@ -116,10 +116,10 @@ export async function runMcpDiscoveryTextsTests(opts: { log?: boolean } = {}): P
     ok(init.status === 200 && !!init.headers.get("mcp-session-id") && (await init.text()).includes(`"protocolVersion":"${LATEST_PROTOCOL_VERSION}"`), "hs: the example as written gets a session in that version");
 
     // f: the endpoint does what the texts say.
-    const call = async (headers: Record<string, string>, meta?: Record<string, unknown>) => {
+    const call = async (headers: Record<string, string>, meta?: Record<string, unknown>, method = "tools/call", params: Record<string, unknown> = { name: "list_experience_categories", arguments: {} }) => {
       const r = await fetch(`${base}/oa/mcp`, {
         method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_experience_categories", arguments: {}, ...(meta ? { _meta: meta } : {}) } }),
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, ...(meta ? { _meta: meta } : {}) } }),
       });
       const text = await r.text();
       return { status: r.status, code: Number(text.match(/"code":(-\d+)/)?.[1] ?? 0), limit: r.headers.get("ratelimit-limit") };
@@ -139,6 +139,10 @@ export async function runMcpDiscoveryTextsTests(opts: { log?: boolean } = {}): P
       const r = await call(rest, meta);
       ok(r.status === 400 && r.code === -32020, `f: without ${missing} it is 400 / -32020 (got ${r.status} / ${r.code})`);
     }
+    const read = await call({ "MCP-Protocol-Version": NEW, "Mcp-Method": "resources/read" }, meta, "resources/read", { uri: "finnes://ikke" });
+    ok(read.status === 400 && read.code === -32020, `f: resources/read without Mcp-Name is 400 / -32020 (got ${read.status} / ${read.code})`);
+    const named = await call({ "MCP-Protocol-Version": NEW, "Mcp-Method": "resources/read", "Mcp-Name": "finnes://ikke" }, meta, "resources/read", { uri: "finnes://ikke" });
+    ok(named.code !== -32020, `f: with Mcp-Name = the uri, resources/read passes the header check (got ${named.status} / ${named.code})`);
   } catch (err: any) {
     s.failed++;
     s.failures.push(`✗ unexpected error — ${err?.stack || err}`);
