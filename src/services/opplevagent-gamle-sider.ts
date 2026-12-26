@@ -66,14 +66,16 @@ export function profilForTilbyder(slugOrId: string): string | null {
 /**
  * Where the page of a municipality leads when all it listed has a profile: to
  * the profile, or to `alle` when there are several. Null when it listed nothing
- * of the kind. `same`: how two names of a place are compared.
+ * of the kind. `same`: how two names of a place are compared. `published`: the
+ * rule for what is published (PUBLISH_GATE_SQL), on `e` and `p`.
  */
-export function profilForKommune(kommune: string, alle: string, same: (name: string) => string, category?: string): string | null {
+export function profilForKommune(kommune: string, alle: string, same: (name: string) => string, published: string, category?: string): string | null {
   if (!kommune || !isGamleSiderVidereEnabled()) return null;
   const rows = getDb("experiences").prepare(
-    `SELECT DISTINCT e.kommune AS kommune, g.slug AS slug
-       FROM experiences e JOIN (SELECT id, slug FROM experience_providers WHERE ${medProfil()}) g ON g.id = e.provider_id
-      WHERE e.kommune IS NOT NULL AND (@category IS NULL OR e.category = @category)`,
+    `SELECT DISTINCT e.kommune AS kommune, p.slug AS slug
+       FROM experiences e JOIN experience_providers p ON p.id = e.provider_id
+      WHERE e.kommune IS NOT NULL AND (@category IS NULL OR e.category = @category) AND ${published}
+        AND p.id IN (SELECT id FROM experience_providers WHERE ${medProfil()})`,
   ).all({ category: category ?? null }) as Array<{ kommune: string; slug: string }>;
   const slugs = new Set(rows.filter((r) => same(r.kommune) === same(kommune)).map((r) => r.slug));
   return slugs.size === 0 ? null : slugs.size === 1 ? profilePath([...slugs][0]) : alle;

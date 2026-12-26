@@ -175,6 +175,8 @@ import {
   listGardssalgProviderMapPoints,
   type GardssalgProviderMapPoint,
   gardssalgHasOwnerBadge,
+  // Where the page of a municipality leads (G1, 2026-12-26-opplevagent-gamle-sider-...).
+  PUBLISH_GATE_SQL,
 } from "../services/experience-store";
 import { EXPERIENCE_TAGS, type ExperienceTag } from "../services/experience-tags";
 // A2A dev-request 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene, S3:
@@ -3078,7 +3080,9 @@ function buildExperiencesSitemapXml(): string {
       for (const p of gardssalgProvidersForSitemap) {
         if (p.updated_at && p.updated_at > gardssalgLastmod) gardssalgLastmod = p.updated_at;
       }
-      if (!gardssalgListeErDorene()) xml += `\n  <url><loc>${url}/kategori/gardssalg</loc><changefreq>weekly</changefreq><priority>0.7</priority><lastmod>${(gardssalgLastmod || today).slice(0, 10)}</lastmod></url>`;
+      if (!gardssalgListeErDorene()) {
+        xml += `\n  <url><loc>${url}/kategori/gardssalg</loc><changefreq>weekly</changefreq><priority>0.7</priority><lastmod>${(gardssalgLastmod || today).slice(0, 10)}</lastmod></url>`;
+      }
       // S3 (dev-request 2026-08-06-opplevagent-ux-loft-drikkested-lansering):
       // one entry per canonical /kategori/gardssalg/<typeSlug> page that has
       // ≥1 matching provider — computed from the SAME already-fetched row set
@@ -6381,20 +6385,27 @@ ${oaSiteFooter({})}
 
 /** The old list of producers leads to the doors on the front page: in Norwegian, and only while they are there. */
 function gardssalgListeErDorene(lang: Lang | undefined = "no"): boolean {
-  return lang !== "en" && isGamleSiderVidereEnabled() && isOpplevagentForsideV3Enabled() && bankpaaManifest() !== null;
+  return lang === "no" && isGamleSiderVidereEnabled() && isOpplevagentForsideV3Enabled() && bankpaaManifest() !== null;
 }
+
+/** The language of the address we send somebody on to. */
+const sprakVidere = (req: Request): Lang => (isOpplevagentLangSwitcherEnabled() && req.lang) || "no";
 
 /** 301 to `to` with the request's own query. Never kept by a browser: the switch can be turned off again. */
 function videre(req: Request, res: Response, to: string): void {
   const [path, anchor] = to.split("#");
-  const own = localizedPath(path, isOpplevagentLangSwitcherEnabled() ? req.lang : "no");
+  const own = localizedPath(path, sprakVidere(req));
   res.setHeader("Cache-Control", "no-cache");
   res.redirect(301, withRequestQuery(own, req.originalUrl) + (anchor ? `#${anchor}` : ""));
 }
 
-/** Where /kommune/<kommune> leads when every experience it had belongs to a producer with a profile. */
+/** Where the page of a municipality leads when every experience it had, in `category` or at all, belongs to a producer with a profile. */
 function kommuneTilProfil(req: Request, kommune: string, category?: string): string | null {
-  return profilForKommune(kommune, gardssalgListeErDorene(req.lang) ? "/#dorer" : "/kategori/gardssalg", foldPlaceSlug, category);
+  const profil = profilForKommune(kommune, gardssalgListeErDorene(sprakVidere(req)) ? "/#dorer" : "/kategori/gardssalg", foldPlaceSlug, PUBLISH_GATE_SQL, category);
+  if (!profil || !category) return profil;
+  // The municipality has a page of its own while it has any other experience.
+  const annet = listPublishedKommuner().find((k) => foldPlaceSlug(k.kommune) === foldPlaceSlug(kommune));
+  return annet ? `/kommune/${encodeURIComponent(annet.kommune)}` : profil;
 }
 
 /** The profile, or null also when the database is not open. */
@@ -9517,7 +9528,7 @@ router.get("/kategori/:category/:kommune", (req: Request, res: Response, next: N
     total = countPublishedExperiences({ category, kommune });
     if (total === 0) {
       const profil = kommuneTilProfil(req, kommune, category);
-      if (profil) return videre(req, res, countPublishedExperiences({ kommune }) > 0 ? `/kommune/${encodeURIComponent(kommune)}` : profil);
+      if (profil) return videre(req, res, profil);
       return next(); // unknown/empty combo -> 404 (no orphan page)
     }
   } catch {

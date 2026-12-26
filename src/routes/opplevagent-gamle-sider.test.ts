@@ -9,8 +9,9 @@
  *       provider's id: by address, by id, for a row merged into another, for one
  *       that is no longer published, with the request's own query.
  *   g3  on: none of them is in a list, a count, the sitemap, the API, MCP or A2A,
- *       and everything else is where it was.
- *   g4  a place whose experiences all have a profile leads there; an unknown one
+ *       nor along a route, and everything else is where it was.
+ *   g4  a place whose published experiences all have a profile leads there, in one
+ *       step also from English; one with others keeps its page, and an unknown one
  *       is still a 404.
  *   g5  the old list leads to the doors, and the old form to the form on the
  *       profile, only while those are open; what went wrong with a form is
@@ -116,9 +117,13 @@ export async function runOpplevagentGamleSiderTests(opts: { log?: boolean } = {}
     e("e-skjult", "Skjult omvisning", "skjult-omvisning", "p-skjult");
     e("e-tur", "Fottur med guide", "fottur-med-guide", "p-guide", { category: "natur_friluft" });
     e("e-tur2", "Klatring med guide", "klatring-med-guide", "p-guide", { category: "natur_friluft" });
+    e("e-aldri", "Aldri publisert", "aldri-publisert", "p-bryggeri", { kommune: "Modalen", status: "needs_review" });
     e("e-kafe", "Lunsj ved fossen", "lunsj-ved-fossen", "p-navnebror");
     e("e-kafe2", "Bakekurs ved fossen", "bakekurs-ved-fossen", "p-navnebror", { kommune: "Stord" });
     db.prepare("INSERT INTO experiences (id, title, category, kommune, fylke, slug, description, verification_status) VALUES ('e-uten', 'Nasjonal turistveg', 'natur_friluft', 'Voss', 'Vestland', 'nasjonal-turistveg', 'En vei med utsikt over fjorden, åpen for alle hele sommeren, med rasteplasser underveis.', 'verified')").run();
+
+    db.prepare("UPDATE experiences SET confidence = 'high', loc_lat = 60.63, loc_lon = 6.42, geo_precision = 'address'").run();
+    db.prepare("UPDATE experiences SET group_min = 4 WHERE id = 'e-dobbel'").run(); // the only one with a size of group
 
     const { buildBankpaa } = require("../bankpaa/build.js") as { buildBankpaa: (out: string) => unknown };
     buildBankpaa(folder);
@@ -139,13 +144,14 @@ export async function runOpplevagentGamleSiderTests(opts: { log?: boolean } = {}
     app.use((_req, res) => { res.status(404).send("not found"); });
     server = await new Promise<http.Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
     const port = (server.address() as AddressInfo).port;
-    const ip = `100.${64 + Math.floor(Math.random() * 64)}.${Math.floor(Math.random() * 256)}.9`;
+    let asked = 0; // a new caller for every ten requests: the limits per address are not what is tested here
+    const net = `100.${64 + Math.floor(Math.random() * 64)}`;
     const ask = (address: string, o: { json?: unknown; form?: string; headers?: Record<string, string> } = {}) => new Promise<Svar>((resolve, reject) => {
       const data = o.form ?? (o.json === undefined ? null : JSON.stringify(o.json));
       const req = http.request({
         host: "127.0.0.1", port, path: address, agent: false, method: data === null ? "GET" : "POST",
         headers: {
-          Host: "opplevagent.no", Accept: "*/*", "User-Agent": "gamle-sider-test", "X-Forwarded-For": ip, "Accept-Language": "nb",
+          Host: "opplevagent.no", Accept: "*/*", "User-Agent": "gamle-sider-test", "X-Forwarded-For": `${net}.${Math.floor(asked / 2500) % 250}.${1 + Math.floor(asked++ / 10) % 250}`, "Accept-Language": "nb",
           ...(data === null ? {} : { "Content-Type": o.form ? "application/x-www-form-urlencoded" : "application/json", "Content-Length": Buffer.byteLength(data) }), ...o.headers,
         },
       }, (res) => {
@@ -173,6 +179,14 @@ export async function runOpplevagentGamleSiderTests(opts: { log?: boolean } = {}
     const profil = (slug: string) => `/kategori/gardssalg/produsent/${slug}`;
     const doubles = ["omvisning-i-kjelleren", "gardsutsalet", "utsalg-nord", "utsalg-sor"];
     const others = ["fottur-med-guide", "klatring-med-guide", "lunsj-ved-fossen", "bakekurs-ved-fossen", "nasjonal-turistveg"];
+    const corridor = require("../services/route-corridor-service") as typeof import("../services/route-corridor-service");
+    /** What no page shows whole: the counts on the front page, the row of similar ones, the stops along a route, and what a search may ask for. */
+    const direkte = () => ({
+      tilbydere: store.countPublishedProviders(), kommuner: store.countPublishedKommuner(),
+      lignende: store.getRelatedPublishedExperiences("mat_drikke", "e-kafe", 20).map((r) => String(r.slug)).sort(),
+      rute: corridor.loadExperienceCandidates({ minLat: 60, maxLat: 61, minLng: 6, maxLng: 7 }, db).map((c) => c.id).sort(),
+      gruppe: store.unfilterableDiscoverFields({ group_size: 6 }),
+    });
     /** The rows a double leaves: everything it stood in, with the double out of it. */
     const slugsIn = (html: string) => [...new Set([...html.matchAll(/\/opplevelse\/([a-z0-9-]+)/g)].map((m) => m[1]))].sort();
 
@@ -199,6 +213,10 @@ export async function runOpplevagentGamleSiderTests(opts: { log?: boolean } = {}
     const byId = await ask("/api/opplevelser/e-dobbel");
     const heard = { mcp: await mcp("discover_experiences", { query: "omvisning i Voss" }), a2a: await a2a("omvisning i kjelleren på Voss"), gardssalg: await mcp("discover_gardssalg", { query: "bryggeri i Voss" }), tur: await mcp("discover_experiences", { query: "fottur" }) };
     ok(byId.status === 200 && heard.mcp.includes("Omvisning i kjelleren") && heard.gardssalg.includes("Fossen Bryggeri") && heard.tur.includes("Fottur med guide"), "g1d: and assistants are told of them");
+
+    const direkteFoer = direkte();
+    const stederFoer = store.publishedKommuneSet();
+    ok(direkteFoer.rute.includes("e-dobbel") && direkteFoer.lignende.includes("omvisning-i-kjelleren") && direkteFoer.gruppe.length === 0 && stederFoer.has("Sveio") && !stederFoer.has("Modalen"), "g1e: and they stand along a route, among similar ones and in what a search may ask for", direkteFoer);
 
     // ── g2: on ──
     setEnv(FLAG, "1");
@@ -245,11 +263,26 @@ export async function runOpplevagentGamleSiderTests(opts: { log?: boolean } = {}
     ok(strip(await mcp("discover_experiences", { query: "fottur" })) === strip(heard.tur), "g3f: and so is a walk");
     ok(store.getPublishedExperienceById("e-uten") !== null, "g3g: an experience without a provider stays");
 
+    const direkteNaa = direkte();
+    ok(direkteNaa.tilbydere === direkteFoer.tilbydere - 4 && direkteNaa.kommuner === direkteFoer.kommuner - 2, "g3h: the counts of providers and of municipalities are without them", [direkteFoer, direkteNaa]);
+    ok(direkteNaa.lignende.length > 0 && direkteNaa.lignende.join() === direkteFoer.lignende.filter((x) => !doubles.includes(x)).join(), "g3h: so are the similar ones on a page", direkteNaa.lignende);
+    ok(direkteNaa.rute.join() === direkteFoer.rute.filter((id) => !["e-dobbel", "e-fitjar", "e-sveio-a", "e-sveio-b"].includes(id)).join(), "g3h: and the stops along a route", direkteNaa.rute);
+    ok(direkteNaa.gruppe.join() === "group_size", "g3h: a size of group that only a double had narrows nothing now", direkteNaa.gruppe);
+    const clock = Date.now;
+    Date.now = () => clock() + 6 * 60_000; // the set of places is kept for five minutes
+    try { ok([...store.publishedKommuneSet()].sort().join() === "Stord,Voss", "g3h: and a place that had only doubles is not one to search in", [...store.publishedKommuneSet()]); } finally { Date.now = clock; }
+
     // ── g4: municipalities ──
     await leads("/kommune/Fitjar", profil("tunet-sideri"), "a municipality with one producer leads to the profile");
     await leads("/kommune/fitjar", profil("tunet-sideri"), "also when written another way");
     await leads("/kommune/Sveio", "/#dorer", "one with several leads to the doors");
     await leads("/kategori/mat_drikke/Fitjar", profil("tunet-sideri"), "so does the page for a category there");
+    await leads("/kategori/mat_drikke/voss", "/kommune/Voss", "but not where there are others, however it is written");
+    ok((await ask("/kommune/Modalen")).status === 404 && (await ask("/kategori/mat_drikke/Modalen")).status === 404, "g4: a place whose only experience was never published is still a 404");
+    await leads("/en/kommune/Sveio", "/#dorer", "in one step from an English address too, as the others from it");
+    setEnv("OPPLEVAGENT_LANG_SWITCHER_ENABLED", "true");
+    await leads("/en/kommune/Sveio", "/en/kategori/gardssalg", "and to the English list, which is still there, when the site has English addresses");
+    setEnv("OPPLEVAGENT_LANG_SWITCHER_ENABLED", null);
     ok((await ask("/kategori/natur_friluft/Fitjar")).status === 404 && (await ask("/kommune/Atlantis")).status === 404, "g4: a place or category that never had any is still a 404");
     db.prepare("UPDATE experiences SET kommune = 'Stord' WHERE id = 'e-fitjar'").run();
     db.prepare("UPDATE experiences SET category = 'natur_friluft' WHERE id = 'e-kafe2'").run();
