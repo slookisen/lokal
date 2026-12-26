@@ -36,6 +36,7 @@ import { slugify } from "../utils/slug";
 import { evaluateStockFreshness, type StockFreshness } from "../services/supply-graph";
 import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../services/stock-soft-expiry";
 import { runProductCatalogSync, normalizeName } from "../services/product-catalog-sync";
+import { withAutoConfirmNotices } from "../services/order-auto-confirm";
 import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, webshopShownProducerIds } from "../services/catalog-offers";
 import { recordWebshopLinkShows } from "../services/webshop-link";
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
@@ -707,7 +708,7 @@ catalogRouter.get("/offers", async (req: Request, res: Response) => {
   }
 
   try {
-    const result = await findOffers({
+    const found = await findOffers({
       q,
       near: near || undefined,
       lat: hasCoords ? lat : undefined,
@@ -715,6 +716,8 @@ catalogRouter.get("/offers", async (req: Request, res: Response) => {
       radiusKm: resolveOffersRadiusKm(req.query.radius_km),
       limit: resolveOffersLimit(req.query.limit),
     });
+    // T18b-2: auto_confirm + auto_confirm_note where the producer confirms right away. Off: the same offers.
+    const result = { ...found, offers: withAutoConfirmNotices(found.offers) };
     // S-D2 (dev-request 2026-09-09-…, «Kontaktskjema som valg per profil»):
     // with CONTACT_FORM_RFB on, a contact-form-only producer's e-mail is
     // null in this answer, as for a producer without one. S-A5b: with

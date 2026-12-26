@@ -97,6 +97,10 @@ export interface CartGroup {
     stock_note?: string;
   }>;
   subtotal_nok: number;
+  /** T18b-2 (open cart, order-auto-confirm.ts): the producer confirms this order right away; it is binding when sent. */
+  auto_confirm?: true;
+  /** T18b-2: the buyer's text for it (bokmål). */
+  auto_confirm_note?: string;
 }
 
 /** Skive 4: food information shown to the buyer before submit. Each field is null when not stated. */
@@ -1237,6 +1241,13 @@ export function viewCart(cartId: string): CartView | null {
   }
 
   const groups = Array.from(groupMap.values());
+  // T18b-2: tell the buyer before submit when the producer confirms right away. Off: nothing is read or added.
+  if (cart.status === "open" && isOrderAutoConfirmEnabled()) {
+    const { autoConfirmNotice } = require("./order-auto-confirm") as typeof import("./order-auto-confirm");
+    for (const g of groups) {
+      Object.assign(g, autoConfirmNotice(g.agent_id, g.producer_name, g.items.map((i) => ({ product_id: i.product_id, price: i.unit_price_snapshot })), { db, now }));
+    }
+  }
   const total_nok = groups.reduce((s, g) => s + g.subtotal_nok, 0);
   const item_count = rows.length;
   const total_is_partial = summarizePricing(

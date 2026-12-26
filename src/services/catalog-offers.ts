@@ -178,6 +178,13 @@ export interface Offer {
    * and T8. Left out otherwise, so every other offer is as before (AK4).
    */
   buy_online?: WebshopBuyOnline;
+  /**
+   * T18b-2 (added by the routes, order-auto-confirm.ts withAutoConfirmNotices, never by findOffers): the
+   * producer confirms an order for this right away, so it is binding when sent. Left out otherwise.
+   */
+  auto_confirm?: true;
+  /** T18b-2: the buyer's text for it (bokmål). */
+  auto_confirm_note?: string;
   producer: OfferProducer;
 }
 
