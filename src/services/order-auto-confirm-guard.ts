@@ -22,6 +22,7 @@
  */
 
 import { getDb } from "../database/init";
+import { resolveOwnerFeature } from "../owner-features/resolve";
 import { ownerHasAutoConfirmOn } from "./order-auto-confirm";
 import { isOrderAutoConfirmEnabled } from "./order-lifecycle";
 
@@ -48,6 +49,8 @@ const windowStart = (now: Date): string => stamp(new Date(now.getTime() - AUTO_C
 /** Throws on a read error. */
 function readGuard(agentId: string, db: any, now: Date, env: NodeJS.ProcessEnv): AutoConfirmGuard | null {
   if (!ownerHasAutoConfirmOn(agentId, db, env)) return null;
+  // Locked on by the admin: the owner cannot switch it off, so there is nothing to ask.
+  if (!resolveOwnerFeature("rfb", agentId, "orders.auto_confirm", { db, env }).changeable) return null;
   const rows = db.prepare(`
     SELECT o.status, o.cancel_reason FROM orders o
     LEFT JOIN order_auto_confirm_guard g ON g.agent_id = o.agent_id
