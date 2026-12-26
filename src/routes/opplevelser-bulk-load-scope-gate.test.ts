@@ -361,11 +361,11 @@ export function runOpplevelserBulkLoadScopeGateTests(
       // ═══ (f) a shop that was taken down is not let in under another title ═
       // (A2A dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser, U0)
       {
-        const add = (navn: string, rows: Array<{ title: string; category?: string; hidden?: string }>, type: string | null = null) => {
+        const add = (navn: string, rows: Array<{ title: string; category?: string; hidden?: string; status?: string }>, type: string | null = null) => {
           const id = expStore.createProvider({ navn, hjemmeside: `https://${navn.toLowerCase().replace(/[^a-z]+/g, "")}.example`, source: "seed" });
           expDb.prepare("UPDATE experience_providers SET brreg_active = 1, producer_type = ? WHERE id = ?").run(type, id);
           for (const r of rows) {
-            const e = expStore.createExperience({ provider_id: id, title: r.title, category: r.category ?? "mat_drikke", kommune: "Voss", verification_status: "verified", confidence: "high" } as any);
+            const e = expStore.createExperience({ provider_id: id, title: r.title, category: r.category ?? "mat_drikke", kommune: "Voss", verification_status: r.status ?? "verified", confidence: "high" } as any);
             if (r.hidden) expDb.prepare("UPDATE experiences SET catalog_hidden = 1, hidden_reason = ? WHERE id = ?").run(r.hidden, e);
           }
           return id;
@@ -393,6 +393,22 @@ export function runOpplevelserBulkLoadScopeGateTests(
         assertEq([r.body.experiences_inserted, r.body.skipped, judgeCalls - judged], [3, 1, 3], "sg-5d: three let in and judged, one the row we have, and no judge call on the stopped");
         assertEq(experiences.map((x) => !!expDb.prepare("SELECT 1 FROM experiences WHERE title = ? AND COALESCE(catalog_hidden, 0) = 0").get(x.title)), [false, false, true, true, true, false],
           "sg-5e: a provider with a published experience, one hidden for another reason and a producer of drinks are let in; a published walk does not open for the shop");
+
+        // The edges of the rule, asked directly.
+        const { isTakenDownAsShop } = expStore;
+        const hidden = "not_an_experience";
+        const edge = {
+          two_categories: add("Myra Gardsbutikk", [{ title: "Butikken på Myra", category: "kultur_historie, mat_drikke", hidden }]),
+          one_waiting: add("Nes Gardsbutikk", [{ title: "Butikken på Nes", hidden }, { title: "Ost fra Nes", status: "needs_review" }]),
+          not_food: add("Vik Turbod", [{ title: "Turboden i Vik", category: "natur_friluft", hidden }]),
+          merged: add("Tunet Ost", []), merged_twice: add("Tunet Gardsost", []), nothing: add("Ny Gard", []),
+        };
+        const into = expDb.prepare("UPDATE experience_providers SET merged_into = ? WHERE id = ?");
+        into.run((expStore.getProviderByName("Tunet Ostebutikk") as { id: string }).id, edge.merged);
+        into.run(edge.merged, edge.merged_twice);
+        assertEq(Object.entries(edge).filter(([, id]) => isTakenDownAsShop(id)).map(([k]) => k), ["two_categories", "one_waiting", "merged", "merged_twice"],
+          "sg-5g: a row in two categories counts, one that waits for review does not open, a hidden walk is no shop, and a merged provider goes by the one it became");
+        assertEq([isTakenDownAsShop(null), isTakenDownAsShop("no-such-provider")], [false, false], "sg-5h: no provider, no shop");
 
         expDb.prepare("UPDATE experiences SET catalog_hidden = 0, hidden_reason = NULL WHERE title = 'Ostebutikken på tunet'").run();
         const again = await callRoute(opplevelserRouter, { headers: adminHeaders, body: { experiences: experiences.slice(0, 1), apply: true } });

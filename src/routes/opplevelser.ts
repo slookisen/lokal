@@ -2408,8 +2408,11 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
   let skippedOutOfScope = 0;
   // dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser, U0: rows from a
   // provider whose pages were taken down as a shop (isTakenDownAsShop in
-  // experience-store.ts), found again under another title. Named in the answer, so a
-  // real experience among them can be let in by showing one of its rows again.
+  // experience-store.ts), found again under another title. Named in the answer: a
+  // real experience among them is entered by hand (POST /api/opplevelser), and
+  // from then on the provider's rows are let in. A dry-run finds the provider by
+  // org.nr and name only, and does not compare titles, so its list can be
+  // shorter or longer than the one from apply.
   const skippedTakenDownAsShop: { provider_name: string; title: string }[] = [];
   // dev-request 2026-09-14-svarteliste-navnematch-bommer-pa-listenavn-
   // varianter: providers resolved to an ALREADY-EXISTING row via the domain
