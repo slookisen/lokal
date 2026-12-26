@@ -347,15 +347,20 @@ export async function runOwnerAuditLogTests(opts: { log?: boolean } = {}): Promi
       // Round 2, ReDoS: long values without an address stay linear, through shortText (cap) and stripEmailAddresses alone.
       // A fixed time limit alone goes red on a slow runner (lokal#1877: 248 ms in CI, 5–20 ms locally), so past 50 ms
       // the growth decides: 4x the text costs about 4x when linear and about 16x when quadratic.
-      const cpuMs = (fn: () => void) => { const t0 = process.cpuUsage(); fn(); const d = process.cpuUsage(t0); return (d.user + d.system) / 1e3; };
+      // CPU time of this thread only. process.cpuUsage() sums every thread, so concurrent GC marking or a worker is
+      // charged to the long text and hardly to the short one: a linear 1.7 → 7.1 ms read as 1.7 → 30.4 ms with three
+      // busy threads (dev-request 2026-12-26-lokal-redos-tidstest-tredje-gang-stopper-deploy; CI showed 1.7 → 60.1 ms).
+      const cpuMs = (fn: () => void) => { const t0 = process.threadCpuUsage(); fn(); const d = process.threadCpuUsage(t0); return (d.user + d.system) / 1e3; };
       const N = 200_000, SHORT = N / 4, FAST_MS = 50, MAX_GROWTH = 8, MIN_ROUNDS = 3, MAX_ROUNDS = 10, HOPELESS_MS = 1000;
+      /** A text over HOPELESS_MS is timed once more before it counts: one GC pause on this thread can take a second. */
+      const cpuMsConfirmed = (fn: () => void) => { const ms = cpuMs(fn); return ms > HOPELESS_MS ? Math.min(ms, cpuMs(fn)) : ms; };
       /** Lowest CPU time of each size over the rounds: other load on the machine only ever adds time. */
       const growth = (fn: (v: string) => void, short: string, long: string) => {
         let tShort = Infinity, tLong = Infinity, ok = false;
         for (let round = 1; round <= MAX_ROUNDS && !ok; round++) {
-          tShort = Math.min(tShort, cpuMs(() => fn(short)));
+          tShort = Math.min(tShort, cpuMsConfirmed(() => fn(short)));
           if (tShort > HOPELESS_MS) break; // about 1 ms when linear: do not start on a text that takes minutes
-          tLong = Math.min(tLong, cpuMs(() => fn(long)));
+          tLong = Math.min(tLong, cpuMsConfirmed(() => fn(long)));
           if (tLong > HOPELESS_MS && tLong >= MAX_GROWTH * tShort) break;
           ok = tLong < FAST_MS || (round >= MIN_ROUNDS && tLong < MAX_GROWTH * tShort);
         }
