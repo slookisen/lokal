@@ -641,6 +641,8 @@ function seedRfb(db: BetterSqlite3.Database): void {
       confirm_token: `testmiljo-ordre-${n}`,
       created_at: createdAt,
       updated_at: createdAt,
+      // T18a: one order with the badge «Bekreftet automatisk» («Mine ordrer», the order page).
+      confirm_source: status === "ready" ? "auto" : null,
       cancel_reason: status === "cancelled" ? "Testkansellering (oppdiktet)" : null,
       source_client: "testmiljo",
       buyer_name: `Testkjøper ${n}`,
