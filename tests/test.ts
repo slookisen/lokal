@@ -58858,3 +58858,21 @@ runSerial(async () => {
     failures.push("kpi: unexpected error: " + String(err?.message || err));
   }
 });
+
+// The prototype's unused producer/product routes stay removed (PR #1948). The
+// test asserts and throws instead of returning counts, so the whole run counts
+// as one check: passed when it resolves, failed (with the message) when it
+// throws. Uses the global fetch against a loopback server, so runSerial.
+runSerial(async () => {
+  console.log("\n── legacy-producer-routes: the prototype's producer/product routes stay removed ──");
+  try {
+    const { runLegacyProducerRoutesTests } = require("../src/routes/legacy-producer-routes.test") as typeof import("../src/routes/legacy-producer-routes.test");
+    await runLegacyProducerRoutesTests();
+    passed++;
+    console.log("  legacy-producer-routes: 1 passed, 0 failed");
+  } catch (err: any) {
+    failed++;
+    failures.push("legacy-producer-routes: " + String(err?.message || err));
+    console.log("  legacy-producer-routes: 0 passed, 1 failed");
+  }
+});
