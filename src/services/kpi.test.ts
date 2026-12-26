@@ -410,6 +410,15 @@ export async function runKpiTests(opts: { log?: boolean } = {}): Promise<TestSum
          eq(judge(summary({ humanNightVisits: 20, activeVisits: 200, activeNightVisits: 30 })), ["ok", "feil"]) &&
          eq(judge(summary({ humanVisits: 5, humanNightVisits: 0, activeVisits: 1, activeNightVisits: 0 })), ["se_paa", "se_paa"]), "e2b: people sleep and go on; too few visits are not judged");
     }
+    {
+      // A number nobody can judge says so where it stands, not only in the number control.
+      const own = freshDb();
+      for (let day = "2026-11-28"; day <= "2026-12-25"; day = addDays(day, 1)) {
+        writeKpiDay(own, { day, vertical: "dental", version: KPI_DAILY_VERSION, summary: summary({ activeVisits: 9, activeNightVisits: 0 }), detail: { humanByHour: [], activeByHour: [], sources: [], entryPages: [], companies: [], zeroTerms: [] } });
+      }
+      const said = (vertical: "dental" | "experiences", days: number) => computeKpiView(deps(own), vertical, days, NOW).kpis.filter((x) => x.warning?.startsWith("For få besøk")).map((x) => [x.key, x.value]);
+      ok(eq(said("dental", 7), [["aktive_besok", 63]]) && eq(said("dental", 28), []) && eq(said("experiences", 7), []), "e2c: active visits too few to judge carry a warning; enough visits and no visits do not", [said("dental", 7), said("dental", 28), said("experiences", 7)]);
+    }
     db.prepare("UPDATE traffic_history SET summary = json_set(summary, '$.groups.human.visits', 999) WHERE vertical = 'rfb' AND period_start = '2026-12-10'").run();
     const off = computeKpiView(deps(db), "rfb", 28, NOW);
     ok(ctl("samme_tall", off).status === "feil" && ctl("samme_tall", off).numbers.forste_avvik === "2026-12-10" && k("aktive_besok", off).warning !== null, "e3: two different numbers for the same day is an error on the page", ctl("samme_tall", off));

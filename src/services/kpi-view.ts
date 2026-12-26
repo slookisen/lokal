@@ -914,6 +914,8 @@ function warningFor(kpi: KpiKey, controls: readonly KpiControl[]): string | null
   const fromVisits = kpi === "aktive_besok" || kpi === "henvisninger" || kpi === "sok_uten_treff";
   if (fromVisits && bad("samme_tall")) return "Tellingen stemmer ikke med trafikktallene";
   if (kpi === "aktive_besok" && bad("aktive")) return "Tallet er for det meste roboter";
+  const people = controls.find((c) => c.key === "aktive")?.numbers;
+  if (kpi === "aktive_besok" && people?.besok && people.natt_mot_robot === null) return "For få besøk til å vurdere om det er folk";
   if (kpi.startsWith("google_") && bad("search_console")) return "Tallene fra Google er gamle";
   if (kpi === "bing_klikk" && bad("bing")) return "Tallene fra Bing er gamle";
   if (kpi === "ai_sitering" && bad("ai_panel")) return "Målingen er gammel";
