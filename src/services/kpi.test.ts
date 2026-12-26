@@ -42,15 +42,15 @@ import { computeFindings, refreshSnapshotsAndFindings } from "./kpi-findings";
 import { KPI_GROUPS, KPI_REGISTRY, kpisFor } from "./kpi-registry";
 import {
   addImprovement, patchImprovement, readImprovements, readKpiDays, readTargets, runKpiJob, setTarget, syncAutoFindings, writeKpiDay, writeSnapshots,
-  type AutoFinding,
+  type AutoFinding, type StoredKpiDay,
 } from "./kpi-store";
 import {
-  citationRow, computeControls, computeEffect, computeKpiView, countSignal, dailyCount, dailyShare, fmtCount, kpiWindow, shareSignal, targetMet,
+  activityDays, citationRow, computeControls, computeEffect, computeKpiView, countSignal, dailyCount, dailyShare, fmtCount, kpiWindow, shareSignal, spikeDays, targetMet,
   type KpiDeps, type KpiRow,
 } from "./kpi-view";
 import { aiDeliveriesCountingSince } from "./profile-ai-deliveries-compute";
 import { storeInsights, summarizeInsights } from "./search-insights";
-import { addDays, TRAFFIC_HISTORY_VERSION } from "./traffic-history-compute";
+import { addDays, dayMs, TRAFFIC_HISTORY_VERSION } from "./traffic-history-compute";
 
 export interface TestSummary { passed: number; failed: number; failures: string[] }
 
@@ -428,6 +428,158 @@ export async function runKpiTests(opts: { log?: boolean } = {}): Promise<TestSum
       ok(c.find((x) => x.key === "ai_panel")!.status === "feil" && c.find((x) => x.key === "siteringspanel")!.status === "feil", "e6: questions that were skipped are not answers", c.filter((x) => /panel/.test(x.key)));
     }
 
+    // ── (s) Days with a sudden spike ──
+    {
+      const at = (vals: number[], active = (n: number) => 50 + n): StoredKpiDay[] =>
+        vals.map((n, i) => ({ day: addDays("2026-11-01", i), version: KPI_DAILY_VERSION, summary: summary({ confirmed: n, activeVisits: active(n) }) }));
+      const usual = [1, 0, 2, 0, 0, 1, 0, 0];
+      const judge = (vals: number[], active?: (n: number) => number) => { const r = spikeDays(at(vals, active)); return [[...r.out], [...r.lasting]].map((x) => x.map((d) => Number(d.slice(8))).sort((a, b) => a - b)); };
+      ok(eq(judge([...usual, 40, 0]), [[9], []]) && eq(judge([...usual, 40, 41, 0]), [[9, 10], []]), "s1: a day or two far above the usual is a spike");
+      ok(eq(judge([...usual, 9]), [[], []]) && eq(judge([20, 22, 19, 25, 21, 20, 24, 60, 100]), [[], []]) && eq(judge([20, 22, 19, 25, 21, 20, 24, 23, 120]), [[9], []]), "s2: under ten, or under five times the usual, is not");
+      ok(eq(judge([...usual, 40, 41, 42, 0]), [[], [9, 10, 11]]), "s3: three days in a row is a lasting change: it counts, and is named");
+      ok(eq(judge([...usual, 9, 14, 8, 15, 10, 8, 12, 9]), [[], [10, 12, 13, 15]]), "s3b: growth that moves around the limit does not lose its best days", judge([...usual, 9, 14, 8, 15, 10, 8, 12, 9]));
+      ok(eq(judge([...usual, 300, 90, 40, 20, 12]), [[], [9, 10, 11, 12, 13]]) && eq(judge([...usual, 40, 300, 90]), [[], [9, 10, 11]]) && eq(judge([...usual, 30, 300, 8, 0]), [[9, 10], []]) && eq(judge([2, 2, 2, 2, 2, 2, 2, 2, 300, 12, 5, 2]), [[9, 10], []]), "s3c: an uneven run is judged as one, never split", judge([...usual, 300, 90, 40, 20, 12]));
+      ok(eq(judge([...usual, 12, 3, 11, 3, 12], (n) => (n >= 3 ? 400 : 50)), [[], [9, 10, 11, 12, 13]]), "s3d: clicks and visits over the limit in the same days are one run");
+      ok(eq(judge([...usual, 40, 100, 40, 0]), [[], [9, 10, 11]]) && eq(judge([...usual, 4, 14, 4, 0]), [[10], []]) && eq(judge([...usual, 5, 14, 5, 0]), [[], [10]]), "s3e: the day next to it belongs to the run from a third of it");
+      const early = spikeDays(at([1, 0, 0, 1, 0, 0, 40, 0]));
+      ok(!early.out.size && early.unjudged.size === 7 && early.unjudged.has("2026-11-07") && !early.unjudged.has("2026-11-08"), "s4: under a week of days before says nothing about what is usual", early);
+      ok(eq(judge([0, 0, 0, 0, 0, 0, 0, 1], (n) => (n ? 80 : 8)), [[8], []]), "s5: a spike in active visits counts too");
+
+      const w = kpiWindow(28, NOW);
+      const both = new Set(["2026-12-07", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06"]);
+      const flat = dailyCount({ better: "opp" }, w, (day) => (both.has(day) ? 500 : 20), both);
+      ok(flat.value === 540 && flat.previous === 540 && flat.change === 0 && flat.signal === "uklar" && flat.leftOut === 1 && flat.leftOutBefore === 4 && flat.period!.measured === 28, "s6: spikes are left out on both sides, and the period before is for as many days", flat);
+      const same = dailyCount({ better: "ned" }, w, (day) => (both.has(day) ? 0 : 20 + (dayMs(day) / 86_400_000) % 2), new Set([...both].slice(1)));
+      ok(same.signal === "uklar" && Math.abs(same.change!) < 0.05, "s6b: fewer days in the period before are not a change", same);
+      ok(eq(flat.series.find((p) => p.t === "2026-12-07"), { t: "2026-12-07", v: null, out: true }), "s6c: the chart has a hole that says why");
+      ok(countSignal(new Array(28).fill(20), new Array(14).fill(20), "opp") === "uklar" && countSignal(new Array(28).fill(20), new Array(14).fill(40), "opp") === "darligere", "s6d: periods of different length are compared per day");
+      // The spread of the short side is scaled too: 14 wild days are not a clear change from 28 calm ones.
+      ok(countSignal(new Array(28).fill(20), Array.from({ length: 14 }, (_, i) => (i % 2 ? 0 : 60)), "opp") === "uklar", "s6e: and so is how much they vary");
+      const sh = dailyShare({ better: "ned" }, w, (day) => (both.has(day) ? { hits: 300, of: 300 } : { hits: 1, of: 10 }), both);
+      ok(sh.value === 0.1 && sh.previous === 0.1 && sh.signal === "uklar" && sh.leftOut === 1 && sh.leftOutBefore === 4, "s7: a share leaves the cases of those days out on both sides", sh);
+      const none = dailyCount({ better: "opp" }, w, () => 2, new Set(Array.from({ length: w.days }, (_, i) => addDays(w.from, i))));
+      ok(none.value === null && none.leftOut === 28 && none.missing === "Bare dager med robottopp i perioden", "s8: only spikes gives no number, not 0", none);
+      const target = { value: 550, note: null, setAt: "" };
+      const t = (value: number, leftOut: number) => targetMet({ unit: "antall", rhythm: "dag", better: "opp", value, leftOut, period: { from: w.from, to: w.to, measured: 28, expected: 28, unit: "dager" } }, target, 28);
+      ok(t(540, 1) === null && t(560, 1) === true && t(540, 0) === false, "s8b: a target is not called missed because a day was left out");
+    }
+    {
+      // The same day through the page: value, lists behind it, controls, findings.
+      const names = (_x: string, id: string) => ({ name: id, url: null });
+      const withSpike = (day: string, s: KpiDaySummary) => writeKpiDay(db, { day, vertical: "rfb", version: KPI_DAILY_VERSION, summary: s, detail: {
+        humanByHour: new Array(24).fill(1), activeByHour: new Array(24).fill(1), sources: [], entryPages: [], companies: [{ id: "p1", platform: "rfb", total: s.clicks.confirmed, byChannel: { nettside: s.clicks.confirmed } }], zeroTerms: [{ query: "robotsøk", count: 390 }] } });
+      const reset = (...days: string[]) => { for (const day of days) put("rfb", day, summary({ confirmed: day >= "2026-11-28" ? 20 : 10 })); };
+      const view = (days: 7 | 28 | 90 = 28) => computeKpiView(deps(db), "rfb", days, NOW);
+      const spike = summary({ confirmed: 300, activeVisits: 600, activeNightVisits: 500, searches: { active: 400, activeZero: 390, all: 500, allZero: 480 } });
+      const [before, activeBefore] = [k("henvisninger").value!, k("aktive_besok").value!];
+      withSpike("2026-12-15", spike);
+      const pv = view();
+      ok(k("henvisninger", pv).value === before - 20 && k("henvisninger", pv).leftOut === 1 && k("aktive_besok", pv).value === activeBefore - 50 && k("sok_uten_treff", pv).value === 0.1 && k("sok_uten_treff", pv).context === "27 av 270 søk", "s9: clicks, visits and searches of the day are left out", [k("henvisninger", pv), k("aktive_besok", pv), k("sok_uten_treff", pv)]);
+      const c = ctl("robottopper", pv);
+      ok(c.status === "se_paa" && c.numbers.dager === 1 && c.numbers.klikk === 300 && c.text.includes("15. des. (300 klikk, 600 aktive besøk)") && c.text.includes("Dagen er holdt utenfor") && ctl("robottopper").status === "ok", "s10: the control names the day", c);
+      ok(ctl("aktive", pv).status === "ok" && ctl("aktive", pv).numbers.besok === k("aktive_besok", pv).value, "s10b: the night control judges the visits the KPI counts", ctl("aktive", pv));
+      const n = ctl("klikk", pv).numbers as Record<string, number>;
+      ok(n.registrert === n.bekreftet + n.robottopp + n.gjentatt + n.robot + n.uten_sidevisning + n.for_raskt && n.bekreftet === k("henvisninger", pv).value && ctl("klikk", pv).text.endsWith("300 på dager med robottopp."), "s11: every stored click still has one reason", ctl("klikk", pv));
+      withSpike("2026-12-15", summary({ ...spike, confirmed: 900 }));
+      ok(ctl("klikk", view()).status === "ok" && ctl("klikk", view()).numbers.robottopp === 900, "s11b: clicks on a spike day are not «clicks that cannot be confirmed»", ctl("klikk", view()));
+      withSpike("2026-12-15", spike);
+      const dt = computeKpiDetail(deps(db), "rfb", "henvisninger", 28, NOW, names);
+      const sum = (i: number, of = dt) => (of.sections[i] as { bars: Array<{ value: number }> }).bars.reduce((a, b) => a + b.value, 0);
+      ok(sum(0) === n.bekreftet && sum(1) === n.bekreftet && sum(0) + sum(2) === n.registrert, "s12: the lists behind the number leave out the same day", dt.sections);
+      const searchDetail = computeKpiDetail(deps(db), "rfb", "sok_uten_treff", 28, NOW, names).sections;
+      ok(!JSON.stringify(searchDetail[0]).includes("robotsøk") && (searchDetail[1] as { text: string }).text.startsWith(`${fmtCount(27 * 4 + 480)} av ${fmtCount(27 * 20 + 500)} søk`), "s12b: its searches are not in the list, but still in «all searches in the log»", searchDetail);
+      const found = computeFindings(db, pv, NOW, CATALOG).findings;
+      ok(found.some((f) => f.key === "robottopper:rfb") && !found.some((f) => ["sok_uten_treff:rfb", "klikk_fra_roboter:rfb"].includes(f.key)), "s13: the spike is a finding, the searches of that day are not", found.map((f) => f.key));
+      ok(ctl("robottopper", view(90)).text.includes("7 dager har for få dager før seg til å vurderes"), "s13b: the control says which days nobody can judge", ctl("robottopper", view(90)));
+      ok(k("henvisninger", view(7)).leftOutBefore === 1 && k("henvisninger", view(90)).leftOut === 1, "s14: the same day is left out in every period it is in");
+
+      // Searches people did not find are still a finding, without the spike day's.
+      for (let day = "2026-12-01"; day <= "2026-12-10"; day = addDays(day, 1)) put("rfb", day, summary({ confirmed: 20, searches: { active: 10, activeZero: 9 } }));
+      const zero = computeFindings(db, view(), NOW, CATALOG).findings.find((f) => f.key === "sok_uten_treff:rfb");
+      ok(!!zero && eq(zero.evidence, ["«geitost» 27 ganger"]) && zero.detail.startsWith("107 av 270 søk"), "s15: a finding about searches lists only days that count", zero);
+      reset(...Array.from({ length: 10 }, (_, i) => addDays("2026-12-01", i)), "2026-12-15");
+
+      // Only the spike day has searches: that is not «few searches», and the finding is not judged.
+      const quietDays = Array.from({ length: 28 }, (_, i) => addDays("2026-11-28", i));
+      for (const day of quietDays) put("rfb", day, summary({ confirmed: 20, searches: { active: 0, activeZero: 0 } }));
+      withSpike("2026-12-15", spike);
+      const only = view();
+      ok(k("sok_uten_treff", only).value === null && k("sok_uten_treff", only).missing === "Ingen søk utenom dagene med robottopp" && computeFindings(db, only, NOW, CATALOG).unjudged.includes("sok_uten_treff:rfb"), "s16: a period with searches only on the spike day says so", k("sok_uten_treff", only));
+      reset(...quietDays);
+
+      // A spike in the period before: the numbers, the percent and the texts agree.
+      withSpike("2026-11-10", spike); withSpike("2026-11-11", spike);
+      for (const day of quietDays) put("rfb", day, summary({ confirmed: 7 }));
+      const pre = k("henvisninger", view());
+      ok(pre.value === 196 && pre.previous === 280 && Math.abs(pre.change! + 0.3) < 1e-9 && pre.signal === "darligere" && !pre.leftOut && pre.leftOutBefore === 2, "s17: a spike in the period before: value, the one before and percent agree", pre);
+      const fall = computeFindings(db, view(), NOW, CATALOG).findings.find((f) => f.key === "fall_henvisninger:rfb");
+      ok(!!fall && fall.detail.startsWith("196 siste periode mot 280 perioden før.") && fall.detail.includes("robottopp"), "s17b: and the finding says days are left out", fall);
+      const effect = computeEffect(deps(db), "rfb", "henvisninger", "2026-11-14", NOW)!;
+      ok(effect.ready && effect.text.includes("robottopp") && effect.before === 140 && effect.after === 137, "s18: before and after an improvement says it too", effect);
+      reset(...quietDays, "2026-11-10", "2026-11-11");
+      withSpike("2026-12-15", summary({ ...spike, confirmed: 20, searches: { active: 10, activeZero: 1 } }));
+      const shareEffect = computeEffect(deps(db), "rfb", "sok_uten_treff", "2026-12-10", NOW)!;
+      ok(shareEffect.text.endsWith("Dager med robottopp er holdt utenfor."), "s18b: a share is not said to be for as many days", shareEffect);
+      // 27 days now against 28 before.
+      put("rfb", "2026-11-01", summary({ confirmed: 11 }));
+      ok(k("henvisninger", view()).previous === Math.round((281 * 27) / 28), "s18c: the period before is a whole number of clicks", k("henvisninger", view()).previous);
+      reset("2026-11-01", "2026-12-15");
+      // Growth that lasts, from two days before the period after the improvement ends: those two days count.
+      for (let day = "2026-12-20"; day <= "2026-12-25"; day = addDays(day, 1)) withSpike(day, summary({ confirmed: 300 }));
+      const grown = computeEffect(deps(db), "rfb", "henvisninger", "2026-12-14", NOW)!;
+      ok(grown.after === 5 * 20 + 2 * 300 && !grown.text.includes("robottopp"), "s18d: lasting growth that starts two days before the weeks after an improvement end is not cut there", grown);
+      reset(...Array.from({ length: 6 }, (_, i) => addDays("2026-12-20", i)));
+
+      // Three days: counted, and never «all fine».
+      for (const day of ["2026-12-15", "2026-12-16", "2026-12-17"]) withSpike(day, spike);
+      const long = view();
+      ok(k("henvisninger", long).leftOut === 0 && k("henvisninger", long).value === 25 * 20 + 900 && ctl("robottopper", long).status === "se_paa" && ctl("robottopper", long).text.includes("Dagene er regnet med") && computeFindings(db, long, NOW, CATALOG).findings.some((f) => f.key === "robottopper:rfb"), "s19: a longer one counts, and the page asks if it is real", ctl("robottopper", long));
+      reset("2026-12-15", "2026-12-16", "2026-12-17");
+
+      // The run crosses the edge of the period: value, lists and control agree on every day.
+      for (const [edge, days] of [["2026-11-28", 28], ["2026-12-19", 7]] as const) {
+        for (const lengthOfRun of [1, 2, 3, 4]) {
+          for (let start = -3; start <= 1; start++) {
+            const run = Array.from({ length: lengthOfRun }, (_, i) => addDays(edge, start + i));
+            for (const day of run) withSpike(day, spike);
+            const [a, b] = [view(days), computeKpiDetail(deps(db), "rfb", "henvisninger", days, NOW, names)];
+            const good = sum(0, b) === k("henvisninger", a).value && ctl("klikk", a).numbers.bekreftet === k("henvisninger", a).value && sum(0, b) + sum(2, b) === ctl("klikk", a).numbers.registrert;
+            if (!good) ok(false, `s20: run of ${lengthOfRun} from day ${start} around ${edge} agrees`, [k("henvisninger", a), sum(0, b)]);
+            reset(...run);
+          }
+        }
+      }
+      // Uneven days: the answer for a period is the answer from every stored day.
+      {
+        const own = freshDb();
+        let seed = 7;
+        const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+        const all: StoredKpiDay[] = [];
+        for (let day = "2026-07-01"; day <= "2026-12-25"; day = addDays(day, 1)) {
+          const s = summary({ confirmed: Math.floor(rnd() < (all.length % 23 < 4 ? 0.9 : 0.1) ? rnd() * 90 : rnd() * 5), activeVisits: Math.floor(rnd() < 0.08 ? rnd() * 300 : 10 + rnd() * 20) });
+          writeKpiDay(own, { day, vertical: "rfb", version: KPI_DAILY_VERSION, summary: s, detail: { humanByHour: [], activeByHour: [], sources: [], entryPages: [], companies: [], zeroTerms: [] } });
+          all.push({ day, version: KPI_DAILY_VERSION, summary: s });
+        }
+        const whole = spikeDays(all);
+        let wrong = 0;
+        for (let from = "2026-07-01"; from <= "2026-12-18"; from = addDays(from, 1)) {
+          const to = addDays(from, 6);
+          const part = activityDays(own, "rfb", from, to).spikes;
+          for (const key of ["out", "lasting", "unjudged"] as const) if (!eq([...part[key]].sort(), [...whole[key]].filter((d) => d >= from && d <= to).sort())) wrong++;
+        }
+        ok(wrong === 0 && whole.out.size > 5 && whole.lasting.size > 5, "s20b: a day gets the same answer in every period", [wrong, whole.out.size, whole.lasting.size]);
+        // The oldest days the answer can depend on: 29 and 30 days before the period, for the two days just before it.
+        const edge = freshDb();
+        const vals = [1, ...Array.from({ length: 27 }, (_, i) => (i < 13 ? 1 : 3)), 12, 40, 40, 1, 1, 1, 1, 1];
+        vals.forEach((n, i) => writeKpiDay(edge, { day: addDays("2026-11-01", i), vertical: "rfb", version: KPI_DAILY_VERSION, summary: summary({ confirmed: n }), detail: { humanByHour: [], activeByHour: [], sources: [], entryPages: [], companies: [], zeroTerms: [] } }));
+        const cut = activityDays(edge, "rfb", "2026-11-30", "2026-12-06").spikes;
+        ok(eq([[...cut.out], [...cut.lasting]], [[], ["2026-11-30", "2026-12-01"]]), "s20c: a run that began the day before the period is seen whole", [[...cut.out], [...cut.lasting]]);
+        const later = activityDays(edge, "rfb", "2026-12-01", "2026-12-06").spikes;
+        ok(eq([[...later.out], [...later.lasting]], [[], ["2026-12-01"]]), "s20d: and one that began two days before", [[...later.out], [...later.lasting]]);
+      }
+      ok(eq(view().kpis, v.kpis), "s21: the numbers are back where they started");
+    }
+
     // ── (f) Findings ──
     const rules = (view = v, vertical = "rfb") => computeFindings(db, view, NOW, CATALOG).findings.map((f) => { ok(f.key.endsWith(`:${vertical}`) && !!f.title && !!f.suggestion, `f0: ${f.key} is complete`); return f.key.split(":")[0]; });
     ok(eq(rules().sort(), ["assistenter_svarer_ikke", "uten_kontaktvei"]), "f1: a site that does well gets only what is really wrong", rules());
@@ -444,7 +596,7 @@ export async function runKpiTests(opts: { log?: boolean } = {}): Promise<TestSum
       // No numbers is not the same as solved.
       const later = NOW + 40 * 86_400_000;
       const blind = computeFindings(db, computeKpiView(deps(db), "rfb", 28, later), later, CATALOG);
-      ok(["fall_henvisninger", "sok_uten_treff", "ingen_bestillinger", "mennesker_er_roboter", "klikk_fra_roboter", "nesten_oeverst_i_google"].every((x) => blind.unjudged.includes(`${x}:rfb`)) && !blind.unjudged.includes("uten_kontaktvei:rfb"), "f4b: a period that is not measured answers nothing", blind.unjudged);
+      ok(["fall_henvisninger", "sok_uten_treff", "ingen_bestillinger", "mennesker_er_roboter", "klikk_fra_roboter", "robottopper", "nesten_oeverst_i_google"].every((x) => blind.unjudged.includes(`${x}:rfb`)) && !blind.unjudged.includes("uten_kontaktvei:rfb"), "f4b: a period that is not measured answers nothing", blind.unjudged);
       const sure = computeFindings(db, v, NOW, CATALOG).unjudged;
       ok(!["fall_henvisninger", "tall_ulike", "mennesker_er_roboter", "klikk_fra_roboter", "sok_uten_treff", "ingen_bestillinger", "aldri_nevnt_av_ai"].some((x) => sure.includes(`${x}:rfb`)), "f4c: a measured one does", sure);
       const store = (position: number) => {
@@ -674,6 +826,14 @@ export async function runKpiTests(opts: { log?: boolean } = {}): Promise<TestSum
       const row = (signal: string | null, comparison: string) => changeNode({ value: 0.15, previous: 0.1, change: 0.05, unit: "andel", rhythm: "dag", signal, comparison, period: { unit: "dager", expected: 28 } }, true);
       ok(row("uklar", "For få tall til å si om endringen er tydelig") === "+5 prosentpoeng mot de 28 dagene før (10 %). For få tall til å si om endringen er tydelig."
         && row("uklar", "Innenfor vanlige svingninger").endsWith("(10 %). Innenfor vanlige svingninger.") && row("bedre", "Tydelig endring").endsWith("(10 %) · ▲ Bedre"), "k6: the sentence on the page says what the comparison says, and nothing against it", row("uklar", "For få tall til å si om endringen er tydelig"));
+    }
+    {
+      const src = scripts[0].slice(scripts[0].indexOf("const spikes ="), scripts[0].indexOf("const targetWord ="));
+      const { partly, noNumber } = new Function(`${src}; return { partly, noNumber };`)() as { partly: (k: object) => string | null; noNumber: (p: object) => string };
+      const k = (measured: number, leftOut?: number, leftOutBefore?: number) => partly({ rhythm: "dag", period: { measured, expected: 28, unit: "dager" }, leftOut, leftOutBefore });
+      ok(k(28) === null && k(28, 0, 0) === null && k(28, 1) === "Uten 1 dag med robottopp" && k(28, 2, 1) === "Uten 2 dager med robottopp, og 1 i perioden før" && k(28, 0, 4) === "Uten 4 dager med robottopp i perioden før" && k(20, 2) === "Målt 20 av 28 dager · Uten 2 dager med robottopp",
+        "k7: the page says how many days are left out, on which side", [k(28, 2, 1), k(28, 0, 4), k(20, 2)]);
+      ok(noNumber({ t: "x", v: null, out: true }) !== noNumber({ t: "x", v: null }) && /function row\([\s\S]{0,500}k\.period \? "Ingen tall" : "Ikke målt"[\s\S]{0,300}partly\(k\)/.test(scripts[0]) && scripts[0].includes("gaps: pts.map(noNumber)"), "k7b: a day left out is not «not measured», in the chart, the table and the rows");
     }
     ok(/^KPI_DASHBOARD_JOB_DISABLED=1$/m.test(fs.readFileSync(path.join(__dirname, "../../testmiljo.env"), "utf8")), "k5: the job is off in the test environment");
   }

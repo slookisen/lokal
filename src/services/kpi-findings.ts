@@ -18,7 +18,7 @@ import type { KpiKey } from "./kpi-registry";
 import { readKpiDetails, syncAutoFindings, writeSnapshots, type AutoFinding, type KpiJobError } from "./kpi-store";
 import { readCatalogNumbers, verticalDb, type CatalogNumbers } from "./kpi-catalog";
 import {
-  computeKpiView, fmtCount, fmtShare, kpiWindow, readCitationWeeks, type KpiDeps, type KpiRow, type KpiView,
+  activityDays, computeKpiView, fmtCount, fmtShare, kpiWindow, leftOutNote, readCitationWeeks, type KpiDeps, type KpiRow, type KpiView,
 } from "./kpi-view";
 import { opportunitiesView } from "./search-insights";
 import { dayOf } from "./traffic-history-compute";
@@ -99,6 +99,16 @@ export function computeFindings(db: Db, v: KpiView, nowMs: number, cat: CatalogN
       detail: clicks.text, suggestion: "Vis bekreftede henvisninger, ikke alle klikk, til produsenter og i rapporter.", evidence: evidence(clicks.numbers),
     });
   }
+  const peaks = control(v, "robottopper");
+  unless(wholePeriod, "robottopper");
+  if (Number(peaks?.numbers.dager) > 0 || Number(peaks?.numbers.varige_dager) > 0) {
+    add({
+      rule: "robottopper", kpi: "henvisninger", severity: "middels", title: "Brå topper i klikk og besøk",
+      detail: peaks!.text,
+      suggestion: "Hadde vi en kampanje eller omtale den dagen, kan toppen være ekte. Ellers: finn mønsteret i trafikkloggen og lær robotfilteret å kjenne det igjen.",
+      evidence: evidence(peaks!.numbers),
+    });
+  }
   for (const [key, what] of [["search_console", "Google"], ["bing", "Bing"]] as const) {
     const c = control(v, key);
     if (c?.status !== "feil") continue;
@@ -130,7 +140,7 @@ export function computeFindings(db: Db, v: KpiView, nowMs: number, cat: CatalogN
     const say = k.unit === "andel" ? fmtShare : fmtCount;
     add({
       rule: `fall_${k.key}`, kpi: k.key, severity: "hoy", title: `${k.label} går ned`,
-      detail: `${say(k.value)} siste periode mot ${say(k.previous)} perioden før. Endringen er større enn vanlige svingninger.`,
+      detail: `${say(k.value)} siste periode mot ${say(k.previous)} perioden før. Endringen er større enn vanlige svingninger.${leftOutNote(k, k.unit)}`,
       suggestion: "Åpne tallet og se hvilken dag, kilde eller side fallet kommer fra.",
       evidence: [`siste periode: ${say(k.value)}`, `perioden før: ${say(k.previous)}`],
     });
@@ -139,11 +149,12 @@ export function computeFindings(db: Db, v: KpiView, nowMs: number, cat: CatalogN
   // ── What people look for and do not find ──
   const zero = row(v, "sok_uten_treff");
   const w = kpiWindow(FINDINGS_DAYS, nowMs);
-  const searches = searchesIn(db, v.vertical, w.from, w.to);
+  const { days, spikes } = activityDays(db, v.vertical, w.from, w.to);
+  const searches = days.reduce((n, d) => (spikes.out.has(d.day) ? n : n + d.summary.searches.active), 0);
   unless(wholePeriod && searches >= FINDING_LIMITS.zeroMinSearches, "sok_uten_treff");
   if (zero && zero.value !== null && zero.context) {
     if (searches >= FINDING_LIMITS.zeroMinSearches && zero.value >= FINDING_LIMITS.zeroShare) {
-      const terms = zeroTermSums(readKpiDetails(db, v.vertical, w.from, w.to)).filter((t) => t.count >= FINDING_LIMITS.zeroTermTimes).slice(0, 10);
+      const terms = zeroTermSums(readKpiDetails(db, v.vertical, w.from, w.to, spikes.out)).filter((t) => t.count >= FINDING_LIMITS.zeroTermTimes).slice(0, 10);
       add({
         rule: "sok_uten_treff", kpi: "sok_uten_treff", severity: "middels", title: "Mange søk på siden gir ingen treff",
         detail: `${zero.context} ga ingen treff siste ${FINDINGS_DAYS} dager (${fmtShare(zero.value)}).`,
@@ -217,11 +228,6 @@ export function computeFindings(db: Db, v: KpiView, nowMs: number, cat: CatalogN
     });
   }
   return { findings: out, unjudged, errors };
-}
-
-function searchesIn(db: Db, vertical: VerticalId, from: string, to: string): number {
-  return (db.prepare("SELECT COALESCE(SUM(json_extract(summary, '$.searches.active')), 0) AS n FROM kpi_daily WHERE vertical = ? AND day >= ? AND day <= ?")
-    .get(vertical, from, to) as { n: number }).n;
 }
 
 function evidence(numbers: Record<string, number | string | null>): string[] {

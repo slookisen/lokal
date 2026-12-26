@@ -9,7 +9,9 @@
 //   - two periods are compared only when every day of both is measured;
 //   - "bedre"/"dårligere" needs a change of at least 10 % AND two standard
 //     errors, with the larger of the counting noise and the days' own spread,
-//     and for weekly numbers at least four weeks on each side.
+//     and for weekly numbers at least four weeks on each side;
+//   - a day with a sudden spike in clicks or visits (spikeDays) is left out of
+//     the visitor numbers, and the page says so.
 // The controls («Tallkontroll») check our numbers against each other and
 // against Google, and say which of them cannot be trusted.
 //
@@ -54,7 +56,8 @@ export interface KpiDeps {
   catalog: (vertical: VerticalId) => CatalogNumbers;
 }
 
-export interface KpiPoint { t: string; v: number | null }
+/** `out`: a day left out because of a sudden spike (v is null, but it was measured). */
+export interface KpiPoint { t: string; v: number | null; out?: true }
 
 export type KpiSignal = "bedre" | "darligere" | "uklar";
 
@@ -74,6 +77,10 @@ export interface KpiRow extends KpiDefinition {
   warning: string | null;
   /** Why `value` is null. */
   missing: string | null;
+  /** Days of the period left out of the number because of a sudden spike (spikeDays). */
+  leftOut?: number;
+  /** The same for the period before, when the two are compared. A count's `previous` is then for as many days as `value`. */
+  leftOutBefore?: number;
   target: KpiTarget | null;
   /**
    * Whether the target is reached. A target for a count is for 28 days (four
@@ -85,10 +92,12 @@ export interface KpiRow extends KpiDefinition {
 /** The period a count's target is for. */
 export const TARGET_DAYS = 28;
 
-export function targetMet(k: Pick<KpiRow, "unit" | "rhythm" | "better" | "value" | "period">, target: KpiTarget | null, days: number): boolean | null {
+export function targetMet(k: Pick<KpiRow, "unit" | "rhythm" | "better" | "value" | "period" | "leftOut">, target: KpiTarget | null, days: number): boolean | null {
   if (!target || k.value === null) return null;
   if (k.unit === "antall" && k.rhythm !== "naa" && (days !== TARGET_DAYS || !k.period || k.period.measured < k.period.expected)) return null;
-  return k.better === "opp" ? k.value >= target.value : k.value <= target.value;
+  const met = k.better === "opp" ? k.value >= target.value : k.value <= target.value;
+  // A count without some of its days can be too low for the target only because of that.
+  return !met && k.unit === "antall" && k.leftOut ? null : met;
 }
 
 export interface KpiControl {
@@ -147,9 +156,12 @@ function verdict(a: number, b: number, variance: number, n: number, better: "opp
   return (a > b) === (better === "opp") ? "bedre" : "darligere";
 }
 
+const sumOf = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0);
+
 export function countSignal(now: readonly number[], before: readonly number[], better: "opp" | "ned"): KpiSignal {
-  const sum = (xs: readonly number[]) => xs.reduce((x, y) => x + y, 0);
-  return verdict(sum(now), sum(before), sumVariance(now) + sumVariance(before), now.length + before.length, better);
+  // Per day, so that days left out on one side do not count as fewer.
+  const per = now.length / before.length;
+  return verdict(sumOf(now), sumOf(before) * per, sumVariance(now) + sumVariance(before) * per * per, now.length + before.length, better);
 }
 
 export interface Cases { hits: number; of: number }
@@ -192,7 +204,7 @@ function whyNot(before: readonly unknown[], now: readonly unknown[], unit: "dage
   return `${holes} ${holes > 1 ? unit : unit === "dager" ? "dag" : "uke"} mangler, så periodene kan ikke sammenlignes`;
 }
 
-type RowParts = Pick<KpiRow, "value" | "previous" | "change" | "signal" | "comparison" | "period" | "series" | "context" | "missing">;
+type RowParts = Pick<KpiRow, "value" | "previous" | "change" | "signal" | "comparison" | "period" | "series" | "context" | "missing" | "leftOut" | "leftOutBefore">;
 
 const nothing = (missing: string): RowParts => ({
   value: null, previous: null, change: null, signal: null, comparison: "", period: null, series: [], context: null, missing,
@@ -213,41 +225,137 @@ export function kpiWindow(days: KpiPeriodDays, nowMs: number): Window {
   return { from, to, days, prevFrom: addDays(from, -days), prevTo: addDays(from, -1) };
 }
 
-/** A daily count. `valueOf` gives null for a day that was not measured. */
-export function dailyCount(def: Pick<KpiDefinition, "better">, w: Window, valueOf: (day: string) => number | null): RowParts {
-  const now = daysBetween(w.from, w.to).map((t) => ({ t, v: valueOf(t) }));
-  const before = daysBetween(w.prevFrom, w.prevTo).map(valueOf);
-  const measured = now.filter((p) => p.v !== null).map((p) => p.v!);
-  if (!measured.length) return nothing("Ikke målt i perioden ennå");
-  const value = measured.reduce((a, b) => a + b, 0);
-  const period = { from: w.from, to: w.to, measured: measured.length, expected: w.days, unit: "dager" as const };
-  const whole = measured.length === w.days && before.every((v) => v !== null);
-  if (!whole) return { value, previous: null, change: null, signal: null, comparison: whyNot(before, now.map((p) => p.v), "dager"), period, series: now, context: null, missing: null };
-  const prev = (before as number[]).reduce((a, b) => a + b, 0);
-  const signal = countSignal(measured, before as number[], def.better);
+// ── Days with a sudden spike ───────────────────────────────────────────
+
+/** A spike is at least this many clicks or active visits in a day … */
+export const SPIKE_MIN = 10;
+/** … and more than this many times the median day of the SPIKE_BASE_DAYS before it. */
+export const SPIKE_TIMES = 5;
+export const SPIKE_BASE_DAYS = 28;
+/** Fewer measured days than this before it do not show what is usual. */
+export const SPIKE_MIN_BASE = 7;
+/** More days in a row than this is a lasting change, not a spike: those days count. */
+export const SPIKE_MAX_RUN = 2;
+/** The day next to a run belongs to it when it has at least this share of the run's largest day. */
+export const SPIKE_RUN_LEVEL = 1 / 3;
+
+export interface SpikeDays {
+  /** Spikes: left out of the visitor numbers. */
+  out: Set<string>;
+  /** Over the limit, but the days around them were high too (more than SPIKE_MAX_RUN days): they count, and the control says so. */
+  lasting: Set<string>;
+  /** Too few days before them to tell. */
+  unjudged: Set<string>;
+}
+
+function median(xs: readonly number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/**
+ * Days when somebody went through the site in a way people do not: far more
+ * confirmed clicks or active visits than usual, for a day or two. Crawlers that
+ * change address look like many visitors with a few pages each, so no rule per
+ * visitor finds them; the day does. `days` is oldest first.
+ */
+export function spikeDays(days: readonly StoredKpiDay[]): SpikeDays {
+  const r: SpikeDays = { out: new Set(), lasting: new Set(), unjudged: new Set() };
+  const numbers = [(s: KpiDaySummary) => s.clicks.confirmed, (s: KpiDaySummary) => s.activeVisits]
+    .map((pick) => new Map(days.map((d) => [d.day, pick(d.summary)])));
+  const over = numbers.map((at) => {
+    const found = new Set<string>();
+    for (const [day, n] of at) {
+      const base: number[] = [];
+      for (let i = 1; i <= SPIKE_BASE_DAYS; i++) { const v = at.get(addDays(day, -i)); if (v !== undefined) base.push(v); }
+      if (base.length < SPIKE_MIN_BASE) r.unjudged.add(day);
+      else if (n >= SPIKE_MIN && n > SPIKE_TIMES * median(base)) found.add(day);
+    }
+    return found;
+  });
+  const isOver = (day: string) => over.some((o) => o.has(day));
+  // Days over the limit next to each other are judged together, so that a run is never split.
+  for (const { day: first } of days) {
+    if (!isOver(first) || isOver(addDays(first, -1))) continue;
+    const run = [first];
+    while (isOver(addDays(run[run.length - 1], 1))) run.push(addDays(run[run.length - 1], 1));
+    const last = run[run.length - 1];
+    // High beside the run's largest day, without being over the limit itself.
+    const largest = over.map((o, i) => Math.max(0, ...run.filter((d) => o.has(d)).map((d) => numbers[i].get(d)!)));
+    const high = (day: string) => largest.some((n, i) => n > 0 && (numbers[i].get(day) ?? -1) >= n * SPIKE_RUN_LEVEL);
+    let length = run.length;
+    for (let i = 1; length <= SPIKE_MAX_RUN && high(addDays(first, -i)); i++) length++;
+    for (let i = 1; length <= SPIKE_MAX_RUN && high(addDays(last, i)); i++) length++;
+    for (const day of run) (length > SPIKE_MAX_RUN ? r.lasting : r.out).add(day);
+  }
+  return r;
+}
+
+/**
+ * The stored days of one site in [from, to] with clicks counted, and which of
+ * them are spikes. Reads as many days on each side as the answer can depend on,
+ * so a day gets the same answer whatever period is shown.
+ */
+export function activityDays(db: Db, vertical: VerticalId, from: string, to: string): { days: StoredKpiDay[]; spikes: SpikeDays } {
+  const since = CLICKS_COUNTED_SINCE[vertical];
+  const around = readKpiDays(db, vertical, addDays(from, -(SPIKE_BASE_DAYS + SPIKE_MAX_RUN)), addDays(to, SPIKE_MAX_RUN)).filter((d) => since === null || d.day >= since);
+  const shown = (set: Set<string>) => new Set([...set].filter((day) => day >= from && day <= to));
+  const { out, lasting, unjudged } = spikeDays(around);
+  return { days: around.filter((d) => d.day >= from && d.day <= to), spikes: { out: shown(out), lasting: shown(lasting), unjudged: shown(unjudged) } };
+}
+
+const NO_DAYS: ReadonlySet<string> = new Set();
+const ONLY_SPIKES = "Bare dager med robottopp i perioden";
+const ONLY_SPIKES_BEFORE = "Bare dager med robottopp i perioden før";
+
+/** A daily count. `valueOf` gives null for a day that was not measured; `leftOut` are measured days that do not count. */
+export function dailyCount(def: Pick<KpiDefinition, "better">, w: Window, valueOf: (day: string) => number | null, leftOut: ReadonlySet<string> = NO_DAYS): RowParts {
+  const [days, daysBefore] = [daysBetween(w.from, w.to), daysBetween(w.prevFrom, w.prevTo)];
+  const [now, before] = [days.map(valueOf), daysBefore.map(valueOf)];
+  const measured = now.filter((v) => v !== null).length;
+  if (!measured) return nothing("Ikke målt i perioden ennå");
+  const counting = (ds: string[], vs: Array<number | null>) => vs.filter((v, i): v is number => v !== null && !leftOut.has(ds[i]));
+  const [a, b] = [counting(days, now), counting(daysBefore, before)];
+  const period = { from: w.from, to: w.to, measured, expected: w.days, unit: "dager" as const };
+  const base = { period, series: days.map((t, i): KpiPoint => (leftOut.has(t) ? { t, v: null, out: true } : { t, v: now[i] })), context: null, leftOut: measured - a.length };
+  if (!a.length) return { ...nothing(ONLY_SPIKES), ...base };
+  const value = sumOf(a);
+  const none = { value, previous: null, change: null, signal: null, missing: null };
+  if (measured < w.days || before.includes(null)) return { ...base, ...none, comparison: whyNot(before, now, "dager") };
+  if (!b.length) return { ...base, ...none, comparison: ONLY_SPIKES_BEFORE };
+  const previous = sumOf(b) * (a.length / b.length); // for as many days as count in this period
+  const signal = countSignal(a, b, def.better);
   return {
-    value, previous: prev, change: prev > 0 ? (value - prev) / prev : null, signal,
-    comparison: say(signal), period, series: now, context: null, missing: null,
+    ...base, value, previous: Math.round(previous), change: previous > 0 ? (value - previous) / previous : null, signal,
+    comparison: say(signal), missing: null, leftOutBefore: w.days - b.length,
   };
 }
 
 /** A daily share: hits and total per day. */
-export function dailyShare(def: Pick<KpiDefinition, "better">, w: Window, valueOf: (day: string) => Cases | null): RowParts {
-  const now = daysBetween(w.from, w.to).map((t) => ({ t, x: valueOf(t) }));
-  const before = daysBetween(w.prevFrom, w.prevTo).map(valueOf);
+export function dailyShare(def: Pick<KpiDefinition, "better">, w: Window, valueOf: (day: string) => Cases | null, leftOut: ReadonlySet<string> = NO_DAYS): RowParts {
+  // A day left out is a measured day without cases.
+  const read = (day: string): Cases | null => { const x = valueOf(day); return x && leftOut.has(day) ? { hits: 0, of: 0 } : x; };
+  const now = daysBetween(w.from, w.to).map((t) => ({ t, x: read(t) }));
+  const before = daysBetween(w.prevFrom, w.prevTo).map(read);
   const measured = now.filter((p) => p.x !== null).map((p) => p.x!);
   if (!measured.length) return nothing("Ikke målt i perioden ennå");
   const a = totalOf(measured);
   const period = { from: w.from, to: w.to, measured: measured.length, expected: w.days, unit: "dager" as const };
-  const series = now.map((p) => ({ t: p.t, v: p.x && p.x.of > 0 ? p.x.hits / p.x.of : null }));
-  if (!a.of) return { ...nothing("Ingen søk å regne av i perioden"), period, series };
-  const base = { value: a.hits / a.of, period, series, context: null, missing: null };
+  const series = now.map((p): KpiPoint => (leftOut.has(p.t) ? { t: p.t, v: null, out: true } : { t: p.t, v: p.x && p.x.of > 0 ? p.x.hits / p.x.of : null }));
+  const leftOutDays = now.filter((p) => p.x !== null && leftOut.has(p.t)).length;
+  if (!a.of) return { ...nothing(leftOutDays ? "Ingen søk utenom dagene med robottopp" : "Ingen søk å regne av i perioden"), period, series, leftOut: leftOutDays };
+  const base = { value: a.hits / a.of, period, series, context: null, missing: null, leftOut: leftOutDays };
   const none = { previous: null, change: null, signal: null };
   if (measured.length < w.days || !before.every((x) => x !== null)) return { ...base, ...none, comparison: whyNot(before, now.map((p) => p.x), "dager") };
   const b = totalOf(before as Cases[]);
   if (!b.of) return { ...base, ...none, comparison: "Ingen søk å sammenligne med i perioden før" };
-  return { ...base, previous: b.hits / b.of, change: a.hits / a.of - b.hits / b.of, ...judgeShares(measured, before as Cases[], def.better) };
+  return { ...base, previous: b.hits / b.of, change: a.hits / a.of - b.hits / b.of, ...judgeShares(measured, before as Cases[], def.better), leftOutBefore: daysBetween(w.prevFrom, w.prevTo).filter((t) => leftOut.has(t)).length };
 }
+
+/** What to say next to two numbers when days were left out of one of them; empty when none were. */
+export const leftOutNote = (k: Pick<KpiRow, "leftOut" | "leftOutBefore">, unit: KpiDefinition["unit"]): string =>
+  !k.leftOut && !k.leftOutBefore ? "" : ` Dager med robottopp er holdt utenfor${unit === "antall" ? ", og periodene er regnet for like mange dager" : ""}.`;
 
 // ── Search consoles (whole weeks) ──────────────────────────────────────
 
@@ -455,10 +563,11 @@ function openKpiReader(deps: KpiDeps, vertical: VerticalId, outer: Window, nowMs
   const catalog = deps.catalog(vertical);
 
   // Active visits and referrals need the clicks: a day before they were counted is not measured.
-  const since = CLICKS_COUNTED_SINCE[vertical];
-  const daily = new Map(stored.filter((d) => since === null || d.day >= since).map((d) => [d.day, d]));
+  const { days: activity, spikes } = activityDays(db, vertical, outer.prevFrom, outer.to);
+  const daily = new Map(activity.map((d) => [d.day, d]));
   const byDay = (pick: (s: KpiDaySummary) => number) => (day: string) => { const d = daily.get(day); return d ? pick(d.summary) : null; };
-  const sumIn = (w: Window, pick: (s: KpiDaySummary) => number) => [...daily.values()].reduce((n, d) => (d.day >= w.from && d.day <= w.to ? n + pick(d.summary) : n), 0);
+  const sumIn = (w: Window, pick: (s: KpiDaySummary) => number, skip: ReadonlySet<string> = NO_DAYS) =>
+    [...daily.values()].reduce((n, d) => (d.day >= w.from && d.day <= w.to && !skip.has(d.day) ? n + pick(d.summary) : n), 0);
   /** Days counted in different ways are shown, never compared. */
   const sameWay = (r: RowParts, w: Window): RowParts => {
     const versions = new Set([...daily.values()].filter((d) => d.day >= w.prevFrom && d.day <= w.to).map((d) => d.version));
@@ -493,16 +602,16 @@ function openKpiReader(deps: KpiDeps, vertical: VerticalId, outer: Window, nowMs
 
   const compute: Record<KpiKey, (def: KpiDefinition, w: Window, weeks: number) => RowParts> = {
     henvisninger: (d, w) => {
-      const r = sameWay(dailyCount(d, w, byDay((s) => s.clicks.confirmed)), w);
+      const r = sameWay(dailyCount(d, w, byDay((s) => s.clicks.confirmed), spikes.out), w);
       return r.value === null ? r : { ...r, context: `av ${fmtCount(sumIn(w, (s) => s.clicks.stored))} registrerte klikk` };
     },
     aktive_besok: (d, w) => {
-      const r = sameWay(dailyCount(d, w, byDay((s) => s.activeVisits)), w);
+      const r = sameWay(dailyCount(d, w, byDay((s) => s.activeVisits), spikes.out), w);
       return r.value === null ? r : { ...r, context: `av ${fmtCount(sumIn(w, (s) => s.humanVisits))} besøk fra nettlesere` };
     },
     sok_uten_treff: (d, w) => {
-      const r = sameWay(dailyShare(d, w, (day) => { const s = daily.get(day)?.summary.searches; return s ? { hits: s.activeZero, of: s.active } : null; }), w);
-      return r.value === null ? r : { ...r, context: `${fmtCount(sumIn(w, (s) => s.searches.activeZero))} av ${fmtCount(sumIn(w, (s) => s.searches.active))} søk` };
+      const r = sameWay(dailyShare(d, w, (day) => { const s = daily.get(day)?.summary.searches; return s ? { hits: s.activeZero, of: s.active } : null; }, spikes.out), w);
+      return r.value === null ? r : { ...r, context: `${fmtCount(sumIn(w, (s) => s.searches.activeZero, spikes.out))} av ${fmtCount(sumIn(w, (s) => s.searches.active, spikes.out))} søk` };
     },
     bestillinger: (d, w) => dailyCount(d, w, orders(computeRfbOverview(db, range, "dag", new Date(nowMs), { db }).series)),
     besoksforesporsler: (d, w) => {
@@ -538,7 +647,7 @@ function openKpiReader(deps: KpiDeps, vertical: VerticalId, outer: Window, nowMs
       return nothing("Kunne ikke leses");
     }
   };
-  return { read, stored, history, gsc, bing, citations };
+  return { read, stored, spikes, history, gsc, bing, citations };
 }
 
 export function computeKpiView(deps: KpiDeps, vertical: VerticalId, days: KpiPeriodDays, nowMs: number): KpiView {
@@ -608,7 +717,7 @@ export function computeEffect(deps: KpiDeps, vertical: VerticalId, kpi: string, 
       : def.unit === "plassering" ? "" : parts.signal === null ? "For få uker til å si om endringen er tydelig." : parts.comparison === FEW_CASES ? `${FEW_CASES}.` : "Ingen tydelig endring.";
     return {
       ready: true, before: parts.previous, after: parts.value, signal: parts.signal,
-      text: `${show(parts.previous)} før, ${show(parts.value)} etter (${weeks} ${weeks === 1 ? "uke" : "uker"} på hver side). ${word}`.trim(),
+      text: `${show(parts.previous)} før, ${show(parts.value)} etter (${weeks} ${weeks === 1 ? "uke" : "uker"} på hver side). ${word}${leftOutNote(parts, def.unit)}`.trim(),
     };
   }
   return waiting("Kan ikke sammenlignes: tall mangler for ukene før eller etter.");
@@ -637,6 +746,7 @@ interface ControlInput {
   stored: readonly StoredKpiDay[];
   /** Before this day active visits and clicks were not whole; null = whole on every stored day. */
   clicksSince: string | null;
+  spikes?: SpikeDays;
   history: Map<string, HistoryDay>;
   gsc: ConsoleWeek[];
   bing: ConsoleWeek[];
@@ -693,14 +803,37 @@ export function computeControls(i: ControlInput): KpiControl[] {
         `Om natten (kl. 01–06) kommer ${pct(human)} av det en robot som aldri sover ville gitt.`,
     numbers: { besok: visits, gikk_videre: activeVisits, om_natten: sum((s) => s.humanNightVisits), natt_mot_robot: human === null ? null : Math.round(human * 100) / 100 },
   });
-  const active = nightRatio(sum((s) => s.activeNightVisits, withClicks), activeVisits);
+  // The visits the KPI counts: without the days with a spike.
+  const usual = withClicks.filter((d) => !i.spikes?.out.has(d.day));
+  const usualVisits = sum((s) => s.activeVisits, usual);
+  const active = nightRatio(sum((s) => s.activeNightVisits, usual), usualVisits);
   out.push({
     key: "aktive", label: "Aktive besøk er folk", status: active === null ? "se_paa" : active > NIGHT_MOSTLY_ROBOTS ? "feil" : active > NIGHT_SOME_ROBOTS ? "se_paa" : "ok",
     text: active === null
       ? "For få aktive besøk til å vurdere."
       : `${active > NIGHT_MOSTLY_ROBOTS ? "Også dette tallet er for det meste roboter. " : active > NIGHT_SOME_ROBOTS ? "Noen roboter er trolig med. " : ""}` +
         `Om natten (kl. 01–06) kommer ${pct(active)} av det en robot som aldri sover ville gitt.`,
-    numbers: { besok: activeVisits, om_natten: sum((s) => s.activeNightVisits, withClicks), natt_mot_robot: active === null ? null : Math.round(active * 100) / 100 },
+    numbers: { besok: usualVisits, om_natten: sum((s) => s.activeNightVisits, usual), natt_mot_robot: active === null ? null : Math.round(active * 100) / 100 },
+  });
+
+  const inPeriod = (set: ReadonlySet<string> | undefined) => withClicks.filter((d) => set?.has(d.day));
+  const [peaks, lasting, unjudged] = [inPeriod(i.spikes?.out), inPeriod(i.spikes?.lasting), inPeriod(i.spikes?.unjudged)];
+  const LIMIT = `minst ${SPIKE_MIN}, og over ${SPIKE_TIMES} ganger så mye som vanlig`;
+  const listed = (ds: StoredKpiDay[]) =>
+    ds.slice(-3).map((d) => `${fmtDay(d.day)} (${fmtCount(d.summary.clicks.confirmed)} klikk, ${fmtCount(d.summary.activeVisits)} aktive besøk)`).join(", ") +
+    (ds.length > 3 ? ` og ${fmtCount(ds.length - 3)} til` : "");
+  const spikeText = [
+    peaks.length ? `Brå topp (${LIMIT}): ${listed(peaks)}. Det ligner roboter som går gjennom sidene. ${peaks.length > 1 ? "Dagene" : "Dagen"} er holdt utenfor henvisninger, aktive besøk og søk uten treff.` : null,
+    lasting.length ? `Over grensen, og dagene rundt var også høye: ${listed(lasting)}. Dagene er regnet med, fordi det kan være ekte vekst. Er det roboter, er tallene for høye.` : null,
+    unjudged.length ? `${fmtCount(unjudged.length)} ${unjudged.length > 1 ? "dager" : "dag"} har for få dager før seg til å vurderes.` : null,
+  ].filter(Boolean).join(" ");
+  out.push({
+    key: "robottopper", label: "Ingen brå topper i klikk og besøk", status: spikeText || !withClicks.length ? "se_paa" : "ok",
+    text: !withClicks.length ? "Ingen dager å vurdere ennå." : spikeText || `Ingen dager har en brå topp (${LIMIT}).`,
+    numbers: {
+      dager: peaks.length, klikk: sum((s) => s.clicks.confirmed, peaks), aktive_besok: sum((s) => s.activeVisits, peaks), siste: peaks[peaks.length - 1]?.day ?? null,
+      varige_dager: lasting.length, ikke_vurdert: unjudged.length,
+    },
   });
 
   // 4. Our Google visits against Google's own clicks, for the newest week both have.
@@ -722,15 +855,17 @@ export function computeControls(i: ControlInput): KpiControl[] {
   const clicks = (pick: (c: KpiDaySummary["clicks"]) => number) => sum((s) => pick(s.clicks), withClicks);
   const stored = clicks((s) => s.stored);
   if (stored > 0) {
-    const confirmed = clicks((s) => s.confirmed);
+    const confirmed = sum((s) => s.clicks.confirmed, usual);
+    const onPeaks = sum((s) => s.clicks.confirmed, peaks);
     const repeated = clicks((s) => s.repeated);
-    const share = (confirmed + repeated) / stored;
+    const share = (confirmed + onPeaks + repeated) / stored;
     out.push({
       key: "klikk", label: "Klikk som kan bekreftes", status: share < 0.5 && stored >= 100 ? "se_paa" : "ok",
       text: `${fmtCount(confirmed)} av ${fmtCount(stored)} registrerte klikk er brukt. Resten: ${fmtCount(clicks((s) => s.robot))} fra roboter, ` +
-        `${fmtCount(clicks((s) => s.noPageView))} uten at noen hadde åpnet siden, ${fmtCount(clicks((s) => s.tooFast))} raskere enn et menneske klikker, ${fmtCount(repeated)} gjentatte.`,
+        `${fmtCount(clicks((s) => s.noPageView))} uten at noen hadde åpnet siden, ${fmtCount(clicks((s) => s.tooFast))} raskere enn et menneske klikker, ${fmtCount(repeated)} gjentatte` +
+        `${onPeaks ? `, ${fmtCount(onPeaks)} på dager med robottopp` : ""}.`,
       numbers: {
-        registrert: stored, bekreftet: confirmed, gjentatt: repeated, robot: clicks((s) => s.robot), uten_sidevisning: clicks((s) => s.noPageView),
+        registrert: stored, bekreftet: confirmed, robottopp: onPeaks, gjentatt: repeated, robot: clicks((s) => s.robot), uten_sidevisning: clicks((s) => s.noPageView),
         for_raskt: clicks((s) => s.tooFast), fra_ai_uten_sidevisning: clicks((s) => s.aiWithoutPageView),
       },
     });

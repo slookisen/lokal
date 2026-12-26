@@ -665,7 +665,7 @@
             if (k.value === null) return null;
             if (k.previous === null) return h("div", { class: "kpi-chg" }, k.comparison);
             const p = k.period;
-            const same = k.previous === k.value;
+            const same = k.previous === k.value && !k.change;
             const span = p.unit === "uker" ? (p.expected === 1 ? "uken før" : `de ${p.expected} ukene før`) : `de ${p.expected} dagene før`;
             const against = k.rhythm === "naa" ? k.comparison.toLowerCase() : short ? "" : "mot " + span + (long && !same ? ` (${fmt(k, k.previous)})` : "");
             const verdict = k.signal === "bedre" ? h("span", { class: "good" }, "▲ Bedre") : k.signal === "darligere" ? h("span", { class: "bad" }, "▼ Dårligere") : null;
@@ -675,7 +675,13 @@
                 verdict && !short ? " · " : null, verdict && short ? h("span", { class: "own" }, verdict) : verdict,
                 long && !verdict && !same && k.unit !== "plassering" && k.rhythm !== "naa" ? ". " + k.comparison + "." : null);
         }
-        const partly = (k) => (k.period && k.rhythm !== "naa" && k.period.measured < k.period.expected ? `Målt ${k.period.measured} av ${k.period.expected} ${k.period.unit}` : null);
+        const spikes = (n) => `${n} ${n > 1 ? "dager" : "dag"} med robottopp`;
+        const partly = (k) => [
+            k.period && k.rhythm !== "naa" && k.period.measured < k.period.expected ? `Målt ${k.period.measured} av ${k.period.expected} ${k.period.unit}` : null,
+            k.leftOut ? `Uten ${spikes(k.leftOut)}${k.leftOutBefore ? `, og ${k.leftOutBefore} i perioden før` : ""}` : k.leftOutBefore ? `Uten ${spikes(k.leftOutBefore)} i perioden før` : null,
+        ].filter(Boolean).join(" · ") || null;
+        /** Why a day in the chart has no number. */
+        const noNumber = (p) => (p && p.out ? "Robottopp, holdt utenfor" : "Ikke målt");
         const targetWord = (k) => (k.unit === "antall" && k.rhythm !== "naa" ? "Mål for 28 dager" : "Mål");
         function targetNode(k) {
             if (!k.target) return null;
@@ -739,7 +745,7 @@
         }
         /**
          * Line chart with crosshair, tooltip and arrow keys.
-         * o: {labels[], series[{label,color,values[]}], fmt, lo, hi, invert, marks[{i,title}], name, flat}
+         * o: {labels[], series[{label,color,values[]}], fmt, lo, hi, invert, marks[{i,title}], name, flat, gaps[]}
          */
         function lineChart(o) {
             const box = h("div", { class: "kpi-chart", tabindex: "0", role: "group", "aria-label": o.name + ". Bruk piltastene for å lese av tallene." });
@@ -776,7 +782,7 @@
                 cross.replaceChildren(svg("line", { x1: x(at), x2: x(at), y1: T, y2: H - B, stroke: "var(--text-dim)" }),
                     ...o.series.filter((s) => s.values[at] !== null).map((s) => svg("circle", { cx: x(at), cy: y(s.values[at]), r: 4, fill: s.color, stroke: "var(--surface)", "stroke-width": 2 })));
                 cross.setAttribute("visibility", "visible");
-                tip.replaceChildren(h("div", {}, o.long ? o.long[at] : o.labels[at]), ...o.series.map((s) => h("div", {}, h("b", {}, s.values[at] === null ? "Ikke målt" : o.fmt(s.values[at])), o.series.length > 1 ? " " + s.label : "")),
+                tip.replaceChildren(h("div", {}, o.long ? o.long[at] : o.labels[at]), ...o.series.map((s) => h("div", {}, h("b", {}, s.values[at] === null ? (o.gaps ? o.gaps[at] : "Ikke målt") : o.fmt(s.values[at])), o.series.length > 1 ? " " + s.label : "")),
                     ...(o.marks || []).filter((m) => m.i === at).map((m) => h("div", {}, "Satt i drift: " + m.title)));
                 tip.hidden = false;
                 const tw = tip.offsetWidth;
@@ -809,11 +815,11 @@
                 h("div", { class: "kpi-note", style: "margin:16px 0 0" }, k.rhythm === "uke" ? "Per uke" : "Per dag" , k.unit === "plassering" ? ", 1 er øverst i Google" : ""),
                 lineChart({
                     name: k.label, labels: pts.map((p) => day(p.t)), long: pts.map((p) => (k.rhythm === "uke" ? "Uken fra " : "") + day(p.t, true)),
-                    series: [{ label: k.label, color: "var(--series-1)", values: pts.map((p) => p.v) }], fmt: (v) => fmt(k, v), lo, hi, invert: k.unit === "plassering", marks,
+                    series: [{ label: k.label, color: "var(--series-1)", values: pts.map((p) => p.v) }], fmt: (v) => fmt(k, v), lo, hi, invert: k.unit === "plassering", marks, gaps: pts.map(noNumber),
                 }),
                 marks.length ? h("ol", { class: "kpi-note", style: "padding-left:18px" }, marks.map((m) => h("li", {}, "Satt i drift: " + m.title))) : null,
                 h("details", {}, h("summary", {}, "Vis som tabell"), h("div", { class: "kpi-scroll" }, table([{ label: word }, { label: k.label, num: true }],
-                    [...pts].reverse().map((p) => [day(p.t, true), p.v === null ? "Ikke målt" : fmt(k, p.v)])))));
+                    [...pts].reverse().map((p) => [day(p.t, true), p.v === null ? noNumber(p) : fmt(k, p.v)])))));
         }
         function table(cols, rows, hrefs, cls) {
             return h("table", { class: "kpi-table" + (cls ? " " + cls : "") },
@@ -835,8 +841,8 @@
             const none = k.value === null;
             return h("button", { class: "kpi-row", type: "button", onclick: () => openDetail(site, k.key) },
                 h("span", {}, k.label, k.quality === "anslag" ? h("span", { class: "kpi-tag", style: "margin-left:8px" }, "Anslag") : null, k.warning ? h("span", { class: "kpi-warn", style: "display:block" }, "! " + k.warning) : null),
-                h("span", { class: "v" + (none ? " none" : "") }, none ? "Ikke målt" : fmt(k, k.value)),
-                none ? h("span", { class: "kpi-chg" }, k.missing) : changeNode(k, false, short));
+                h("span", { class: "v" + (none ? " none" : "") }, none ? (k.period ? "Ingen tall" : "Ikke målt") : fmt(k, k.value)),
+                h("div", { class: "kpi-chg" }, none ? k.missing : changeNode(k, false, short), partly(k) ? h("div", {}, partly(k)) : null));
         }
         const sev = (i) => h("span", { class: "sev sev-" + i.severity }, SEVERITY[i.severity] || i.severity);
         function topFindings(s, n) {
