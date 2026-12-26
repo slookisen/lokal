@@ -33,7 +33,8 @@ import {
 } from "../services/stock-check-reminder";
 import { getSupplyGraphStaleDays } from "../services/supply-graph";
 import { portalShell, escapeHtml, portalWriteRefusedPage } from "./owner-portal";
-import { isCrossSiteWrite } from "../middleware/same-origin-write";
+import { isCrossSiteWrite, WRITE_GUARD_CONTACT_RFB, WRITE_GUARD_REFUSED_TITLE, writeGuardRefusedBody } from "../middleware/same-origin-write";
+import { smasideV2, smasiderV2 } from "./rfb-smasider-v2";
 
 const router = Router();
 
@@ -50,6 +51,11 @@ function noStore(res: Response): void {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
+}
+
+/** The page in the look that is on: the owner pages' shell, or the new one. */
+function shown(req: Request, title: string, body: string): string {
+  return smasiderV2(req) ? smasideV2({ title: `${title} — Rett fra Bonden`, robots: "noindex,nofollow" }, body) : portalShell(title, body);
 }
 
 function card(inner: string): string {
@@ -76,19 +82,19 @@ router.get(`${STOCK_CHECK_PATH}/:token`, stockCheckLimiter, (req: Request, res: 
   if (!isStockCheckEmailEnabled()) return res.status(404).send("Not found");
   noStore(res);
   const v = verifyStockCheckToken(String(req.params.token || ""));
-  if (v.state === "invalid") return res.status(400).send(portalShell("Ugyldig lenke", INVALID_HTML));
-  if (v.state === "expired") return res.status(410).send(portalShell("Lenken har gått ut", EXPIRED_HTML));
+  if (v.state === "invalid") return res.status(400).send(shown(req, "Ugyldig lenke", INVALID_HTML));
+  if (v.state === "expired") return res.status(410).send(shown(req, "Lenken har gått ut", EXPIRED_HTML));
   if (!stockCheckAllowlisted(v.agent_id)) return res.status(404).send("Not found");
   // Read-only: lists what a POST would write, writes nothing.
   const now = new Date();
   const items = stockCheckConfirmableItems(v.agent_id, v.product_ids, { now });
   if (items.length === 0) {
-    return res.status(200).send(portalShell("Ingen varer å bekrefte", card(
+    return res.status(200).send(shown(req, "Ingen varer å bekrefte", card(
       `<h1>Ingen varer å bekrefte</h1><p>Varene i e-posten er allerede bekreftet, eller de kan ikke bekreftes herfra lenger.</p>${portalLink(v.agent_id)}`,
     )));
   }
   const days = getSupplyGraphStaleDays();
-  return res.status(200).send(portalShell("Bekreft lagerstatus", card(
+  return res.status(200).send(shown(req, "Bekreft lagerstatus", card(
     `<h1>Bekreft at varene fortsatt er på lager</h1>
 <p>${escapeHtml(v.producer_name)}: når du trykker «Bekreft», står ${items.length === 1 ? "denne varen" : `disse ${items.length} varene`} som på lager i ${days} nye dager, og kundene kan bestille ${items.length === 1 ? "den" : "dem"}.</p>
 ${itemList(items, true, now)}
@@ -103,23 +109,26 @@ router.post(`${STOCK_CHECK_PATH}/:token`, stockCheckLimiter, express.urlencoded(
   noStore(res);
   if (isCrossSiteWrite(req, `${STOCK_CHECK_PATH}/:token`)) {
     // Back to the link's own page (GET — writes nothing), which the token holder came from.
-    return res.status(403).send(portalWriteRefusedPage(`${STOCK_CHECK_PATH}/${encodeURIComponent(String(req.params.token || ""))}`));
+    const back = `${STOCK_CHECK_PATH}/${encodeURIComponent(String(req.params.token || ""))}`;
+    return res.status(403).send(smasiderV2(req)
+      ? shown(req, WRITE_GUARD_REFUSED_TITLE, writeGuardRefusedBody({ contact: WRITE_GUARD_CONTACT_RFB, backHref: back, backLabel: "Tilbake til eierportalen" }))
+      : portalWriteRefusedPage(back));
   }
   const v = verifyStockCheckToken(String(req.params.token || ""));
-  if (v.state === "invalid") return res.status(400).send(portalShell("Ugyldig lenke", INVALID_HTML));
-  if (v.state === "expired") return res.status(410).send(portalShell("Lenken har gått ut", EXPIRED_HTML));
+  if (v.state === "invalid") return res.status(400).send(shown(req, "Ugyldig lenke", INVALID_HTML));
+  if (v.state === "expired") return res.status(410).send(shown(req, "Lenken har gått ut", EXPIRED_HTML));
   if (!stockCheckAllowlisted(v.agent_id)) return res.status(404).send("Not found");
   try {
     const now = new Date();
     const r = confirmStockCheckItems(v.agent_id, v.product_ids, { now, via: "link" });
     if (r.confirmed.length > 0) markStockCheckConfirmed(v.notice_id, r.confirmed.length, { now });
     if (r.confirmed.length === 0) {
-      return res.status(200).send(portalShell("Ingen varer å bekrefte", card(
+      return res.status(200).send(shown(req, "Ingen varer å bekrefte", card(
         `<h1>Ingen varer å bekrefte</h1><p>Varene i e-posten er allerede bekreftet, eller de kan ikke bekreftes herfra lenger.</p>${portalLink(v.agent_id)}`,
       )));
     }
     const until = formatStockCheckDate(new Date(now.getTime() + getSupplyGraphStaleDays() * 86_400_000).toISOString());
-    return res.status(200).send(portalShell("Varene er bekreftet", card(
+    return res.status(200).send(shown(req, "Varene er bekreftet", card(
       `<h1>Takk! Varene er bekreftet på lager</h1>
 <p>${r.confirmed.length === 1 ? "Denne varen" : `Disse ${r.confirmed.length} varene`} kan bestilles til ${escapeHtml(until)}:</p>
 ${itemList(r.confirmed, false, now)}
@@ -127,7 +136,7 @@ ${portalLink(v.agent_id)}`,
     )));
   } catch (err) {
     console.error("[stock-check] confirm failed:", err instanceof Error ? err.message : "error");
-    return res.status(500).send(portalShell("Noe gikk galt", card(`<h1>Noe gikk galt</h1><p>Ingenting ble lagret. Prøv igjen senere.</p>`)));
+    return res.status(500).send(shown(req, "Noe gikk galt", card(`<h1>Noe gikk galt</h1><p>Ingenting ble lagret. Prøv igjen senere.</p>`)));
   }
 });
 

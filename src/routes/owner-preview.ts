@@ -29,6 +29,7 @@ import { slugify } from "../utils/slug";
 import { OWNER_FEATURE_GROUPS, ownerFeatureRegistryFor, ownerFeatureStatus } from "../owner-features/registry";
 import { resolveOwnerFeatures } from "../owner-features/resolve";
 import { formatOwnerFeatureValue } from "../owner-features/page";
+import { smasideV2, smasiderV2 } from "./rfb-smasider-v2";
 
 export const OWNER_PREVIEW_FLAG = "OWNER_PREVIEW_LINKS_ENABLED";
 export const OWNER_PREVIEW_PURPOSE = "owner-preview-v1";
@@ -197,7 +198,8 @@ function esc(s: unknown): string {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-function page(title: string, body: string): string {
+function page(req: Request, title: string, body: string): string {
+  if (smasiderV2(req)) return smasideV2({ title, robots: "noindex" }, body);
   return `<!doctype html><html lang="nb"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><title>${esc(title)}</title>
 <style>body{margin:0;background:#FEFAE0;color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;line-height:1.6}
@@ -214,7 +216,7 @@ function send(res: Response, status: number, html: string): void {
   res.status(status).type("html").send(html);
 }
 
-const GONE = page("Lenken gjelder ikke lenger", `<h1>Lenken gjelder ikke lenger</h1><p>Forhåndsvisningen er ikke tilgjengelig. Skriv til <a href="mailto:kontakt@rettfrabonden.com">kontakt@rettfrabonden.com</a>, så hjelper vi deg.</p>`);
+const gone = (req: Request): string => page(req, "Lenken gjelder ikke lenger", `<h1>Lenken gjelder ikke lenger</h1><p>Forhåndsvisningen er ikke tilgjengelig. Skriv til <a href="mailto:kontakt@rettfrabonden.com">kontakt@rettfrabonden.com</a>, så hjelper vi deg.</p>`);
 
 function currentChoicesHtml(agentId: string): string {
   const resolved = resolveOwnerFeatures("rfb", agentId, { db: resolveDb() });
@@ -239,18 +241,18 @@ router.get("/forhandsvis/:token", previewLimiter, (req: Request, res: Response) 
   if (!ownerPreviewEnabled()) return void res.status(404).send("Not found");
   const verdict = verifyOwnerPreviewToken(String(req.params.token || ""));
   if (verdict.status === "invalid") {
-    return send(res, 404, page("Ugyldig lenke", `<h1>Ugyldig lenke</h1><p>Lenken er ikke gyldig.</p>`));
+    return send(res, 404, page(req, "Ugyldig lenke", `<h1>Ugyldig lenke</h1><p>Lenken er ikke gyldig.</p>`));
   }
   if (verdict.status === "expired") {
-    return send(res, 410, page("Lenken er utløpt", `<h1>Lenken er utløpt</h1><p>Denne forhåndsvisningen er ikke lenger gyldig. Skriv til <a href="mailto:kontakt@rettfrabonden.com">kontakt@rettfrabonden.com</a>, så sender vi en ny.</p>`));
+    return send(res, 410, page(req, "Lenken er utløpt", `<h1>Lenken er utløpt</h1><p>Denne forhåndsvisningen er ikke lenger gyldig. Skriv til <a href="mailto:kontakt@rettfrabonden.com">kontakt@rettfrabonden.com</a>, så sender vi en ny.</p>`));
   }
   let facts: AgentFacts;
   try {
     facts = readAgentFacts(resolveDb(), verdict.agentId);
   } catch {
-    return send(res, 500, page("Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
+    return send(res, 500, page(req, "Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
   }
-  if (facts.state !== "ok") return send(res, 410, GONE);
+  if (facts.state !== "ok") return send(res, 410, gone(req));
 
   const profileHref = `/produsent/${encodeURIComponent(slugify(facts.name))}`;
   const claimHref = `/selger?agent=${encodeURIComponent(verdict.agentId)}`;
@@ -258,12 +260,13 @@ router.get("/forhandsvis/:token", previewLimiter, (req: Request, res: Response) 
   try {
     choices = currentChoicesHtml(verdict.agentId);
   } catch {
-    return send(res, 500, page("Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
+    return send(res, 500, page(req, "Feil", `<h1>Noe gikk galt</h1><p>Prøv igjen senere.</p>`));
   }
   return send(
     res,
     200,
     page(
+      req,
       `Forhåndsvisning – ${facts.name}`,
       `<h1>${esc(facts.name)}</h1>
 <p><a href="${esc(profileHref)}">Se profilen din slik den vises offentlig</a></p>

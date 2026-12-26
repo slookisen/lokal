@@ -32,6 +32,7 @@ import type { Application } from "express";
 import { getDb } from "../database/init";
 import { verifyOwnerSession, ownerSessionAllows } from "./owner-portal";
 import { shell } from "./seo";
+import { smasideInShell, smasideMain, smasiderV2 } from "./rfb-smasider-v2";
 import {
   assertPaymentsKeyAllowed,
   paymentsLivemode,
@@ -204,7 +205,13 @@ router.get("/eier/:agentId/betaling/fornye", async (req: Request, res: Response)
 
 const RETURN_CSS = `.pay-wrap{max-width:640px;margin:48px auto;padding:0 16px;} .pay-wrap h1{font-size:1.6rem;margin-bottom:12px;} .pay-wrap p{margin:10px 0;line-height:1.55;}`;
 
-router.get("/betaling/takk", (_req: Request, res: Response) => {
+/** The page's words in the look that is on. */
+const returnPage = (req: Request, title: string, description: string, body: string): string =>
+  smasiderV2(req)
+    ? shell(title, description, smasideMain(body), { robots: "noindex, nofollow", ...smasideInShell() })
+    : shell(title, description, body, { robots: "noindex, nofollow", extraCss: RETURN_CSS });
+
+router.get("/betaling/takk", (req: Request, res: Response) => {
   const body = `<main class="pay-wrap">
     <h1>Takk for betalingen</h1>
     <p>Når Stripe har bekreftet betalingen, får produsenten bestillingen din.</p>
@@ -212,10 +219,10 @@ router.get("/betaling/takk", (_req: Request, res: Response) => {
     <p>Produsenten er selger og mottar betalingen direkte. Les mer i <a href="/kjopsvilkar">kjøpsvilkårene</a>.</p>
   </main>`;
   res.set("Cache-Control", "no-store");
-  res.send(shell("Takk for betalingen", "Betalingen er registrert hos Stripe.", body, { robots: "noindex, nofollow", extraCss: RETURN_CSS }));
+  res.send(returnPage(req, "Takk for betalingen", "Betalingen er registrert hos Stripe.", body));
 });
 
-router.get("/betaling/avbrutt", (_req: Request, res: Response) => {
+router.get("/betaling/avbrutt", (req: Request, res: Response) => {
   const body = `<main class="pay-wrap">
     <h1>Betalingen ble ikke fullført</h1>
     <p>Du kan betale med lenken du fikk så lenge den gjelder (${checkoutMinutes()} minutter fra du sendte bestillingen).</p>
@@ -223,7 +230,7 @@ router.get("/betaling/avbrutt", (_req: Request, res: Response) => {
     <p>Vil du ikke ha varene likevel, kontakter du produsenten. Les mer i <a href="/kjopsvilkar">kjøpsvilkårene</a>.</p>
   </main>`;
   res.set("Cache-Control", "no-store");
-  res.send(shell("Betalingen ble ikke fullført", "Betalingen ble ikke fullført.", body, { robots: "noindex, nofollow", extraCss: RETURN_CSS }));
+  res.send(returnPage(req, "Betalingen ble ikke fullført", "Betalingen ble ikke fullført.", body));
 });
 
 // ── Connect webhook ──────────────────────────────────────────────────

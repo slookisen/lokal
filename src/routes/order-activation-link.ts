@@ -28,6 +28,7 @@
 import { Router, Request, Response } from "express";
 import { getDb } from "../database/init";
 import { ORDER_ACTIVATION_PATH, ORDER_ACTIVATION_CLAIMED_VIA } from "../services/order-activation-link";
+import { smasideV2, smasiderV2 } from "./rfb-smasider-v2";
 
 // ─── Admin ──────────────────────────────────────────────────────────────────
 
@@ -135,17 +136,17 @@ function shell(title: string, body: string): string {
 </html>`;
 }
 
-function sendPage(res: Response, status: number, title: string, body: string): void {
+function sendPage(req: Request, res: Response, status: number, title: string, body: string): void {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("X-Robots-Tag", "noindex, nofollow");
-  res.status(status).type("html").send(shell(title, body));
+  res.status(status).type("html").send(smasiderV2(req) ? smasideV2({ title: `${title} — Rett fra Bonden`, robots: "noindex,nofollow" }, body) : shell(title, body));
 }
 
 // Both routes always answer 410 with the same retirement page. No token is
 // read, no cookie is set, no DB row is written.
-function retiredPage(_req: Request, res: Response): void {
-  sendPage(res, 410, "Lenken er erstattet", `<div class="ep-card">
+function retiredPage(req: Request, res: Response): void {
+  sendPage(req, res, 410, "Lenken er erstattet", `<div class="ep-card">
       <h1>Lenken er erstattet</h1>
       <p>Aktiveringslenker for bestillinger brukes ikke lenger.</p>
       <p>Er du produsent, kan du ta over profilen din og slå på bestillinger via eierportalen.</p>

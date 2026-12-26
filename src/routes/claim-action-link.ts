@@ -67,6 +67,7 @@ import { requestMoreConfirmation } from "../services/claim-request-more";
 import { redeemClaimMergeApproveLink, runClaimMergeApprove } from "../services/claim-merge-approve";
 import { maskEmail } from "../services/gardssalg-claim";
 import { tokenLogLabel } from "../utils/log-label";
+import { smasideV2, smasiderV2 } from "./rfb-smasider-v2";
 
 // ─── Admin ──────────────────────────────────────────────────────────────────
 
@@ -199,7 +200,7 @@ function sendPage(res: Response, status: number, title: string, body: string): v
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("X-Robots-Tag", "noindex");
-  res.status(status).type("html").send(shell(title, body));
+  res.status(status).type("html").send(smasiderV2(res.req) ? smasideV2({ title: `${title} — Rett fra Bonden`, robots: "noindex,nofollow" }, body) : shell(title, body));
 }
 
 function notFound(res: Response): void {

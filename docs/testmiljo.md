@@ -212,6 +212,15 @@ produsentene som lys på kartet ved siden av. Tallet på lyset er tallet i lista
   en gård: treffene lyser, og den du velger, vises på nært hold. Eierens egne sider bak innloggingen er som før.
 - En adresse som ikke finnes, for eksempel `/produsent/finnes-ikke`.
 
+### Småsidene fra e-post, og vilkårene
+
+`RFB_SMASIDER_V2_ENABLED=1` står i `testmiljo.env` (bare norsk). Sett 0 for å se sidene som før.
+- `/vilkar`: de samme vilkårene med landet bak overskriften og en liste over delene. Den engelske teksten står nederst.
+- Avmelding, «Bekreft lagerstatus», forhåndsvisningen til en gård, svaret på et eierkrav og sidene etter en betaling:
+  ett bilde og et kort med de samme ordene. Lenkene med gyldig nøkkel står i e-postene på `/testmiljo`. Uten nøkkel ser
+  du siden for en ugyldig lenke, for eksempel `/rapport-avmeld/feil`. Noen av dem har sin egen bryter, som er av her:
+  `OUTREACH_UNSUBSCRIBE_ENABLED`, `STOCK_CHECK_EMAIL_ENABLED`, `OWNER_PREVIEW_LINKS_ENABLED` og `PAYMENTS_ENABLED`.
+
 ### Den nye toppen på siden for produsenter
 
 `RFB_FOR_PRODUSENTER_V2_ENABLED=1` står i `testmiljo.env`, så

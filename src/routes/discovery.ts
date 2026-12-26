@@ -30,6 +30,7 @@ import { FRONT_PAGE_FAQ_ANCHOR } from "./front-page-faq";
 import { isRfbForsideV2Enabled } from "./rfb-forside-v2";
 import { rfbProducerLlmsSection } from "../services/produsent-ai-flater";
 import { guideLlmsLines } from "./produsentguider";
+import { smasiderV2, vilkarV2 } from "./rfb-smasider-v2";
 
 /** ONE catalog number for every RFB discovery document (services/honest-count.ts); falls back to the list the handler already holds. */
 function rfbCatalogCount(fallback: number): number {
@@ -964,39 +965,8 @@ router.get(["/privacy", "/privacy-policy"], (_req: Request, res: Response) => {
 // Accessible at /terms, /terms-of-service, and /vilkar (Norwegian).
 // ═══════════════════════════════════════════════════════════════
 
-router.get(["/terms", "/terms-of-service", "/tos", "/vilkar"], (_req: Request, res: Response) => {
-  res.header("Content-Type", "text/html; charset=utf-8");
-  res.header("Cache-Control", "public, max-age=3600");
-  res.send(`<!DOCTYPE html>
-<html lang="no">
-<head>
-<meta charset="utf-8">
-<title>Vilkår / Terms of Service — ${getConfig().display_name}</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Terms of Service for ${getConfig().display_name} (rettfrabonden.com) — A2A marketplace for local food in Norway.">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="icon" href="/favicon.ico" sizes="any">
-<link rel="icon" href="/favicon-192.png" sizes="192x192" type="image/png">
-<link rel="icon" href="/favicon-512.png" sizes="512x512" type="image/png">
-<link rel="manifest" href="/manifest.json">
-<meta name="theme-color" content="#2D5016">
-<script>if('serviceWorker' in navigator&&!/finn-tannlege\.com|opplevagent\.no/.test(location.hostname)){window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){});});}</script>
-<script defer src="/install-prompt.js"></script>
-<style>
-  body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; line-height: 1.6; }
-  h1 { border-bottom: 2px solid #2d5016; padding-bottom: 0.3rem; }
-  h2 { color: #2d5016; margin-top: 2rem; }
-  code { background: #f4f4f4; padding: 0.1em 0.3em; border-radius: 3px; }
-  .lang-switch { text-align: right; margin-bottom: 1rem; font-size: 0.9rem; }
-  .lang-switch a { color: #2d5016; }
-  footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #ddd; font-size: 0.85rem; color: #666; }
-  footer .company-line { margin-top: 0.4rem; }
-</style>
-</head>
-<body>
-<div class="lang-switch"><a href="#en">English</a></div>
-
-<h1>Vilkår for bruk</h1>
+/** The Norwegian and the English part, each with its own heading. */
+const termsNorwegian = (): string => `<h1>Vilkår for bruk</h1>
 <p><strong>Sist oppdatert:</strong> 9. oktober 2026</p>
 
 <p>Velkommen til ${getConfig().display_name} (rettfrabonden.com). Disse vilkårene gjelder for alle som bruker
@@ -1052,11 +1022,9 @@ endring regnes som aksept.</p>
 
 <h2>9. Kontakt</h2>
 <p>E-post: <a href="mailto:kontakt@${getConfig().domain}">kontakt@${getConfig().domain}</a><br>
-${companyOperatorSentence("nb")}</p>
+${companyOperatorSentence("nb")}</p>`;
 
-<hr>
-
-<h1 id="en">Terms of Service</h1>
+const termsEnglish = (): string => `<h1 id="en">Terms of Service</h1>
 <p><strong>Last updated:</strong> 9 October 2026</p>
 
 <p>Welcome to ${getConfig().display_name} (rettfrabonden.com). These terms apply to everyone who uses the
@@ -1111,7 +1079,48 @@ changes counts as acceptance.</p>
 
 <h2>9. Contact</h2>
 <p>Email: <a href="mailto:kontakt@${getConfig().domain}">kontakt@${getConfig().domain}</a><br>
-${companyOperatorSentence("en")}</p>
+${companyOperatorSentence("en")}</p>`;
+
+router.get(["/terms", "/terms-of-service", "/tos", "/vilkar"], (req: Request, res: Response) => {
+  res.header("Content-Type", "text/html; charset=utf-8");
+  res.header("Cache-Control", "public, max-age=3600");
+  const title = `Vilkår / Terms of Service — ${getConfig().display_name}`;
+  const description = `Terms of Service for ${getConfig().display_name} (rettfrabonden.com) — A2A marketplace for local food in Norway.`;
+  if (smasiderV2(req)) return res.send(vilkarV2({ title, description }, termsNorwegian(), termsEnglish()));
+  res.send(`<!DOCTYPE html>
+<html lang="no">
+<head>
+<meta charset="utf-8">
+<title>${title}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="${description}">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/favicon-192.png" sizes="192x192" type="image/png">
+<link rel="icon" href="/favicon-512.png" sizes="512x512" type="image/png">
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#2D5016">
+<script>if('serviceWorker' in navigator&&!/finn-tannlege\.com|opplevagent\.no/.test(location.hostname)){window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){});});}</script>
+<script defer src="/install-prompt.js"></script>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; line-height: 1.6; }
+  h1 { border-bottom: 2px solid #2d5016; padding-bottom: 0.3rem; }
+  h2 { color: #2d5016; margin-top: 2rem; }
+  code { background: #f4f4f4; padding: 0.1em 0.3em; border-radius: 3px; }
+  .lang-switch { text-align: right; margin-bottom: 1rem; font-size: 0.9rem; }
+  .lang-switch a { color: #2d5016; }
+  footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #ddd; font-size: 0.85rem; color: #666; }
+  footer .company-line { margin-top: 0.4rem; }
+</style>
+</head>
+<body>
+<div class="lang-switch"><a href="#en">English</a></div>
+
+${termsNorwegian()}
+
+<hr>
+
+${termsEnglish()}
 
 <footer>
   ${getConfig().display_name} · <a href="/">rettfrabonden.com</a> ·
