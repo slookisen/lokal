@@ -22,8 +22,13 @@
  *       and the awaited settle); an unverified client with an AI-reader UA
  *       is blocked
  *   Y   S-A6b Retry-After for a trap-blocked client = remaining block time
+ *   N   daily counter of withheld reveals (dev-request
+ *       2026-12-26-epostvern-teller-for-avviste-visninger): every reason per
+ *       day and host, writes add up, switch off counts nothing, a failed
+ *       write is kept and shown, 90-day prune, admin read (403, window, no
+ *       IP or ids)
  *
- * No DB, no HTTP. Standalone: npx tsx src/services/email-reveal-guard.test.ts
+ * S–Y: no DB, no HTTP; N uses its own in-memory DB and a local server. Standalone: npx tsx src/services/email-reveal-guard.test.ts
  * Wired into tests/test.ts via runEmailRevealGuardTests().
  */
 
@@ -43,6 +48,12 @@ import {
   revealEmailFor,
   __resetEmailRevealGuardForTesting,
 } from "./email-reveal-guard";
+import Database from "better-sqlite3";
+import express from "express";
+import type { AddressInfo } from "net";
+import { __initSchemaForTesting } from "../database/init";
+import { createEmailRevealWithheldStore } from "./email-reveal-withheld-store";
+import adminEmailRevealWithheldRoutes from "../routes/admin-email-reveal-withheld";
 
 export interface TestSummary {
   passed: number;
@@ -63,7 +74,7 @@ export async function runEmailRevealGuardTests(opts: { log?: boolean } = {}): Pr
     ok(JSON.stringify(actual) === JSON.stringify(expected), `${label} (expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)})`);
   const sorted = (s: ReadonlySet<string> | null) => (s === null ? null : [...s].sort());
 
-  const envKeys = ["EMAIL_REVEAL_GUARD_DENTAL", "EMAIL_REVEAL_GUARD_RFB", "EMAIL_REVEAL_GUARD_EXPERIENCES", "EMAIL_REVEAL_PER_IP_PER_HOUR"];
+  const envKeys = ["EMAIL_REVEAL_GUARD_DENTAL", "EMAIL_REVEAL_GUARD_RFB", "EMAIL_REVEAL_GUARD_EXPERIENCES", "EMAIL_REVEAL_PER_IP_PER_HOUR", "ADMIN_KEY", "ANALYTICS_ADMIN_KEY"];
   const prevEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
 
   try {
@@ -363,6 +374,131 @@ export async function runEmailRevealGuardTests(opts: { log?: boolean } = {}): Pr
       eq(emailRevealTrapRetryAfterSeconds(req(""), "dental"), null, "Y7: no IP -> null");
       eq(emailRevealTrapRetryAfterSeconds(req("192.0.2.50"), "rfb"), null, "Y8: other host -> null");
       delete process.env.EMAIL_REVEAL_GUARD_DENTAL;
+    }
+
+    // ── N: daily counter and admin read ──────────────────────────────────
+    {
+      const db = new Database(":memory:");
+      __initSchemaForTesting(db);
+      const DAY = 86_400_000;
+      // The route's window ends today, so the clock is built from the real date.
+      const midnight = Math.floor(Date.now() / DAY) * DAY;
+      const day = (ago: number) => new Date(midnight - ago * DAY).toISOString().slice(0, 10);
+      let now = midnight - 1; // the last ms of yesterday
+      let dbDown = false;
+      const counter = createEmailRevealWithheldStore({
+        getDb: () => { if (dbDown) throw new Error("db down"); return db; },
+        now: () => now,
+        flushEveryMs: null,
+      });
+      __resetEmailRevealGuardForTesting({ now: clock, log: () => {}, withheld: counter });
+      const req = (ip: string | undefined, ua = "Mozilla/5.0") => ({ ip, headers: { "user-agent": ua } }) as any;
+      const stored = () => db.prepare("SELECT * FROM email_reveal_withheld_daily ORDER BY day, host, reason").all();
+      const row = (d: string, host: string, reason: string, requests: number, emails_withheld: number) => ({ day: d, host, reason, requests, emails_withheld });
+
+      delete process.env.EMAIL_REVEAL_GUARD_DENTAL;
+      delete process.env.EMAIL_REVEAL_GUARD_RFB;
+      delete process.env.EMAIL_REVEAL_GUARD_EXPERIENCES;
+      process.env.EMAIL_REVEAL_PER_IP_PER_HOUR = "1";
+      eq(revealEmailFor(req("192.0.2.60", "CCBot/2.0"), "dental", ["secret-a", "secret-b"]), null, "N1: switch off -> null, as before");
+      eq(revealEmailFor(req(""), "dental", ["secret-a"]), null, "N2: ... also without an IP");
+      eq([counter.writerStats().pending_requests, counter.read(day(1), day(0))], [0, []], "N3: switch off -> nothing counted");
+
+      process.env.EMAIL_REVEAL_GUARD_DENTAL = "on";
+      process.env.EMAIL_REVEAL_GUARD_RFB = "on";
+      eq(sorted(revealEmailFor(req("192.0.2.61"), "dental", ["secret-a", "secret-b", "secret-c"])), ["secret-a"], "N4: the answer is unchanged by the counting");
+      revealEmailFor(req("192.0.2.61"), "dental", ["secret-a"]); // nothing withheld
+      eq(stored(), [], "N5: the request path does not write the DB");
+      now = midnight; // the next UTC day
+      revealEmailFor(req("192.0.2.62", "CCBot/2.0"), "dental", ["secret-a", "secret-b"]);
+      revealEmailFor(req(""), "rfb", ["secret-a"]);
+      recordEmailRevealTrapHit(req("192.0.2.63"), "rfb");
+      revealEmailFor(req("192.0.2.63"), "rfb", ["secret-a", "secret-b"]);
+      counter.flush();
+      eq(stored(), [
+        row(day(1), "dental", "limit", 1, 2),
+        row(day(0), "dental", "ccbot", 1, 2),
+        row(day(0), "rfb", "no_ip", 1, 1),
+        row(day(0), "rfb", "trap_blocked", 1, 2),
+      ], "N6: all four reasons, on the event's day (not the write's) and host");
+
+      revealEmailFor(req("192.0.2.64", "CCBot/2.0"), "dental", ["secret-a", "secret-b", "secret-c"]);
+      counter.flush();
+      counter.flush();
+      eq(stored()[1], row(day(0), "dental", "ccbot", 2, 5), "N7: two writes add up, an empty one adds nothing");
+
+      dbDown = true;
+      let threw = false;
+      let answer: string[] | null = null;
+      try { answer = sorted(revealEmailFor(req("192.0.2.65", "CCBot/2.0"), "dental", ["secret-a"])); counter.flush(); } catch { threw = true; }
+      const down = counter.writerStats();
+      eq([threw, answer, down.errors, down.pending_requests, down.pending_emails_withheld, down.last_error_at],
+        [false, [], 1, 1, 1, new Date(now).toISOString()], "N8: DB failure -> no error in the request; shown in the writer status, counts kept");
+      dbDown = false;
+      db.exec("CREATE TRIGGER fail_rfb BEFORE INSERT ON email_reveal_withheld_daily WHEN NEW.host = 'rfb' BEGIN SELECT RAISE(ABORT, 'no'); END");
+      revealEmailFor(req(""), "rfb", ["secret-a"]);
+      counter.flush();
+      eq([stored()[1], counter.writerStats().errors, counter.writerStats().pending_requests], [row(day(0), "dental", "ccbot", 2, 5), 2, 2], "N9: a failing statement rolls the whole write back");
+      db.exec("DROP TRIGGER fail_rfb");
+      counter.flush();
+      eq([stored()[1], stored()[2], counter.writerStats().pending_requests],
+        [row(day(0), "dental", "ccbot", 3, 6), row(day(0), "rfb", "no_ip", 2, 2), 0], "N10: the next write adds the kept counts exactly once");
+
+      const ins = db.prepare("INSERT INTO email_reveal_withheld_daily VALUES (?, 'dental', 'limit', 1, 1)");
+      ins.run(day(90));
+      ins.run(day(91));
+      now = midnight + 3_600_000;
+      counter.flush();
+      eq((db.prepare("SELECT day FROM email_reveal_withheld_daily WHERE day < ? ORDER BY day").all(day(1)) as any[]).map((r) => r.day), [day(90)], "N11: rows older than 90 days are deleted");
+
+      // admin read, with one count still in memory
+      now = midnight;
+      revealEmailFor(req("192.0.2.66", "CCBot/2.0"), "dental", ["secret-a"]);
+      process.env.ADMIN_KEY = "test-key";
+      delete process.env.ANALYTICS_ADMIN_KEY;
+      delete process.env.EMAIL_REVEAL_GUARD_RFB;
+      const app = express();
+      app.use("/admin/email-reveal", adminEmailRevealWithheldRoutes);
+      const server = app.listen(0, "127.0.0.1");
+      await new Promise<void>((resolve) => server.once("listening", () => resolve()));
+      try {
+        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/admin/email-reveal/withheld`;
+        const get = async (query = "", key: string | null = "test-key") => {
+          const r = await fetch(url + query, { headers: key === null ? {} : { "x-admin-key": key } });
+          return { status: r.status, cache: r.headers.get("cache-control"), text: await r.text() };
+        };
+        eq([(await get("", null)).status, (await get("", "wrong")).status], [403, 403], "N12: no or wrong key -> 403");
+        const res = await get();
+        const body = JSON.parse(res.text);
+        eq([res.status, res.cache, body.days, body.from, body.to], [200, "no-store", 7, day(6), day(0)], "N13: default window of 7 days including today, no-store");
+        eq(body.switches, { dental: true, rfb: false, experiences: false }, "N14: switch status per host");
+        eq(body.rows, [
+          row(day(1), "dental", "limit", 1, 2),
+          row(day(0), "dental", "ccbot", 4, 7),
+          row(day(0), "rfb", "no_ip", 2, 2),
+          row(day(0), "rfb", "trap_blocked", 1, 2),
+        ], "N15: stored rows plus the counts not yet written, once");
+        eq([body.totals, body.by_host.dental.requests, body.by_host.rfb.by_reason.no_ip, body.by_host.experiences.requests, body.by_reason.limit],
+          [{ requests: 8, emails_withheld: 13 }, 5, { requests: 2, emails_withheld: 2 }, 0, { requests: 1, emails_withheld: 2 }], "N16: sums per host and reason");
+        eq([body.writer.pending_requests, body.writer.errors], [1, 2], "N17: writer status");
+        ok(!res.text.includes("192.0.2.") && !res.text.includes("secret-") && !res.text.includes("@") && !res.text.includes("Mozilla"),
+          "N18: no IP, profile id, e-mail or User-Agent in the answer");
+        const one = JSON.parse((await get("?days=1")).text);
+        eq([one.from, one.totals.requests], [day(0), 7], "N19: days=1 is today only");
+        eq((await get("?days=90")).status, 200, "N20: days=90 is accepted");
+        for (const q of ["?days=0", "?days=91", "?days=1.5", "?days=abc", "?days=", "?days=-1", "?days=1&days=2"]) {
+          eq((await get(q)).status, 400, `N21: ${q} -> 400`);
+        }
+        dbDown = true;
+        const failedRead = await get();
+        eq([failedRead.status, JSON.parse(failedRead.text)], [500, { error: "withheld read failed" }], "N22: DB read failure -> 500, generic error");
+        delete process.env.ADMIN_KEY;
+        eq((await get()).status, 503, "N23: no key configured -> 503");
+      } finally {
+        server.closeAllConnections?.();
+        server.close();
+        db.close();
+      }
     }
   } catch (err: any) {
     failed++;

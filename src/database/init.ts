@@ -7304,6 +7304,25 @@ function initSchema(db: Database.Database): void {
     }
   }
 
+  // dev-request 2026-12-26-epostvern-teller-for-avviste-visninger: answers
+  // with an e-mail held back by the e-mail guard, per UTC day, host and reason
+  // (services/email-reveal-withheld-store.ts). Counts only: no IP, no id.
+  // day is YYYY-MM-DD; 90-day retention, pruned by the writer.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS email_reveal_withheld_daily (
+        day TEXT NOT NULL,
+        host TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        requests INTEGER NOT NULL,
+        emails_withheld INTEGER NOT NULL,
+        PRIMARY KEY (day, host, reason)
+      );
+    `);
+  } catch (err) {
+    console.error("Migration email_reveal_withheld_daily failed:", err);
+  }
+
   // ─── dev-request 2026-09-09-outreach-profilkvalitet: agents-city-backfill ──
   // columns (services/agents-city-backfill.ts). `agents.city` itself already
   // exists (base CREATE TABLE above) — these three columns are the SAME
