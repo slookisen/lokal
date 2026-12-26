@@ -224,8 +224,9 @@ produsentene som lys på kartet ved siden av. Tallet på lyset er tallet i lista
 ### Handlelista og kjøperens ordreside
 
 `RFB_HANDEL_V2_ENABLED=1` står i `testmiljo.env`. Sett 0 for å se sidene som før.
-- `HANDLELISTE_ENABLED=1` slår på `/handleliste`. Velg varer, send bestillingen, og åpne lenken i kvitteringen på
-  `/testmiljo`. Ordene, knappene og det de gjør, er de samme. Sett `ORDER_MESSAGES_ENABLED=1` for å se meldingene.
+- `HANDLELISTE_ENABLED=1` slår på `/handleliste`. Ordene, knappene og det de gjør, er de samme.
+- Ordresiden `/ordre/…`: sett også `ORDER_BUYER_RECEIPTS_ENABLED=1`, send en bestilling fra handlelista, og åpne lenken i
+  kvitteringen på `/testmiljo`. Sett `ORDER_MESSAGES_ENABLED=1` for å se meldingene.
 
 ### Den nye toppen på siden for produsenter
 

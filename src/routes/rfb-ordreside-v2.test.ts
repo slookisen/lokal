@@ -115,6 +115,10 @@ export async function runRfbOrdresideV2Tests(opts: { log?: boolean } = {}): Prom
     const pages = async () => { fresh(); look(false); const off = await all(); const sister = await all({ Host: "opplevagent.no" }); fresh(); look(true); const on = await all(); const sisterOn = await all({ Host: "opplevagent.no" }); look(false); return { off, on, sister, sisterOn }; };
     /** Without the one key that is new every time the page is written. */
     const still = (h: string): string => h.replace(/name="idem" value="[^"]+"/g, "");
+    const idem = (h: string): string => /name="idem" value="([^"]+)"/.exec(h)?.[1] ?? "";
+    /** What the old frame puts around a page: nothing but its title is the page's own. */
+    const [before, behind] = (require("./owner-orders-view") as typeof import("./owner-orders-view")).ordersShell("@", "@@").split("\n@@\n");
+    const oldFrame = (h: string): boolean => h.replace(/<title>[^|]*/, "<title>@ ").startsWith(before) && h.endsWith(behind);
 
     for (const messages of [false, true]) {
       setEnv("ORDER_MESSAGES_ENABLED", messages ? "1" : null);
@@ -122,7 +126,7 @@ export async function runRfbOrdresideV2Tests(opts: { log?: boolean } = {}): Prom
       const with_ = messages ? " (with messages)" : "";
       const { off, on, sister, sisterOn } = await pages();
 
-      ok(PAGES.slice(0, -3).every((p) => off[p].status === 200) && PAGES.slice(-3).every((p) => off[p].status === 404) && PAGES.every((p) => !/id="v3"|sd2-|kart3d/.test(off[p].html)), `o1: off: every page answers, and has nothing of the new look${with_}`, PAGES.map((p) => off[p].status));
+      ok(PAGES.slice(0, -3).every((p) => off[p].status === 200) && PAGES.slice(-3).every((p) => off[p].status === 404) && PAGES.every((p) => !/id="v3"|sd2-|kart3d/.test(off[p].html) && oldFrame(off[p].html)), `o1: off: every page answers, in the old frame and with nothing of the new look${with_}`, PAGES.map((p) => off[p].status));
       ok(PAGES.every((p) => isNew(on[p].html) && on[p].status === off[p].status), `o2a: on: the new look on every one, with the same status${with_}`, PAGES.filter((p) => !isNew(on[p].html)));
       ok(PAGES.every((p) => [/<title>[^<]*/g, /<meta name="robots"[^>]*>/g].every((t) => inHead(on[p].html, t) === inHead(off[p].html, t) && inHead(on[p].html, t) !== "")), `o2b: the same title and robots${with_}`);
       ok(PAGES.every((p) => ["cache-control", "referrer-policy", "x-robots-tag", "content-type"].every((h) => on[p].head[h] === off[p].head[h] && !!on[p].head[h])), `o2c: the same headers${with_}`);
@@ -138,6 +142,7 @@ export async function runRfbOrdresideV2Tests(opts: { log?: boolean } = {}): Prom
       ok(PAGES.every((p) => links(whole(off[p].html)).every((l) => links(middle(on[p].html)).includes(l))) && links(middle(on[confirmed].html)).some((l) => l.startsWith("tel:")), `o3c: every link too, the telephone among them${with_}`);
       ok(PAGES.every((p) => still(forms(on[p].html)) === still(forms(off[p].html))) && /name="expect" value="cancel"/.test(forms(on[confirmed].html)) && /name="expect" value="withdraw"/.test(forms(on[pending].html)), `o3d: the same forms, fields and buttons${with_}`, PAGES.filter((p) => still(forms(on[p].html)) !== still(forms(off[p].html))));
       ok(PAGES.every((p) => (middle(on[p].html).match(/<h1\b/g) ?? []).length === 1) && !/<b>|<i>løk/.test(middle(on[confirmed].html)) && !/&amp;(?:amp|lt)/.test(on[confirmed].html), `o3e: one heading, and names are text, never markup${with_}`);
+      if (messages) ok(idem(on[confirmed].html).length > 8 && idem(on[confirmed].html) !== idem(off[confirmed].html), "o3h: the key against sending twice is a new one each time", idem(on[confirmed].html));
       ok(messages === on[confirmed].html.includes("Kan jeg hente &lt;b&gt;fredag&lt;/b&gt;?"), `o3f: the messages are there only while the thread is on${with_}`);
 
       const key = (p: string): string => p.split("ref=")[1]?.split("&")[0] ?? "";
@@ -150,16 +155,33 @@ export async function runRfbOrdresideV2Tests(opts: { log?: boolean } = {}): Prom
     setEnv("ORDER_MESSAGES_ENABLED", "1");
     const status = (p: string): string => (db.prepare("SELECT status FROM orders WHERE id = ?").get(p.slice(7).split("?")[0]) as { status: string }).status;
     const press = (p: string, fields: string, origin = "https://rettfrabonden.com") => ask("POST", p.replace(/\?.*/, ""), `ref=${p.split("ref=")[1]}&${fields}`, { Origin: origin });
+    /** The same answer in both looks: the words, the links and the frame it stands in. */
+    const alike = (was: Answer, now: Answer, code: number): boolean => was.status === code && now.status === code && oldFrame(was.html) && isNew(now.html) && told(now.html) === told(was.html) && told(now.html).length > 10 && links(middle(now.html)).join() === links(whole(was.html)).join();
     const strange = await press(pending, "action=cancel&expect=withdraw", "https://ondt.example");
-    ok(strange.status === 403 && isNew(strange.html) && status(pending) === "pending", "o5a: a press from another site is refused, in the new look, and nothing is changed", [strange.status, status(pending)]);
+    look(false);
+    const strangeOff = await press(pending, "action=cancel&expect=withdraw", "https://ondt.example");
+    ok(alike(strangeOff, strange, 403) && links(middle(strange.html)).some((l) => l.startsWith("/ordre/")) && status(pending) === "pending", "o5a: a press from another site is refused in the same words, with the way back, and nothing is changed", [strange.status, told(strangeOff.html), told(strange.html), links(middle(strange.html))]);
+    console.error = () => { /* the page logs that it failed */ };
+    cartSvc.__setCartTestDb({ prepare() { throw new Error("no database"); } } as any);
+    const [brokenOff, brokenPostOff] = [await ask("GET", pending), await press(pending, "action=cancel&expect=withdraw")];
+    look(true);
+    const [broken, brokenPost] = [await ask("GET", pending), await press(pending, "action=cancel&expect=withdraw")];
+    cartSvc.__setCartTestDb(db as any);
+    console.error = prevError;
+    ok(alike(brokenOff, broken, 500) && alike(brokenPostOff, brokenPost, 500), "o5f: and so is the page for something that went wrong", [brokenOff.status, broken.status, told(brokenOff.html), told(broken.html)]);
+    const none = await ask("GET", "/ordre/finnes-ikke?ref=feil");
+    ok(none.status === 404 && !none.html.includes('class="sd2-kort"'), "o5g: a page with only a heading has no empty card");
+    sent = 0;
     const stale = await press(pending, "action=cancel&expect=cancel");
     ok(stale.status === 303 && /error=endret/.test(String(stale.head.location)) && status(pending) === "pending", "o5b: a page that is out of date changes nothing", stale.head.location);
     const cancelled = await press(pending, "action=cancel&expect=withdraw");
     const after = await ask("GET", String(cancelled.head.location).split("#")[0]);
     ok(cancelled.status === 303 && status(pending) === "cancelled" && isNew(after.html) && sentences(middle(after.html)).includes("Bestillingen er avbestilt. Produsenten får beskjed."), "o5c: «Avbestill» cancels, and the page says so", [cancelled.status, status(pending)]);
+    ok(sent === 1, "o5e: and the producer is told as before", sent);
     const fetched = await press(confirmed, "action=picked_up");
     ok(fetched.status === 303 && status(confirmed) === "completed", "o5d: «Jeg har hentet» closes the order", status(confirmed));
-    ok(sent > 0, "o5e: and the producer is told as before");
+    const { isRfbKartEnabled } = require("../services/rfb-nye-forsider-flags") as typeof import("../services/rfb-nye-forsider-flags");
+    ok(isRfbKartEnabled({ [FLAG]: "1" } as any) && isRfbKartEnabled({ RFB_SMASIDER_V2_ENABLED: "1" } as any) && !isRfbKartEnabled({} as any), "o6c: this switch alone, or the small pages' alone, opens the picture and the font they use");
     ok(!isNew((require("./owner-orders-view") as typeof import("./owner-orders-view")).ordersShell("x", "<h1>x</h1>")), "o6b: the producer's frame is untouched");
   } catch (err: any) {
     ok(false, "unexpected error", String(err?.stack || err));
