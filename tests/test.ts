@@ -54214,6 +54214,25 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-07-13-mcp-2026-spec-server-card: the discovery texts of
+// Opplevagent and Finn-tannlege name MCP 2026-07-28 only while the switch is
+// on, and nothing else in them follows it. Loopback HTTP, databases in memory.
+runSerial(async () => {
+  console.log("\n── MCP 2026-07-28: the discovery texts follow the switch ──");
+  try {
+    const { runMcpDiscoveryTextsTests } = require("../src/services/mcp-discovery-texts.test") as
+      typeof import("../src/services/mcp-discovery-texts.test");
+    const dt = await runMcpDiscoveryTextsTests({ log: false });
+    passed += dt.passed;
+    failed += dt.failed;
+    for (const f of dt.failures) failures.push("mcp-discovery-texts: " + f);
+    console.log(`  mcp-discovery-texts: ${dt.passed} passed, ${dt.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("mcp-discovery-texts: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-07-13-mcp-2026-spec-server-card, criterion 1: MCP
 // 2026-07-28 beside the handshake versions on the three /mcp endpoints.
 runSerial(async () => {
