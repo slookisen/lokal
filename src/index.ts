@@ -71,6 +71,7 @@ import { trackSelgerHtmlOpen } from "./middleware/analytics";
 import { claimBannerClickMiddleware } from "./services/claim-banner-clicks";
 import { langMiddleware } from "./i18n/middleware";
 import { localizedPath } from "./i18n/t";
+import { FOR_PRODUSENTER_PATH, isForProdusenterPageEnabled } from "./routes/rfb-for-produsenter-anchors";
 import { asPublicViewMiddleware } from "./middleware/as-public-view";
 import { analyticsService, shouldRunAutoPrune } from "./services/analytics-service";
 import { runPrivacyRetentionTick } from "./services/privacy-retention";
@@ -777,6 +778,14 @@ app.get(["/selger", "/selger.html"], serveSelgerWithFlags);
 // The first version of the site (src/public/app.html). It counted «0 agenter», and nothing links to it any more: somebody
 // with an old link was after the search. Before express.static, which would answer with the file.
 app.get(["/app", "/app.html"], (req, res) => { res.redirect(301, localizedPath("/sok", req.lang || "no")); });
+// Three more from before the new look (A2A dev-request 2026-12-26-rfb-gamle-sider-nytt-design, N0), each sent on to the page
+// that took over: one producer without an address of their own (agent.html), the page that asked producers in
+// (dashboard.html), and the owner's address without a farm in it.
+app.get(["/agent", "/agent.html"], (req, res) => { res.redirect(301, localizedPath("/sok", req.lang || "no")); });
+app.get(["/dashboard", "/dashboard.html"], (req, res) => { res.redirect(301, isForProdusenterPageEnabled() ? localizedPath(FOR_PRODUSENTER_PATH, req.lang || "no") : "/selger"); });
+app.get("/eier", (_req, res) => { res.redirect(301, "/selger"); });
+// The picture a profile without one of its own names in its structured data (routes/seo.ts). There was never a file here.
+app.get("/logo.png", (_req, res) => { res.redirect(301, "/logo-512.png"); });
 app.use(express.static(path.join(__dirname, "public"), { extensions: ["html"], redirect: false }));
 
 // ─── Rate-limited routes ─────────────────────────────────────
