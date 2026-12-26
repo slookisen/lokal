@@ -293,7 +293,7 @@ server.tool(
 
 server.tool(
   "lokal_info",
-  "Get Lokal platform statistics: total agents, active producers, cities covered, " +
+  "Get Rett fra Bonden platform statistics: total agents, active producers, cities covered, " +
   "health status, and A2A endpoint info. Use to verify the platform is running.",
   {},
   async () => {
@@ -306,7 +306,7 @@ server.tool(
       const health = (await healthRes.json()) as any;
 
       const s = stats.data;
-      let text = `📊 **Lokal Platform Info**\n`;
+      let text = `📊 **Rett fra Bonden: plattforminfo**\n`;
       text += `Status: ${health.status} | Versjon: ${health.version} | DB: ${health.database}\n`;
       text += `Oppetid: ${Math.floor(health.uptime / 60)} min\n\n`;
       text += `Agenter: ${s.totalAgents} totalt, ${s.activeProducers} aktive produsenter\n`;

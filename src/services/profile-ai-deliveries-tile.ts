@@ -63,3 +63,9 @@ export function aiDeliveriesCountFor(
     return null;
   }
 }
+
+/** The tile's words in one line without its box («Med i AI-søk · siden 26. okt.: 6»); "" at 0 and on any failure. */
+export function aiDeliveriesLineFor(vertical: "dental" | "experiences", profileId: string): string {
+  const c = aiDeliveriesCountFor(vertical, profileId);
+  return c ? `${AI_DELIVERIES_LABEL.nb} &middot; ${escapeHtml(c.period)}: <strong data-fill="aiDeliveries">${c.total.toLocaleString("nb")}</strong>` : "";
+}

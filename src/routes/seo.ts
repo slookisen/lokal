@@ -3444,15 +3444,15 @@ router.get("/teknologi", (req: Request, res: Response) => {
 
     <div id="claude-mcp" class="setup-guide">
       <h3>&#129520; Claude</h3>
-      <p><strong>Method 1 \u2014 Custom connector (recommended, no install):</strong></p>
-      <p><a class="setup-cta" href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Use in Claude &#8594;</a> \u2014 opens Claude with the name and address already filled in; just click <strong>Add</strong>. Or do it by hand:</p>
+      <p><strong>Method 1 \u2014 From Claude's directory (recommended, no install):</strong></p>
+      <p><a class="setup-cta" href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Use in Claude &#8594;</a> \u2014 opens Rett fra Bonden in Claude's connector directory, where you connect it. Or add it by hand as a custom connector:</p>
       <div class="setup-steps">
         <div class="setup-step"><span class="step-n">1</span><div>In Claude (web or desktop app), open <strong>Customize</strong> &rarr; <strong>Connectors</strong></div></div>
         <div class="setup-step"><span class="step-n">2</span><div>Click <strong>"+"</strong> and choose <strong>"Add custom connector"</strong></div></div>
         <div class="setup-step"><span class="step-n">3</span><div>Name: <code>Rett fra Bonden</code> \u2014 URL: <code>https://rettfrabonden.com/mcp</code> \u2014 click <strong>Add</strong></div></div>
         <div class="setup-step"><span class="step-n">4</span><div>Done! Try for example <em>"Find lamb in <span translate="no">Trondheim</span>"</em></div></div>
       </div>
-      <p style="font-size:0.82rem;color:var(--g500);">Free Claude accounts can add one custom connector. On Team and Enterprise plans, an Owner adds the connector for the organisation. Rett fra Bonden is an independent service; it is not made or endorsed by Anthropic.</p>
+      <p style="font-size:0.82rem;color:var(--g500);">When you add it by hand: free Claude accounts can add one custom connector. On Team and Enterprise plans, an Owner adds the connector for the organisation. Rett fra Bonden is an independent service; it is not made or endorsed by Anthropic.</p>
       <p style="font-size:0.82rem;color:var(--g500);margin-top:14px;"><strong>Method 2 \u2014 Local npm package</strong> (for developers, Claude Code, or other local MCP clients):</p>
       <div class="setup-steps">
         <div class="setup-step"><span class="step-n">1</span><div>Install <a href="https://nodejs.org" target="_blank">Node.js</a> &rarr; Open Claude Desktop &rarr; Settings &rarr; Developer &rarr; <strong>Edit Config</strong></div></div>
@@ -3568,15 +3568,15 @@ router.get("/teknologi", (req: Request, res: Response) => {
 
     <div id="claude-mcp" class="setup-guide">
       <h3>&#129520; Claude</h3>
-      <p><strong>Metode 1 \u2014 Egendefinert connector (anbefalt, ingen installasjon):</strong></p>
-      <p><a class="setup-cta" href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Bruk i Claude &#8594;</a> \u2014 \u00e5pner Claude med navn og adresse ferdig utfylt; du trenger bare \u00e5 klikke <strong>Add</strong>. Eller gj\u00f8r det for h\u00e5nd:</p>
+      <p><strong>Metode 1 \u2014 Fra Claudes katalog (anbefalt, ingen installasjon):</strong></p>
+      <p><a class="setup-cta" href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Bruk i Claude &#8594;</a> \u2014 \u00e5pner Rett fra Bonden i Claudes katalog, der du kobler den til. Eller legg den til for h\u00e5nd som egendefinert connector:</p>
       <div class="setup-steps">
         <div class="setup-step"><span class="step-n">1</span><div>I Claude (nett eller skrivebordsappen), \u00e5pne <strong>Customize</strong> &rarr; <strong>Connectors</strong></div></div>
         <div class="setup-step"><span class="step-n">2</span><div>Klikk <strong>&laquo;+&raquo;</strong> og velg <strong>&laquo;Add custom connector&raquo;</strong></div></div>
         <div class="setup-step"><span class="step-n">3</span><div>Navn: <code>Rett fra Bonden</code> \u2014 URL: <code>https://rettfrabonden.com/mcp</code> \u2014 klikk <strong>Add</strong></div></div>
         <div class="setup-step"><span class="step-n">4</span><div>Ferdig! Sp\u00f8r f.eks. <em>&laquo;Finn lammekj\u00f8tt i Trondheim&raquo;</em></div></div>
       </div>
-      <p style="font-size:0.82rem;color:var(--g500);">Gratis Claude-kontoer kan legge til \u00e9n egendefinert connector. P\u00e5 Team- og Enterprise-planer legger en Owner til connectoren for hele organisasjonen. Rett fra Bonden er en uavhengig tjeneste og er ikke laget eller anbefalt av Anthropic.</p>
+      <p style="font-size:0.82rem;color:var(--g500);">N\u00e5r du legger den til for h\u00e5nd: Gratis Claude-kontoer kan legge til \u00e9n egendefinert connector. P\u00e5 Team- og Enterprise-planer legger en Owner til connectoren for hele organisasjonen. Rett fra Bonden er en uavhengig tjeneste og er ikke laget eller anbefalt av Anthropic.</p>
       <p style="font-size:0.82rem;color:var(--g500);margin-top:14px;"><strong>Metode 2 \u2014 Lokal npm-pakke</strong> (for utviklere, Claude Code eller andre lokale MCP-klienter):</p>
       <div class="setup-steps">
         <div class="setup-step"><span class="step-n">1</span><div>Installer <a href="https://nodejs.org" target="_blank">Node.js</a> &rarr; \u00c5pne Claude Desktop &rarr; Settings &rarr; Developer &rarr; <strong>Edit Config</strong></div></div>
@@ -4047,7 +4047,7 @@ router.get("/guide-mat-ai", (req: Request, res: Response) => {
 
     <h2>Get started</h2>
     <p>Full connection steps for ChatGPT, Claude, and other MCP clients live on our technology page — we keep setup instructions in one place so they stay current.</p>
-    <p>Using Claude? <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Use in Claude</a> opens Claude's "Add custom connector" dialog with Rett fra Bonden already filled in (Customize &rarr; Connectors).</p>
+    <p>Using Claude? <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Use in Claude</a> opens Rett fra Bonden in Claude's connector directory.</p>
     <p><a class="gma-cta" href="${teknologiHref}#mcp-oppsett">Set up MCP on /teknologi →</a></p>
   </section>
 
@@ -4106,7 +4106,7 @@ router.get("/guide-mat-ai", (req: Request, res: Response) => {
 
     <h2>Kom i gang</h2>
     <p>Fullstendige tilkoblingssteg for ChatGPT, Claude og andre MCP-klienter finner du på teknologisiden vår — vi holder oppsettsinstruksjonene ett sted slik at de alltid er oppdaterte.</p>
-    <p>Bruker du Claude? <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Bruk i Claude</a> åpner Claudes dialog «Add custom connector» med Rett fra Bonden ferdig utfylt (Customize &rarr; Connectors).</p>
+    <p>Bruker du Claude? <a href="${escapeHtml(RFB_CLAUDE_CONNECTOR_URL)}" target="_blank" rel="noopener">Bruk i Claude</a> åpner Rett fra Bonden i Claudes katalog.</p>
     <p><a class="gma-cta" href="${teknologiHref}#mcp-oppsett">Sett opp MCP på /teknologi →</a></p>
   </section>
 

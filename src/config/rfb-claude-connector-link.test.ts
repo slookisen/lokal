@@ -8,16 +8,18 @@
  *   AK1 (a) no source that renders the RFB pages (seo.ts, discovery.ts, app.html)
  *         carries the retired "Settings → Integrations" path (any arrow form) or
  *         the "Claude Desktop (Pro/Max/Team/Enterprise)" heading;
- *       (b) the Claude link literal (claude.ai/customize/connectors…) appears in no
+ *       (b) the Claude link literal (claude.ai/directory/connectors…) appears in no
  *         src/ file except distribution-channels.ts and the static app.html, and
  *         app.html carries exactly the constant (HTML-escaped);
  *   AK2 the front page (no + en), /teknologi (no + en) and /llms.txt answer 200
  *       and contain the link (HTML-escaped on pages, raw in llms.txt);
  *   AK3 no x-distribution entry probes claude.ai (claude.ai answers 403 to robots,
  *       and every probe expects 200);
- *   plus: the link opens Claude's add-custom-connector dialog for
- *       "Rett fra Bonden" at https://rettfrabonden.com/mcp; the guide names
- *       Customize → Connectors → Add custom connector in both languages.
+ *   plus: the link opens Rett fra Bonden's page in Claude's connector directory
+ *       (A2A dev-request 2026-12-25-rfb-varesok-engelske-ord-og-claude-lenke, item 3);
+ *       no page source keeps the old dialog link or says the form is filled in; the
+ *       guide still names Customize → Connectors → Add custom connector (by hand) in
+ *       both languages.
  *
  * Exported runRfbClaudeConnectorLinkTests({log}) -> TestSummary; wired into tests/test.ts.
  * Standalone: npx tsx src/config/rfb-claude-connector-link.test.ts
@@ -29,7 +31,8 @@ export interface TestSummary { passed: number; failed: number; failures: string[
 
 const SRC = path.resolve(__dirname, "..");
 // Split so this file never contains the link literal as one string.
-const LINK_MARK = "claude.ai/customize/" + "connectors";
+const LINK_MARK = "claude.ai/directory/" + "connectors";
+const OLD_LINK_MARK = "modal=add-custom-" + "connector";
 
 function walk(dir: string, out: string[]): string[] {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -81,14 +84,9 @@ export async function runRfbClaudeConnectorLinkTests(opts: { log?: boolean } = {
   const URL_ = cfg.RFB_CLAUDE_CONNECTOR_URL;
 
   // ── the constant ──
-  let parsed: URL | null = null;
-  try { parsed = new URL(URL_); } catch { parsed = null; }
   check(
-    "claude-link-0: constant opens Claude's add-custom-connector dialog for Rett fra Bonden at /mcp",
-    !!parsed && parsed.origin === "https://claude.ai" && parsed.pathname === "/customize/connectors" &&
-      parsed.searchParams.get("modal") === "add-custom-connector" &&
-      parsed.searchParams.get("connectorName") === "Rett fra Bonden" &&
-      parsed.searchParams.get("connectorUrl") === "https://rettfrabonden.com/mcp",
+    "claude-link-0: constant is Rett fra Bonden's page in Claude's connector directory",
+    URL_ === `https://${LINK_MARK}/rett-fra-bonden`,
     URL_,
   );
 
@@ -104,8 +102,20 @@ export async function runRfbClaudeConnectorLinkTests(opts: { log?: boolean } = {
   const proHits = renderSources.filter((f) => fs.readFileSync(f, "utf8").includes("Pro/Max/Team/Enterprise")).map((f) => path.relative(SRC, f));
   check("claude-ak1-a2: no RFB page source keeps the Claude Desktop (Pro/Max/Team/Enterprise) heading", proHits.length === 0, proHits.join(", "));
 
-  // ── AK1 (b): one literal ──
+  // ── the old dialog link and the texts that went with it ──
   const self = path.resolve(__filename);
+  const oldLink = walk(SRC, [])
+    .filter((f) => path.resolve(f) !== self && fs.readFileSync(f, "utf8").includes(OLD_LINK_MARK))
+    .map((f) => path.relative(SRC, f));
+  check("claude-dir-1: no src/ file links to the pre-filled add-custom-connector dialog", oldLink.length === 0, oldLink.join(", "));
+  const filledIn = /already filled in|ferdig utfylt/;
+
+  // Item 4 of the same request: both MCP servers name the service, not "Lokal platform".
+  const lokalPlatform = [path.join(SRC, "routes", "mcp.ts"), path.join(SRC, "mcp", "server.ts")]
+    .filter((f) => /lokal platform/i.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(SRC, f));
+  check("claude-dir-4: neither MCP server says Lokal platform", lokalPlatform.length === 0, lokalPlatform.join(", "));
+
+  // ── AK1 (b): one literal ──
   const allowed = new Set([
     path.join(SRC, "config", "distribution-channels.ts"),
     path.join(SRC, "public", "app.html"),
@@ -139,11 +149,11 @@ export async function runRfbClaudeConnectorLinkTests(opts: { log?: boolean } = {
   const escaped = escAttr(URL_);
   for (const lang of ["no", "en"] as const) {
     const home = invokeGet(seoRouter, "/", lang);
-    check(`claude-ak2-home-${lang}: / answers 200 and links the Claude dialog twice`,
+    check(`claude-ak2-home-${lang}: / answers 200 and links the directory page twice`,
       home.found && home.status === 200 && home.body.split(`href="${escaped}"`).length - 1 === 2,
       `status=${home.status}`);
     const tek = invokeGet(seoRouter, "/teknologi", lang);
-    check(`claude-ak2-tek-${lang}: /teknologi answers 200, links the dialog in #claude-mcp`,
+    check(`claude-ak2-tek-${lang}: /teknologi answers 200, links the directory page in #claude-mcp`,
       tek.found && tek.status === 200 && tek.body.includes(`href="${escaped}"`) && /id="claude-mcp"/.test(tek.body),
       `status=${tek.status}`);
     check(`claude-ak2-tek-${lang}-path: guide names Customize → Connectors → Add custom connector`,
@@ -152,12 +162,19 @@ export async function runRfbClaudeConnectorLinkTests(opts: { log?: boolean } = {
     check(`claude-ak2-tek-${lang}-retired: rendered /teknologi has no Settings → Integrations`,
       !retired.test(tek.body) && !tek.body.includes("Pro/Max/Team/Enterprise"));
     const gma = invokeGet(seoRouter, "/guide-mat-ai", lang);
-    check(`claude-ak2-gma-${lang}: /guide-mat-ai answers 200 and links the dialog`,
+    check(`claude-ak2-gma-${lang}: /guide-mat-ai answers 200 and links the directory page`,
       gma.found && gma.status === 200 && gma.body.includes(`href="${escaped}"`), `status=${gma.status}`);
+    const names = lang === "no" ? "i Claudes katalog" : "in Claude's connector directory";
+    check(`claude-dir-2-${lang}: /teknologi and /guide-mat-ai say the link opens the directory, not a filled-in form`,
+      [tek.body, gma.body].every((b) => b.includes(names) && !filledIn.test(b)));
+    check(`claude-dir-5-${lang}: /teknologi names the directory as method 1`,
+      tek.body.includes(lang === "no" ? "Fra Claudes katalog (anbefalt" : "From Claude's directory (recommended"));
   }
   const llms = invokeGet(discRouter, "/llms.txt");
   check("claude-ak2-llms: /llms.txt answers 200 and names the Claude link",
     llms.found && llms.status === 200 && llms.body.includes(URL_), `status=${llms.status}`);
+  check("claude-dir-3: /llms.txt calls the link the directory, not a custom connector",
+    /^Claude \(Claude's connector directory\)/m.test(llms.body) && !/custom connector/i.test(llms.body));
 
   // ── AK3: no claude.ai probe ──
   const probed: string[] = [];

@@ -261,7 +261,7 @@ export async function runInboundAttachmentsTests(opts: { log?: boolean } = {}): 
     eq(g2.res, [["videresendt.eml", "rejected", "wrong_type"]], "ia52: on ordinary mail such a part is listed as refused");
     let clock = 0;
     files = { a: { name: "1.pdf", body: PDF }, b: { name: "2.pdf", body: PDF } };
-    const late = await ia.processInboundAttachments({ inboundLogId: "inb-late", crmMessageId: "rsnd-late", emailId: "e", fromEmail: "a@b.no", data: { attachments: attList() }, fetched: null, resendKey: "k", fetchImpl, timeoutMs: 1000, retryDelaysMs: [], now: () => (clock += 13_000) });
+    const late = await ia.processInboundAttachments({ inboundLogId: "inb-late", crmMessageId: "rsnd-late", emailId: "e", fromEmail: "a@b.no", data: { attachments: attList() }, fetched: null, resendKey: "k", fetchImpl, timeoutMs: 1000, retryDelaysMs: [], now: () => (clock += 25_000) });
     eq(late.map((x) => x.reason), [null, "timeout"], "ia53: past the time budget the rest is listed, not waited for");
     const h1 = await mail({ a: { name: "gammel.pdf", body: PDF } }, { from: "to@ganger.no", subject: "Samme tråd her" });
     db.prepare("UPDATE crm_messages SET received_at = datetime('now', '-3 hours'), sent_at = NULL WHERE id = ?").run(`rsnd-${h1.emailId}`);

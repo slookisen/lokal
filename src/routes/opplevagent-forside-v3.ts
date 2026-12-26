@@ -17,6 +17,8 @@ import {
   DRIKKER, HANDVERK_BILDER, type Drikk, bilde, bunn, esc, ettBilde, fil, fill, filmknapp, filmvindu, harFilm, hodeFiler, num, produsentPath, produsentsiden, skript, stoppknapp, topp,
 } from "./opplevagent-bankpaa-grunn";
 import { FORSIDE as T, FORSIDE_SKRIPT, HANDVERK, STEDSTYPE } from "./opplevagent-bankpaa-tekster";
+import { GAA_UT, GAA_UT_SLAG } from "./opplevagent-gaa-ut-tekster";
+import { isOpplevagentGaaUtEnabled } from "../services/opplevagent-bankpaa-flags";
 
 export interface ForsideData {
   dorer: readonly Dor[];
@@ -68,6 +70,17 @@ ${harFilm(k) ? `<button class="knapp hele" type="button" ${filmknapp(k)}>${esc(T
 const lenker = (list: ForsideData["kategorier"]): string =>
   `<ul class="lenker">${list.map((l) => `<li><a href="${esc(l.href)}">${esc(l.navn)}</a>${l.antall > 0 ? ` <span>${num(l.antall)}</span>` : ""}</li>`).join("")}</ul>`;
 
+/** The way to everything that is not drink from a farm: under the doors, and with «Gå ut» on through the same open gate as /opplevelser. */
+function annet(d: ForsideData): string {
+  const ord = `<p class="ingress">${esc(fill(T.annet, { antall: num(d.opplevelser), kommuner: num(d.kommuner) }))}</p><div class="rad"><a class="knapp stille" href="/opplevelser">${esc(T.seAlle)}</a><a class="knapp stille" href="/reise">${esc(T.langsRuten)}</a></div>`;
+  return isOpplevagentGaaUtEnabled()
+    ? `<div class="gaaut"><a class="port" href="/opplevelser" tabindex="-1" aria-hidden="true">${ettBilde("port-annet", "", 'loading="lazy" width="960" height="1199"')}</a><div class="ramme"><h2>${esc(GAA_UT.h1)}</h2>${ord.replace("knapp stille", "knapp")}</div></div>`
+    : `<div class="ramme andre">${ord}</div>`;
+}
+/** With «Gå ut» on, a category has the name its page has. */
+const slagene = (list: ForsideData["kategorier"]): ForsideData["kategorier"] =>
+  isOpplevagentGaaUtEnabled() ? list.map((l) => ({ ...l, navn: GAA_UT_SLAG[l.href.replace("/kategori/", "")]?.navn ?? l.navn })) : list;
+
 export const forsideHode = (): string => hodeFiler("forside", "dor");
 
 export function forsideKropp(d: ForsideData): string {
@@ -88,8 +101,8 @@ ${rad(d.dorer)}<div class="ramme"><div class="filter js-bare" role="group" aria-
 <button type="button" data-t="" aria-pressed="true">${esc(T.alle)} <span>${total}</span></button>${filter("b", T.bryggeri)}${filter("s", T.sideri)}${filter("d", T.destilleri)}${filter("f", T.vinOgMjod)}${some ? `<button type="button" id="tar" aria-pressed="false">${esc(T.tarImot)}</button>` : ""}<button type="button" id="naer">${esc(T.naermest)}</button></div>
 <p class="status" role="status" id="status" tabindex="-1">${esc(T.sortert)}</p></div>
 <ul class="dorer" id="liste">${d.dorer.map(dor).join("")}</ul><div class="flere"><button class="knapp" type="button" id="flere" hidden>${esc(T.visFlere)}</button><button class="knapp" type="button" id="alle" hidden>${esc(T.visAlle)}</button><a class="knapp stille" id="sokalt" href="/sok" hidden>${esc(T.sokAlt)}</a><a class="tekstlenke" href="/kategori/gardssalg">${esc(T.paKart)}</a><p>${esc(T.dorerLaget)}</p></div></section>
-<section class="annet" id="kategorier"><div class="ramme andre"><p class="ingress">${esc(fill(T.annet, { antall: num(d.opplevelser), kommuner: num(d.kommuner) }))}</p><div class="rad"><a class="knapp stille" href="/opplevelser">${esc(T.seAlle)}</a><a class="knapp stille" href="/reise">${esc(T.langsRuten)}</a></div></div>
-${d.kategorier.length || d.fylker.length || d.steder.length ? `<div class="ramme veier">${d.kategorier.length ? `<div><h3>${esc(T.etterKategori)}</h3>${lenker(d.kategorier)}</div>` : ""}${d.fylker.length ? `<div id="fylker"><h3>${esc(T.etterFylke)}</h3>${lenker(d.fylker)}</div>` : ""}${d.steder.length ? `<div><h3>${esc(T.etterKommune)}</h3>${lenker(d.steder)}</div>` : ""}</div>` : ""}</section>
+<section class="annet" id="kategorier">${annet(d)}
+${d.kategorier.length || d.fylker.length || d.steder.length ? `<div class="ramme veier">${d.kategorier.length ? `<div><h3>${esc(T.etterKategori)}</h3>${lenker(slagene(d.kategorier))}</div>` : ""}${d.fylker.length ? `<div id="fylker"><h3>${esc(T.etterFylke)}</h3>${lenker(d.fylker)}</div>` : ""}${d.steder.length ? `<div><h3>${esc(T.etterKommune)}</h3>${lenker(d.steder)}</div>` : ""}</div>` : ""}</section>
 <section class="lys slik" id="slik"><div class="ramme" id="slik-funker-det"><h2>${esc(T.slikH2)}</h2><ol><li>${ettBilde("steg-gata", T.slik1alt)}<h3>${esc(T.slik1)}</h3><p>${esc(T.slik1t)}</p></li><li>${ettBilde("steg-ring", T.slik2alt)}<h3>${esc(T.slik2)}</h3><p>${esc(some ? T.slik2noen : T.slik2ingen)}</p></li><li>${ettBilde("steg-svar", T.slik3alt)}<h3>${esc(T.slik3)}</h3><p>${esc(T.slik3t)}</p></li></ol>
 <div class="regel"><p>${esc(T.regel1)}</p><p>${esc(T.regel2)}</p><p>${esc(T.regel3)}</p></div></div></section>
 <section class="lys assistent"><div class="ramme"><div><h2>${esc(T.aiH2)}</h2><p class="ingress">${esc(T.aiIngress)}</p><p class="under"><a class="tekstlenke" href="${esc(d.chatgptLenke)}" target="_blank" rel="noopener">${esc(T.chatgpt)}</a> <a class="tekstlenke" href="${esc(d.aiLenke)}">${esc(T.aiLenke)}</a></p></div>
