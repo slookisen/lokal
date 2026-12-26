@@ -8226,7 +8226,7 @@ function previsitSlotNb(slot: string | null): string {
 
 // Shared shell for the small pre-visit pages (svar/gjestesvar/status) — same
 // look as the bekreft page above.
-function previsitPage(title: string, inner: string, dor: Dor = "lukket"): string {
+function previsitPage(title: string, inner: string, dor: Dor): string {
   return medEnkelKropp(`<!doctype html>
 <html lang="nb">
 <head>
@@ -8634,7 +8634,7 @@ router.get(
 
 // O1-5: GET/POST …/status/:ref/:token/avlys and …/svar/:token/avlys. Flag off:
 // every route next()s to the 404 catch-all.
-router.use(createGardssalgCancelRouter(previsitPage));
+router.use(createGardssalgCancelRouter((title, inner, booking) => previsitPage(title, inner, booking ? dorForBesok(booking) : "lukket")));
 
 // Price wording for the FAQ and answer-first builders below (FUNN
 // sted-lede-fra-0-kr; dev-request 2026-10-17-integrasjonstest-oppfolging):

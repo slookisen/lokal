@@ -1,5 +1,5 @@
 /* De enkle sidene: kvittering, svar, status, «Ta over profilen», søket etter egen bedrift og 404. Innholdet er sidenes egen HTML, og her tegnes klassene den bruker. */
-body{--mist:var(--jord);--ink-soft:#3b322b;--ink:var(--blekk);--fjord-800:#173b35;--linje:#1a141026;--gronn:#0f5a50}
+body{--mist:var(--jord);--ink-soft:#3b322b;--ink:var(--blekk);--fjord-800:#173b35;--linje:#1a141026;--line:#1a141066;--surface:#fff;--gronn:#0f5a50}
 .topp{position:relative;inset:auto}
 .enkel{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);background:var(--krem);color:var(--blekk);min-height:calc(100svh - var(--topp))}
 .enkel:focus{outline:0}

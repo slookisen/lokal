@@ -11,8 +11,9 @@
  *   e3  the picture: the door is open only for a visit the producer has said yes
  *       to, and never a room with equipment beside a producer's name.
  *   e4  every class the content uses is drawn, and every page has one <h1>.
- *   e5  the signed-in owner's page keeps the look it has (that is G4), and the
- *       secret preview opens the new one for one browser.
+ *   e5  every page of the signed-in owner keeps the look it has (that is G4).
+ *   e7  the secret preview (middleware/opplevagent-forhandsvisning.ts itself)
+ *       opens the new pages for one browser, and not the owner's.
  *   e6  what the pages send works as before.
  *
  * Own :memory: database, files packed into a folder of its own, a loopback
@@ -38,7 +39,7 @@ const FLAG = "OPPLEVAGENT_ENKLE_SIDER_V2_ENABLED";
 const ENV_KEYS = [
   FLAG, "OPPLEVAGENT_FORSIDE_V3_ENABLED", "OPPLEVAGENT_PROFIL_V2_ENABLED", "OPPLEVAGENT_FOR_PRODUSENTER_ENABLED", "OPPLEVAGENT_HANDVERKSFILM_ENABLED",
   "OPPLEVAGENT_LANG_SWITCHER_ENABLED", "GARDSSALG_HONEST_RECEIPT_ENABLED", "GARDSSALG_CANCEL_ENABLED", "GARDSSALG_CLAIM_CONFIRM_STEP_ENABLED",
-  "GARDSSALG_SELF_REGISTER_ENABLED", "OPPLEVAGENT_PROFILE_REQUESTS_ENABLED", "PRODUSENTLOFTET_ENABLED", "EXPERIENCES_DB_PATH", "ENABLE_EXPERIENCES", "BOOKING_DISPATCH_ENABLED", "DB_PATH",
+  "GARDSSALG_SELF_REGISTER_ENABLED", "OA_OWNER_FEATURES_ENABLED", "GARDSSALG_OWNER_DASHBOARD_ENABLED", "OWNER_FEATURES_ALLOWED_SUBJECTS", "RFB_FORHANDSVISNING_KEY", "OPPLEVAGENT_PROFILE_REQUESTS_ENABLED", "PRODUSENTLOFTET_ENABLED", "EXPERIENCES_DB_PATH", "ENABLE_EXPERIENCES", "BOOKING_DISPATCH_ENABLED", "DB_PATH",
 ];
 
 interface Svar { status: number; headers: http.IncomingHttpHeaders; body: string }
@@ -81,6 +82,9 @@ export async function runOpplevagentEnkleSiderTests(opts: { log?: boolean } = {}
     setEnv("GARDSSALG_HONEST_RECEIPT_ENABLED", "true");
     setEnv("GARDSSALG_CANCEL_ENABLED", "true");
     setEnv("GARDSSALG_CLAIM_CONFIRM_STEP_ENABLED", "true");
+    setEnv("OA_OWNER_FEATURES_ENABLED", "1");
+    setEnv("OWNER_FEATURES_ALLOWED_SUBJECTS", "gardssalg:p-a");
+    setEnv("GARDSSALG_OWNER_DASHBOARD_ENABLED", "1");
     try { (require("../config/vertical-config") as typeof import("../config/vertical-config")).loadConfigsAtBoot(); } catch { /* loaded already */ }
     dbFactory.__resetDbFactoryForTesting();
     const db = dbFactory.getDb("experiences");
@@ -116,8 +120,7 @@ export async function runOpplevagentEnkleSiderTests(opts: { log?: boolean } = {}
     const app = express();
     app.set("trust proxy", 1);
     app.use(express.json());
-    const { runBankpaaPreview } = require("../services/opplevagent-bankpaa-flags") as typeof import("../services/opplevagent-bankpaa-flags");
-    app.use((req, _res, next) => (req.headers["x-prove"] ? runBankpaaPreview(() => next()) : next()));
+    app.use((require("../middleware/opplevagent-forhandsvisning") as typeof import("../middleware/opplevagent-forhandsvisning")).opplevagentForhandsvisning);
     app.use((require("./gardssalg-claim") as typeof import("./gardssalg-claim")).default as any);
     app.use((require("./experiences-seo") as typeof import("./experiences-seo")).default as any);
     server = await new Promise<http.Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
@@ -154,8 +157,9 @@ export async function runOpplevagentEnkleSiderTests(opts: { log?: boolean } = {}
       ["the status when it is no", status(nei), "lukket", 200],
       ["the status when nobody answered", status(utlopt), "lukket", 200],
       ["the status of a visit called off", status(avlyst), "lukket", 200],
-      ["calling a visit off, the guest", `${status(ja)}/avlys`, "lukket", 200],
-      ["calling a visit off, the producer", `${K}/svar/${ja.respond_token}/avlys`, "lukket", 200],
+      ["calling a confirmed visit off, the guest", `${status(ja)}/avlys`, "apen", 200],
+      ["taking a request back, the guest", `${status(venter)}/avlys`, "lukket", 200],
+      ["calling a visit off, the producer", `${K}/svar/${ja.respond_token}/avlys`, "apen", 200],
       ["the producer's answer", `${K}/svar/${venter.respond_token}`, "lukket", 200],
       ["the producer's answer, given", `${K}/svar/${ja.respond_token}?done=bekreftet`, "apen", 200],
       ["the guest's answer to a new time", `${K}/gjestesvar/beslutning-0123456789abcdef`, "lukket", 200],
@@ -198,6 +202,7 @@ export async function runOpplevagentEnkleSiderTests(opts: { log?: boolean } = {}
       return s.slice(i, s.lastIndexOf("</div>")).trim();
     };
     const kept = ["cache-control", "content-type", "referrer-policy", "x-robots-tag", "location"];
+    const named = new Set([...css.matchAll(/[{;](--[a-z0-9-]+):/g)].map((m) => m[1]));
     const drawn = new Set([...css.matchAll(/\.([a-z][\w-]*)/gi)].map((m) => m[1]));
     // Names that say what a box is and look like the box itself.
     const plain = new Set(["confirm-panel", "container", "name", "field", "ok", "gc-alert-ok", "ft-hero"]);
@@ -218,6 +223,8 @@ export async function runOpplevagentEnkleSiderTests(opts: { log?: boolean } = {}
 
       const missing = [...new Set([...content.replace(/<svg[\s\S]*?<\/svg>/g, "").matchAll(/class="([^"]+)"/g)].flatMap((m) => m[1].split(/\s+/)))].filter((c) => !drawn.has(c) && !plain.has(c));
       ok(missing.length === 0, `e4: ${name}: every class is drawn`, missing);
+      const unnamed = [...new Set([...content.matchAll(/style="[^"]*"/g)].flatMap((m) => [...m[0].matchAll(/var\((--[a-z0-9-]+)/g)].map((v) => v[1])))].filter((v) => !named.has(v));
+      ok(unnamed.length === 0, `e4: ${name}: the new style knows every colour its content asks for`, unnamed);
       ok((now.body.match(/<h1\b/g) ?? []).length === 1, `e4: ${name} has one <h1>`);
     });
     for (const f of ["navnedor-lukket", "navnedor", "ring"]) ok(["-b.avif", "-h.avif", "-b.jpg"].every((x) => fs.existsSync(path.join(folder, "bilder", f + x))), `e3: ${f} is there in every version`);
@@ -226,15 +233,38 @@ export async function runOpplevagentEnkleSiderTests(opts: { log?: boolean } = {}
     const session = await ask(`${K}/eier/magic-link-confirm`, { form: `token=${link.claim.token}&action=confirm` });
     const cookie = String(session.headers["set-cookie"] ?? "").split(";")[0];
     ok(session.status >= 300 && session.status < 400 && cookie !== "", "e5: the link signs the owner in, from the new page too", [session.status, session.headers.location, inner(session.body)]);
-    const portal = () => ask(`${K}/eier/fossen-bryggeri/portal`, { headers: { Cookie: cookie } });
-    const portalOn = await portal();
+    const mine = { headers: { Cookie: cookie } };
+    const tabs = ["portal", "besok", "statistikk", "valg"].map((x) => `${K}/eier/fossen-bryggeri/${x}`);
+    const own = async () => { const out: Svar[] = []; for (const x of tabs) out.push(await ask(x, mine)); return out; };
+    const ownOn = await own();
     setEnv(FLAG, null);
-    const portalOff = await portal();
-    ok(portalOn.status === 200 && portalOn.body.includes('class="gc-shell"') && time(portalOn.body) === time(portalOff.body), "e5: the signed-in owner's page is as before", portalOn.status);
-    ok((await ask("/finnes-ikke", { headers: { "x-prove": "1" } })).body.includes('class="enkel lys"') && !(await ask("/finnes-ikke")).body.includes('class="enkel lys"'), "e5: the preview shows the new page to that browser only");
+    const ownOff = await own();
+    tabs.forEach((x, i) => ok(ownOn[i].status === 200 && ownOn[i].body.includes('class="gc-shell"') && time(ownOn[i].body) === time(ownOff[i].body), `e5: the signed-in owner's ${x.split("/").pop()} is as before`, ownOn[i].status));
+
+    // ── e7: the preview ──
+    const flags = require("../services/opplevagent-bankpaa-flags") as typeof import("../services/opplevagent-bankpaa-flags");
+    ok(!flags.isAnyBankpaaPageEnabled(), "e7: no page is on");
+    setEnv(FLAG, "1");
+    ok(flags.isAnyBankpaaPageEnabled(), "e7: with this switch alone the packed files are served");
+    setEnv(FLAG, null);
+    const KEY = "en-hemmelig-nokkel-bare-for-denne-testen";
+    setEnv("RFB_FORHANDSVISNING_KEY", KEY);
+    const seer = String((await ask(`/forhandsvisning/${KEY}`)).headers["set-cookie"] ?? "").split(";")[0];
+    ok(seer.length > 40, "e7: the link gives the cookie");
+    for (const [name, address] of pages) {
+      if (address === "/finnes-ikke") continue; // no address of its own to open
+      const [seen, others] = [await ask(address, { headers: { Cookie: seer } }), await ask(address)];
+      ok(seen.body.includes('class="enkel lys"') && seen.headers["cache-control"] === "private, no-store" && seen.headers["x-robots-tag"] === "noindex", `e7: ${name} opens for the browser with the cookie, and is not kept`, [seen.status, seen.headers["cache-control"]]);
+      ok(!others.body.includes('class="enkel lys"'), `e7: ${name} is as today for everybody else`);
+    }
+    const both = await ask(tabs[0], { headers: { Cookie: `${cookie}; ${seer}` } });
+    ok(both.status === 200 && time(both.body) === time(ownOff[0].body) && both.headers["x-robots-tag"] === ownOff[0].headers["x-robots-tag"], "e7: and the owner's page is as before there too", both.status);
+    setEnv("RFB_FORHANDSVISNING_KEY", null);
     setEnv(FLAG, "1");
 
     // ── e6: what the pages send ──
+    const yes = await ask(`${K}/gjestesvar/beslutning-0123456789abcdef`, { form: "action=aksepter" });
+    ok(yes.status === 303 && (await ask(String(yes.headers.location))).body.includes("bilder/navnedor-b.jpg"), "e6: the guest accepts the new time, and the door opens", [yes.status, yes.headers.location]);
     const answered = await ask(`${K}/svar/${venter.respond_token}`, { form: "action=bekreft" });
     ok(answered.status === 303 && String(answered.headers.location).endsWith("done=bekreftet"), "e6: the producer can say yes", [answered.status, answered.headers.location]);
     const then = await ask(status(venter));
