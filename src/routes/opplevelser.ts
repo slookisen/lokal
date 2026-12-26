@@ -39802,6 +39802,8 @@ export const EXP_DC_HIDE_REASONS = [
   "junk_title",
   "provider_not_found",
   "closed_or_bankrupt",
+  // A shop, a bakery or a place to eat: real and open, but nothing to go and do there (A2A dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser, U0).
+  "not_an_experience",
 ] as const;
 const EXP_DC_MAX_ITEMS = 50;
 const EXP_DC_REVERT_MAX_IDS = 500;
