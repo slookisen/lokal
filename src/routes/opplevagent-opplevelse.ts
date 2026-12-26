@@ -88,7 +88,7 @@ function tilbyder(d: OpplevelseSide): string {
   const t = d.tilbyder;
   const ut = (href: string, tekst: string): string => `<li><a href="${esc(href)}" target="_blank" rel="noopener nofollow">${esc(tekst)}</a></li>`;
   const lenker = [
-    d.ut?.bestill ? ut(d.ut.href, T.tilBestilling) : "",
+    d.ut ? ut(d.ut.href, d.ut.bestill ? T.tilBestilling : T.tilNettsiden) : "",
     d.nettsted && d.nettsted !== d.ut?.href ? ut(d.nettsted, O.nettsted) : "",
     d.telefon ? `<li>${esc(O.telefon)}: ${d.telefon}</li>` : "",
     t ? `<li><a href="${esc(t.side)}">${esc(fill(T.altFra, { navn: kortNavn(t.navn) }))}</a></li>` : "",
@@ -126,7 +126,7 @@ export function gaaUtOpplevelse(html: string, les: () => OpplevelseSide): string
   return paaNy(isOpplevagentOpplevelseV2Enabled, html, () => {
     const d = les();
     const knapp = d.ut
-      ? (cls: string): string => `<a class="knapp${cls}" href="${esc(d.ut?.href)}" target="_blank" rel="noopener nofollow">${esc(fill(d.ut?.bestill ? T.bestill : T.les, { navn: d.tilbyder ? kortNavn(d.tilbyder.navn) : O.tilbyderen }))}</a>`
+      ? (cls: string): string => `<a class="knapp${cls}" href="${esc(d.ut?.href)}" target="_blank" rel="noopener nofollow">${esc(fill(d.ut?.bestill ? T.bestill : T.tilNettsiden, { navn: d.tilbyder ? kortNavn(d.tilbyder.navn) : O.tilbyderen }))}</a>`
       : null;
     const sted = [...new Set([d.kommune, d.fylke].filter(Boolean))].join(", ");
     const tekst = d.beskrivelse.split(/\n\s*\n/).map((a) => a.trim()).filter(Boolean).map((a) => `<p class="tekst-u">${esc(a)}</p>`).join("");

@@ -9,7 +9,7 @@
 
 /** The kinds, in the order they stand, with the picture through the gate. `vis: false`: not on the entrance yet. */
 export const GAA_UT_SLAG: Record<string, { navn: string; hva: string; bilde: string; vis?: false }> = {
-  kultur_historie: { navn: "Kultur og historie", hva: "Museer, folkemuseer, gamle hus og byvandringer.", bilde: "ut-kultur" },
+  kultur_historie: { navn: "Kultur og historie", hva: "Museer, gamle hus og festninger.", bilde: "ut-kultur" },
   natur_friluft: { navn: "Natur og friluft", hva: "Fjellturer, kajakk, bre og havfiske.", bilde: "ut-natur" },
   sightseeing_transport: { navn: "Turer og sightseeing", hva: "Fjordcruise, båtturer og utsikt.", bilde: "ut-tur" },
   overnatting_opplevelse: { navn: "Overnatting", hva: "Rorbuer, hytter og fjellstuer.", bilde: "ut-overnatting" },
@@ -17,7 +17,7 @@ export const GAA_UT_SLAG: Record<string, { navn: string; hva: string; bilde: str
   dyreliv_safari: { navn: "Dyr og safari", hva: "Hval, havørn, rein og hundespann.", bilde: "ut-dyr" },
   vinter_sno: { navn: "Vinter og snø", hva: "Alpint, langrenn og hundekjøring.", bilde: "ut-vinter" },
   velvaere_spa: { navn: "Ro og velvære", hva: "Badstuer, bad og spa.", bilde: "ut-velvaere" },
-  // Most of these are shops and places to eat. They come to the entrance when the owner has said which of them are experiences (slice U0).
+  // Not one of the eight kinds the owner approved for the entrance. Most of these are shops and places to eat, which leave the catalogue (slice U0).
   mat_drikke: { navn: "Mat og drikke", hva: "", bilde: "ut-mat", vis: false },
 };
 
@@ -70,12 +70,13 @@ export const alleGaaUtTekster = (): string[] => [
 /** The page of one experience and of one provider (routes/opplevagent-opplevelse.ts, slice U4). A list of its own: it is read and approved for itself. */
 export const OPPLEVELSE = {
   bestill: "Bestill hos {navn}",
-  les: "Les mer hos {navn}",
   hvorErDet: "Hvor er det?",
-  ikkeAdresse: "Vi har ikke nøyaktig adresse. Spør tilbyderen.",
+  ikkeAdresse: "Vi vet ikke nøyaktig hvor det er. Spør tilbyderen.",
   paaKartet: "Se {sted} på kartet",
   hosDem: "Du bestiller og betaler hos dem.",
   tilBestilling: "Gå til bestillingen",
+  /** Where the address is no place to book: here, and on the button. */
+  tilNettsiden: "Gå til nettsiden",
   altFra: "Se alt fra {navn}",
   om: "Om opplysningene",
   merI: "Mer i {fylke}",

@@ -37,8 +37,9 @@ export interface TestSummary {
   failures: string[];
 }
 
-/** The words of routes/opplevagent-gaa-ut-tekster.ts. To approve: move the date in when the owner has answered. */
-const ORD = { antall: 35, sha: "f08db106b3cd97bbfdde34df5cd9cdfb", godkjent: null as string | null };
+/** The words of routes/opplevagent-gaa-ut-tekster.ts. The owner approved 30 of the words on the two lists on
+ *  2026-12-26, word for word; `godkjent` is the date when all of this one are. */
+const ORD = { antall: 35, sha: "cea4ac93a3ea6c00348c6504400d9e72", godkjent: null as string | null };
 
 const FLAG = "OPPLEVAGENT_GAA_UT_ENABLED";
 const ENV_KEYS = [

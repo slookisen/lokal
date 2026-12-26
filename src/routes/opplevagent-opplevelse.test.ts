@@ -29,8 +29,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { TestSummary } from "./opplevagent-gaa-ut.test";
 
-/** The words OPPLEVELSE in routes/opplevagent-gaa-ut-tekster.ts. To approve: move the date in when the owner has answered. */
-const ORD = { antall: 11, sha: "9c71e21e0afab96aa70d1b4bda2787b7", godkjent: null as string | null };
+/** The words OPPLEVELSE in routes/opplevagent-gaa-ut-tekster.ts. The owner approved 30 of the words on the two lists on
+ *  2026-12-26, word for word; `godkjent` is the date when all of this one are. */
+const ORD = { antall: 11, sha: "57ac288cee1d430576c747ea780c011e", godkjent: null as string | null };
 
 const FLAG = "OPPLEVAGENT_OPPLEVELSE_V2_ENABLED";
 const GAA_UT = "OPPLEVAGENT_GAA_UT_ENABLED";
@@ -224,25 +225,25 @@ export async function runOpplevagentOpplevelseTests(opts: { log?: boolean } = {}
     // ── o4: the way to the provider ──
     const knapp = (slug: string) => /<p class="knapper"><a class="knapp" href="([^"]+)"[^>]*>([^<]+)<\/a>/.exec(side(slug))?.slice(1).map(plainText) ?? [];
     ok(knapp("farlig").join() === "/ut/opplevelse/e-farlig/booking,Bestill hos Turlaget <Test>" && (side("farlig").match(/\/booking"/g) ?? []).length === 3 && side("farlig").includes("Gå til bestillingen"), "o4: an address for booking: «Bestill»", knapp("farlig"));
-    ok(knapp("tur-1").join() === "/ut/opplevelse/e-tur-1/booking,Les mer hos Turlaget <Test>" && !side("tur-1").includes("Gå til bestillingen"), "o4: a front page: «Les mer»", knapp("tur-1"));
-    ok(knapp("tur-5").join() === "/ut/opplevelse/e-tur-5/website,Les mer hos Turlaget <Test>" && (side("tur-5").match(/\/website"/g) ?? []).length === 2, "o4: only a website: the button and the bar lead there, once more is not needed", knapp("tur-5"));
+    ok(knapp("tur-1").join() === "/ut/opplevelse/e-tur-1/booking,Gå til nettsiden" && !side("tur-1").includes("Gå til bestillingen"), "o4: a front page: «Gå til nettsiden»", knapp("tur-1"));
+    ok(knapp("tur-5").join() === "/ut/opplevelse/e-tur-5/website,Gå til nettsiden" && (side("tur-5").match(/\/website"/g) ?? []).length === 3 && !side("tur-5").includes("Tilbyderens nettside"), "o4: only a website: the button, the bar and the list lead there, by one name", knapp("tur-5"));
     ok(!side("nord").includes('class="knapper"') && !side("nord").includes('class="fast'), "o4: no address, no button");
     ok(side("tur-1").includes('class="fast nede"') && side("tur-1").includes('href="tel:+4755001122" data-track-'), "o4: the bar on a phone, and the phone number is counted as today");
     for (const [url, skal] of [["https://a.no/book", true], ["https://booking.a.no/", true], ["https://a.no/nn/bestilling?x=1", true], ["https://a.no/billetter", true], ["https://www.facebook.com/a", false], ["https://a.no/", false], ["https://a.no/no/handbook", false], ["https://ticketmaster.no/x", true]] as const) ok(ny.erBestilling(url) === skal, `o4: ${url} is ${skal ? "" : "not "}for booking`);
     for (const url of ["https://www.rivernorth.no/bestillingsvilkar/", "https://www.vossresort.no/en/booking-conditions/", "https://dolmsundet-marina.no/bestilling-og-betalingsvilkar/", "https://a.no/bestillingsvilk%C3%A5r", "https://www.museumstavanger.no/billettpriser", "https://www.varangermuseum.no/prisliste-billetter-og-tjenester/",
       "https://booking.foldvik.no/min-side/logg-inn", "https://tusenfryd.no/kjop-billetter/for-bedrifter", "https://vestfossen.com/besok-oss/apningstider-billetter", "https://a.no/booking/login"]) ok(!ny.erBestilling(url), `o4: nobody books at ${url}`);
     for (const url of ["https://booking.gausta.com/no/pakker/2885639", "https://online.bookvisit.com/accommodation?channelId=1", "https://fareharbor.com/embeds/book/senjawild/", "https://booking.vitensenteret.com/no-no/inngangsbilletter", "https://www.nisser.no/bestilling"]) ok(ny.erBestilling(url), `o4: one books at ${url}`);
-    ok(knapp("vilkar").join() === "/ut/opplevelse/e-vilkar/booking,Les mer hos Turlaget <Test>" && !side("vilkar").includes("Gå til bestillingen"), "o4: the terms are no place to book", knapp("vilkar"));
+    ok(knapp("vilkar").join() === "/ut/opplevelse/e-vilkar/booking,Gå til nettsiden" && !side("vilkar").includes("Gå til bestillingen"), "o4: the terms are no place to book", knapp("vilkar"));
     ok(!main(side("skummel")).includes("javascript:") && !main(side("skummel")).includes("data:text") && !side("skummel").includes('class="knapper"') && !main(side("skummel")).includes("Kilde"), "o4: an address that is not http is no way out, and no source");
     for (const [navn, skal] of [["NJORD", "NJORD"], ["Nordland Adventures (Nordland Turselskap AS)", "Nordland Adventures"], ["Romsdalen AS", "Romsdalen"], ["Rødne Fjord Cruise / Hardangerfjord Express", "Rødne Fjord Cruise"], ["Vassfjellet — Trondheim", "Vassfjellet"], ["Stiftelsen for bevaring av gamle båter og sjøhus", "tilbyderen"], ["(uten navn)", "tilbyderen"], ["AS", "AS"], ["Sør-Trøndelag/Nord", "Sør-Trøndelag/Nord"]]) ok(ny.kortNavn(navn) === skal, `o4: «${navn}» is called «${skal}» on a button`, ny.kortNavn(navn));
     ok(!text(main(side("tur-4"))).includes("Du bestiller og betaler") && side("tur-4").includes("Gratis") && !text(main(side("tur-2"))).includes("Du bestiller og betaler") && side("tur-2").includes("Ingen forhåndsbestilling") && side("tur-1").includes("Du bestiller og betaler hos dem."), "o4: nobody books or pays for what is free or needs no booking");
 
     // ── o5: where ──
-    ok(side("adresse").includes('id="mini-map"') && side("adresse").includes(".mini-map{") && !side("adresse").includes("ikke nøyaktig adresse"), "o5: a known point has its map");
+    ok(side("adresse").includes('id="mini-map"') && side("adresse").includes(".mini-map{") && !side("adresse").includes("ikke nøyaktig hvor"), "o5: a known point has its map");
     const kartlenke = (slug: string) => /href="(https:\/\/www\.openstreetmap\.org[^"]*)"/.exec(side(slug))?.[1] ?? "";
-    ok(!side("bare-kommune").includes("mini-map") && text(side("bare-kommune")).includes("Voss i Vestland. Vi har ikke nøyaktig adresse. Spør tilbyderen. Se Voss på kartet") && decodeURIComponent(kartlenke("bare-kommune")) === "https://www.openstreetmap.org/search?query=Voss, Vestland, Norge" && !side("bare-kommune").includes("60.6287"), "o5: the middle of a kommune is never drawn as the place: the link is a search for its name, not the stored point", kartlenke("bare-kommune"));
-    ok(!side("oslo").includes("mini-map") && kartlenke("oslo") === "https://www.openstreetmap.org/search?query=Oslo%2C%20Norge" && !side("uten-fylke").includes("openstreetmap") && /<p class="hvor">Oslo<\/p>/.test(side("oslo")) && text(side("oslo")).includes("Hvor er det? Oslo. Vi har"), "o5: a point in the sea is no point, and Oslo is said once");
-    ok(text(side("tur-3")).includes("Oppmøte: Ved kaia i sentrum") && !side("tur-3").includes("ikke nøyaktig adresse"), "o5: a meeting place is an answer");
+    ok(!side("bare-kommune").includes("mini-map") && text(side("bare-kommune")).includes("Voss i Vestland. Vi vet ikke nøyaktig hvor det er. Spør tilbyderen. Se Voss på kartet") && decodeURIComponent(kartlenke("bare-kommune")) === "https://www.openstreetmap.org/search?query=Voss, Vestland, Norge" && !side("bare-kommune").includes("60.6287"), "o5: the middle of a kommune is never drawn as the place: the link is a search for its name, not the stored point", kartlenke("bare-kommune"));
+    ok(!side("oslo").includes("mini-map") && kartlenke("oslo") === "https://www.openstreetmap.org/search?query=Oslo%2C%20Norge" && !side("uten-fylke").includes("openstreetmap") && /<p class="hvor">Oslo<\/p>/.test(side("oslo")) && text(side("oslo")).includes("Hvor er det? Oslo. Vi vet"), "o5: a point in the sea is no point, and Oslo is said once");
+    ok(text(side("tur-3")).includes("Oppmøte: Ved kaia i sentrum") && !side("tur-3").includes("ikke nøyaktig hvor"), "o5: a meeting place is an answer");
 
     // ── o6: more, and the provider ──
     const mer = (slug: string) => { const s = /<section class="fler">[\s\S]*?<\/section>/.exec(side(slug))?.[0] ?? ""; return { tittel: /<h2>([^<]*)/.exec(s)?.[1], slugs: [...s.matchAll(/\/opplevelse\/([^"]+)"/g)].map((m) => m[1]) }; };
