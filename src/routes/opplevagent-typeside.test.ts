@@ -31,7 +31,7 @@ import * as path from "node:path";
 export interface TestSummary { passed: number; failed: number; failures: string[] }
 
 /** The list the site's owner reads. `godkjent`: the date he said yes, word for word; null while it waits. */
-const ORD = { antall: 9, sha: "6924b5d95a20bf0bbaf513e399bbada1", godkjent: null as string | null };
+const ORD = { antall: 9, sha: "6924b5d95a20bf0bbaf513e399bbada1", godkjent: "2026-12-26" as string | null };
 const FLAG = "OPPLEVAGENT_TYPESIDER_V2_ENABLED";
 const FORSIDE = "OPPLEVAGENT_FORSIDE_V3_ENABLED";
 const ENV_KEYS = [FLAG, FORSIDE, "OPPLEVAGENT_PROFIL_V2_ENABLED", "OPPLEVAGENT_GAMLE_SIDER_VIDERE_ENABLED", "OPPLEVAGENT_LANG_SWITCHER_ENABLED", "EXPERIENCES_DB_PATH", "ENABLE_EXPERIENCES", "DB_PATH", "RFB_FORHANDSVISNING_KEY", "BOOKING_DISPATCH_ENABLED"];

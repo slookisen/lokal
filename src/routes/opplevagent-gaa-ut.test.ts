@@ -37,9 +37,9 @@ export interface TestSummary {
   failures: string[];
 }
 
-/** The words of routes/opplevagent-gaa-ut-tekster.ts. The owner approved 30 of the words on the two lists on
- *  2026-12-26, word for word; `godkjent` is the date when all of this one are. */
-const ORD = { antall: 35, sha: "cea4ac93a3ea6c00348c6504400d9e72", godkjent: null as string | null };
+/** The words of routes/opplevagent-gaa-ut-tekster.ts. The owner approved all of them on 2026-12-26, word for
+ *  word, in two rounds. A changed word is a new one: `godkjent` goes back to null until he has read it. */
+const ORD = { antall: 35, sha: "1ed3067ee8d94d6bd03c3b6ab36c8c58", godkjent: "2026-12-26" as string | null };
 
 const FLAG = "OPPLEVAGENT_GAA_UT_ENABLED";
 const ENV_KEYS = [
