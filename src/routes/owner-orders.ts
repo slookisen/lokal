@@ -29,6 +29,7 @@ import {
   isCrossSiteWrite, writeGuardRefusedBody, WRITE_GUARD_REFUSED_TITLE, WRITE_GUARD_CONTACT_RFB,
 } from "../middleware/same-origin-write";
 import { applyOrderAction, t12OrderActionsActive, t12SellerActionFrom, type OrderAction, type OrderCancelDetail } from "../services/order-actions";
+import { autoConfirmGuardFor } from "../services/order-auto-confirm-guard";
 import { isOrderMessagesEnabled, postOrderMessage } from "../services/order-messages";
 import { soldOutIdsFromBody, stockSoftExpiryActiveFor } from "../services/stock-soft-expiry";
 import { isPaymentsLifecycleActive, resolvePaymentsStripeClient } from "../services/payment-service";
@@ -189,7 +190,7 @@ router.get("/eier/:agentId/ordrer", ownerOrdersLimiter, (req: Request, res: Resp
       // T12: the cancellation component and the overview, allowlisted producers only.
       // Småfeil punkt 4: the overview says when orders are switched off.
       ...(t12OrderActionsActive(agentId)
-        ? { t12: { overview: { ...getOwnerOrderOverview(agentId), ordersOff: ordersSwitchedOff(agentId) } } }
+        ? { t12: { overview: { ...getOwnerOrderOverview(agentId), ordersOff: ordersSwitchedOff(agentId) }, autoConfirmGuard: autoConfirmGuardFor(agentId) } }
         : {}),
       // T15a: the shared owner shell — flag + allowlist + verified owner; absent = page as before.
       // T15c: with the Varer page, the menu's Varer goes there.

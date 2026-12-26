@@ -16,7 +16,9 @@
  *     live, and orders.auto_confirm resolves to on. The live check is on top
  *     of featureValue: an admin lock answers with its stored value also while
  *     the entry is «Kommer snart»;
- *   - pay at pickup, and an order that is still pending;
+ *   - pay at pickup, an order that is still pending, and a producer who does
+ *     not take prepayment (T18b-3a: autoConfirmOffered() gives such a buyer no
+ *     notice, so the order must not become binding without one);
  *   - buyer receipts on (the buyer must get the confirmation);
  *   - every line is a product the producer stated is in stock, confirmed
  *     within getSupplyGraphStaleDays() days (both producer-stated sources;
@@ -85,7 +87,8 @@ export function autoConfirmReasonText(block: AutoConfirmBlock): string | null {
 
 interface DecisionOptions { db?: any; now?: Date; env?: NodeJS.ProcessEnv }
 
-function ownerHasAutoConfirmOn(agentId: string, db: any, env: NodeJS.ProcessEnv): boolean {
+/** The entry is live and the owner, who has «Mine valg», has it on. Throws on a read error. */
+export function ownerHasAutoConfirmOn(agentId: string, db: any, env: NodeJS.ProcessEnv): boolean {
   if (!ownerFeatureAccess("mine_valg", "rfb", agentId, env).allowed) return false;
   if (ownerFeatureStatus(getOwnerFeature(FEATURE_KEY), env) !== "live") return false;
   return featureValue("rfb", agentId, FEATURE_KEY, { db, env }) === true;
@@ -128,6 +131,7 @@ function firstBlock(orderId: string, db: any, now: Date, env: NodeJS.ProcessEnv)
   // 'prepay' or an unreadable mode: never automatic.
   const mode = orderPaymentMode(db, orderId);
   if (mode !== null && mode !== "at_pickup") return "prepay";
+  if (canProducerTakePrepayment(db, o.agent_id, env)) return "prepay";
   if (!isBuyerReceiptsEnabled(env)) return "receipts_off";
 
   const lines = db.prepare(`

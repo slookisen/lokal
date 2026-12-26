@@ -83,6 +83,7 @@ import {
 } from "./order-texts";
 import { safeTodayFacts, safeTodayText } from "./today-facts";
 import { ownerProfileFieldBlank } from "./blank-field";
+import { AUTO_CONFIRM_GUARD_TEXTS, type AutoConfirmGuard } from "../services/order-auto-confirm-guard";
 import { isOwnerMonthlyReportSendEnabled, REPORT_TODAY_UNSUBSCRIBED } from "../services/owner-report-flag";
 
 /** Entries that need this key on are shown only when it is on (spec «Grensesnitt»). */
@@ -242,6 +243,8 @@ export interface OwnerPageModel {
   orderable?: OwnerPageOrderable | null;
   /** The orders.email row. */
   orderEmail?: OwnerPageOrderEmail | null;
+  /** T18b-3a: the owner cancels many automatically confirmed orders (order-auto-confirm-guard.ts). Unset/null = nothing to ask. */
+  autoConfirmGuard?: AutoConfirmGuard | null;
   /** Resume date of a current profile pause (visibility.profile off). */
   pauseUntil?: string | null;
   /** FAQ anchor for «Les mer» — only when that page is published (else null: inline text only). */
@@ -580,6 +583,9 @@ function rowExtraHtml(ctx: RenderCtx, e: OwnerFeatureEntry, r: ResolvedOwnerFeat
       : "") +
       `<p class="mv-desc">Vil du heller at profilen slettes for godt? <a href="mailto:${cs}?subject=${subject}&amp;body=${body}">Be om sletting</a> — kundeservice hjelper deg.</p>`;
   }
+  if (!m.variant && e.key === "orders.auto_confirm" && m.autoConfirmGuard && r.value === true && r.changeable) {
+    return autoConfirmGuardHtml(m.autoConfirmGuard, m.agent.id, { box: "mv-check mv-check-missing", actions: "ep-form-actions", form: "", btn: "ep-btn ep-btn-secondary" }, "valg");
+  }
   if (!m.variant && e.key === OWNER_PAGE_NEWS_KEY && m.newsAnswer) {
     const day = formatDate(m.newsAnswer.at);
     return `<p class="mv-desc" data-news-answer="${esc(m.newsAnswer.answer)}">${esc(m.newsAnswer.answer === "yes" ? `Du sa ja ${day}.` : `Du sa nei ${day}.`)}</p>`;
@@ -597,6 +603,26 @@ function rowExtraHtml(ctx: RenderCtx, e: OwnerFeatureEntry, r: ResolvedOwnerFeat
       (oe.enabled ? `<p class="mv-desc">Vi sender en lenke til den nye adressen. Bestillinger går til den gamle adressen til lenken er brukt.</p>` : "");
   }
   return "";
+}
+
+/**
+ * T18b-3a: the question of the guard, on the row in «Mine valg» and on «Mine
+ * ordrer» (`from`). «Bekreft selv i stedet» is the ordinary write of the
+ * choice (/valg/sett: change log and «Angre»); both answers are owner writes
+ * behind the page's own gate. Plain form posts, without the T9 script.
+ */
+export function autoConfirmGuardHtml(
+  g: AutoConfirmGuard, agentId: string,
+  cls: { box: string; actions: string; form: string; btn: string }, from: "valg" | "ordrer",
+): string {
+  const t = AUTO_CONFIRM_GUARD_TEXTS;
+  const base = `/eier/${encodeURIComponent(agentId)}/valg`;
+  const form = (tail: string, fields: string, label: string) =>
+    `<form method="post" action="${esc(base + tail)}"${cls.form ? ` class="${cls.form}"` : ""}>${fields}<button type="submit" class="${cls.btn}">${esc(label)}</button></form>`;
+  return `<div class="${cls.box}" data-auto-confirm-guard="${g.cancelled}/${g.of}" role="status"><p>${esc(t.question(g))}</p><div class="${cls.actions}">` +
+    form("/sett", `<input type="hidden" name="key" value="orders.auto_confirm"><input type="hidden" name="value" value="false">`, t.manual) +
+    form("/behold-automatisk", `<input type="hidden" name="fra" value="${from}">`, t.keep) +
+    `</div></div>`;
 }
 
 /**
