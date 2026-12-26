@@ -109,10 +109,11 @@ const LITE_CSS = `
   ${SHELL_CSS}
   .sd2-lite .sd2-topp { justify-content: center; align-items: flex-start; gap: 26px; min-height: 100vh; min-height: 100svh; padding: 92px var(--kant) 72px; }
   .sd2-lite .sd2-topp::before { background: linear-gradient(94deg, rgba(4,18,24,.84), rgba(4,18,24,.4) 60%, rgba(4,18,24,.2)); }
-  .sd2-lite h1 { max-width: 12em; font-size: clamp(36px, 4.6vw, 64px); }
+  .sd2-lite h1 { max-width: min(12em, 100%); overflow-wrap: break-word; font-size: clamp(36px, 4.6vw, 64px); }
   .sd2-lite .sd2-kort { width: min(620px, 100%); }
   .sd2-lite .sd2-kort > * { margin: 0; } .sd2-lite .sd2-kort > * + * { margin-top: 16px; }
   .sd2-lite .sd2-kort p, .sd2-lite .sd2-kort li, .sd2-lite .sd2-kort dl { font-size: 18px; line-height: 1.5; color: var(--blekk); overflow-wrap: anywhere; }
+  .sd2-lite .sd2-kort p a:not(.btn, .ep-btn) { text-decoration: underline; text-underline-offset: 3px; }
   .sd2-lite .sd2-kort > h2 { margin-top: 34px; } .sd2-lite .sd2-kort h3 { margin: 22px 0 0; font-size: 19px; color: var(--gran); } .sd2-lite .sd2-kort dt { margin-top: 10px; }
   .sd2-lite .sd2-kort .ep-muted, .sd2-lite .sd2-kort .ep-audit-meta { font-size: 16px; color: var(--dus); }
   .sd2-lite .sd2-kort ul { display: grid; } .sd2-lite .sd2-kort li { padding: 12px 0; border-top: 1px solid var(--strek); } .sd2-lite .sd2-kort li:last-child { border-bottom: 1px solid var(--strek); } .sd2-lite li .ep-audit-meta { display: block; }
