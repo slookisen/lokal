@@ -27,6 +27,7 @@ import router from "./admin-bm-producer-harvest";
 import {
   bmCompactName,
   findKnownBmProducerVariant,
+  recordBmUnmatchedCandidate,
   BM_CANDIDATES_MAX_LIMIT,
 } from "../services/bm-unmatched-candidates";
 
@@ -92,6 +93,12 @@ const PAGES: Record<string, string> = {
   "treff-gard": page("Treff Gård", "Bostad", null),
 };
 const SLUGS = Object.keys(PAGES);
+
+/** The outcome of one unmatched page. */
+function svcRecord(db: any, name: string, city: string): [string, string | undefined] {
+  const r = recordBmUnmatchedCandidate(db, { slug: `s-${city}`, name, city, sourceUrl: "https://bondensmarked.no/produsenter/s", website: null } as any, "2026-12-25T00:00:00Z");
+  return [r.outcome, r.agentId];
+}
 
 export async function runAdminBmProducerHarvestCandidatesB2Tests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
@@ -167,6 +174,11 @@ export async function runAdminBmProducerHarvestCandidatesB2Tests(opts: { log?: b
     await scenario("c1 db", async () => {
       assertEq(findKnownBmProducerVariant(db, "Kjent Gard")?.agentId, "a-kjent", "c1: «Kjent Gard» is the known profile «Kjent Gård AS»");
       assertEq(findKnownBmProducerVariant(db, "Sovende Bigard")?.agentId, "a-sov", "c1: an inactive profile still counts as known");
+      db.prepare(`INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, city, is_active) VALUES ('a-lefse', 'Lefsebua — Verdal', 'd', 'p', '', '', 'producer', 'k-lefse', 'Verdal', 1)`).run();
+      assertEq([findKnownBmProducerVariant(db, "Lefsebua", "Verdal")?.agentId, findKnownBmProducerVariant(db, "Lefsebua", "Sortland"), findKnownBmProducerVariant(db, "Lefsebua")], ["a-lefse", null, null], "c1: a profile with its place behind the name is known when the page has the same place, and only then");
+      assertEq([svcRecord(db, "Lefsebua", "Verdal"), svcRecord(db, "Lefsebua", "Sortland")], [["candidate_known_variant", "a-lefse"], ["candidate_stored", undefined]], "c1: the page is stamped as known with its own place, listed with another");
+      db.prepare(`DELETE FROM bm_unmatched_candidates`).run();
+      db.prepare(`DELETE FROM agents WHERE id = 'a-lefse'`).run();
       assertEq(findKnownBmProducerVariant(db, "Nyhage Gård"), null, "c1: an unknown name has no variant");
       assertEq(findKnownBmProducerVariant(db, ""), null, "c1: an empty name has no variant");
       assertEq(findKnownBmProducerVariant(db, "  ,. "), null, "c1: a punctuation-only name has no variant");

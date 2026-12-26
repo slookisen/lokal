@@ -62,6 +62,8 @@ export function formatPlaceLabel(name: string): string {
  */
 export function buildSearchNote(opts: {
   geoDropped?: boolean;
+  /** How many of the answers are near the place all the same. */
+  nearCount?: number;
   geoPlaceLabel?: string;
   needsLocation?: boolean;
   /** Set when the widened result set came from the name-match branch (review B1). */
@@ -83,18 +85,20 @@ export function buildSearchNote(opts: {
   const notes: string[] = [];
   if (opts.geoDropped) {
     const place = opts.geoPlaceLabel || "stedet du søkte på";
+    const n = opts.nearCount ?? 0;
+    const no = n > 0 ? `Bare ${n}` : "Ingen", en = n > 0 ? `Only ${n}` : "No", matchesEn = n === 1 ? "match" : "matches";
     // A name search that had to be widened says so in its own terms — "no
     // «gårdsutsalg» near you" is a different, and more useful, statement than
     // "nothing near you at all".
     if (opts.nameQuery) {
       notes.push(
-        `Ingen treff på «${opts.nameQuery}» nær ${place} — viser navnetreff fra hele Norge. / ` +
-        `No «${opts.nameQuery}» matches near ${place} — showing name matches from all of Norway.`
+        `${no} treff på «${opts.nameQuery}» nær ${place} — viser navnetreff fra hele Norge. / ` +
+        `${en} «${opts.nameQuery}» ${matchesEn} near ${place} — showing name matches from all of Norway.`
       );
     } else {
       notes.push(
-        `Ingen treff nær ${place} — utvidet til hele Norge. / ` +
-        `No matches near ${place} — expanded to all of Norway.`
+        `${no} treff nær ${place} — utvidet til hele Norge. / ` +
+        `${en} ${matchesEn} near ${place} — expanded to all of Norway.`
       );
     }
   }

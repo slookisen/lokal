@@ -26,7 +26,7 @@ import { KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
 import { PROFIL_TEKST as P } from "./rfb-undersider-tekster";
 
 /** A button at the top. `track`: what the page's own click counter calls it; `out`: opens in a new tab. */
-export interface ProfileAction { href: string; text: string; detail?: string; track?: "phone" | "email"; out?: boolean; /** Not for crawlers to follow. */ nofollow?: boolean }
+export interface ProfileAction { href: string; text: string; detail?: string; track?: "phone" | "email"; out?: boolean; /** Not for crawlers to follow. */ nofollow?: boolean; id?: string }
 /** One part of the paper: its heading as on the page today, and its finished content. */
 export interface ProfilePart { heading: string; html: string; kind?: string }
 
@@ -53,7 +53,7 @@ export interface RfbProfilV2Input {
   source: string;
   disclaimer: string | null;
   products: { count: number; dateLineHtml: string; html: string } | null;
-  hours: { heading: string; list: readonly OpeningHoursEntry[]; html: string; today: number; todayText: string } | null;
+  hours: { heading: string; list: readonly OpeningHoursEntry[]; html: string; today: number | null; todayText: string } | null;
   /** `alone`: only the tiles that the page's script fills in; the part is not seen until one of them is. */
   activity: { heading: string; html: string; tilesHtml: string; alone: boolean } | null;
   parts: ProfilePart[];
@@ -68,6 +68,8 @@ export interface RfbProfilV2Input {
   /** Where the ground close to the farms is served, or null when this server has none (services/rfb-terreng.ts). */
   groundUrl: string | null;
   scriptHtml: string;
+  /** The panel of «Veien dit» (rfb-veien-felt.ts), or "" as long as the button is only a link. */
+  veienHtml?: string;
 }
 
 /** The small pictures before a word («🌱 Økologisk»): the new look does without them. They stand as codes in the HTML. The stars of a review stay. */
@@ -108,7 +110,7 @@ function hours(h: NonNullable<RfbProfilV2Input["hours"]>): string {
 const part = (p: ProfilePart): string => `<section${p.kind ? ` class="pf2-${p.kind}"` : ""}><h2>${esc(p.heading)}</h2>${plain(p.html)}</section>`;
 
 function action(a: ProfileAction, first: boolean): string {
-  return `<a class="pf2-knapp${first ? " pf2-gull" : ""}" href="${esc(a.href)}"${a.track ? ` data-track-kind="${a.track}"` : ""}${a.out ? ' target="_blank" rel="noopener"' : ""}${a.nofollow ? ' rel="nofollow"' : ""}>${esc(a.text)}${a.detail ? ` <span class="pf2-nummer">${esc(a.detail)}</span>` : ""}</a>`;
+  return `<a class="pf2-knapp${first ? " pf2-gull" : ""}"${a.id ? ` id="${a.id}"` : ""} href="${esc(a.href)}"${a.track ? ` data-track-kind="${a.track}"` : ""}${a.out ? ' target="_blank" rel="noopener"' : ""}${a.nofollow ? ' rel="nofollow"' : ""}>${esc(a.text)}${a.detail ? ` <span class="pf2-nummer">${esc(a.detail)}</span>` : ""}</a>`;
 }
 
 /** Kilometres as the front page writes them. */
@@ -139,7 +141,7 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
         ${heading(i.name)}
         ${i.addressLine ? `<p class="pf2-hvor">${esc(i.addressLine)}</p>` : ""}
         ${i.answer ? `<p class="pf2-svar">${esc(i.answer)}</p>` : ""}
-        <div class="pf2-knapper">${plain(i.orderButtonHtml)}${buttons}</div>
+        <div class="pf2-knapper">${plain(i.orderButtonHtml)}${buttons}</div>${i.veienHtml ?? ""}
       </div>
       ${point ? `<p class="pf2-note">${esc(point.exact ? P.omtrent : P.omraade)}</p>` : ""}
       ${kartkortButton()}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>

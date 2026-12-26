@@ -45632,6 +45632,26 @@ runSerial(async () => {
   }
 });
 
+// dev-request 2026-12-25-rfb-sok-varer-ikke-navn: a word for goods that also
+// stands in a producer's name («mel», «sjokolade») is read as goods: those
+// named after it first, then everybody who lists it. Own in-memory DB
+// (restored in finally), runSerial.
+runSerial(async () => {
+  console.log("\n── dev-request 2026-12-25-rfb-sok-varer-ikke-navn (RFB search: goods that stand in a name are goods) ──");
+  try {
+    const { runRfbSokVarerOgNavnTests } = require("../src/routes/rfb-sok-varer-og-navn.test") as
+      typeof import("../src/routes/rfb-sok-varer-og-navn.test");
+    const r = await runRfbSokVarerOgNavnTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-sok-varer-og-navn: " + f);
+    console.log(`  rfb-sok-varer-og-navn: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-sok-varer-og-navn: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-F (FUNN
 // rfb-knowledge-service-typesikkerhet): a numeric product price, non-text
 // entries in the knowledge lists and a knowledge column that is not JSON no
@@ -58425,6 +58445,23 @@ runSerial(async () => {
   }
 });
 
+// «Veien dit» on the profile, S3a (A2A dev-request 2026-12-25-veien-dit-kart-paa-profilene): the link, the panel, the
+// secret preview's two POST addresses, the count kept out of contact_clicks, and the privacy page. Own :memory: db.
+runSerial(async () => {
+  console.log("\n── «Veien dit» on the profile: the link, the panel and the count ──");
+  try {
+    const { runRfbVeienFeltTests } = require("../src/routes/rfb-veien-felt.test") as typeof import("../src/routes/rfb-veien-felt.test");
+    const r = await runRfbVeienFeltTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("rfb-veien-felt: " + f);
+    console.log(`  rfb-veien-felt: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-veien-felt: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The pages with a list of producers in the new look (the same A2A dev-request, S4), behind RFB_LISTER_V2_ENABLED: off as
 // before, on with every producer and every fact in the HTML, in the same order. Own :memory: database and loopback
 // server; sets and restores the switches.
@@ -58593,6 +58630,29 @@ runSerial(async () => {
   }
 });
 
+// Opplevagent's «Bank på» pages (A2A dev-request 2026-12-25-opplevagent-bank-
+// paa-forside-produsentside-og-besoksside): the words against the list the
+// owner reads, and the pages with their switches off and on: assistants get the
+// same answers, names are text, a real name never meets a picture of equipment.
+runSerial(async () => {
+  console.log("\n── Opplevagent «Bank på»: the texts and the pages ──");
+  for (const [label, run] of [
+    ["opplevagent-bankpaa-tekster", async () => (require("../src/routes/opplevagent-bankpaa-tekster.test") as typeof import("../src/routes/opplevagent-bankpaa-tekster.test")).runOpplevagentBankpaaTeksterTests({ log: false })],
+    ["opplevagent-bankpaa", async () => (require("../src/routes/opplevagent-bankpaa.test") as typeof import("../src/routes/opplevagent-bankpaa.test")).runOpplevagentBankpaaTests({ log: false })],
+  ] as const) {
+    try {
+      const r = await run();
+      passed += r.passed;
+      failed += r.failed;
+      for (const f of r.failures) failures.push(`${label}: ${f}`);
+      console.log(`  ${label}: ${r.passed} passed, ${r.failed} failed`);
+    } catch (err: any) {
+      failed++;
+      failures.push(`${label}: unexpected error: ` + String(err?.message || err));
+    }
+  }
+});
+
 // Finn-tannlege's new look (A2A dev-request 2026-12-25-finn-tannlege-porselen-ny-nettside), behind two switches: off as
 // before, on with the same head and JSON-LD, the map's points and answers, the page for clinics, the secret preview, the
 // packed browser files, and the new words against the list for approval.
@@ -58602,7 +58662,9 @@ runSerial(async () => {
     const { runDentalV2Tests } = require("../src/routes/dental-v2.test") as typeof import("../src/routes/dental-v2.test");
     const { runDentalV2TeksterTests } = require("../src/routes/dental-v2-tekster.test") as typeof import("../src/routes/dental-v2-tekster.test");
     const { runPorselenTests } = require("../src/porselen/porselen.test") as typeof import("../src/porselen/porselen.test");
-    for (const [name, run] of [["dental-v2", runDentalV2Tests], ["dental-v2-tekster", runDentalV2TeksterTests], ["porselen", runPorselenTests]] as const) {
+    const { runGatekartTests } = require("../src/porselen/gatekart.test") as typeof import("../src/porselen/gatekart.test");
+    const { runDentalGatekartTests } = require("../src/routes/dental-gatekart.test") as typeof import("../src/routes/dental-gatekart.test");
+    for (const [name, run] of [["dental-v2", runDentalV2Tests], ["dental-gatekart", runDentalGatekartTests], ["dental-v2-tekster", runDentalV2TeksterTests], ["porselen", runPorselenTests], ["gatekart", runGatekartTests]] as const) {
       const r = await run({ log: false });
       passed += r.passed;
       failed += r.failed;
@@ -58631,5 +58693,22 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("paraply: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// T18a (automatic confirmation of a new order, ORDER_AUTO_CONFIRM_ENABLED, dev-request
+// 2026-10-30-rfb-eierportal-testrunde-1) — own in-memory DB.
+runSerial(async () => {
+  console.log("\n── order-auto-confirm: automatic confirmation of new orders ──");
+  try {
+    const { runOrderAutoConfirmTests } = require("../src/services/order-auto-confirm.test") as typeof import("../src/services/order-auto-confirm.test");
+    const r = await runOrderAutoConfirmTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("order-auto-confirm: " + f);
+    console.log(`  order-auto-confirm: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("order-auto-confirm: unexpected error: " + String(err?.message || err));
   }
 });

@@ -15,6 +15,7 @@
 import { marketplaceRegistry, type DiscoverMeta } from "./marketplace-registry";
 import type { GeoResult } from "./geocoding-service";
 import { marketsAskedFor, producersBesideMarkets, type Market } from "./rfb-market-search";
+import { countNear, nearFirst } from "./rfb-search-widening";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, type ParsedSearch } from "./rfb-search-reading";
 
 export interface SokSearchInput {
@@ -53,6 +54,8 @@ export interface SokSearchResult {
   unmatchedTerms: readonly string[] | undefined;
   /** The geo filter was dropped (by discover() itself or by the ladder). */
   geoDropped: boolean;
+  /** How many of `results` the search found near the place, before the ladder. */
+  nearCount: number;
   /** A tag filter was dropped to show matches. */
   tagsDropped: boolean;
   /** The radius actually applied (undefined when the geo filter was dropped). */
@@ -112,6 +115,7 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
     unmatchedTerms = undefined;
   }
   let lastMeta = discoverMeta;
+  const nearIds = new Set<string>(discoverMeta.geoRelaxed ? [] : results.map((r) => r.agent.id));
 
   // If discover returned name-matched results (relevanceScore≥0.9 +
   // matchReasons starts with "Navnematch"), don't run the geo-fallback —
@@ -153,7 +157,8 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
     }
     if (results.length < MIN_RESULTS) {
       const noGeoMeta: DiscoverMeta = {};
-      results = search(discoveryQueryOf(parsed, { location: undefined, maxDistanceKm: undefined, limit: 30, offset: 0 }), noGeoMeta);
+      const all = search(discoveryQueryOf(parsed, { location: undefined, maxDistanceKm: undefined, limit: 30, offset: 0 }), noGeoMeta);
+      results = nearFirst(results, lastMeta, all, noGeoMeta, 30);
       unmatchedTerms = noGeoMeta.unmatchedTerms;
       lastMeta = noGeoMeta;
       geoDropped = true;
@@ -165,5 +170,6 @@ export async function runSokSearch(input: SokSearchInput): Promise<SokSearchResu
   return {
     results, markets, outsideNorway, parsed, place, proximityIntent, nameQuery,
     firstMeta: discoverMeta, lastMeta, unmatchedTerms, geoDropped, tagsDropped, appliedRadiusKm,
+    nearCount: countNear(results, nearIds, nameQuery),
   };
 }

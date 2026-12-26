@@ -38,7 +38,6 @@ import producerRoutes from "./routes/producer";
 import consumerRoutes from "./routes/consumer";
 import consumerKeysRoutes from "./routes/consumer-keys";
 import { consumerIdentity } from "./middleware/consumer-identity";
-import scanRoutes from "./routes/scan";
 import a2aRoutes from "./routes/a2a";
 import reservationRoutes from "./routes/reservation";
 import marketplaceRoutes from "./routes/marketplace";
@@ -156,6 +155,7 @@ import resendWebhookRoutes from "./routes/resend-webhook";
 import { createAgentplatformHostGate } from "./routes/agentplatform-site";
 import { paraplyArrival } from "./services/paraply-overgang";
 import { rfbForhandsvisning } from "./middleware/rfb-forhandsvisning";
+import { opplevagentForhandsvisning } from "./middleware/opplevagent-forhandsvisning";
 import { dentalForhandsvisning } from "./middleware/dental-forhandsvisning";
 import { googleConnectedAppsVerification } from "./routes/google-connected-apps";
 import adminAgentAuditRoutes from "./routes/admin-agent-audit";
@@ -225,6 +225,7 @@ import adminCrmChimeraContactsDiagnoseRoutes from "./routes/admin-crm-chimera-co
 import adminDentalHjemmesideCleanupRoutes from "./routes/admin-dental-hjemmeside-cleanup";
 import adminDentalMarkInactiveRoutes from "./routes/admin-dental-mark-inactive";
 import adminDentalContactFormOnlyRoutes from "./routes/admin-dental-contact-form-only";
+import adminEmailRevealWithheldRoutes from "./routes/admin-email-reveal-withheld";
 import adminExperiencesContactFormOnlyRoutes from "./routes/admin-experiences-contact-form-only";
 import adminDentalHjemmesideDiscoveryRoutes from "./routes/admin-dental-hjemmeside-discovery";
 import adminDentalCatalogClassRoutes from "./routes/admin-dental-catalog-class";
@@ -432,6 +433,7 @@ app.use(paraplyArrival);
 // the address of the link holds the key. RFB_FORHANDSVISNING_KEY unset
 // (default) → every request passes through untouched.
 app.use(rfbForhandsvisning);
+app.use(opplevagentForhandsvisning); // the same for opplevagent.no
 
 // The same for Finn-tannlege's new pages (A2A dev-request
 // 2026-12-25-finn-tannlege-porselen-ny-nettside), on finn-tannlege.com only.
@@ -846,8 +848,6 @@ app.use("/api/track", contactTrackingRoutes);
 app.use("/api/track", profileClickTrackRouter);
 app.use("/ut", contactRedirectRouter);
 app.use("/api/producers", producerRoutes);
-app.use("/api/producers", scanRoutes);
-app.use("/api/products", scanRoutes);
 app.use("/api", consumerRoutes);
 // dev-request 2026-07-13-agent-identity-usage-ledger, slice 1: self-service
 // consumer API-key issuance/revoke/erase. POST /api/keys is additionally
@@ -1202,6 +1202,10 @@ app.use("/admin/agents/drink-coverage", adminLimiter, adminDrinkCoverageRoutes);
 // write). Its own top-level path, NOT under /admin/agents: the pause is a
 // vertical-wide lever, not an agent-scoped one.
 app.use("/admin/enrichment-write-pause", adminLimiter, adminEnrichmentWritePauseRoutes);
+// GET /admin/email-reveal/withheld — read-only daily counts of answers with an
+// e-mail held back by the guard (dev-request
+// 2026-12-26-epostvern-teller-for-avviste-visninger).
+app.use("/admin/email-reveal", adminLimiter, adminEmailRevealWithheldRoutes);
 // POST /admin/agents/duplicate-merge — explicit-pair duplicate merge lever
 // (dev-request duplicate-merge lever). Same ordering rule as the siblings
 // above — mount BEFORE /admin/agents.

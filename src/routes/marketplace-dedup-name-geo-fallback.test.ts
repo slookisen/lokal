@@ -235,15 +235,15 @@ export async function runMarketplaceDedupNameGeoFallbackTests(opts: { log?: bool
     }
 
     // ════════════════════════════════════════════════════════════════
-    // AC2 — no regression: a genuine zero-name-match case (no row anywhere
-    // in the catalog shares any token with the query) must still fall back
-    // to today's geo-proximity behaviour, unchanged. Same two-row catalog
-    // as AC1 — "Nordkvist Fjellgard" shares no token with either row.
+    // AC2 — no regression: a name nobody has (no row anywhere in the catalog
+    // shares a distinctive word with the query) must still fall back to
+    // today's geo-proximity behaviour, unchanged. Same two-row catalog as AC1.
+    // "Gård" makes it a name to the search.
     // ════════════════════════════════════════════════════════════════
     {
       const r = await callRoute(router, {
         url: "/search",
-        query: { q: "Nordkvist Fjellgard Flesberg", lat: String(FLESBERG.lat), lng: String(FLESBERG.lng), radius: "15" },
+        query: { q: "Nordkvist Gård Flesberg", lat: String(FLESBERG.lat), lng: String(FLESBERG.lng), radius: "15" },
       });
       assertEq(r.status, 200, "AC2: a synthetic zero-match query → 200");
       const names: string[] = r.body.results.map((x: any) => x.agent.name);
@@ -255,6 +255,22 @@ export async function runMarketplaceDedupNameGeoFallbackTests(opts: { log?: bool
       const reasons: string[] = r.body.results[0].matchReasons || [];
       assertTrue(!reasons.some((m: string) => /navnematch/i.test(m)),
         `AC2: no name-match reason leaks into a genuine geo-only result (got ${JSON.stringify(reasons)})`);
+      assertTrue(String(r.body.note).startsWith("Ingen treff på «Nordkvist Gård Flesberg»"),
+        `AC2: a neighbour with another name is not counted as a match (got ${r.body.note})`);
+    }
+    // Words the search knows neither as goods nor as a name ("Nordkvist
+    // Fjellgard"): since dev-request 2026-12-25-rfb-sok-varer-ikke-navn the
+    // answer is that nobody has them, as on /sok, not the nearest producers.
+    // For the duplicate check that is the same answer: no such producer.
+    {
+      const r = await callRoute(router, {
+        url: "/search",
+        query: { q: "Nordkvist Fjellgard Flesberg", lat: String(FLESBERG.lat), lng: String(FLESBERG.lng), radius: "15" },
+      });
+      assertEq(r.status, 200, "AC2: unknown words → 200");
+      assertEq(r.body.results, [], "AC2: unknown words nobody has give nobody");
+      assertTrue(String(r.body.note).includes("Ingen produsent har «nordkvist fjellgard»"),
+        `AC2: and the note says so (got ${r.body.note})`);
     }
 
     // ════════════════════════════════════════════════════════════════

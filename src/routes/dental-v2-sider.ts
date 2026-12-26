@@ -5,8 +5,7 @@
  */
 import { dentalMapPoint, type DentalMapRow } from "../services/dental-kart";
 import { mayBeSoleProprietorship } from "../services/dental-places-display";
-import { porselenUrl } from "../services/dental-porselen-filer";
-import { dentalV2Script, esc } from "./dental-v2";
+import { dentalV2GatekartWords, dentalV2Map, dentalV2Script, esc, type CardParts } from "./dental-v2";
 import { DENTAL_V2_TEKST as T } from "./dental-v2-tekster";
 
 /** A page's own markup, as it was, with the skip link's target on its <main>, and an <h1> on the pages of nothing, whose heading is an <h3>. */
@@ -43,6 +42,8 @@ export interface ProfileParts {
   row: DentalMapRow;
   name: string;
   place: string;
+  /** What its card says, for the street map. */
+  card: Pick<CardParts, "place" | "phone">;
   /** HTML, built by renderClinicProfile. */
   badges: string;
   call: string;
@@ -68,9 +69,11 @@ export function dentalV2Profile(p: ProfileParts): string {
   const point = dentalMapPoint(p.row);
   // A company's link is its point, so it is there only when the map shows that point. A (possible) sole proprietor's is the address on the page (dentalMapsHref).
   const mapsHref = mayBeSoleProprietorship(p.row) || (point && !point.approx) ? p.mapsHref : null;
-  const still = porselenUrl("norge-hoy-liten.webp");
-  const map = point && still
-    ? `<div class="kartflate" data-kart data-p="${point.lat},${point.lng}${point.approx ? ",1" : ""}" aria-hidden="true"><img src="${still}" alt="" width="720" height="982" loading="lazy" decoding="async"><canvas></canvas>${point.approx ? `<p class="note">${T.profil.omtrent}</p>` : ""}</div>`
+  const map = point
+    ? dentalV2Map({
+        note: point.approx ? T.profil.omtrent : "", noteShown: true, point: `${point.lat},${point.lng}${point.approx ? ",1" : ""}`,
+        gatekart: { tittel: p.name, klinikk: [point.lat, point.lng, point.approx ? 1 : 0, p.name, "", p.card.place, p.card.phone?.label ?? ""] },
+      })
     : "";
   return `
 <main id="innhold" class="pr">
@@ -85,5 +88,5 @@ export function dentalV2Profile(p: ProfileParts): string {
   <div class="pr-hoved">
     ${p.notices}${p.about}${p.keyInfo}${p.specialists}${p.treatments}${p.practical}${p.related}${p.verification}${p.tiles}${p.disclaimer}
   </div>
-${p.trap}</main>${dentalV2Script("side")}`;
+${p.trap}</main>${map ? dentalV2GatekartWords() : ""}${dentalV2Script("side")}`;
 }

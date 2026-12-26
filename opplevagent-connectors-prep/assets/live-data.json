@@ -1,0 +1,192 @@
+{
+  "fetched": "2026-12-25",
+  "answers": {
+    "01-experiences-list-kajakktur.png": {
+      "summary": "Fant 2 opplevelse(r). / Found 2 experience(s).",
+      "count": 2,
+      "filter_applied": {
+        "text_terms": [
+          "kajakkturer"
+        ]
+      },
+      "query_interpretation": {
+        "source": "query",
+        "terms": [
+          "kajakkturer"
+        ]
+      },
+      "experiences": [
+        {
+          "id": "6b588005-bd69-4e31-8861-321cf4a9e14a",
+          "slug": "guided-kayak-tours-courses-on-the-oslofjord-oslo-kayak-tours--c14e718d",
+          "title": "Guided Kayak Tours & Courses on the Oslofjord — Oslo Kayak Tours",
+          "title_no": "Kajakktur på Oslofjorden",
+          "category": "natur_friluft",
+          "subcategory": "guided kayaking",
+          "fylke": "Oslo",
+          "kommune": "Oslo",
+          "indoor_outdoor": "outdoor",
+          "season": [
+            "spring",
+            "summer",
+            "autumn"
+          ],
+          "price_from": 900,
+          "price_unit": null,
+          "duration_min": 120,
+          "duration_max": null,
+          "description": "Oslo Kayak Tours tilbyr guidede kajakkturer og kurs på Oslofjorden. Blant turene er en guidet tur på to timer og en på tre timer, der du padler rundt øyer med fine strender og ser blant annet marinaen med husbåter. Instruktørene forteller historier om Oslo og Oslofjorden, og tilbyderen nevner også i…",
+          "booking_url": "https://www.oslokayaktours.no/tour/2-hour-guided-tour-on-the-oslofjorden/",
+          "booking_type": null,
+          "provider": {
+            "name": "Oslo Kayak Tours",
+            "org_nr": "915580785",
+            "website": "https://oslokayaktours.no",
+            "phone": null
+          },
+          "profile_url": "https://opplevagent.no/opplevelse/guided-kayak-tours-courses-on-the-oslofjord-oslo-kayak-tours--c14e718d?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
+          "source_url": "https://www.oslokayaktours.no/",
+          "booking_info_only": false,
+          "tags": [
+            "sesong"
+          ]
+        },
+        {
+          "id": "32406497-641d-4811-a9d2-69d6e858f910",
+          "slug": "guided-sea-kayak-tour-from-svolvaer--26f36366",
+          "title": "Guided Sea Kayak Tour from Svolvær",
+          "title_no": "Guidet havkajakktur fra Svolvær",
+          "category": "natur_friluft",
+          "subcategory": null,
+          "fylke": "Nordland",
+          "kommune": "Vågan",
+          "indoor_outdoor": null,
+          "season": [],
+          "price_from": 795,
+          "price_unit": null,
+          "duration_min": 120,
+          "duration_max": null,
+          "description": "Guidet havkajakktur fra Svolvær i Vågan i Nordland med Go2Lofoten. Turen varer omtrent 120 minutter, koster fra 795 kroner og bestilles via tilbyderens egen bestillingsside.",
+          "booking_url": "https://www.go2lofoten.no/en/tours-and-activities/guided-kayak-tour/",
+          "booking_type": null,
+          "provider": {
+            "name": "Go2Lofoten",
+            "org_nr": "818601212",
+            "website": "https://www.go2lofoten.no/",
+            "phone": null
+          },
+          "profile_url": "https://opplevagent.no/opplevelse/guided-sea-kayak-tour-from-svolvaer--26f36366?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
+          "source_url": "https://www.go2lofoten.no/en/tours-and-activities/",
+          "booking_info_only": false,
+          "tags": []
+        }
+      ]
+    },
+    "02-experience-detail-arctic-explorer.png": {
+      "id": "924a30d5-b9de-4926-947d-cd9a7a0e3bfc",
+      "title": "Arctic Explorer — Northern Lights Cruise from Tromsø",
+      "title_no": "Nordlyscruise fra Tromsø",
+      "slug": "arctic-explorer-northern-lights-cruise-from-tromso--72cad3eb",
+      "description": "Arctic Explorer tilbyr nordlyscruise fra Tromsø om bord på MS Strønstad. Turen varer fire timer, med avgang klokken 19:00 og retur klokken 23:00. Sesongen er fra 15. oktober til 1. april. Oppmøte er klokken 18:45 ved havnen nær Full Steam i Søndre Tollbodgate 3. Voksenprisen er 990 kroner. Barn fra 4 til 17 år betaler 495 kroner, mens barn fra 0 til 3 år er gratis. Guiden forteller om nordlysets vitenskap, historie og kulturelle betydning. Ombord finnes salonger, og kaffe, te og kjeks er inkludert. Annen mat og drikke kommer i tillegg til billettprisen. Bestilling skjer via bestillingslenken på tilbyderens nettside.",
+      "category": "sightseeing_transport",
+      "subcategory": "nordlys",
+      "activity_tags": [
+        "northern lights",
+        "boat cruise",
+        "fjord cruise",
+        "night cruise"
+      ],
+      "season": [
+        "autumn",
+        "winter",
+        "spring"
+      ],
+      "indoor_outdoor": "outdoor",
+      "weather_dependent": null,
+      "physical_intensity": null,
+      "duration_min": 240,
+      "duration_max": 240,
+      "group_min": null,
+      "group_max": null,
+      "age_suitability": null,
+      "min_age": null,
+      "price_band": null,
+      "price_from": 990,
+      "price_unit": "per_adult",
+      "languages": [],
+      "accessibility": [],
+      "booking_url": "https://arcticexplorer.no",
+      "booking_type": null,
+      "provider": {
+        "name": "Arctic Explorer / visittromso partner",
+        "org_nr": "913484401",
+        "website": "https://arcticexplorer.no",
+        "phone": null
+      },
+      "profile_url": "https://opplevagent.no/opplevelse/arctic-explorer-northern-lights-cruise-from-tromso--72cad3eb?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
+      "source_url": "https://arcticexplorer.no",
+      "booking_info_only": false,
+      "meeting_point": null,
+      "kommune": "Tromsø",
+      "fylke": "Troms",
+      "verification_status": "verified",
+      "tags": [
+        "sesong"
+      ]
+    },
+    "03-experience-detail-kajakk-oslofjorden.png": {
+      "id": "6b588005-bd69-4e31-8861-321cf4a9e14a",
+      "title": "Guided Kayak Tours & Courses on the Oslofjord — Oslo Kayak Tours",
+      "title_no": "Kajakktur på Oslofjorden",
+      "slug": "guided-kayak-tours-courses-on-the-oslofjord-oslo-kayak-tours--c14e718d",
+      "description": "Oslo Kayak Tours tilbyr guidede kajakkturer og kurs på Oslofjorden. Blant turene er en guidet tur på to timer og en på tre timer, der du padler rundt øyer med fine strender og ser blant annet marinaen med husbåter. Instruktørene forteller historier om Oslo og Oslofjorden, og tilbyderen nevner også innføring i padleteknikk. Basen ligger ved Marina Sjølyst, ti minutter med kollektivtransport fra sentrum. Nybegynnere får stabile kajakker, og det finnes også tandemkajakker. Deltakerne må kunne svømme minst 200 meter, og minstealderen er seks år. For den som vil lære mer, finnes et nybegynnerkurs på tre timer med våttkort. Guidene samler plast fra strendene og vannet på alle turene. Prisen starter fra 900 kroner.",
+      "category": "natur_friluft",
+      "subcategory": "guided kayaking",
+      "activity_tags": [
+        "kayak",
+        "fjord",
+        "guided tour",
+        "eco-friendly",
+        "islands",
+        "beginners welcome"
+      ],
+      "season": [
+        "spring",
+        "summer",
+        "autumn"
+      ],
+      "indoor_outdoor": "outdoor",
+      "weather_dependent": null,
+      "physical_intensity": null,
+      "duration_min": 120,
+      "duration_max": null,
+      "group_min": null,
+      "group_max": null,
+      "age_suitability": null,
+      "min_age": null,
+      "price_band": null,
+      "price_from": 900,
+      "price_unit": null,
+      "languages": [],
+      "accessibility": [],
+      "booking_url": "https://www.oslokayaktours.no/tour/2-hour-guided-tour-on-the-oslofjorden/",
+      "booking_type": null,
+      "provider": {
+        "name": "Oslo Kayak Tours",
+        "org_nr": "915580785",
+        "website": "https://oslokayaktours.no",
+        "phone": null
+      },
+      "profile_url": "https://opplevagent.no/opplevelse/guided-kayak-tours-courses-on-the-oslofjord-oslo-kayak-tours--c14e718d?utm_source=ai_assistant&utm_medium=mcp&utm_campaign=ai_search",
+      "source_url": "https://www.oslokayaktours.no/",
+      "booking_info_only": false,
+      "meeting_point": null,
+      "kommune": "Oslo",
+      "fylke": "Oslo",
+      "verification_status": "verified",
+      "tags": [
+        "sesong"
+      ]
+    }
+  }
+}

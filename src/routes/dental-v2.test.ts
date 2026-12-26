@@ -44,7 +44,7 @@ export interface TestSummary {
 }
 
 const KEY = "proev-".repeat(7);
-const SWITCHES = ["DENTAL_DESIGN_V2_ENABLED", "DENTAL_FOR_KLINIKKER_ENABLED", "DENTAL_FORHANDSVISNING_KEY"];
+const SWITCHES = ["DENTAL_DESIGN_V2_ENABLED", "DENTAL_FOR_KLINIKKER_ENABLED", "DENTAL_GATEKART_ENABLED", "DENTAL_FORHANDSVISNING_KEY"];
 const HOST = "finn-tannlege.com";
 /** What only the new look has. */
 const NEW_LOOK = /Porselen Sans|\/porselen\/|data-kart|class="topp"|for-klinikker/;
@@ -67,7 +67,7 @@ export async function runDentalV2Tests(opts: { log?: boolean } = {}): Promise<Te
   const env = process.env;
   const prevEnv = Object.fromEntries([...SWITCHES, "DENTAL_DB_PATH"].map((k) => [k, env[k]]));
   const set = (values: Record<string, string | null>): void => { for (const [k, v] of Object.entries(values)) if (v === null) delete env[k]; else env[k] = v; };
-  const off = (): void => set({ DENTAL_DESIGN_V2_ENABLED: null, DENTAL_FOR_KLINIKKER_ENABLED: null, DENTAL_FORHANDSVISNING_KEY: null });
+  const off = (): void => set({ DENTAL_DESIGN_V2_ENABLED: null, DENTAL_FOR_KLINIKKER_ENABLED: null, DENTAL_GATEKART_ENABLED: null, DENTAL_FORHANDSVISNING_KEY: null });
   const on = (): void => set({ DENTAL_DESIGN_V2_ENABLED: "1", DENTAL_FOR_KLINIKKER_ENABLED: "1" });
   const prevLog = console.log;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dental-v2-"));
@@ -242,6 +242,11 @@ export async function runDentalV2Tests(opts: { log?: boolean } = {}): Promise<Te
     const hostile = (await get(`/for-klinikker/finn?klinikk=${encodeURIComponent('"><script>alert(3)</script>')}`)).body;
     ok(!hostile.includes("<script>alert(3)") && hostile.includes("Vi fant ingen klinikk"), "d6: what is written in the field is text");
     for (const q of [`id=${rejected.id}`, "klinikk=avvist+tann", "id=finnesikke"]) ok(!/Avvist Tann|k-glass/.test((await get(`/for-klinikker/finn?${q}`)).body.replace(/value="[^"]*"/g, "").replace(/\.k-glass/g, "")), `d7: ${q}: a clinic that is not public is not found`);
+    for (const c of ["person_enk", "lab_leverandor", "holding"]) {
+      db.prepare("UPDATE dental_agents SET catalog_class = ? WHERE id = ?").run(c, company.id);
+      ok(!/Solberg Tannklinikk/i.test((await get(`/for-klinikker/finn?id=${company.id}`)).body), `d7b: ${c}: what no list shows as a clinic is not in the mirror by its id`);
+    }
+    db.prepare("UPDATE dental_agents SET catalog_class = 'klinikk' WHERE id = ?").run(company.id);
     ok(!(await get(`/for-klinikker/finn?id=${evil.id}`)).body.includes("<img src=x"), "d8: a name with markup is text in the mirror too");
     eq((await get("/for-klinikker", "", HOST, "POST")).status, 404, "d9: the page takes nothing in");
 
@@ -279,7 +284,7 @@ export async function runDentalV2Tests(opts: { log?: boolean } = {}): Promise<Te
     const contrast = (a: string, b: string): number => { const [x, y] = [light(a), light(b)].sort((p, q) => q - p) as [number, number]; return (x + 0.05) / (y + 0.05); };
     for (const [text, ground, where] of [
       [F.blekk, F.mint1, "text"], [F.blekk, F.mint3, "text on the darkest mint"], [F.blekk, F.porselen, "text on a card"], [F.dus, F.mint1, "quiet text"], [F.dus, F.mint2, "quiet text on mint"], [F.dus, F.porselen, "quiet text on a card"],
-      [F.gulldyp, F.gulllys, "«Verifisert»"], [F.rod, F.rodlys, "the emergency badge"], ["#5B1A10", F.rodlys, "the emergency notice"], ["#25453F", F.mint1, "a page one reads"], [F.blekk, "#C68F33", "the gold button, at its darkest"], [F.blekk, "#E9BF6B", "and at its lightest"],
+      [F.gulldyp, F.gulllys, "«Verifisert»"], [F.rod, F.rodlys, "the emergency badge"], [F.gulldyp, F.porselen, "the number in a white ring"], [F.blekk, "#CF9A40", "the number on a gold bubble"], ["#5B3E0A", F.gulllys, "«Omtrentlig plassering …»"], ["#5B1A10", F.rodlys, "the emergency notice"], ["#25453F", F.mint1, "a page one reads"], [F.blekk, "#C68F33", "the gold button, at its darkest"], [F.blekk, "#E9BF6B", "and at its lightest"],
       ["#FFFFFF", F.blekk, "the dark button"], ["#FFFFFF", "#12463F", "the dark button, pointed at"], ["#C5D9D2", F.blekk, "the footer"], ["#CFE1DA", F.blekk, "the assistant's box"], ["#56736D", "#FFFFFF", "the words in an empty field"], ["#1C433D", "#A3CBBE", "the front page's lead on the darkest ground"], ["#24504A", "#A3CBBE", "its note"],
     ] as const) ok(contrast(text, ground) >= 4.5, `f2: ${where}: contrast ${contrast(text, ground).toFixed(1)}`);
 

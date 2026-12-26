@@ -290,17 +290,17 @@ function fingerprint(text: string): string {
  * The wording is Daniel's to approve: a changed sentence changes the
  * fingerprint and fails s-00. Update a value here only together with the
  * text, and send the new wording to Daniel.
- * Last: 2026-12-25, the two sentences about a producer's name beside a product on Rett fra Bonden (his yes to both languages).
+ * Last: 2026-12-25, Rett fra Bonden: goods that stand in names, and the markets first (his yes to the Norwegian wording).
  */
 const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "fb9b75921bd336f5" };
 const META_DESCRIPTION_FINGERPRINTS = { no: "3d200b2347e80eb9", en: "1daef23a29976097", oa: "1198fd160aaf2b5f" };
-const ORDERING_TEXT_FINGERPRINTS = { no: "88cc7829c30cc375", en: "d3d0eb37d6a48a2b", oa: "62d4f69e9c643bdc" };
+const ORDERING_TEXT_FINGERPRINTS = { no: "e707b65142b35b8c", en: "7f3dc8f93dbb4745", oa: "62d4f69e9c643bdc" };
 /**
  * Sixth review (2): the whole visible text of each page, from the heading to
  * the date line. The three above hold parts of it; a sentence put anywhere
  * else (in the heading, after the date) changes only this one.
  */
-const WHOLE_TEXT_FINGERPRINTS = { no: "bcec8f8d3919fc91", en: "f3c81aac63d9fed3", oa: "448ad470fcd71c50" };
+const WHOLE_TEXT_FINGERPRINTS = { no: "789d3578102654a0", en: "8a6939d13338422b", oa: "e445b9d4cae35b29" }; // oa: only the day in the date line changed (15 to 26 December 2026)
 
 function invokeGet(router: any, routePath: string, lang: "no" | "en" = "no"): { found: boolean; status: number; body: string; nextCalled: boolean } {
   const layer = (router.stack as any[]).find((l: any) => l.route && l.route.methods?.get &&
@@ -516,8 +516,10 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       // Fifth review: a reordering written without a sort (a list split with filter, a loop that pushes) inside the search or the list itself.
       "marketplace-registry.ts discover()": discover,
       "marketplace-registry.ts getActiveAgents()": active,
+      // Those near the place before those of all of Norway, when a search with few near it is widened.
+      "rfb-search-widening.ts nearFirst()": functionBody(read("services/rfb-search-widening.ts"), "export function nearFirst("),
     };
-    ok(Object.values(rankingBodies).every((b) => b.length > 100), "c-20a: the thirteen ranking functions are found");
+    ok(Object.values(rankingBodies).every((b) => b.length > 100), "c-20a: the fourteen ranking functions are found");
     for (const [name, body] of Object.entries(rankingBodies)) {
       same(fingerprint(one(withoutComments(body))), (doc.rankingBodies as Record<string, string>)[name],
         `c-20: ${name} is as it was when the page was written (read the change against the page, then update the fingerprint)`);
@@ -701,13 +703,13 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
     // SLIK_RANGERER_VI_OPPDATERT, set together with the flag. Without it: the day the text was last changed.
     {
       const pl = require("../services/produsentloftet") as typeof import("../services/produsentloftet");
-      const day = { [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: "2026-12-26" } as NodeJS.ProcessEnv;
+      const day = { [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: "2026-12-28" } as NodeJS.ProcessEnv;
       const noDay = mod.renderSlikRangererViRfb("no", day), enDay = mod.renderSlikRangererViRfb("en", day), oaDay = mod.renderSlikRangererViOpplevagent(day);
-      ok(wholeText(noDay).endsWith("Sist oppdatert: 26. desember 2026") && wholeText(enDay).endsWith("Last updated: 26 December 2026") && wholeText(oaDay).endsWith("Sist oppdatert: 26. desember 2026"),
+      ok(wholeText(noDay).endsWith("Sist oppdatert: 28. desember 2026") && wholeText(enDay).endsWith("Last updated: 28 December 2026") && wholeText(oaDay).endsWith("Sist oppdatert: 28. desember 2026"),
         "s-00g: with the day set, each page says that day");
-      same([noDay.replace("26. desember 2026", "25. desember 2026"), enDay.replace("26 December 2026", "25 December 2026"), oaDay.replace("26. desember 2026", "15. desember 2026")], [no, en, oa],
+      same([noDay.replace("28. desember 2026", "25. desember 2026"), enDay.replace("28 December 2026", "25 December 2026"), oaDay.replace("28. desember 2026", "26. desember 2026")], [no, en, oa],
         "s-00h: …and nothing else on the page changes");
-      same([wholeText(no).slice(-33), wholeText(en).slice(-30), wholeText(oa).slice(-33)], ["Sist oppdatert: 25. desember 2026", "Last updated: 25 December 2026", "Sist oppdatert: 15. desember 2026"], "s-00i: without the day: the day the text of that page was last changed");
+      same([wholeText(no).slice(-33), wholeText(en).slice(-30), wholeText(oa).slice(-33)], ["Sist oppdatert: 25. desember 2026", "Last updated: 25 December 2026", "Sist oppdatert: 26. desember 2026"], "s-00i: without the day: the day the text of that page was last changed");
       const d = (value: string | undefined, text = "2026-12-15") => pl.publishedDateText("X_OPPDATERT", text, (value === undefined ? {} : { X_OPPDATERT: value }) as NodeJS.ProcessEnv);
       same([d("2026-12-21"), d(" 2027-01-02 "), d("2026-12-15")], [{ no: "21. desember 2026", en: "21 December 2026" }, { no: "2. januar 2027", en: "2 January 2027" }, { no: "15. desember 2026", en: "15 December 2026" }],
         "s-00j: an ISO date on or after the text's day is written out in Norwegian and English");
@@ -717,7 +719,7 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       try { pl.publishedDateText("X_OPPDATERT", "15.12.2026", {} as NodeJS.ProcessEnv); } catch { threw = true; }
       ok(threw, "s-00l: the text's own day must be an ISO date in the code");
       same([mod.slikRangererViLastUpdated("rfb", {} as NodeJS.ProcessEnv), mod.slikRangererViLastUpdated("opplevagent", {} as NodeJS.ProcessEnv)],
-        [{ no: "25. desember 2026", en: "25 December 2026" }, { no: "15. desember 2026", en: "15 December 2026" }], "s-00m: the text is from 25 December 2026 on Rett fra Bonden and from 15 December 2026 on Opplevagent");
+        [{ no: "25. desember 2026", en: "25 December 2026" }, { no: "26. desember 2026", en: "26 December 2026" }], "s-00m: the text is from 25 December 2026 on Rett fra Bonden and from 26 December 2026 on Opplevagent");
       // fly.toml [env]: when the promise is on in production, the day stands with it (Daniel 2026-12-18: «Sist oppdatert»
       // is the day the switch was turned on), and it is a day the page takes: a real ISO date, not before the text's own.
       // Only the [env] table is read, and every line in it must have the one form this reads: a bare key and a string
@@ -746,8 +748,9 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         const flyFlag = (env.get(FLAG) || [])[0], flyDay = (env.get(pl.SLIK_RANGERER_VI_OPPDATERT_ENV) || [])[0];
         if (pl.isProdusentloftetEnabled({ [FLAG]: flyFlag } as NodeJS.ProcessEnv)) {
           const written = /^\d{4}-\d{2}-\d{2}$/.test(flyDay ?? "") ? pl.publishedDateText("X_OPPDATERT", "2000-01-01", { X_OPPDATERT: flyDay } as NodeJS.ProcessEnv) : null;
-          same(mod.slikRangererViLastUpdated("opplevagent", { [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: flyDay } as NodeJS.ProcessEnv), written,
-            "s-00o: with the switch on in fly.toml, SLIK_RANGERER_VI_OPPDATERT stands with it and is the day the page says");
+          ok(written !== null && written.no !== "1. januar 2000", `s-00n2: the day in fly.toml is a day in the calendar, written YYYY-MM-DD (${flyDay})`);
+          same(mod.slikRangererViLastUpdated("opplevagent", { [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: flyDay } as NodeJS.ProcessEnv), String(flyDay) > mod.SLIK_RANGERER_VI_TEXT_DATE.opplevagent ? written : { no: "26. desember 2026", en: "26 December 2026" },
+            "s-00o: with the switch on in fly.toml, SLIK_RANGERER_VI_OPPDATERT stands with it and is the day the page says, unless the text was changed after it");
           const later = String(flyDay) > mod.SLIK_RANGERER_VI_TEXT_DATE.rfb ? written : { no: "25. desember 2026", en: "25 December 2026" };
           same(mod.slikRangererViLastUpdated("rfb", { [pl.SLIK_RANGERER_VI_OPPDATERT_ENV]: flyDay } as NodeJS.ProcessEnv), later,
             "s-00o2: …and on Rett fra Bonden, where a sentence was changed after that day, the day of the change");
@@ -1120,16 +1123,18 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
           && orderEn.includes("If you search for «gård med asparges», and nobody has both words in their name, you get the producers with «asparges» in their name, if there are any."),
           "s-12ag: the page says what s-12ac to s-12af show, in both languages");
 
-        // A word that stands in a producer's name makes a search of one word a name search.
+        // A word that stands in a producer's name makes a search of one word a name search, but not when it is goods others list.
         const sjokoladeriet = mk("Sjokoladeriet", 58.1, 8.0, "Kristiansand");
         const seller = memDb.prepare("SELECT id FROM agents WHERE name = ?").get("Honninghuset") as any;
         memDb.prepare("INSERT INTO products (id, agent_id, name, name_norm, price_nok) VALUES (?, ?, ?, ?, ?)").run("p-sjokolade", seller.id, "Sjokolade 100 g", "sjokolade 100 g", 49);
         memDb.prepare("INSERT OR REPLACE INTO agent_knowledge (agent_id, products) VALUES (?, ?)").run(seller.id, JSON.stringify([{ name: "Sjokolade 100 g" }]));
-        ok(read("sjokolade")._nameQuery === "sjokolade" && JSON.stringify(search("sjokolade")) === JSON.stringify(["Sjokoladeriet"]),
-          `s-12ah: «sjokolade» alone is a name search: «Sjokoladeriet», and not «Honninghuset», which sells chocolate (${JSON.stringify(search("sjokolade"))})`);
+        ok(read("sjokolade")._nameQuery === undefined && JSON.stringify(search("sjokolade")) === JSON.stringify(["Sjokoladeriet", "Honninghuset"]),
+          `s-12ah: «sjokolade» alone gives «Honninghuset», which has it on its product list, after «Sjokoladeriet», which is named after it (${JSON.stringify(search("sjokolade"))})`);
+        ok(read("solli")._nameQuery === "solli" && JSON.stringify(search("solli")) === JSON.stringify(["Solli Butikk"]),
+          `s-12ah2: a word in a name that nobody sells is a name search (${JSON.stringify(search("solli"))})`);
         memDb.prepare("DELETE FROM agents WHERE id = ?").run(sjokoladeriet);
         ok(read("sjokolade")._nameQuery === undefined && search("sjokolade").includes("Honninghuset"),
-          `s-12ai: with no producer of that name, «sjokolade» is an ordinary search and finds the one that sells it (${JSON.stringify(search("sjokolade"))})`);
+          `s-12ai: with no producer of that name, «sjokolade» finds the one that sells it (${JSON.stringify(search("sjokolade"))})`);
         mk("Sjokoladeriet", 58.1, 8.0, "Kristiansand");
         const withCategory = read("sjokolade egg");
         ok(withCategory._nameQuery === undefined && JSON.stringify(withCategory.categories) === JSON.stringify(["eggs"]),
@@ -1140,8 +1145,8 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
         ok(orderNo.includes("Har søket også et ord for en kategori, som i «sjokolade egg», er det et vanlig søk etter kategorien.")
           && orderEn.includes("If the search also has a word for a category, as in «sjokolade egg», it is an ordinary search by the category."),
           "s-12aj3: the page says so, in both languages");
-        ok(orderNo.includes("Det kan også gjelde når et ord du skriver, står i navnet til en produsent: Søker du bare etter «sjokolade», og en produsent har det ordet i navnet, får du produsentene med «sjokolade» i navnet, og ikke alle som selger sjokolade.")
-          && orderEn.includes("It can also be the case when a word you write is in the name of a producer: if you search for «sjokolade» only, and a producer has that word in its name, you get the producers with «sjokolade» in their name, and not everyone who sells chocolate."),
+        ok(orderNo.includes("Det kan også gjelde når et ord du skriver, står i navnet til en produsent, men ikke når ordet er en vare som flere andre selger: Søker du bare etter «sjokolade», får du først produsentene med «sjokolade» i navnet, og så de andre som har sjokolade i varelista.")
+          && orderEn.includes("It can also be the case when a word you write is in the name of a producer, but not when the word is a product that several others sell: if you search for «sjokolade» only, you first get the producers with «sjokolade» in their name, and then the others with chocolate on their product list."),
           "s-12ak: the page says what s-12ah to s-12aj show, in both languages");
       } finally {
         (marketplaceRegistry as any).discover = realDiscover;

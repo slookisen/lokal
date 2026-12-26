@@ -1511,8 +1511,9 @@ export function registerTools(
         const summary = getAgentKnowledgeSummary("lokal_search", r.agent.id, ownerChoices.get(r.agent.id));
         return { r, summary, match: isSpecificQuery ? undefined : compactMatch(r, summary) };
       });
-      // A producer the search names («brakstad kjøtt») stays first.
-      const later = (row: (typeof rows)[number]) => Boolean(row.match?.categoryOnly) && !discoverMeta.named?.has(row.r.agent.id);
+      // A producer the search names («brakstad kjøtt»), or that is named after
+      // the goods («sjokolade»: «Fjell Sjokolade»), stays first, as on /sok.
+      const later = (row: (typeof rows)[number]) => Boolean(row.match?.categoryOnly) && !discoverMeta.named?.has(row.r.agent.id) && !discoverMeta.makers?.has(row.r.agent.id);
       const ordered = [...rows.filter((row) => !later(row)), ...rows.filter(later)];
       // S-A5 RFB-MCP: each shown producer with an e-mail counts on its own, in the order shown.
       const emailWithheld = rfbMcpEmailWithheldIds(ordered.filter((row) => !!row.summary.contact?.email).map((row) => row.r.agent.id));

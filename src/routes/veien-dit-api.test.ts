@@ -17,6 +17,7 @@
  *   m*   (AK10) Molde–Vestnes has a ferry, Oslo–Hamar has none.
  *   b*   the quota: one call per answer, none for robots, distance, bad
  *        bodies; a spent quota and a silent router give «ingen».
+ *   t*   the real fetch: the time limit, and no redirect followed.
  *   v*   the body; l* the limit per address; o* another site's page.
  *
  * AK7 in the running app (all middleware, both databases on disk) and AK4's
@@ -484,6 +485,37 @@ export async function runVeienDitApiTests(opts: { log?: boolean } = {}): Promise
       }
       stubRouter();
       routerImpl = async () => Response.json(routeAnswer());
+
+      // The real fetch against a router of our own: the time limit holds for the body too, and nobody is followed elsewhere.
+      ok(service.ROUTER_TIMEOUT_MS === 6000, "t1 the router has six seconds");
+      const hits: string[] = [];
+      const real = http.createServer((req, res) => {
+        hits.push(String(req.url));
+        if (req.url?.startsWith("/omvei")) { res.writeHead(302, { Location: String(req.url).replace("/omvei", "/annet-sted") }); res.end(); return; }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (req.url?.startsWith("/henger")) res.write('{"routes":['); else res.end(JSON.stringify(routeAnswer()));
+      });
+      await new Promise<void>((resolve) => real.listen(0, "127.0.0.1", () => resolve()));
+      const base = `http://127.0.0.1:${(real.address() as AddressInfo).port}`;
+      env.ROUTING_PROVIDER = "osrm";
+      try {
+        for (const [where, limit, result] of [["direkte", 5000, "rute"], ["henger", 200, "ingen"], ["omvei", 5000, "ingen"]] as const) {
+          service.__setVeienDitRouterForTesting(undefined, limit);
+          env.OSRM_BASE_URL = `${base}/${where}`;
+          hits.length = logged.length = 0;
+          const began = Date.now();
+          const a = await ask(RFB, "a1");
+          ok(a.json?.resultat === result && hits.length === 1 && hits[0].startsWith(`/${where}/`), `t2 ${where}: «${result}» after one request, no redirect followed`, { text: a.text, hits: hits.length });
+          ok(!traces.test(logged.join("\n")) && (result === "rute" || logged.some((l) => l.includes(where === "henger" ? "(timeout)" : "(error)"))), `t3 ${where}: logged as what it was, without the position`, logged);
+          if (where === "henger") ok(Date.now() - began < 3000, "t4 a body that never ends is given up at the limit", Date.now() - began);
+        }
+      } finally {
+        delete env.ROUTING_PROVIDER;
+        delete env.OSRM_BASE_URL;
+        real.closeAllConnections();
+        await new Promise<void>((resolve) => real.close(() => resolve()));
+        stubRouter();
+      }
 
       logged.length = 0;
       for (const path of [RFB, `/en${RFB}`, `${RFB}/`, OA]) {

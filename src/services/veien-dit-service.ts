@@ -40,6 +40,7 @@ import { haversineDistanceKm, isPlausibleNorwayCoord } from "./geo-distance";
 import { geocodingService, placeTypeTier, townPosition, type GeoResult } from "./geocoding-service";
 import { tryConsumeMapboxCall } from "./mapbox-budget";
 import { placeByName } from "./producer-fylke";
+import { isNyeForsiderPreview } from "./rfb-nye-forsider-flags";
 import { isCorridorPrecise, precisionFromGeocodeConfidence } from "./route-corridor-service";
 import { simplifyPolyline, toleranceForMetres, type LatLng } from "./route-geometry";
 import { classifyUA, isScannerUA } from "./traffic-classifier";
@@ -63,10 +64,10 @@ const FLAGS: Record<VeienDitPlatform, string> = {
   opplevagent: "VEIEN_DIT_OPPLEVAGENT_ENABLED",
 };
 
-/** Off by default; read on every request. */
+/** Off by default; read on every request. Rett fra Bonden's is also on for a browser in the secret preview. */
 export function isVeienDitEnabled(platform: VeienDitPlatform, env: NodeJS.ProcessEnv = process.env): boolean {
   const v = env[FLAGS[platform]];
-  return v === "1" || v === "true";
+  return v === "1" || v === "true" || (platform === "rfb" && isNyeForsiderPreview());
 }
 
 /** Three decimals, about 100 m. */

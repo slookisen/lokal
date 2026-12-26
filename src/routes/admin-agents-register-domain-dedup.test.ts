@@ -14,6 +14,9 @@
  *         inactive / merged profile, other vertical; a new candidate → 201
  *   DD.4  deterministic order (org_nr → website_domain → email; lowest id)
  *   DD.5  the helper (findRegisterDomainEmailMatch / findRfbDomainEmailSiblings)
+ *   DD.6  the name with or without its place (dev-request 2026-12-25-rfb-
+ *         dubletter-aarsak-og-gamle-adresser): «Lefsebua» in Verdal vs the
+ *         active «Lefsebua — Verdal» → duplicate, match name_place
  *
  * Harness mirrors admin-agents-register-sibling-dedup.test.ts.
  *
@@ -233,6 +236,60 @@ export async function runAdminAgentsRegisterDomainDedupTests(opts: { log?: boole
       eq(svc.orgNrDigits(" 988 777 666 "), "988777666", "DD.5: orgNrDigits strips spaces");
       eq(svc.orgNrDigits(988777666), "988777666", "DD.5: orgNrDigits accepts a number");
       eq(svc.orgNrDigits("12345"), null, "DD.5: orgNrDigits needs 9 digits");
+    }
+
+    // ══ DD.6 the name with or without its place ═══════════════════════════
+    {
+      const { nameWithPlace } = require("../services/rfb-name-with-place") as typeof import("../services/rfb-name-with-place");
+      const core = (n: string) => nameWithPlace(n).core;
+      eq([...new Set(["Dyster Gård", "Dystergaard", "DYSTER GARD AS", "Dyster Gård — Ås, Akershus", "Dyster gard (Ås)"].map(core))], ["dystergard"],
+        "DD.6: place, legal form, case, spaces and gård/gard/gaard do not make another name");
+      eq(nameWithPlace("Dalebro Gård — Fosen, Trøndelag", "Ørland/Opphaug").places, ["orland", "opphaug", "fosen"], "DD.6: every part of the city and of the text behind the name is a place, a county is not");
+      eq([nameWithPlace("Molta", "Norge").places, nameWithPlace(null).core, nameWithPlace(" — Voss").core], [[], "", "voss"], "DD.6: «Norge» is no place; no name, no core");
+
+      agent("dd-lefse", { name: "Lefsebua — Verdal", city: "Verdal" });
+      agent("dd-uten-by", { name: "Superkraftmat — Nes på Hedmarken", city: "" });
+      agent("dd-solheim", { name: "Solheim Gård — Voss", city: "Voss", knowledge: { postal_code: "5700" } });
+      agent("dd-plain", { name: "Bringebærlandet", city: "Ås" });
+      agent("dd-lagt", { name: "Nedlagt Bigård — Lom", city: "Lom", isActive: 0 });
+      agent("dd-opplev", { name: "Fjellgard — Lom", city: "Lom", vertical: "experiences" });
+      const before = snapshot();
+      const dup = async (name: string, city: string, id: string, label: string, extra: Record<string, unknown> = {}) => {
+        const r = await register({ name, city, url: "https://helt-ny-side.no", vertical_id: "rfb", ...extra });
+        eq([r.status, r.body], [200, { success: false, duplicate: true, existing_id: id, match: "name_place", message: "Agent with this name in the same place already exists" }], label);
+      };
+      await dup("Lefsebua", "Verdal", "dd-lefse", "DD.6: the candidate has no place in the name, the profile has");
+      await dup("Bringebærlandet AS — Ås (Akershus)", "Drøbak", "dd-plain", "DD.6: the candidate has it, the profile does not");
+      await dup("Superkraftmat", "Nes på Hedmarken", "dd-uten-by", "DD.6: a profile without a city is known by the place in its name");
+      await dup("Solheim Gard", "Bulken", "dd-solheim", "DD.6: another place name, the same postal code", { postal_code: "5700" });
+      eq(snapshot(), before, "DD.6: a refused candidate writes nothing");
+
+      const nytt = { url: "https://helt-ny-side.no", vertical_id: "rfb" };
+      await created({ ...nytt, name: "Solheim Gård", city: "Sortland" }, "DD.6: the same name in another place is another producer → 201");
+      await created({ ...nytt, name: "Solheim Gård", city: "Sortland", postal_code: "8400" }, "DD.6: also with another postal code → 201");
+      agent("dd-strand", { name: "Strand Gård — Tau, Ryfylke", city: "Tau", knowledge: { postal_code: "" } });
+      agent("dd-findal", { name: "Findal Gård — Telemark", city: "Skien" });
+      agent("dd-nordre", { name: "Nordre Gård — Gårdsbutikk", city: "Lom" });
+      agent("dd-solli", { name: "Solli Gård — Sande", city: "Sande", knowledge: { postal_code: "3070" } });
+      await created({ ...nytt, name: "Strand Gård — Suldal, Ryfylke", city: "Suldal" }, "DD.6: two towns, one region behind both names → 201");
+      await created({ ...nytt, name: "Findal Gård — Fyresdal, Telemark", city: "Fyresdal" }, "DD.6: two towns in one county → 201");
+      await created({ ...nytt, name: "Findal Gård", city: "Telemark" }, "DD.6: a county given as the town says nothing → 201");
+      await created({ ...nytt, name: "Nordre Gård — Gårdsbutikk", city: "Alta" }, "DD.6: words that are no place behind both names → 201");
+      await created({ ...nytt, name: "Strand Gård", city: "Alta", postal_code: "" }, "DD.6: no postal code on either side is not a common one → 201");
+      await created({ ...nytt, name: "Solli Gård", city: "Sande", postal_code: "6973" }, "DD.6: a town of the same name at the other end of the country → 201");
+      const sande = await register({ ...nytt, name: "Solli Gård", city: "Sande", postal_code: "3075" });
+      eq([sande.body?.existing_id, sande.body?.match], ["dd-solli", "name_place"], "DD.6: the same town with another code nearby is the same place");
+      for (const id of ["dd-strand", "dd-findal", "dd-nordre", "dd-solli"]) removeAgent(id);
+      await created({ ...nytt, name: "Solheim Gårdsysteri", city: "Voss" }, "DD.6: another name in the same place → 201");
+      await created({ ...nytt, name: "Nedlagt Bigård", city: "Lom" }, "DD.6: an inactive profile does not count → 201");
+      await created({ ...nytt, name: "Fjellgard", city: "Lom" }, "DD.6: nor does one on another platform → 201");
+      await created({ ...nytt, name: "Lefsebua", city: "Verdal", vertical_id: "experiences" }, "DD.6: other platforms are not checked → 201");
+      const strongest = await register({ ...nytt, name: "Lefsebua", city: "Verdal", url: "https://dd-solheim.no" });
+      eq([strongest.body?.existing_id, strongest.body?.match], ["dd-solheim", "website_domain"], "DD.6: the same website is said first");
+      process.env.REGISTER_DUPLICATE_FILL_ENABLED = "true";
+      const filled = await register({ ...nytt, name: "Lefsebua", city: "Verdal", email: "post@helt-ny-side.no" });
+      delete process.env.REGISTER_DUPLICATE_FILL_ENABLED;
+      eq([filled.body?.match, "filled" in (filled.body ?? {}), snapshot() === before], ["name_place", false, true], "DD.6: no contact data is filled in on a name alone");
     }
   } catch (err: any) {
     failed++;

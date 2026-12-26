@@ -9,6 +9,8 @@
  *      hangs up. The app is stopped, and its whole output and every file it
  *      wrote (three databases) are searched for the position.
  *   2. (AK4) the platform whose flag is off answers as an unknown address.
+ *   3. (S3a) the app started again with the flags the other way round:
+ *      Opplevagent answers, Rett fra Bonden does not.
  *
  * Builds the test environment's data and starts the real app on it, as
  * rfb-ai-surfaces-contract.test.ts does. The router is a local stub: a
@@ -32,6 +34,7 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const RFB_HOST = "rettfrabonden.localhost";
 const OA_HOST = "opplevagent.localhost";
 const VAREBOD = "00000000-0000-4000-8001-000000000003";
+const BRYGGERI = "00000000-0000-4000-8006-000000000002";
 const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const POS = { lat: 60.4387261, lng: 10.7193482 };
 /** The position as sent, and as the router gets it. */
@@ -89,6 +92,9 @@ export async function runVeienDitAppTests(opts: { log?: boolean } = {}): Promise
     const db = new Database(path.join(dir, "lokal.db"));
     db.prepare("UPDATE agents SET geo_precision = 'address', lat = 60.794523, lng = 11.067923 WHERE id = ?").run(VAREBOD);
     db.close();
+    const oaDb = new Database(path.join(dir, "experiences.db"));
+    oaDb.prepare("UPDATE experience_providers SET geocode_confidence = 'high' WHERE id = ?").run(BRYGGERI);
+    oaDb.close();
     check(filesWithTrace(dir).length === 0, "vda-0b: the test data does not have the position from before", filesWithTrace(dir));
 
     await new Promise<void>((resolve) => router.listen(0, "127.0.0.1", () => resolve()));
@@ -101,13 +107,6 @@ export async function runVeienDitAppTests(opts: { log?: boolean } = {}): Promise
       ROUTING_PROVIDER: "osrm", OSRM_BASE_URL: `http://127.0.0.1:${(router.address() as AddressInfo).port}`,
     });
     const output: string[] = [];
-    child = spawn(process.execPath, [tsxCli(), path.join(REPO_ROOT, "src", "index.ts")], {
-      cwd: REPO_ROOT, env: buildAppEnv(baseEnv(process.env), fileEnv), stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32",
-    });
-    let spawnError: Error | null = null;
-    child.on("error", (e) => { spawnError = e; });
-    for (const stream of [child.stdout!, child.stderr!]) stream.on("data", (d) => { output.push(String(d)); });
-
     const send = (host: string, p: string, payload: string | null, headers: Record<string, string> = {}) =>
       new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }>((resolve, reject) => {
         const req = http.request({
@@ -123,12 +122,22 @@ export async function runVeienDitAppTests(opts: { log?: boolean } = {}): Promise
         req.end(payload ?? undefined);
       });
 
-    const deadline = Date.now() + 90_000;
-    let healthy = false;
-    while (!healthy && Date.now() < deadline && !spawnError && child.exitCode === null && child.signalCode === null) {
-      try { healthy = (await send(RFB_HOST, "/health", null)).status === 200; } catch { /* not listening yet */ }
-      if (!healthy) await new Promise((r) => setTimeout(r, 150));
-    }
+    /** Starts the app and waits until it answers. */
+    const start = async (): Promise<boolean> => {
+      const app = child = spawn(process.execPath, [tsxCli(), path.join(REPO_ROOT, "src", "index.ts")], {
+        cwd: REPO_ROOT, env: buildAppEnv(baseEnv(process.env), fileEnv), stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32",
+      });
+      let spawnError: Error | null = null;
+      app.on("error", (e) => { spawnError = e; });
+      for (const stream of [app.stdout!, app.stderr!]) stream.on("data", (d) => { output.push(String(d)); });
+      const deadline = Date.now() + 90_000;
+      while (Date.now() < deadline && !spawnError && app.exitCode === null && app.signalCode === null) {
+        try { if ((await send(RFB_HOST, "/health", null)).status === 200) return true; } catch { /* not listening yet */ }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      return false;
+    };
+    const healthy = await start();
     check(healthy, "vda-1: the app answers", output.join("").slice(-1200));
     if (!healthy) return { passed, failed, failures };
 
@@ -162,9 +171,21 @@ export async function runVeienDitAppTests(opts: { log?: boolean } = {}): Promise
     check(off.status === 404 && plain(off, OA) === plain(never, unknown), "vda-10: flag off: as an unknown address", { off: plain(off, OA), never: plain(never, unknown) });
     check(asked.length === 2, "vda-11: nothing else asked the router", asked);
 
+    // ── 3. The other way round ──
+    await stopChild(child!);
+    hangUp = false;
+    Object.assign(fileEnv, { VEIEN_DIT_RFB_ENABLED: "0", VEIEN_DIT_OPPLEVAGENT_ENABLED: "1" });
+    const again = await start();
+    check(again, "vda-15: the app answers with Opplevagent on", output.join("").slice(-1200));
+    if (!again) return { passed, failed, failures };
+    const drinks = await send(OA_HOST, OA, body(BRYGGERI), { Origin: `http://${OA_HOST}:${port}`, "Sec-Fetch-Site": "same-origin" });
+    check(drinks.status === 200 && drinks.body.startsWith('{"resultat":"rute"') && drinks.headers["cache-control"] === "no-store" && asked.length === 3, "vda-16: Opplevagent's profile is answered with a line", { drinks, asked });
+    check((await send(OA_HOST, OA, body(VAREBOD))).status === 404, "vda-17: and a producer of Rett fra Bonden is unknown there");
+    check((await send(RFB_HOST, RFB, body(VAREBOD))).status === 404 && (await send(RFB_HOST, `${RFB}/tall`, JSON.stringify({ id: VAREBOD, kind: "aapnet" }))).status === 404, "vda-18: Rett fra Bonden's addresses are 404");
+
     // Past the writers that flush on a timer; the rest is written when the app stops.
     await new Promise((r) => setTimeout(r, 1500));
-    await stopChild(child);
+    await stopChild(child!);
     const text = output.join("");
     check(text.includes("[veien-dit] router did not answer"), "vda-12: the failure is in the log …");
     check(TRACES.every((t) => !text.includes(t)), "vda-13: … and the position is not, on any way through", text.split("\n").filter((l) => TRACES.some((t) => l.includes(t))));

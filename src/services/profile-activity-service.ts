@@ -47,6 +47,7 @@ import type Database from "better-sqlite3";
 import { COUNTABLE_CONV_SQL, isPublicQueryTerm } from "./a2a-traffic-classifier";
 import { aiVendorBucket, storedClientClass, uaFromSessionId } from "./traffic-classifier";
 import { getRetentionWindowDays } from "./retention-window";
+import { searchedTermRule } from "./searched-terms-rule";
 
 export interface ProfileActivityViews {
   human: number;
@@ -129,6 +130,11 @@ function getViews30(db: Database.Database, path: string): ProfileActivityViews {
  * allow-list (≤40 chars, no URL / 0x address / JSON / CJK payload, a real
  * word) — this panel republished attacker payloads verbatim. A wider SQL
  * window than the 3 shown so rejected terms don't leave the panel short.
+ *
+ * Dev-request 2026-12-15-produsentloftet-p3, F1: nor a category button's own
+ * text, nor a search for another place (searched-terms-rule.ts). Most stored
+ * texts are of those kinds, hence the 300 rows; the rule is asked only until
+ * three terms have passed.
  */
 function getTopQueryTerms(db: Database.Database, agentId: string): ProfileActivityQueryTerm[] {
   return topQueryTerms(db, agentId, null);
@@ -162,13 +168,16 @@ function topQueryTerms(db: Database.Database, agentId: string, range: { from: st
       AND datetime(created_at) >= datetime(?) AND datetime(created_at) < datetime(?, '+1 day')` : ""}
     GROUP BY query_text
     ORDER BY cnt DESC, term ASC
-    LIMIT 30
+    LIMIT 300
   `).all(...(range ? [agentId, range.from, range.to] : [agentId])) as Array<{ term: string; cnt: number }>;
 
-  return rows
-    .filter((r) => isPublicQueryTerm(r.term) && (!accept || accept(r.term)))
-    .slice(0, 3)
-    .map((r) => ({ term: r.term, count: r.cnt }));
+  const askedFor = searchedTermRule(db, agentId);
+  const shown: ProfileActivityQueryTerm[] = [];
+  for (const r of rows) {
+    if (shown.length === 3) break;
+    if (isPublicQueryTerm(r.term) && (!accept || accept(r.term)) && askedFor(r.term)) shown.push({ term: r.term, count: r.cnt });
+  }
+  return shown;
 }
 
 /**
