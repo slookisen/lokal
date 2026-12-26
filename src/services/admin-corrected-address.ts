@@ -15,6 +15,12 @@
 //   - a newer owner change (owner-portal audit row, or an owner write that
 //     changed the column without an audit row) lifts the guard;
 //   - a newer content-correction takes over and protects its own value;
+//   - a REMOVAL (content-correction { field: "address", remove: true }, new_value
+//     NULL) protects the EMPTY column: the street address was somebody else's,
+//     and no automatic writer may put any street address back — a name search
+//     that found one stranger's address finds the next one too. The owner or a
+//     new content-correction still can (dev-request 2026-12-22-rfb-feil-
+//     adresser-fra-navnesok);
 //   - audit rows that record no change (old_value = new_value, e.g. the Brreg
 //     backfill's provenance-only row) are not "the latest change" and are
 //     skipped, so they cannot lift the guard.
@@ -39,12 +45,14 @@ interface DbLike {
 }
 
 /**
- * The agent_knowledge text columns content-correction writes with an audit row
- * of the same field_name (address: dev-request 2026-11-08; about: dev-request
- * 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn, slice 2). A fixed
- * list, so the column name is never taken from input.
+ * The text columns content-correction writes with an audit row of the same
+ * field_name (address: dev-request 2026-11-08; about: dev-request
+ * 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn, slice 2; postal_code
+ * and city, which follow an address correction: dev-request 2026-12-22-rfb-
+ * feil-adresser-fra-navnesok). A fixed list, so the column name is never taken
+ * from input.
  */
-export type AdminCorrectableField = "address" | "about";
+export type AdminCorrectableField = "address" | "about" | "postal_code" | "city";
 
 // changed_at is written both as "YYYY-MM-DD HH:MM:SS" (datetime('now')) and as
 // ISO text; datetime() reads both, so the two formats order correctly against
@@ -59,6 +67,8 @@ const LATEST_CHANGE_SQL = `
 const CURRENT_VALUE_SQL: Record<AdminCorrectableField, string> = {
   address: `SELECT address AS value FROM agent_knowledge WHERE agent_id = ?`,
   about: `SELECT about AS value FROM agent_knowledge WHERE agent_id = ?`,
+  postal_code: `SELECT postal_code AS value FROM agent_knowledge WHERE agent_id = ?`,
+  city: `SELECT city AS value FROM agents WHERE id = ?`,
 };
 
 function currentValue(db: DbLike, agentId: string, field: AdminCorrectableField): string | null {
@@ -69,8 +79,8 @@ function currentValue(db: DbLike, agentId: string, field: AdminCorrectableField)
 /**
  * True when the agent's `field` is protected: the latest audited change of
  * that field is an admin content-correction and its value is still in the
- * column. Fails open (false) on any read error, so a guard bug never blocks a
- * write path outright.
+ * column — or, for a removal, the column is still empty. Fails open (false) on
+ * any read error, so a guard bug never blocks a write path outright.
  */
 export function isAdminCorrectedField(db: DbLike, agentId: string, field: AdminCorrectableField): boolean {
   try {
@@ -81,6 +91,8 @@ export function isAdminCorrectedField(db: DbLike, agentId: string, field: AdminC
     if (latest.changed_by !== "admin") return false;
     if (!String(latest.notes ?? "").startsWith(CONTENT_CORRECTION_NOTES_PREFIX)) return false;
     const current = currentValue(db, agentId, field);
+    // A removal: protected as long as the column stays empty (NULL or '').
+    if ((latest.new_value ?? "").trim() === "") return (current ?? "").trim() === "";
     return current !== null && latest.new_value === current;
   } catch {
     return false;
@@ -113,7 +125,8 @@ export function adminCorrectedFieldBlocks(
 
 /**
  * True when the agent's address is protected: the latest audited address
- * change is an admin content-correction and its value is still in the column.
+ * change is an admin content-correction and its value is still in the column,
+ * or it was removed there and the column is still empty.
  * Fails open (false) on any read error, so a guard bug never blocks a write
  * path outright.
  */

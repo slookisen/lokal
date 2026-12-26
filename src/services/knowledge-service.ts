@@ -3,9 +3,10 @@ import { scheduleTakeoverPrefetch } from "./product-import/takeover-prefetch";
 import crypto from "crypto";
 import { getDb } from "../database/init";
 import { isDisplayablePhone, validatePhoneForWrite, stripTrailingContactLabel, stripLeadingContactLabel } from "./contact-normalizer";
-import { isJunkDescription, normalizeProse, organicOwnerGateActive } from "./description-quality";
+import { isJunkDescription, normalizeProse, organicOwnerGateActive, readableProse, storableProse } from "./description-quality";
 import { textEntries } from "../utils/text-entries";
-import { productsWithoutOrganicFlag, stripOrganicEntries, dropOrganicSentences } from "./organic-claims";
+import { stripOrganicEntries, dropOrganicSentences, publicOrganicProducts, publicProductName } from "./organic-claims";
+import { publicAgentText } from "./organic-public";
 import { debioStatusShown } from "./debio-approval";
 import { normalizeEmail } from "./blocklist-service";
 import { customerRuleSql } from "./customer-rule";
@@ -183,6 +184,8 @@ export interface UpsertKnowledgeOptions {
    * product must not become owner_manual). Ignored off the owner path.
    */
   preStampedProducts?: boolean;
+  /** T19a: store the list as given, without moving prices out of names (the other products must stay unchanged). */
+  verbatimProducts?: boolean;
   /**
    * Apply the owner lock to this (non-owner) write even when
    * OWNER_LOCK_ENFORCE_WRITES is off — the owner auto-updates refresh
@@ -214,13 +217,11 @@ export function ownerLockedFieldKeys(curatedFieldsJson: string | null | undefine
   return out;
 }
 
-// ─── Økologi S3c / S3c-2: the owner's own `about` on public reads ──────────
-// dev-request 2026-10-28-rfb-okologisk-merking-debio-register-og-
-// tekstrevisjon. With RFB_ORGANIC_CLAIM_GATE + RFB_ORGANIC_OWNER_GATE both on
-// (organicOwnerGateActive, default off), an OWNER-written about
-// (curated_fields.about.by === "owner") of a producer without a valid Debio
-// status loses every sentence with an organic claim (dropOrganicSentences)
-// on every public read. Read-side only; the stored text is unchanged.
+// ─── Økologi: free text on public reads ───────────────────────────────────
+// Every public read of a producer without a valid Debio status loses the
+// sentences with an organic claim, whoever wrote them (organic-public.ts).
+// Read-side only; the stored text is unchanged. The owner-written checks
+// below serve the owner portal's notice (S3c) and the chat reply.
 
 /** Parsed curated_fields says `about` is owner-written (`about.by === "owner"`). */
 export function aboutIsOwnerWritten(curatedFields: unknown): boolean {
@@ -254,16 +255,15 @@ export function debioStatusShownFor(agentId: string): boolean {
 }
 
 /**
- * Økologi S3c-2: `about` (agent_knowledge.about or a published translation
- * of it) as a public surface that does not read getAgentInfo may show it.
- * Gate off, empty text, non-owner text or a valid Debio status → `about`
- * unchanged (same value, no DB read while the gate is off); otherwise
- * dropOrganicSentences(about) ("" when nothing is left).
+ * `about` (agent_knowledge.about or a published translation of it) as a public
+ * surface that does not read getAgentInfo may show it: without a valid Debio
+ * status, no organic sentence («» when nothing is left).
  */
 export function publicOwnerAboutText<T extends string | null | undefined>(agentId: string, about: T): T | string {
-  if (!about || !organicOwnerGateActive()) return about;
-  if (!ownerWroteAbout(agentId)) return about;
-  return debioStatusShownFor(agentId) ? about : dropOrganicSentences(about);
+  if (!about) return about;
+  // Decoded first: some callers read the table directly, and a claim written
+  // with HTML codes («&#216;kologiske …») is the same claim.
+  return publicAgentText(agentId, readableProse(about) as string);
 }
 
 export interface SeasonalProduct {
@@ -309,6 +309,12 @@ export interface ProductInfo {
   // «Finnes i: …» (services/product-variants.ts). Set by the owner import
   // and recomputed by the weekly auto-sync; never separate products.
   variants?: string[];
+  // T19a: ISO time the owner set this price in «Varer». The weekly website
+  // update leaves the price and unit of such a product alone (auto-sync.ts).
+  ownerPriceAt?: string;
+  // T19b: the owner has set only the price (the product itself was scraped), so
+  // the weekly website update does not count it as owner-confirmed.
+  ownerPriceOnly?: true;
 }
 
 /**
@@ -993,6 +999,16 @@ export function findRegisterSiblingMatch(
   return null;
 }
 
+/** A season row of a producer without a valid Debio status (a copy). */
+export function publicSeason<T extends SeasonalProduct>(season: T, agentName: string): T {
+  // A stored entry may be plain text (the product), not an object.
+  if (typeof season === "string") return publicProductName(season, [agentName]) as unknown as T;
+  const out = { ...season };
+  if (typeof out.product === "string") out.product = publicProductName(out.product, [agentName]);
+  if (typeof out.note === "string") out.note = dropOrganicSentences(out.note, [agentName]);
+  return out;
+}
+
 class KnowledgeService {
 
   // ─── Get knowledge for an agent ──────────────────────────
@@ -1001,7 +1017,14 @@ class KnowledgeService {
   // of lokal_info, a whole lokal_search answer or llms-full.txt.
   getKnowledge(agentId: string): AgentKnowledge | null {
     const row = this.selectKnowledgeRow(agentId);
-    return row ? this.rowToKnowledge(row, "lenient") : null;
+    if (!row) return null;
+    // HTML codes a scrape left in the stored about are decoded for every
+    // reader (A2A card, llms-full.txt, page cards …). Read-side only, and not
+    // in rowToKnowledge: upsertKnowledge merges from that one and writes the
+    // result back, and a write that does not touch about must leave it as it is.
+    const knowledge = this.rowToKnowledge(row, "lenient");
+    knowledge.about = readableProse(knowledge.about);
+    return knowledge;
   }
 
   private selectKnowledgeRow(agentId: string): any {
@@ -1050,13 +1073,9 @@ class KnowledgeService {
     // (X-Claim-Token for this agent) reads the stored lists unchanged, so a
     // save from there never drops what the public view filters.
     const filterOrganic = !debioVerified && !opts.ownerView;
-    // Økologi S3c-2 (RFB_ORGANIC_CLAIM_GATE + RFB_ORGANIC_OWNER_GATE, both
-    // default off): the same read step as the profile page — an OWNER-written
-    // about of a producer without a valid Debio status loses every sentence
-    // with an organic claim on this public read (info API, MCP, A2A, cards).
-    // Not for the owner's own editor (ownerView). Stored text unchanged.
-    const ownerAboutOrganicFilter = organicOwnerGateActive() && debioVerified !== true && !opts.ownerView &&
-      aboutIsOwnerWritten(knowledge?.curatedFields);
+    // Free text (about, description, product names/notes, season notes): no
+    // organic claim either, whoever wrote it. Sentences are dropped whole.
+    const publicText = (text: string) => (filterOrganic ? dropOrganicSentences(text, [agent.name]) : text);
     const storedProducts = productEntries(knowledge?.products);
 
     return {
@@ -1084,24 +1103,22 @@ class KnowledgeService {
         // I-F: each JSON field in the shape its type declares — see
         // openingHoursField and the helpers above the class.
         openingHours: openingHoursField(knowledge?.openingHours),
-        products: filterOrganic ? productsWithoutOrganicFlag(storedProducts) : storedProducts,
+        products: filterOrganic ? publicOrganicProducts(storedProducts, [agent.name]) : storedProducts,
         // dev-request 2026-07-04-rfb-datakvalitet item 1 (description
         // sanitizer, render-guard-only slice): mirrors the isDisplayablePhone
         // guard above — this feeds the public buyer-facing "tell me about
         // this seller" endpoints (GET /agents/:id/info, MCP lokal_info),
         // so scraped nav/boilerplate junk (e.g. "Skip to content ... Meny")
         // must never be returned as if it were a real description/about text.
-        about: ownerAboutOrganicFilter
-          ? dropOrganicSentences(this.guardedDescriptionField(agentId, agent.name, "knowledge.about", knowledge?.about))
-          : this.guardedDescriptionField(agentId, agent.name, "knowledge.about", knowledge?.about),
-        description: this.guardedDescriptionField(agentId, agent.name, "agent.description", agent.description),
+        about: publicText(this.guardedDescriptionField(agentId, agent.name, "knowledge.about", knowledge?.about)),
+        description: publicText(this.guardedDescriptionField(agentId, agent.name, "agent.description", agent.description)),
         specialties: filterOrganic ? stripOrganicEntries(textEntries(knowledge?.specialties)) : textEntries(knowledge?.specialties),
         // PR-95: rewrite certifications to reflect debio_verified flag.
         certifications: opts.ownerView ? textEntries(knowledge?.certifications) : relabelCertifications(knowledge?.certifications, debioVerified),
         paymentMethods: textEntries(knowledge?.paymentMethods),
         deliveryOptions: textEntries(knowledge?.deliveryOptions),
         images: textEntries(knowledge?.images),
-        seasonality: recordEntries(knowledge?.seasonality) as SeasonalProduct[],
+        seasonality: (recordEntries(knowledge?.seasonality) as SeasonalProduct[]).map((s) => (filterOrganic ? publicSeason(s, agent.name) : s)),
         deliveryRadius: knowledge?.deliveryRadius,
         minOrderValue: knowledge?.minOrderValue,
         ratings: this.buildRatings(knowledge),
@@ -1126,7 +1143,7 @@ class KnowledgeService {
   // diagnostic when it doesn't — never a silent catch-and-null, same
   // convention as every other suppression path in this codebase.
   private guardedDescriptionField(agentId: string, agentName: string, fieldLabel: string, raw: string | null | undefined): string {
-    const value = raw || "";
+    const value = readableProse(raw) || "";
     if (value && isJunkDescription(value)) {
       console.log(`[description-guard] suppressed junk ${fieldLabel} (getAgentInfo) for ${agentId} (${agentName})`);
       return "";
@@ -1212,9 +1229,13 @@ class KnowledgeService {
       data = { ...data, address: stripTrailingContactLabel(stripLeadingContactLabel(data.address)) ?? undefined };
     }
 
+    // HTML codes in an incoming about («G&#229;rd») are decoded before it is
+    // stored. Only the incoming text: a stored one is never rewritten here.
+    if (typeof data.about === "string") data = { ...data, about: storableProse(data.about) };
+
     // Normalize products: extract prices from name field before storage
     if (data.products?.length) {
-      data = { ...data, products: this.normalizeProducts(data.products) };
+      if (!opts.verbatimProducts) data = { ...data, products: this.normalizeProducts(data.products) };
       // Skive 2: owner_manual on the owner path; no owner claim from any other.
       if (!(opts.ownerPath && opts.preStampedProducts)) {
         data = { ...data, products: stampProductSources(data.products!, !!opts.ownerPath, now) };
@@ -2300,10 +2321,11 @@ class KnowledgeService {
    *  `total` waiting in all. Slice 6 (punkt 4 A): also every verified owner
    *  whose badge was withheld (kind "badge_review", reason "badge_withheld",
    *  label «Manuell vurdering av merket») — not a self_registered profile,
-   *  whose badge an approval never sets (quarantine gate). */
+   *  whose badge an approval never sets (quarantine gate), and not one whose
+   *  badge an admin has declined (badge_declined_at, rejectClaimReview). */
   listClaimReviewQueue(limit: number = CLAIM_REVIEW_QUEUE_LIST_MAX): { total: number; entries: ClaimReviewEntry[] } {
     const db = getDb();
-    const badgeWhere = `${badgeWithheldClaimSql("c", "a")} AND COALESCE(a.origin, '') <> 'self_registered'`;
+    const badgeWhere = `${badgeWithheldClaimSql("c", "a")} AND COALESCE(a.origin, '') <> 'self_registered' AND c.badge_declined_at IS NULL`;
     const total = (db.prepare(
       `SELECT (SELECT COUNT(*) FROM agent_claims c JOIN agents a ON a.id = c.agent_id WHERE c.status = 'pending_review')
             + (SELECT COUNT(*) FROM agent_claims c JOIN agents a ON a.id = c.agent_id WHERE ${badgeWhere}) AS n`
@@ -2407,14 +2429,34 @@ class KnowledgeService {
   }
 
   /** Rejects a queued claim: status 'rejected' (with Daniel's note); the
-   *  profile is not touched. */
+   *  profile is not touched.
+   *
+   *  A "badge_review" entry (a verified owner whose «Verifisert» badge was
+   *  withheld, listClaimReviewQueue) is declined instead: the claim stays
+   *  'verified' and the owner keeps the profile, access and sessions; only
+   *  badge_declined_at (+ the note in badge_decline_note) is stamped, so the
+   *  entry leaves the queue (badgeOnly). is_verified is not touched, and an
+   *  admin can still give the badge later (approveClaimReview; the stamp is
+   *  then kept as history). A claim already declined is not_pending_review. */
   rejectClaimReview(claimId: string, note?: string):
-    | { ok: true; agentId: string }
+    | { ok: true; agentId: string; badgeOnly?: true }
     | { ok: false; error: "not_found" | "not_pending_review" } {
     const db = getDb();
     const claim = db.prepare("SELECT agent_id, status FROM agent_claims WHERE id = ?").get(claimId) as
       { agent_id: string; status: string } | undefined;
     if (!claim) return { ok: false, error: "not_found" };
+    if (claim.status === "verified") {
+      const declined = db.prepare(
+        `UPDATE agent_claims SET badge_declined_at = ?, badge_decline_note = ?
+          WHERE id = ? AND badge_declined_at IS NULL
+            AND id IN (SELECT c.id FROM agent_claims c JOIN agents a ON a.id = c.agent_id
+                        WHERE c.id = ? AND ${badgeWithheldClaimSql("c", "a")} AND COALESCE(a.origin, '') <> 'self_registered')`
+      ).run(new Date().toISOString(), note ?? null, claimId, claimId);
+      if (declined.changes === 1) {
+        console.log(`[claim-review:badge] badge declined for ${claim.agent_id} by admin review of claim ${claimId}; ownership kept`);
+        return { ok: true, agentId: claim.agent_id, badgeOnly: true };
+      }
+    }
     if (claim.status !== "pending_review") return { ok: false, error: "not_pending_review" };
     db.prepare("UPDATE agent_claims SET status = 'rejected', notes = COALESCE(?, notes) WHERE id = ? AND status = 'pending_review'")
       .run(note ?? null, claimId);

@@ -366,6 +366,17 @@ export async function runRfbMarketingDailyTests(opts: { log?: boolean } = {}): P
       "a7: next day, 23h55m later → run",
     );
 
+    // Christmas blackout (services/outreach-blackout.ts): 24–26.12.2026.
+    for (const [iso, expected, label] of [
+      ["2026-12-23T08:15:00Z", true, "a7b: 23.12 sends"],
+      ["2026-12-24T08:15:00Z", false, "a7c: 24.12 held"],
+      ["2026-12-25T08:15:00Z", false, "a7d: 25.12 held"],
+      ["2026-12-26T08:15:00Z", false, "a7e: 26.12 held"],
+      ["2026-12-27T08:15:00Z", true, "a7f: 27.12 sends again"],
+    ] as const) {
+      assertEq(should({ now: new Date(iso), lastRunAt: null }), expected, label);
+    }
+
     setEnv({});
     assertEq(daily.resolveRfbMarketingDailyCap(), 10, "a8: RFB_MARKETING_DAILY_CAP unset → 10");
     setEnv({ RFB_MARKETING_DAILY_CAP: "25" });

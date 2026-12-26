@@ -47,6 +47,7 @@
  */
 
 import { mcpPackageVersion } from "../config/mcp-versions";
+import { withProducerInstructions } from "../services/produsent-ai-flater";
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
 import { fylkeEquivalents, normaliseFylke } from "../services/norway-fylke";
 import { outsideNorwayPlace } from "../services/outside-norway";
@@ -59,6 +60,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import { isMcpInitializeRequestBody, sendMcpSessionNotFound } from "../services/mcp-session-protocol";
 import { serveMcpRequestWithoutSession, shouldServeUnknownMcpIdStateless, TerminatedMcpIds } from "../services/mcp-stale-id-recovery";
+import { serveModernMcpRequest } from "../services/mcp-modern-era";
 
 import {
   discoverExperiencesRelaxed,
@@ -76,6 +78,7 @@ import {
   searchGardssalgProviders,
   countGardssalgProviders,
   getProviderById,
+  bookingHoursOf,
   unfilterableDiscoverFields,
   type DiscoverFilter,
   type GardssalgSearchFilter,
@@ -468,6 +471,16 @@ export const OPPLEVAGENT_MCP_INSTRUCTIONS =
   "Opplevagent never takes payment: experiences are booked and paid with the provider, and a gårdssalg visit is " +
   "paid on arrival. It cannot confirm a booking: book_gardssalg sends a visit request that stays pending until " +
   "the producer answers by e-mail.";
+
+/**
+ * The instructions for a new MCP server. «Produsentløftet» P5-2: with
+ * PRODUSENT_INSTRUKS_ENABLED on, the answer to a provider who asks how to be
+ * found (T14) follows after them; off (default) => OPPLEVAGENT_MCP_INSTRUCTIONS
+ * itself (services/produsent-ai-flater.ts).
+ */
+export function opplevagentMcpInstructions(): string {
+  return withProducerInstructions(OPPLEVAGENT_MCP_INSTRUCTIONS, "opplevagent");
+}
 
 /** "kenya" -> "Kenya", "south africa" -> "South Africa"; coordinates pass through. */
 function displayPlace(place: string): string {
@@ -1367,7 +1380,7 @@ export async function runBookGardssalg(
     // confirm_outside_hours:true if it still wants that time) when the
     // slot falls outside the provider's stated opening_hours_text.
     const slotCheck = checkBookingSlotAllowed(
-      { opening_hours_text: provider?.opening_hours_text ?? null },
+      bookingHoursOf(parsed.data.provider_id),
       { slot_at: normaliseBookingSlotInput(parsed.data.slot_at), confirm_outside_hours: parsed.data.confirm_outside_hours },
     );
     if (!slotCheck.ok) {
@@ -2576,7 +2589,16 @@ function buildOpplevagentMcpServer(): McpServer {
       "AI-discoverable marketplace of Norwegian experiences — curated, Brreg-verified activities " +
       "searchable by county, category, weather, season, and group size. / " +
       "Kuratert markedsplass for norske opplevelser, sokbar for AI-agenter.",
-  }, { instructions: OPPLEVAGENT_MCP_INSTRUCTIONS, maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
+  }, { instructions: opplevagentMcpInstructions(), maxToolInputElements: MCP_MAX_TOOL_INPUT_ELEMENTS });
+}
+
+/** The McpServer with its tools, for one request without a session. */
+function buildOpplevagentMcpServerFor(req: Request): McpServer {
+  const server = buildOpplevagentMcpServer();
+  const clientIdentity = detectExperiencesMcpClient(req);
+  const requestMeta = buildRequestMeta(req);
+  registerExperienceTools(server, () => clientIdentity, () => requestMeta);
+  return server;
 }
 
 async function getOrCreateExperiencesSession(
@@ -2651,15 +2673,13 @@ async function getOrCreateExperiencesSession(
 // (next()) to the rfb /mcp router.
 router.post(["/", "/mcp"], async (req: Request, res: Response) => {
   try {
+    // MCP 2026-07-28 (no session), when it is on; every other request goes on below as before.
+    if (await serveModernMcpRequest(req, res, () => buildOpplevagentMcpServerFor(req))) return;
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     // F1-3: an id this process does not know (e.g. from before a deploy) on a
     // stateless request is answered without a session instead of a 404.
     if (shouldServeUnknownMcpIdStateless(sessionId, (id) => experiencesSessions.has(id) || terminatedExperiencesSessions.has(id), req.body)) {
-      const server = buildOpplevagentMcpServer();
-      const clientIdentity = detectExperiencesMcpClient(req);
-      const requestMeta = buildRequestMeta(req);
-      registerExperienceTools(server, () => clientIdentity, () => requestMeta);
-      await serveMcpRequestWithoutSession(server, req, res, req.body);
+      await serveMcpRequestWithoutSession(buildOpplevagentMcpServerFor(req), req, res, req.body);
       return;
     }
     const result = await getOrCreateExperiencesSession(sessionId, isMcpInitializeRequestBody(req.body), req);

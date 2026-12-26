@@ -36,6 +36,8 @@ export interface TestSummary {
 
 const BM_URL = "https://bondensmarked.no/produsenter/testgard";
 const HANEN_URL = "https://hanen.no/bedrift/testgard/";
+const MATARENA_URL = "https://matarena.no/portfolio/testgard/";
+const OSTELOYPA_URL = "https://www.osteloypa.no/produsenter/#testgard";
 
 // Shape of a real Bondens marked producer page (2026-12-08): <main> holds the
 // listing; header/nav/footer are the umbrella's.
@@ -177,7 +179,7 @@ export function runLokalAgentVerifierSecondLineListingTests(opts: { log?: boolea
       );
       function seedListing(id: string, o: { url?: string; listingUrl?: string; tagUrl?: string; categories?: string[]; status?: string; website?: string | null } = {}): void {
         const listingUrl = o.listingUrl ?? BM_URL;
-        const kind = listingUrl.includes("hanen") ? "hanen" : "bondensmarked";
+        const kind = listingUrl.includes("hanen") ? "hanen" : listingUrl.includes("matarena") ? "smakfravest" : listingUrl.includes("osteloypa") ? "osteloypa" : "bondensmarked";
         const tags = JSON.stringify([`source:${kind}`, `listing_url:${o.tagUrl ?? listingUrl}`]);
         const prov = {
           email: [{ value: "kari.testgard@gmail.com", source_type: `${kind}_listing`, source_url: listingUrl, fetched_at: "2026-12-06T00:00:00Z" }],
@@ -252,6 +254,24 @@ export function runLokalAgentVerifierSecondLineListingTests(opts: { log?: boolea
       assertEq(c2.r.new_verification_status, "verified", "c-20: partial category support does not block verification");
       assertEq(c2.reason.second_line?.listing_evidence?.categories, { supported: ["dairy"], unsupported: ["meat"], recorded: false }, "c-21: partial support -> not recorded");
       assertEq(JSON.parse(c2.stored.field_provenance).categories, undefined, "c-22: no categories provenance written");
+
+      // Smak fra Vest and Osteløypa: the listing itself is the accepted source
+      // (no Brreg name match here), so it is read and judged.
+      for (const [id, listingUrl, source, label] of [
+        ["c-mat", MATARENA_URL, "matarena_no", "Smak fra Vest (matarena.no)"],
+        ["c-ost", OSTELOYPA_URL, "osteloypa_no", "Osteløypa (osteloypa.no)"],
+      ] as const) {
+        seedListing(id, { listingUrl });
+        const c = await run(id);
+        assertEq(c.listingCalls, [listingUrl], `c-30 ${id}: the listing is read`);
+        assertEq([c.judgeCalls.length, c.judgeCalls[0]?.acceptedSources], [1, [source]], `c-31 ${id}: judged on the listing alone`);
+        assertTrue(buildSecondLineJudgePrompt(c.judgeCalls[0]).includes(`en oppføring hos ${label}`), `c-32 ${id}: the judge is told which list`);
+        assertEq([c.r.new_verification_status, c.r.verified_second_line], ["verified", true], `c-33 ${id}: verified on the second line`);
+        const down = await run(id, { listingFetch: async () => ({ ok: false, detail: "listing_format_unknown" }) });
+        assertEq(down.r.new_verification_status, "verified", `c-34 ${id}: an unreadable answer keeps it verified`);
+        const gone = await run(id, { listingFetch: async () => ({ ok: false, detail: "listing_block_not_found" }) });
+        assertTrue(gone.r.new_verification_status !== "verified", `c-35 ${id}: a removed listing does not`);
+      }
 
       // Hanen listing, judge rejects -> not verified, nothing recorded.
       seedListing("c3", { listingUrl: HANEN_URL, categories: ["meat", "eggs"] });

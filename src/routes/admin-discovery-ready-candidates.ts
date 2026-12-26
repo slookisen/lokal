@@ -10,19 +10,22 @@
 // own `hjemmeside` or the site the nightly website search found and checked
 // (name AND place, or org.nr, on the page); a row not searched yet is never
 // on this list.
-// Oldest first_seen first. Each row is re-screened live, so a candidate
+// Order: Bondens marked, Hanen and Brreg units whose own text says they sell
+// food directly; then other Brreg units; last the Brreg codes that almost never
+// give a profile. Oldest first_seen first within each. Each row is re-screened live, so a candidate
 // matched or registered since the last night never appears. At most limit +
 // DISCOVERY_READY_STALE_MARGIN stored rows are re-screened per call (yielding
 // to the event loop in batches), so a page can be shorter than `limit` when
 // many stale rows lie ahead.
 //
-//   ?limit=N  default 50, hard cap 500; anything not a positive integer → 50.
+//   ?limit=N  default 50, hard cap 2000; anything not a positive integer → 50.
 //
 // Answer: { success, limit, remaining_klar, candidates: [{ source
 // ("bondens_marked"|"hanen"|"brreg"), candidate_key (BM slug / Hanen row id /
 // org.nr), name, place, website, website_source ("listing"|"brreg"|"search"),
-// org_nr, kommunenummer (Brreg rows; null otherwise), source_url, first_seen,
-// screened_at }] }.
+// org_nr, kommunenummer, nace_code, direct_sales (the word that shows it, e.g.
+// "gårdsbutikk"), activity (Brreg's registered activity) — all four last ones
+// for Brreg rows, null otherwise — source_url, first_seen, screened_at }] }.
 //
 // Auth: X-Admin-Key (same requireAdmin as admin-bm-producer-harvest.ts).
 

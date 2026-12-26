@@ -47,6 +47,7 @@ import type Database from "better-sqlite3";
 import { COUNTABLE_CONV_SQL, isPublicQueryTerm } from "./a2a-traffic-classifier";
 import { aiVendorBucket, storedClientClass, uaFromSessionId } from "./traffic-classifier";
 import { getRetentionWindowDays } from "./retention-window";
+import { searchedTermRule } from "./searched-terms-rule";
 
 export interface ProfileActivityViews {
   human: number;
@@ -129,24 +130,54 @@ function getViews30(db: Database.Database, path: string): ProfileActivityViews {
  * allow-list (≤40 chars, no URL / 0x address / JSON / CJK payload, a real
  * word) — this panel republished attacker payloads verbatim. A wider SQL
  * window than the 3 shown so rejected terms don't leave the panel short.
+ *
+ * Dev-request 2026-12-15-produsentloftet-p3, F1: nor a category button's own
+ * text, nor a search for another place (searched-terms-rule.ts). Most stored
+ * texts are of those kinds, hence the 300 rows; the rule is asked only until
+ * three terms have passed.
  */
 function getTopQueryTerms(db: Database.Database, agentId: string): ProfileActivityQueryTerm[] {
+  return topQueryTerms(db, agentId, null);
+}
+
+/**
+ * The same three terms, counted only over the UTC days range.from..range.to
+ * (conversations.created_at). For the monthly owner report («Dette spurte
+ * folk om da de fant deg»): same table, same countable-conversation rule and
+ * same public allow-list as the profile's panel, so the e-mail never shows a
+ * term the profile would not. Read only.
+ */
+export function getTopQueryTermsInRange(
+  db: Database.Database,
+  agentId: string,
+  range: { from: string; to: string },
+  /** A further rule a term must pass, applied before the cut to three (a term it drops gives its place to the next). */
+  accept?: (term: string) => boolean,
+): ProfileActivityQueryTerm[] {
+  return topQueryTerms(db, agentId, range, accept);
+}
+
+function topQueryTerms(db: Database.Database, agentId: string, range: { from: string; to: string } | null, accept?: (term: string) => boolean): ProfileActivityQueryTerm[] {
   const rows = db.prepare(`
     SELECT query_text as term, COUNT(*) as cnt
     FROM conversations
     WHERE seller_agent_id = ?
       AND ${COUNTABLE_CONV_SQL}
       AND query_text IS NOT NULL
-      AND LENGTH(TRIM(query_text)) BETWEEN 2 AND 40
+      AND LENGTH(TRIM(query_text)) BETWEEN 2 AND 40${range ? `
+      AND datetime(created_at) >= datetime(?) AND datetime(created_at) < datetime(?, '+1 day')` : ""}
     GROUP BY query_text
     ORDER BY cnt DESC, term ASC
-    LIMIT 30
-  `).all(agentId) as Array<{ term: string; cnt: number }>;
+    LIMIT 300
+  `).all(...(range ? [agentId, range.from, range.to] : [agentId])) as Array<{ term: string; cnt: number }>;
 
-  return rows
-    .filter((r) => isPublicQueryTerm(r.term))
-    .slice(0, 3)
-    .map((r) => ({ term: r.term, count: r.cnt }));
+  const askedFor = searchedTermRule(db, agentId);
+  const shown: ProfileActivityQueryTerm[] = [];
+  for (const r of rows) {
+    if (shown.length === 3) break;
+    if (isPublicQueryTerm(r.term) && (!accept || accept(r.term)) && askedFor(r.term)) shown.push({ term: r.term, count: r.cnt });
+  }
+  return shown;
 }
 
 /**

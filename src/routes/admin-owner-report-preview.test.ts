@@ -146,7 +146,11 @@ export async function runOwnerReportPreviewTests(opts: { log?: boolean } = {}): 
     ok(r.text.includes("Bakken Gård") && r.text.includes("oktober 2026"), "render: name and month in the text");
     ok(r.text.includes("- Besøk på profilen: 7 (telt fra 4. oktober)"), "render: partial views line says «telt fra»");
     ok(r.text.includes("- Med i treffene til AI-assistenter: 6 (0 måneden før)"), "render: AI line compares with the previous month");
-    ok(r.text.includes("- Trykk på telefon, e-post eller nettside: 3 (1 måneden før)"), "render: clicks line compares with the previous month");
+    // Produsentløftet P3 (FUNN s5-3-klikk-nedre-grense): the click tracking's
+    // first row is 10 Sep, so September is only partly covered and October is
+    // not compared with it.
+    ok(r.previous.clicks?.countedFrom === "2026-09-10" && r.metrics.clicks?.countedFrom === null, "clicks: September counted from the first tracked day, October whole");
+    ok(r.text.includes("- Trykk på telefon, e-post eller nettside: 3\n"), "render: clicks line does not compare with a month the tracking only partly covers");
     ok(r.text.includes("https://report.example.test/eier/rp-a/valg#"), "render: link to «Mine valg» (/eier/:id/valg)");
     ok(r.html.includes('href="https://report.example.test/eier/rp-a/valg#'), "render: HTML link to «Mine valg»");
     ok(!/NaN|undefined|Infinity/.test(r.text + r.html), "render: no NaN/undefined/Infinity");
@@ -196,7 +200,7 @@ export async function runOwnerReportPreviewTests(opts: { log?: boolean } = {}): 
     const old = buildOwnerMonthlyReport(db as any, "rp-a", parseReportMonth("2025-03", NOW)!, { nowMs: NOW })!;
     ok(old.metrics.views === null && old.metrics.aiSearches === null, "no source: views and AI searches null for March 2025");
     ok(!old.text.includes("Besøk på profilen") && !old.text.includes("Med i treffene"), "no source: lines omitted from the e-mail");
-    ok(old.text.includes("Trykk på telefon"), "no source: clicks (kept indefinitely) still shown");
+    ok(old.metrics.clicks === null && !old.text.includes("Trykk på telefon"), "no source: clicks before the tracking started are left out, never shown as 0");
     // Pure render with no lines at all.
     const empty = renderOwnerMonthlyReport({
       producerName: "", month: oct!, metrics: { views: null, aiSearches: null, clicks: null }, previous: null,

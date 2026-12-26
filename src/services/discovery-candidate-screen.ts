@@ -23,7 +23,9 @@
 //                   - name + place: the name-variant rule of
 //                     findKnownBmProducerVariant (equal compact name, or pruned
 //                     Dice ≥ BM_KNOWN_VARIANT_NAME_THRESHOLD) AND the same place
-//                     (a Brreg row tries its poststed, then its kommune).
+//                     (a Brreg row tries its poststed, then its kommune), or
+//                     the same name without the place behind it, in the same
+//                     place (rfb-name-with-place.ts: «Lefsebua — Verdal»).
 //                 screen_match_agent_id / screen_match_kind say which profile.
 //   uten_nettside no duplicate and no website at all. For a Brreg row the
 //                 website is Brreg's usable `hjemmeside`, or the site the
@@ -43,6 +45,7 @@ import { normaliseName, normaliseNamePruned } from "./brreg-client";
 import { diceCoefficient } from "./debio-cross-check";
 import { BM_KNOWN_VARIANT_NAME_THRESHOLD, bmCompactName } from "./bm-unmatched-candidates";
 import { activeRfbProfileWhereSql, findRfbDomainEmailSiblings } from "./rfb-domain-siblings";
+import { nameWithPlace, sameNameAndPlace, type NameWithPlace } from "./rfb-name-with-place";
 import { yieldToEventLoop } from "./boot-job-gate";
 import { ensureBrregDiscoveryCandidatesTable, usableBrregHjemmeside } from "./brreg-discovery-candidates";
 
@@ -58,7 +61,7 @@ export type DiscoveryWebsiteSource = "listing" | "brreg" | "search";
 export const DISCOVERY_PRESCREEN_NIGHTLY_CAP = 500;
 /** GET /admin/discovery/ready-candidates: default and hard cap for `limit`. */
 export const DISCOVERY_READY_DEFAULT_LIMIT = 50;
-export const DISCOVERY_READY_MAX_LIMIT = 500;
+export const DISCOVERY_READY_MAX_LIMIT = 2000;
 /**
  * GET /admin/discovery/ready-candidates re-screens at most `limit` + this many
  * stored rows per call, so a long run of stale rows cannot make one request
@@ -141,6 +144,8 @@ interface ProfileNameEntry {
  */
 export interface ProfileNameIndex {
   byPlaceToken: Map<string, ProfileNameEntry[]>;
+  /** NameWithPlace.core → the profiles with that name, in id order; also those without a city. */
+  byCore: Map<string, Array<{ id: string; name: NameWithPlace }>>;
   size: number;
   /**
    * Normalised org.nr (9 digits) → the lowest active RFB profile id carrying
@@ -195,8 +200,15 @@ export function loadActiveProfileNameIndex(db: Db): ProfileNameIndex {
     )
     .all() as Array<{ id: string; name: string; city: string | null }>;
   const byPlaceToken = new Map<string, ProfileNameEntry[]>();
+  const byCore: ProfileNameIndex["byCore"] = new Map();
   let size = 0;
   for (const r of rows) {
+    const named = nameWithPlace(r.name, r.city);
+    if (named.core) {
+      const same = byCore.get(named.core);
+      if (same) same.push({ id: r.id, name: named });
+      else byCore.set(named.core, [{ id: r.id, name: named }]);
+    }
     const placeKey = discoveryPlaceKey(r.city);
     // A profile without a place can never satisfy discoverySamePlace.
     if (!placeKey) continue;
@@ -209,22 +221,22 @@ export function loadActiveProfileNameIndex(db: Db): ProfileNameIndex {
     else byPlaceToken.set(tok, [entry]);
     size++;
   }
-  return { byPlaceToken, size, orgNrs: loadActiveRfbOrgNrs(db) };
+  return { byPlaceToken, byCore, size, orgNrs: loadActiveRfbOrgNrs(db) };
 }
 
 /**
  * The active profile with the same name (findKnownBmProducerVariant's rule:
  * equal compact name, or pruned Dice ≥ threshold) AND the same place. Best
  * name score wins, lowest id on a tie (groups keep the id order of the load).
- * Null without a place. Place is checked before the name score, and only
+ * No such profile: one with the same name when the place behind it is left out.
+ * Null without a place, behind the name or as given. Place is checked before the name score, and only
  * profiles in the candidate's place group are scored.
  */
 export function findNamePlaceMatch(index: ProfileNameIndex, name: string, place: string | null): string | null {
   const compact = bmCompactName(name);
   const placeKey = discoveryPlaceKey(place);
-  if (!compact || !placeKey) return null;
-  const group = index.byPlaceToken.get(placeFirstToken(placeKey));
-  if (!group) return null;
+  if (!compact) return null;
+  const group = placeKey ? index.byPlaceToken.get(placeFirstToken(placeKey)) ?? [] : [];
   let pruned: string | null = null;
   let best: { id: string; score: number } | null = null;
   for (const p of group) {
@@ -238,7 +250,9 @@ export function findNamePlaceMatch(index: ProfileNameIndex, name: string, place:
     if (score < BM_KNOWN_VARIANT_NAME_THRESHOLD) continue;
     if (!best || score > best.score) best = { id: p.id, score };
   }
-  return best?.id ?? null;
+  if (best) return best.id;
+  const wanted = nameWithPlace(name, place);
+  return index.byCore.get(wanted.core)?.find((p) => sameNameAndPlace(wanted, p.name))?.id ?? null;
 }
 
 /** READ-ONLY. The screen result for one candidate. */
@@ -272,17 +286,34 @@ const BRREG_WEBSITE_SOURCE_SQL = `CASE r.website_search_status WHEN 'not_needed'
   WHEN 'found' THEN 'search' ELSE NULL END`;
 
 /**
+ * Brreg codes that almost never gave a profile (registered of assessed in the
+ * routine's reports 6.–24.12.2026: 47.270 1/114, 01.452 0/11, 01.500 1/21,
+ * against 68/443 for all). Last on the ready list unless the unit's own text
+ * says it sells directly.
+ */
+export const DISCOVERY_LOW_YIELD_NACE_CODES: readonly string[] = ["47.270", "01.452", "01.500"];
+
+/**
+ * Ready-list order (dev-request 2026-12-25-discovery-direktesalg-forst-og-ko):
+ * 0 = Bondens marked, Hanen and Brreg units that say they sell food directly,
+ * 1 = other Brreg units, 2 = Brreg units under a low-yield code.
+ */
+const READY_RANK_SQL = `CASE WHEN c.source != 'brreg' OR c.direct_sales IS NOT NULL THEN 0
+  WHEN c.nace_code IN (${DISCOVERY_LOW_YIELD_NACE_CODES.map((k) => `'${k}'`).join(", ")}) THEN 2 ELSE 1 END`;
+
+/**
  * SELECT of every unmatched candidate of all sources, as DiscoveryCandidate columns.
  * The BM and Hanen tables have no e-mail column, so the e-mail track of
  * screenDiscoveryCandidate (findRfbDomainEmailSiblings' email hit) fires only
  * for Brreg rows that carry Brreg's `epostadresse` — BM and Hanen rows are
- * checked on domain and name+place only. org_nr / place_alt / kommunenummer
- * are set for Brreg rows only.
+ * checked on domain and name+place only. org_nr / place_alt / kommunenummer /
+ * nace_code / direct_sales / activity are set for Brreg rows only.
  */
 const UNMATCHED_CANDIDATES_SQL = `
   SELECT 'bondens_marked' AS source, b.slug AS candidate_key, b.name AS name, b.city AS place,
          b.website AS website, b.source_url AS source_url, b.first_seen AS first_seen,
          NULL AS email, NULL AS org_nr, NULL AS place_alt, NULL AS kommunenummer,
+         NULL AS nace_code, NULL AS direct_sales, NULL AS activity,
          CASE WHEN b.website IS NOT NULL AND TRIM(b.website) != '' THEN 'listing' ELSE NULL END AS website_source
     FROM bm_unmatched_candidates b
    WHERE b.matched_agent_id IS NULL
@@ -290,6 +321,7 @@ const UNMATCHED_CANDIDATES_SQL = `
   SELECT 'hanen' AS source, CAST(h.id AS TEXT) AS candidate_key, h.parsed_name AS name, h.parsed_location AS place,
          h.parsed_website AS website, h.source_url AS source_url, ${HANEN_FIRST_SEEN_SQL} AS first_seen,
          NULL AS email, NULL AS org_nr, NULL AS place_alt, NULL AS kommunenummer,
+         NULL AS nace_code, NULL AS direct_sales, NULL AS activity,
          CASE WHEN h.parsed_website IS NOT NULL AND TRIM(h.parsed_website) != '' THEN 'listing' ELSE NULL END AS website_source
     FROM hanen_unmatched_members h
    WHERE h.imported_agent_id IS NULL
@@ -298,6 +330,7 @@ const UNMATCHED_CANDIDATES_SQL = `
          ${BRREG_WEBSITE_SQL} AS website,
          'https://data.brreg.no/enhetsregisteret/oppslag/enheter/' || r.orgnr AS source_url, r.first_seen_at AS first_seen,
          r.brreg_email AS email, r.orgnr AS org_nr, r.kommune AS place_alt, r.kommunenummer AS kommunenummer,
+         r.nace_code AS nace_code, r.direct_sales AS direct_sales, r.activity_text AS activity,
          ${BRREG_WEBSITE_SOURCE_SQL} AS website_source
     FROM brreg_discovery_candidates r`;
 
@@ -389,14 +422,20 @@ export interface DiscoveryReadyCandidate {
   org_nr: string | null;
   /** Brreg rows only (else null): forretningsadresse.kommunenummer, for the routine's county check. */
   kommunenummer: string | null;
+  /** Brreg rows only (else null): primary NACE code. */
+  nace_code: string | null;
+  /** Brreg rows only: the word in the unit's own text or name that shows direct food sales («gårdsbutikk»), else null. */
+  direct_sales: string | null;
+  /** Brreg rows only: the unit's registered activity in its own words (null until harvested after 2026-12-25). */
+  activity: string | null;
   source_url: string;
   first_seen: string;
   screened_at: string;
 }
 
 /**
- * READ-ONLY. Stored `klar` candidates still unmatched, oldest first_seen
- * first. Each is re-screened live: one that now hits a profile (or lost its
+ * READ-ONLY. Stored `klar` candidates still unmatched, by READY_RANK_SQL and
+ * oldest first_seen first within each rank. Each is re-screened live: one that now hits a profile (or lost its
  * website) is left out and not counted. At most `limit` +
  * DISCOVERY_READY_STALE_MARGIN stored rows are re-screened per call, so the
  * page can come back shorter than `limit` when more stale rows than that lie
@@ -419,8 +458,8 @@ export async function listDiscoveryReadyCandidates(
   const rows = db
     .prepare(
       `SELECT c.source, c.candidate_key, c.name, c.place, c.website, c.website_source, c.org_nr, c.kommunenummer,
-              c.source_url, c.first_seen, s.screened_at, c.email, c.place_alt ${base}
-        ORDER BY c.first_seen ASC, c.source ASC, c.candidate_key ASC
+              c.nace_code, c.direct_sales, c.activity, c.source_url, c.first_seen, s.screened_at, c.email, c.place_alt ${base}
+        ORDER BY ${READY_RANK_SQL} ASC, c.first_seen ASC, c.source ASC, c.candidate_key ASC
         LIMIT ?`,
     )
     .all(maxChecked) as Array<DiscoveryReadyCandidate & { email: string | null; place_alt: string | null }>;

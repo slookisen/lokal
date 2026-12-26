@@ -48,6 +48,7 @@
  *      the `npm test` summary.
  */
 
+import { publicProductName } from "../services/organic-claims";
 import Database from "better-sqlite3";
 import { jsonLdBlocks, offersWithoutPrice, forbiddenNodes, productNodes } from "../../tests/helpers/jsonld-invariants";
 
@@ -479,7 +480,7 @@ export async function runMakesOfferPriceOptionalTests(opts: { log?: boolean } = 
           const offers: any[] = Array.isArray(ld?.makesOffer) ? ld.makesOffer : [];
           const things: any[] = ld?.hasOfferCatalog?.itemListElement || [];
           const wantOffers = f.rows.filter((x) => x.want).map((x) => [productLabel(x.want![0], lang), x.want![1]]);
-          const wantThings = f.rows.filter((x) => !x.want).map((x) => productLabel(x.name, lang));
+          const wantThings = f.rows.filter((x) => !x.want).map((x) => productLabel(publicProductName(x.name), lang));
 
           assertSame(offers.map((o) => [o.name, o.price]), wantOffers, `${tag}: makesOffer names and prices`);
           assertTrue(offers.every((o) => JSON.stringify(Object.keys(o)) === JSON.stringify(OFFER_KEYS) && o["@type"] === "Offer" && o.priceCurrency === "NOK"),
@@ -496,7 +497,8 @@ export async function runMakesOfferPriceOptionalTests(opts: { log?: boolean } = 
           }
 
           const rows = rowsOnPage(r.body);
-          assertSame(rows.map((x) => x.name), f.rows.map((x) => productLabel(x.name, lang)), `${tag}: the visible rows keep the whole names`);
+          // The fixture producers have no Debio status, so an organic word is not shown.
+          assertSame(rows.map((x) => x.name), f.rows.map((x) => productLabel(publicProductName(x.name), lang)), `${tag}: the visible rows keep the whole names`);
           // The price a row shows: parseNokPrice on its price, else the name rule on its name.
           const shown = rows.map((x) => parsePrice(x.price) ?? splitNamePrice(x.name, "no").price);
           const pricedRows = rows.filter((_, i) => shown[i] !== null);

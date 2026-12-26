@@ -145,7 +145,9 @@ export function stable(v: unknown): string {
     .replace(/-\d{13}\b/g, "-<now>")
     .replace(/--[0-9a-f]{8}(?![0-9a-z])/g, "--<id8>")
     .replace(/https?:\/\/[^/"'\s<>]+/g, "<origin>")
-    .replace(/(©|&copy;)(\s*)\d{4}\b/g, "$1$2<year>");
+    .replace(/(©|&copy;)(\s*)\d{4}\b/g, "$1$2<year>")
+    // 2026-12-23: «Nær meg» puts the position in the address to about a hundred metres. The rest of the page is the golden's.
+    .replace(/pos\.coords\.(latitude|longitude)\.toFixed\(3\)/g, "pos.coords.$1");
 }
 
 // ─── Route drivers ────────────────────────────────────────────────────────

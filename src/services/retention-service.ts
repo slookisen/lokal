@@ -1,8 +1,10 @@
 import { getDb, LEGACY_AGENT_VIEW_SOURCE } from "../database/init";
 import { isAnalyticsRollupReadEnabled, rollupBoundaryDateOn, type RollupRawTable } from "./analytics-rollup-boundary";
 import { ensureTrafficHistoryForDaySync } from "./traffic-history";
+import { finishPendingBotDelete } from "./bot-view-prune";
 import { notBotSearchSql } from "./search-stats-compute";
 import { aiAgentTokenCaseSql } from "./traffic-classifier";
+import { assertDbNotBeingRead } from "./db-read-lock";
 import fs from "fs";
 
 export interface RetentionResult {
@@ -112,6 +114,17 @@ interface PruneSpec {
    * prune there, like a failed rollup (nothing of that day is deleted).
    */
   beforeDay?: (db: Db, lo: string, hi: string) => void;
+  /** Runs once, first in a real (not dry) pass, with the first day that is kept. */
+  start?: (db: Db, cutoffDay: string) => void;
+  /**
+   * Runs first in a real pass and again right before each day's rollup, in the
+   * same synchronous step; returns rows deleted.
+   */
+  before?: (db: Db) => Generator<void, number, void>;
+}
+
+function hasTable(db: Db, name: string): boolean {
+  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
 }
 
 const markerJob = (table: string) => `retention-rolled-delete-pending:${table}`;
@@ -164,10 +177,15 @@ function* pruneTableSteps(
   let totalRolledUp = 0;
   let totalDeleted = 0;
   let daysProcessed = 0;
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - windowDays);
+  const cutoffStr = cutoffDate.toISOString().slice(0, 10); // YYYY-MM-DD
 
   // Finish an interrupted earlier run first (rows already rolled up, delete pending).
   if (!dryRun) {
     ensureMarkerTable(db);
+    spec.start?.(db, cutoffStr);
+    if (spec.before) totalDeleted += yield* spec.before(db);
     const pending = readMarker(db, table);
     if (pending) {
       const [lo, hi] = pending.split("|");
@@ -182,10 +200,6 @@ function* pruneTableSteps(
     `SELECT substr(MIN(created_at), 1, 10) as d FROM ${table}`
   ).get() as { d: string | null })?.d;
   if (!oldest) return { rowsRolledUp: 0, rowsDeleted: totalDeleted, daysProcessed: 0 };
-
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - windowDays);
-  const cutoffStr = cutoffDate.toISOString().slice(0, 10); // YYYY-MM-DD
 
   if (oldest >= cutoffStr) {
     // All rows are within the retention window — nothing to do
@@ -227,6 +241,7 @@ function* pruneTableSteps(
         const lo = bounds[i];
         const hi = bounds[i + 1];
         spec.beforeDay?.(db, lo, hi);
+        if (spec.before) totalDeleted += yield* spec.before(db);
         const rows = (countCapped.get(lo, hi, chunk + 1) as { c: number }).c;
         if (rows <= chunk) {
           // Small day: rollup + delete atomically (the pre-chunking invariant).
@@ -278,6 +293,98 @@ async function runStepsAsync(gen: PruneSteps): Promise<PruneResult> {
   return r.value;
 }
 
+/**
+ * The daily rollups of raw page views. `extraWhere` narrows the rows: the
+ * nightly bot prune (bot-view-prune.ts) rolls up a day's bot rows after 30 days
+ * and the full prune the rest after 60. The rollups add up, and a session is
+ * never on both sides, so the stored sums are the same as in one pass.
+ */
+export function pageViewRollupSql(db: Db, extraWhere = ""): string[] {
+  const sql = [
+    // 1. Rollup: INSERT into page_view_daily (upsert to handle re-runs)
+    `INSERT INTO page_view_daily (day, path, source, bot_type, vertical_id, view_count, session_count)
+     SELECT
+       substr(created_at, 1, 10) as day,
+       path,
+       COALESCE(source, 'unknown') as source,
+       ${BOT_TYPE_CASE} as bot_type,
+       COALESCE(vertical_id, 'rfb') as vertical_id,
+       COUNT(*) as view_count,
+       COUNT(DISTINCT session_id) as session_count
+     FROM analytics_page_views
+     WHERE created_at >= ? AND created_at < ?${extraWhere}
+       AND (is_owner IS NULL OR is_owner = 0)
+     GROUP BY day, path, source, bot_type, vertical_id
+     ON CONFLICT(day, path, source, bot_type, vertical_id) DO UPDATE SET
+       view_count = view_count + excluded.view_count,
+       session_count = session_count + excluded.session_count`,
+    // 1b. Rollup: sessions_daily — TRUE distinct sessions per day, across
+    //     ALL paths. Same source rows, same is_owner exclusion, same
+    //     transaction; must run before the DELETE.
+    `INSERT INTO sessions_daily (day, vertical_id, bot_type, session_count)
+     SELECT
+       substr(created_at, 1, 10) as day,
+       COALESCE(vertical_id, 'rfb') as vertical_id,
+       ${BOT_TYPE_CASE} as bot_type,
+       COUNT(DISTINCT session_id) as session_count
+     FROM analytics_page_views
+     WHERE created_at >= ? AND created_at < ?${extraWhere}
+       AND (is_owner IS NULL OR is_owner = 0)
+     GROUP BY day, vertical_id, bot_type
+     ON CONFLICT(day, vertical_id, bot_type) DO UPDATE SET
+       session_count = session_count + excluded.session_count`,
+  ];
+  // 1c. B4: UTM-preserving rollup (additive; page_view_daily above is
+  //     unchanged). Skipped when the raw table has no utm columns yet
+  //     (older/mirrored schemas). Same window, same is_owner exclusion,
+  //     same transaction, runs before the DELETE.
+  if (hasUtmRollupSchema(db)) {
+    sql.push(`INSERT INTO page_view_utm_daily
+         (day, utm_source, utm_medium, utm_campaign, bot_type, vertical_id, view_count, session_count)
+       SELECT
+         substr(created_at, 1, 10) as day,
+         COALESCE(utm_source, '') as utm_source,
+         COALESCE(utm_medium, '') as utm_medium,
+         COALESCE(utm_campaign, '') as utm_campaign,
+         ${BOT_TYPE_CASE} as bot_type,
+         COALESCE(vertical_id, 'rfb') as vertical_id,
+         COUNT(*) as view_count,
+         COUNT(DISTINCT session_id) as session_count
+       FROM analytics_page_views
+       WHERE created_at >= ? AND created_at < ?${extraWhere}
+         AND (is_owner IS NULL OR is_owner = 0)
+         AND (utm_source IS NOT NULL OR utm_medium IS NOT NULL OR utm_campaign IS NOT NULL)
+       GROUP BY day, utm_source, utm_medium, utm_campaign, bot_type, vertical_id
+       ON CONFLICT(day, utm_source, utm_medium, utm_campaign, bot_type, vertical_id) DO UPDATE SET
+         view_count = view_count + excluded.view_count,
+         session_count = session_count + excluded.session_count`);
+  }
+  // 1d. ai-sok B5: per-AI-agent rollup (additive; page_view_daily is
+  //     unchanged). Token = first AI_AGENT_REGISTRY row found in the UA,
+  //     exactly like aiAgentEntryOf, so OAI-SearchBot, GPTBot and
+  //     ChatGPT-User stay separate after the raw rows are gone. Same window,
+  //     same is_owner exclusion, same transaction, runs before the DELETE.
+  if (hasAiAgentRollupSchema(db)) {
+    sql.push(`INSERT INTO page_view_ai_agent_daily (day, agent, vertical_id, view_count, session_count)
+       SELECT day, agent, vertical_id, COUNT(*) AS view_count, COUNT(DISTINCT session_id) AS session_count
+       FROM (
+         SELECT substr(created_at, 1, 10) AS day,
+                ${aiAgentTokenCaseSql("session_id")} AS agent,
+                COALESCE(vertical_id, 'rfb') AS vertical_id,
+                session_id
+         FROM analytics_page_views
+         WHERE created_at >= ? AND created_at < ?${extraWhere}
+           AND (is_owner IS NULL OR is_owner = 0)
+       )
+       WHERE agent IS NOT NULL
+       GROUP BY day, agent, vertical_id
+       ON CONFLICT(day, agent, vertical_id) DO UPDATE SET
+         view_count = view_count + excluded.view_count,
+         session_count = session_count + excluded.session_count`);
+  }
+  return sql;
+}
+
 const PAGE_VIEWS_SPEC: PruneSpec = {
   table: "analytics_page_views",
   // dev-request 2026-10-13-statistikk-riktig-for-investorer, S3: the day's
@@ -286,91 +393,17 @@ const PAGE_VIEWS_SPEC: PruneSpec = {
   beforeDay: (db, lo) => {
     ensureTrafficHistoryForDaySync(db, lo);
   },
-  rollupSql: (db) => {
-    const sql = [
-      // 1. Rollup: INSERT into page_view_daily (upsert to handle re-runs)
-      `INSERT INTO page_view_daily (day, path, source, bot_type, vertical_id, view_count, session_count)
-       SELECT
-         substr(created_at, 1, 10) as day,
-         path,
-         COALESCE(source, 'unknown') as source,
-         ${BOT_TYPE_CASE} as bot_type,
-         COALESCE(vertical_id, 'rfb') as vertical_id,
-         COUNT(*) as view_count,
-         COUNT(DISTINCT session_id) as session_count
-       FROM analytics_page_views
-       WHERE created_at >= ? AND created_at < ?
-         AND (is_owner IS NULL OR is_owner = 0)
-       GROUP BY day, path, source, bot_type, vertical_id
-       ON CONFLICT(day, path, source, bot_type, vertical_id) DO UPDATE SET
-         view_count = view_count + excluded.view_count,
-         session_count = session_count + excluded.session_count`,
-      // 1b. Rollup: sessions_daily — TRUE distinct sessions per day, across
-      //     ALL paths. Same source rows, same is_owner exclusion, same
-      //     transaction; must run before the DELETE.
-      `INSERT INTO sessions_daily (day, vertical_id, bot_type, session_count)
-       SELECT
-         substr(created_at, 1, 10) as day,
-         COALESCE(vertical_id, 'rfb') as vertical_id,
-         ${BOT_TYPE_CASE} as bot_type,
-         COUNT(DISTINCT session_id) as session_count
-       FROM analytics_page_views
-       WHERE created_at >= ? AND created_at < ?
-         AND (is_owner IS NULL OR is_owner = 0)
-       GROUP BY day, vertical_id, bot_type
-       ON CONFLICT(day, vertical_id, bot_type) DO UPDATE SET
-         session_count = session_count + excluded.session_count`,
-    ];
-    // 1c. B4: UTM-preserving rollup (additive; page_view_daily above is
-    //     unchanged). Skipped when the raw table has no utm columns yet
-    //     (older/mirrored schemas). Same window, same is_owner exclusion,
-    //     same transaction, runs before the DELETE.
-    if (hasUtmRollupSchema(db)) {
-      sql.push(`INSERT INTO page_view_utm_daily
-           (day, utm_source, utm_medium, utm_campaign, bot_type, vertical_id, view_count, session_count)
-         SELECT
-           substr(created_at, 1, 10) as day,
-           COALESCE(utm_source, '') as utm_source,
-           COALESCE(utm_medium, '') as utm_medium,
-           COALESCE(utm_campaign, '') as utm_campaign,
-           ${BOT_TYPE_CASE} as bot_type,
-           COALESCE(vertical_id, 'rfb') as vertical_id,
-           COUNT(*) as view_count,
-           COUNT(DISTINCT session_id) as session_count
-         FROM analytics_page_views
-         WHERE created_at >= ? AND created_at < ?
-           AND (is_owner IS NULL OR is_owner = 0)
-           AND (utm_source IS NOT NULL OR utm_medium IS NOT NULL OR utm_campaign IS NOT NULL)
-         GROUP BY day, utm_source, utm_medium, utm_campaign, bot_type, vertical_id
-         ON CONFLICT(day, utm_source, utm_medium, utm_campaign, bot_type, vertical_id) DO UPDATE SET
-           view_count = view_count + excluded.view_count,
-           session_count = session_count + excluded.session_count`);
+  rollupSql: (db) => pageViewRollupSql(db),
+  // The bot sums (IP hash + user agent) never outlive the raw retention, whether
+  // or not the day still has raw rows.
+  start: (db, cutoffDay) => {
+    for (const t of ["page_view_bot_client_daily", "page_view_bot_page_daily"]) {
+      if (hasTable(db, t)) db.prepare(`DELETE FROM ${t} WHERE day < ?`).run(cutoffDay);
     }
-    // 1d. ai-sok B5: per-AI-agent rollup (additive; page_view_daily is
-    //     unchanged). Token = first AI_AGENT_REGISTRY row found in the UA,
-    //     exactly like aiAgentEntryOf, so OAI-SearchBot, GPTBot and
-    //     ChatGPT-User stay separate after the raw rows are gone. Same window,
-    //     same is_owner exclusion, same transaction, runs before the DELETE.
-    if (hasAiAgentRollupSchema(db)) {
-      sql.push(`INSERT INTO page_view_ai_agent_daily (day, agent, vertical_id, view_count, session_count)
-         SELECT day, agent, vertical_id, COUNT(*) AS view_count, COUNT(DISTINCT session_id) AS session_count
-         FROM (
-           SELECT substr(created_at, 1, 10) AS day,
-                  ${aiAgentTokenCaseSql("session_id")} AS agent,
-                  COALESCE(vertical_id, 'rfb') AS vertical_id,
-                  session_id
-           FROM analytics_page_views
-           WHERE created_at >= ? AND created_at < ?
-             AND (is_owner IS NULL OR is_owner = 0)
-         )
-         WHERE agent IS NOT NULL
-         GROUP BY day, agent, vertical_id
-         ON CONFLICT(day, agent, vertical_id) DO UPDATE SET
-           view_count = view_count + excluded.view_count,
-           session_count = session_count + excluded.session_count`);
-    }
-    return sql;
   },
+  // A half-deleted bot day is already summed: finish it before anything is rolled
+  // up. Checked per day, so an overlap with the bot prune cannot sum a day twice.
+  before: (db) => finishPendingBotDelete(db),
 };
 
 // dev-request 2026-10-13-statistikk-riktig-for-investorer, S2: since every
@@ -711,6 +744,7 @@ export function pruneRunLedger(
  */
 export function runVacuum(dbPath: string): { sizeBefore: string; sizeAfter: string; freedMb: string } {
   const db = getDb();
+  assertDbNotBeingRead(db);
 
   let sizeBefore = 0;
   try { sizeBefore = fs.statSync(dbPath).size; } catch { /* file not found */ }

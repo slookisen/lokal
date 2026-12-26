@@ -12,7 +12,9 @@
 // norwegian-query.ts) takes this table as its second argument, and the dental
 // gazetteer (services/dental-search-gazetteer.ts) passes it, so MCP, A2A and
 // /sok, which parse with that one gazetteer, read the same words alike. The
-// RFB gazetteer is built without it and is unchanged.
+// RFB gazetteer the offers use is built without it and is unchanged. The place
+// a food search names (services/rfb-search-area.ts) reads its parts of the
+// country, not its city areas.
 //
 // A name is matched like every other place in the gazetteer: by placeKey()
 // over one run of whole words, so case, hyphen and space make no difference

@@ -1,9 +1,11 @@
 import Database from "better-sqlite3";
 import path from "path";
 import { ensureProfileTranslationsSchema } from "../services/profile-translations";
+import { ensureClaimBannerClicksSchema } from "../services/claim-banner-clicks";
 import { publicListableSql } from "../services/agent-visibility";
 import { poolLinkFreshnessSql } from "../services/rfb-outreach-listing-pool";
 import { ensureAgentsNameFts } from "../services/name-search-fts";
+import { ensureOwnerReportSendsSchema } from "../services/owner-report-ledger";
 
 // ─── Database Initialization ─────────────────────────────────
 // SQLite is the right call for phase 1-3:
@@ -682,7 +684,9 @@ function initSchema(db: Database.Database): void {
       revoke_note TEXT,                           -- The admin's note on the revoke
       request_more_at TEXT,                       -- Eierkrav B3a: when «Be om mer bekreftelse» was last sent to the claimant (ISO-8601; at most once per 24 h)
       request_more_via TEXT,                      -- Eierkrav B3a: 'action_link' | 'admin'
-      request_more_note TEXT                      -- Eierkrav B3a: the admin's optional note (never mailed)
+      request_more_note TEXT,                     -- Eierkrav B3a: the admin's optional note (never mailed)
+      badge_declined_at TEXT,                     -- Withheld badge (slice 6): when an admin declined the «Verifisert» badge for this verified owner (POST /admin/agents/claim-review-reject on a badge_review entry), ISO-8601; ownership is kept
+      badge_decline_note TEXT                     -- The admin's optional note on that decline
     );
 
     -- ════════════════════════════════════════════════════════════
@@ -1797,6 +1801,19 @@ function initSchema(db: Database.Database): void {
   // Additive and idempotent; existing rows keep NULL. A rollback leaves them
   // in place.
   for (const col of ["request_more_at TEXT", "request_more_via TEXT", "request_more_note TEXT"]) {
+    try {
+      db.exec(`ALTER TABLE agent_claims ADD COLUMN ${col}`);
+    } catch {
+      // Column already exists — expected after first migration
+    }
+  }
+  // Withheld badge, decline (dev-request 2026-11-06-rfb-krav-for-portal-og-
+  // okter-ved-eierskifte, finding merke-vurdering-uten-avslag): when an admin
+  // declined the «Verifisert» badge for a verified owner whose badge was
+  // withheld, and the note. The owner keeps the profile; the entry leaves the
+  // admin queue. Additive and idempotent; existing rows keep NULL. A rollback
+  // leaves them in place.
+  for (const col of ["badge_declined_at TEXT", "badge_decline_note TEXT"]) {
     try {
       db.exec(`ALTER TABLE agent_claims ADD COLUMN ${col}`);
     } catch {
@@ -5504,6 +5521,33 @@ function initSchema(db: Database.Database): void {
     )
   `);
 
+  // dev-request 2026-12-24-sidevisninger-raadata-30-dager: crawler and bot page
+  // views are raw for 30 days; these two hold days 31-60 as daily sums
+  // (services/bot-view-retention.ts). Emptied per day by the full prune.
+  // session_id: salted IP hash + the bot's user agent, as in the raw row.
+  // multi = 1: the client was on several sites that day, and has an 'all' row too.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS page_view_bot_client_daily (
+      day         TEXT NOT NULL,
+      vertical_id TEXT NOT NULL,
+      session_id  TEXT NOT NULL,
+      multi       INTEGER NOT NULL DEFAULT 0,
+      views       INTEGER NOT NULL,
+      visits      INTEGER NOT NULL,
+      first_at    TEXT NOT NULL,
+      last_at     TEXT NOT NULL,
+      PRIMARY KEY (day, vertical_id, session_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS page_view_bot_page_daily (
+      day         TEXT NOT NULL,
+      vertical_id TEXT NOT NULL,
+      path        TEXT NOT NULL,
+      grp         TEXT NOT NULL,
+      views       INTEGER NOT NULL,
+      PRIMARY KEY (day, vertical_id, path, grp)
+    ) WITHOUT ROWID;
+  `);
+
   // ─── Measure 2 of dev-request 2026-07-03-places-api-cost-reduction ──────
   // (SKU field-splitting, RFB google-rating-batch): Places API (New) Text
   // Search bills the whole call at Enterprise-tier pricing (1k free calls/mo)
@@ -5624,6 +5668,22 @@ function initSchema(db: Database.Database): void {
     }
   } catch (err) {
     console.error("Migration deactivate_debio_delete_norsk_gardsmat_v1 failed:", err);
+  }
+
+  // ─── A2A dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter ──
+  // The positions searches left in the log, the conversations and the tasks
+  // are cleared, once, and the address hashes from before the salt
+  // (services/stored-positions.ts). Nothing else in the rows changes. A
+  // failure is logged and tried again at the next start.
+  try {
+    if (!db.prepare("SELECT 1 FROM migrations WHERE name = 'clear_stored_search_positions_v1'").get()) {
+      const { clearStoredPositions } = require("../services/stored-positions") as typeof import("../services/stored-positions");
+      const changed = clearStoredPositions(db);
+      db.prepare("INSERT INTO migrations (name) VALUES ('clear_stored_search_positions_v1')").run();
+      if (Object.values(changed).some(Boolean)) console.log(`Migration clear_stored_search_positions_v1: rows changed ${JSON.stringify(changed)}`);
+    }
+  } catch (err) {
+    console.error("Migration clear_stored_search_positions_v1 failed:", err);
   }
 
   // ─── dev-request 2026-07-06-rfb-salgskanal-kategorier (datamodel slice) ──
@@ -6302,7 +6362,7 @@ function initSchema(db: Database.Database): void {
   // order_cap_events.reason is NOT widened:
   //   order_cap_events.reason_detail : nullable; the v2 rule that hit
   //     ('platform_ceiling' | 'buyer_daily_cap' | 'buyer_open_cap';
-  //     'owner_daily_cap' is reserved for T17). NULL on every v1 row.
+  //     'owner_daily_cap' = T17, stored with reason 'producer_daily_cap'). NULL on every v1 row.
   //   order_cap_admin_alerts : the internal admin alert marker. The primary
   //     key (agent_id, oslo_day, kind) is what guarantees ONE alert per
   //     producer per Oslo day per kind ('ceiling' | 'prewarn') across
@@ -6341,6 +6401,33 @@ function initSchema(db: Database.Database): void {
     console.error("Migration orders.cancel_detail (T12) failed:", err);
   }
 
+  // T18a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, automatic
+  // confirmation, services/order-auto-confirm.ts). Additive only, no CHECK:
+  //   orders.confirm_source : nullable; 'auto' when the order was confirmed
+  //     by the platform for a producer with orders.auto_confirm on, written
+  //     with the status change. NULL on every other row.
+  try {
+    const orderCols = new Set((db.prepare(`PRAGMA table_info(orders)`).all() as Array<{ name: string }>).map((c) => c.name));
+    if (!orderCols.has("confirm_source")) db.exec(`ALTER TABLE orders ADD COLUMN confirm_source TEXT`);
+  } catch (err) {
+    console.error("Migration orders.confirm_source (T18a) failed:", err);
+  }
+
+  // T18b-1 (same dev-request; the safety net around automatic confirmation).
+  // Additive only, NULL on every other row:
+  //   orders.buyer_confirm_failed_at : when the buyer's confirmation e-mail
+  //     for an automatically confirmed order FAILED to send (a skip is no
+  //     failure). Set by order-receipt-service.
+  //   orders.buyer_confirm_retried_at: when the single re-send was claimed by
+  //     the order-followups job. Non-NULL = no further retry.
+  try {
+    const orderCols = new Set((db.prepare(`PRAGMA table_info(orders)`).all() as Array<{ name: string }>).map((c) => c.name));
+    if (!orderCols.has("buyer_confirm_failed_at")) db.exec(`ALTER TABLE orders ADD COLUMN buyer_confirm_failed_at TEXT`);
+    if (!orderCols.has("buyer_confirm_retried_at")) db.exec(`ALTER TABLE orders ADD COLUMN buyer_confirm_retried_at TEXT`);
+  } catch (err) {
+    console.error("Migration orders.buyer_confirm_* (T18b-1) failed:", err);
+  }
+
   // B2 (dev-request 2026-10-28-rfb-bestillinger-fra-start-til-slutt-for-eier):
   // the stock-check reminder (services/stock-check-reminder.ts). Additive.
   //   stock_check_notices : one row per reserved reminder e-mail. The job
@@ -6365,6 +6452,12 @@ function initSchema(db: Database.Database): void {
     )
   `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_stock_check_notices_agent ON stock_check_notices(agent_id, created_at)`);
+
+  // owner_report_sends (Produsentløftet P3): the monthly owner report's
+  //   ledger, one row per producer and month, reserved before the send
+  //   (services/owner-report-ledger.ts). Holds no address. Nothing writes to
+  //   it while OWNER_MONTHLY_REPORT_SEND_ENABLED is off.
+  ensureOwnerReportSendsSchema(db);
 
   // producer_terms_acceptances (prerequisites 4 + 5): a producer accepted
   //   /produsentvilkar (terms_version) and declared whether they sell as a
@@ -7004,6 +7097,16 @@ function initSchema(db: Database.Database): void {
     console.error("Migration boot_job_state failed:", err);
   }
 
+  // A2A dev-request 2026-12-15-produsentloftet-p1-loftet-og-tekstene (P1-3):
+  // clicks on the profile banner's button, one count per day, site and
+  // profile (services/claim-banner-clicks.ts). Additive, and nothing is
+  // written while PRODUSENTLOFTET_ENABLED is off.
+  try {
+    ensureClaimBannerClicksSchema(db);
+  } catch (err) {
+    console.error("Migration claim_banner_clicks failed:", err);
+  }
+
   // dev-request 2026-10-16-indexnow-alle-verter (S2): state for the IndexNow sitemap-diff job
   // (services/indexnow-sync.ts). Additive and inert while INDEXNOW_SYNC_ENABLED is off.
   try {
@@ -7108,8 +7211,9 @@ function initSchema(db: Database.Database): void {
   // dev-request 2026-11-29-discovery-oftere-og-kravgjennomgang (slice 2b, K9):
   // Brønnøysund food-NACE units harvested by the nightly job, with the
   // result of the website search for those without `hjemmeside`
-  // (services/brreg-discovery-candidates.ts; same DDL as
-  // ensureBrregDiscoveryCandidatesTable there).
+  // (services/brreg-discovery-candidates.ts; same table as
+  // ensureBrregDiscoveryCandidatesTable there, which also adds the last three
+  // columns and their index to a table created before 2026-12-25).
   try {
     db.exec(`
       CREATE TABLE IF NOT EXISTS brreg_discovery_candidates (
@@ -7130,7 +7234,10 @@ function initSchema(db: Database.Database): void {
         found_evidence TEXT,
         searched_at TEXT,
         first_seen_at TEXT NOT NULL,
-        last_seen_at TEXT NOT NULL
+        last_seen_at TEXT NOT NULL,
+        activity_text TEXT,
+        direct_sales TEXT,
+        search_priority INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_brreg_discovery_candidates_pending
         ON brreg_discovery_candidates (website_search_status, first_seen_at, orgnr);
@@ -7222,6 +7329,25 @@ function initSchema(db: Database.Database): void {
     if (!String(err?.message || "").includes("duplicate column name")) {
       console.error("Migration client_ip_shadow_windows.non_public_by_json failed:", err);
     }
+  }
+
+  // dev-request 2026-12-26-epostvern-teller-for-avviste-visninger: answers
+  // with an e-mail held back by the e-mail guard, per UTC day, host and reason
+  // (services/email-reveal-withheld-store.ts). Counts only: no IP, no id.
+  // day is YYYY-MM-DD; 90-day retention, pruned by the writer.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS email_reveal_withheld_daily (
+        day TEXT NOT NULL,
+        host TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        requests INTEGER NOT NULL,
+        emails_withheld INTEGER NOT NULL,
+        PRIMARY KEY (day, host, reason)
+      );
+    `);
+  } catch (err) {
+    console.error("Migration email_reveal_withheld_daily failed:", err);
   }
 
   // ─── dev-request 2026-09-09-outreach-profilkvalitet: agents-city-backfill ──
@@ -8015,6 +8141,38 @@ function initSchema(db: Database.Database): void {
     db.exec(`CREATE INDEX IF NOT EXISTS idx_contact_form_survey_results_agent ON contact_form_survey_results(agent_id)`);
   } catch (err) {
     console.error("Migration contact_form_survey failed:", err);
+  }
+
+  // ─── profile_requests («Produsentløftet» P4, A2A dev-request 2026-12-15-
+  // produsentloftet-p4-sjekk-og-lavere-terskel-inn) ──────────────────────
+  // The queue behind «Vi lager profilen for deg» and «Tips oss om en
+  // produsent» (services/profile-requests.ts). Additive; a brand-new table.
+  // A tip has no column about the person who sent it, and a request's
+  // reply_email is NULL once the row is closed (both are CHECK constraints).
+  try {
+    (require("../services/profile-requests") as typeof import("../services/profile-requests")).ensureProfileRequestsTable(db);
+    // P4-1: one number per day for the check on /selger (AK7). Nothing about who checked.
+    db.exec(`CREATE TABLE IF NOT EXISTS ai_sjekk_daily (day TEXT PRIMARY KEY, checks INTEGER NOT NULL DEFAULT 0)`);
+  } catch (err) {
+    console.error("Migration profile_requests failed:", err);
+  }
+
+  // ─── rfb_sidemaaling_daily (A2A dev-request 2026-12-22-rfb-nye-forsider-
+  // kjopere-og-produsenter, S5 part 3) ───────────────────────────────────
+  // Numbers per day from the two new pages: 3D or still picture, and how soon
+  // the page could be used. Additive; nothing about who visited.
+  try {
+    (require("../services/rfb-sidemaaling") as typeof import("../services/rfb-sidemaaling")).ensureSidemaalingTable(db);
+  } catch (err) {
+    console.error("Migration rfb_sidemaaling_daily failed:", err);
+  }
+
+  // rfb_veien_dit_daily (A2A dev-request 2026-12-25-veien-dit-kart-paa-profilene, S3a): how often «Veien dit» is
+  // opened on a profile and left for Google Maps, per day. Additive; nothing about who, and no position.
+  try {
+    (require("../services/rfb-veien-tall") as typeof import("../services/rfb-veien-tall")).ensureVeienTallTable(db);
+  } catch (err) {
+    console.error("Migration rfb_veien_dit_daily failed:", err);
   }
 
   // ─── S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok ──────────────

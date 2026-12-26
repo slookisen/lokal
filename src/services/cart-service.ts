@@ -15,6 +15,7 @@
  *    and on submit (slice I-S2, see CATEGORY_LABEL_CART_ERROR).
  */
 
+import { publicAgentProductName, withPublicSnapshotNames } from "./organic-public";
 import { formatAddressLine } from "../utils/address-format";
 import { randomUUID, randomBytes } from "crypto";
 import { getDb } from "../database/init";
@@ -29,9 +30,11 @@ import { isBlocked } from "./blocklist-service";
 import { isCategoryLabel } from "../utils/category-label";
 import { classifyCartItemBan, banErrorText, BAN_CHECK_FAILED_ERROR, type BannedItemKind } from "./cart-item-ban";
 import { summarizePricing } from "./order-pricing";
+import { isOrderAutoConfirmEnabled } from "./order-lifecycle";
+import type { AutoConfirmOutcome } from "./order-auto-confirm";
 import { isSourceClientLabel } from "../utils/url-utm";
 import {
-  claimOrderCapAdminAlert, isOrderCapNoticeEnabled, isOrderCapV2Enabled, orderCapHandoffFields, orderCapHandoffFieldsV2,
+  claimOrderCapAdminAlert, isOrderCapNoticeEnabled, isOrderCapV2Enabled, isOwnerDailyCapEnabled, orderCapHandoffFields, orderCapHandoffFieldsV2,
   orderCapReasonForDetail, osloDayStartUtc, recordOrderCapEvent, ORDER_CAP_CEILING_PREWARN_AT,
   type OrderCapDetail, type OrderCapReason,
 } from "./order-cap-notice";
@@ -1220,7 +1223,7 @@ export function viewCart(cartId: string): CartView | null {
     group.items.push({
       id: r.id,
       product_id: r.product_id,
-      product_name: r.product_name,
+      product_name: publicAgentProductName(r.agent_id, r.product_name, db),
       unit: r.unit,
       qty: r.qty,
       unit_price_snapshot: r.unit_price_snapshot,
@@ -1304,7 +1307,7 @@ export interface ContactHandoff {
    * (order-cap-notice.ts orderCapBuyerNotice, Norwegian).
    */
   cap_reached?: true;
-  /** T11 (ORDER_CAP_V2_ENABLED): additive values 'platform_ceiling' | 'buyer_daily_cap'. */
+  /** T11 (ORDER_CAP_V2_ENABLED): additive values 'platform_ceiling' | 'buyer_daily_cap'; T17: 'owner_daily_cap'. */
   cap_reason?: OrderCapReason | OrderCapDetail;
   cap?: number;
   cap_notice?: string;
@@ -1473,37 +1476,76 @@ export function normalizeBuyerPhoneForCap(raw: string | null | undefined): strin
 
 export type OrderCapV2Hit = { reason: OrderCapReason; detail: OrderCapDetail; cap: number; todayCount: number };
 
+/** What the v2 caps read of an order. */
+export interface OrderCapRow { buyer_email: string | null; buyer_phone: string | null; status: string; created_at: string }
+
+/** T17: the statuses that do not take a place under the owner's own daily cap. */
+export const OWNER_CAP_FREE_STATUSES: ReadonlySet<string> = new Set(["declined", "cancelled"]);
+
+/**
+ * The v2 decision itself, without I/O (orderCapReachedV2 and the switch probe
+ * use this same function). `rows` = the producer's pending orders and orders
+ * created since `dayStart`; `ownerCap` = the owner's own cap, null = none.
+ *
+ * Order: (1) the platform ceiling (all statuses), (2) the owner's own cap
+ * (T17; declined and cancelled do not count), (3) the buyer's open orders,
+ * (4) the buyer's new orders today. The two producer-wide limits come first:
+ * the day is then full for everyone, and «prøv igjen i morgen» is the right
+ * answer to any buyer. The ceiling comes before the owner's cap so that the
+ * admin is still alerted when it is reached, whatever the owner has chosen.
+ */
+export function decideOrderCapV2(
+  rows: readonly OrderCapRow[], dayStart: string, ownerCap: number | null, contact?: SubmitContactInput,
+): OrderCapV2Hit | null {
+  const today = rows.filter((r) => String(r.created_at) >= dayStart);
+  const hit = (detail: OrderCapDetail, cap: number): OrderCapV2Hit =>
+    ({ reason: orderCapReasonForDetail(detail), detail, cap, todayCount: today.length });
+  const ceiling = orderCapProducerCeilingPerDay();
+  if (today.length >= ceiling) return hit("platform_ceiling", ceiling);
+  if (ownerCap !== null && today.filter((r) => !OWNER_CAP_FREE_STATUSES.has(r.status)).length >= ownerCap) {
+    return hit("owner_daily_cap", ownerCap);
+  }
+  const email = normalizeBuyerEmailForCap(contact?.buyer_email);
+  const phone = normalizeBuyerPhoneForCap(contact?.buyer_phone);
+  if (!email && !phone) return null;
+  const sameBuyer = (r: OrderCapRow) =>
+    (!!email && normalizeBuyerEmailForCap(r.buyer_email) === email) || (!!phone && normalizeBuyerPhoneForCap(r.buyer_phone) === phone);
+  const openCap = orderCapOpenPerBuyer();
+  if (rows.filter((r) => r.status === "pending" && sameBuyer(r)).length >= openCap) return hit("buyer_open_cap", openCap);
+  const perBuyer = orderCapNewPerBuyerPerDay();
+  if (today.filter(sameBuyer).length >= perBuyer) return hit("buyer_daily_cap", perBuyer);
+  return null;
+}
+
+/**
+ * T17: the owner's own cap; null = none, the flag off, or it could not be
+ * read (that must not block a buyer, and the other caps still apply).
+ */
+function ownerDailyCapOrNull(db: any, agentId: string): number | null {
+  if (!isOwnerDailyCapEnabled()) return null;
+  try {
+    const { ownerDailyCapFor } = require("../owner-features/daily-cap") as typeof import("../owner-features/daily-cap");
+    return ownerDailyCapFor(agentId, { db });
+  } catch (err) {
+    console.error(`[order-cap] owner cap read failed agent=${agentId}:`, (err as any)?.message ?? "error");
+    return null;
+  }
+}
+
 /**
  * Which v2 cap (if any) turns this producer's order into a handoff. The
  * buyer is recognised by e-mail OR phone (both normalised, both checked: a
- * new e-mail with the same phone is the same buyer). Order: the platform
- * ceiling (the day is full for everyone), then the buyer's open orders, then
- * the buyer's new orders today. `now` is injectable for the tests. A read
- * error never blocks the buyer (null).
+ * new e-mail with the same phone is the same buyer). Order of the caps:
+ * decideOrderCapV2. `now` is injectable for the tests. A read error never
+ * blocks the buyer (null).
  */
 export function orderCapReachedV2(db: any, agentId: string, contact?: SubmitContactInput, now: Date = new Date()): OrderCapV2Hit | null {
   try {
     const dayStart = osloDayStartUtc(now);
     const rows = db.prepare(
       "SELECT buyer_email, buyer_phone, status, created_at FROM orders WHERE agent_id = ? AND (status = 'pending' OR created_at >= ?)"
-    ).all(agentId, dayStart) as Array<{ buyer_email: string | null; buyer_phone: string | null; status: string; created_at: string }>;
-    const today = rows.filter((r) => String(r.created_at) >= dayStart);
-    const ceiling = orderCapProducerCeilingPerDay();
-    if (today.length >= ceiling) return { reason: orderCapReasonForDetail("platform_ceiling"), detail: "platform_ceiling", cap: ceiling, todayCount: today.length };
-    const email = normalizeBuyerEmailForCap(contact?.buyer_email);
-    const phone = normalizeBuyerPhoneForCap(contact?.buyer_phone);
-    if (!email && !phone) return null;
-    const sameBuyer = (r: { buyer_email: string | null; buyer_phone: string | null }) =>
-      (!!email && normalizeBuyerEmailForCap(r.buyer_email) === email) || (!!phone && normalizeBuyerPhoneForCap(r.buyer_phone) === phone);
-    const openCap = orderCapOpenPerBuyer();
-    if (rows.filter((r) => r.status === "pending" && sameBuyer(r)).length >= openCap) {
-      return { reason: orderCapReasonForDetail("buyer_open_cap"), detail: "buyer_open_cap", cap: openCap, todayCount: today.length };
-    }
-    const perBuyer = orderCapNewPerBuyerPerDay();
-    if (today.filter(sameBuyer).length >= perBuyer) {
-      return { reason: orderCapReasonForDetail("buyer_daily_cap"), detail: "buyer_daily_cap", cap: perBuyer, todayCount: today.length };
-    }
-    return null;
+    ).all(agentId, dayStart) as OrderCapRow[];
+    return decideOrderCapV2(rows, dayStart, ownerDailyCapOrNull(db, agentId), contact);
   } catch {
     // A cap that cannot be read must not block a real buyer.
     return null;
@@ -1616,7 +1658,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
       success: false,
       status: 422,
       error: CATEGORY_LABEL_CART_ERROR,
-      category_labels: labels.map((i) => ({ product_id: i.product_id, product_name: i.product_name })),
+      category_labels: labels.map((i) => ({ product_id: i.product_id, product_name: publicAgentProductName(i.agent_id, i.product_name, db) })),
     };
   }
 
@@ -1631,7 +1673,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
       success: false,
       status: 422,
       error: bannedLines[0]!.ban!.error,
-      banned_items: bannedLines.map((x) => ({ product_id: x.i.product_id, product_name: x.i.product_name, kind: x.ban!.kind })),
+      banned_items: bannedLines.map((x) => ({ product_id: x.i.product_id, product_name: publicAgentProductName(x.i.agent_id, x.i.product_name, db), kind: x.ban!.kind })),
     };
   }
 
@@ -1655,7 +1697,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
       error: `${unavailable.length} item(s) are no longer available`,
       unavailable: unavailable.map(i => ({
         product_id: i.product_id,
-        product_name: i.product_name,
+        product_name: publicAgentProductName(i.agent_id, i.product_name, db),
         availability: i.effectiveAvailability,
       })),
     };
@@ -1691,7 +1733,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
       success: false,
       status: 422,
       error: NOT_PRODUCER_CONFIRMED_ERROR,
-      unconfirmed_items: unconfirmedLines.map((i) => ({ product_id: i.product_id, product_name: i.product_name })),
+      unconfirmed_items: unconfirmedLines.map((i) => ({ product_id: i.product_id, product_name: publicAgentProductName(i.agent_id, i.product_name, db) })),
     };
   }
 
@@ -1710,7 +1752,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
       success: false,
       status: 409,
       error: PRICE_CHANGED_ERROR,
-      price_changed_items: staleLines.map((i) => ({ product_id: i.product_id, product_name: i.product_name })),
+      price_changed_items: staleLines.map((i) => ({ product_id: i.product_id, product_name: publicAgentProductName(i.agent_id, i.product_name, db) })),
     };
   }
 
@@ -1730,7 +1772,9 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
   // producer's daily digest and admin count, and (ORDER_CAP_NOTICE_ENABLED)
   // told to the buyer on the handoff.
   // T11: ORDER_CAP_V2_ENABLED swaps the rule (per buyer + platform ceiling);
-  // off, orderCapReached() exactly as before.
+  // off, orderCapReached() exactly as before. T17: orderCapReachedV2 also
+  // checks the owner's own daily cap. From here to the INSERT below nothing is
+  // awaited, so no other submit can come in between the check and the order.
   const capV2On = isOrderCapV2Enabled();
   const capNow = new Date();
   const cappedAgents = new Map<string, { reason: OrderCapReason; cap: number; detail?: OrderCapDetail }>();
@@ -1756,7 +1800,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
     const agentItems = byAgent.get(agent_id)!;
     handoffByAgent.set(agent_id, {
       name: agentItems[0]!.producer_name,
-      lines: agentItems.map((i) => ({ name: i.product_name, qty: i.qty, unit: i.unit })),
+      lines: agentItems.map((i) => ({ name: publicAgentProductName(agent_id, i.product_name, db), qty: i.qty, unit: i.unit })),
     });
   }
   for (const w of contactWishes) {
@@ -1943,13 +1987,37 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
     return { success: false, status: 500, error: `Submit failed: ${msg}` };
   }
 
+  // ─── Automatic confirmation (T18a, order-auto-confirm.ts) ───────────────
+  // Decided per order, after the transaction, for pay-at-pickup orders only.
+  // Confirmed: the action has sent the buyer's confirmation, the producer
+  // gets the «bekreftet automatisk» e-mail below and no «submitted» receipt is
+  // sent. Anything else: the ordinary request, with the reason when there is
+  // one. Never fails the submit; with the flag off nothing is read.
+  const autoConfirm = new Map<string, AutoConfirmOutcome>();
+  if (isOrderAutoConfirmEnabled()) {
+    try {
+      const { autoConfirmNewOrder } = require("./order-auto-confirm") as typeof import("./order-auto-confirm");
+      for (const o of orderSummaries) {
+        if (prepayAgentIds.has(o.agent_id)) continue;
+        const outcome = autoConfirmNewOrder(o.order_id, { db });
+        autoConfirm.set(o.order_id, outcome);
+        if (outcome.confirmed) o.status = "confirmed";
+      }
+    } catch (err) {
+      console.error(`[order-auto-confirm] skipped cart=${cartId}:`, (err as any)?.message ?? "error");
+    }
+  }
+
   // ─── Seller notification (dev-request 2026-07-13-pilot-ordre-loop) ──────
   // Fire-and-forget per created order, AFTER the transaction committed. The
   // send path is hard-gated per producer (opt-in + verified contact +
   // suppression — see order-notify-service.ts); a skipped or failed send
   // must NEVER fail the submit itself, so nothing here is awaited and every
   // rejection is swallowed after logging. No charge — pickup only.
-  for (const notif of pendingNotifications) {
+  for (const n of pendingNotifications) {
+    const auto = autoConfirm.get(n.order_id);
+    const notif: OrderNotificationInput = auto?.confirmed ? { ...n, auto_confirmed: true }
+      : auto?.reason ? { ...n, not_auto_confirmed_reason: auto.reason } : n;
     void sendOrderNotificationForOrder(notif).catch((err) => {
       console.error(`[order-notify] unexpected rejection order=${notif.order_id}:`, err);
     });
@@ -1962,6 +2030,7 @@ export function submitCart(cartId: string, contact?: SubmitContactInput, opts?: 
   // «betaling ved henting» sentence would be false for it.
   for (const o of orderSummaries) {
     if (prepayAgentIds.has(o.agent_id)) continue;
+    if (autoConfirm.get(o.order_id)?.confirmed) continue; // T18a: the buyer got the confirmation instead
     try {
       const { sendBuyerOrderReceipt } = require("./order-receipt-service") as typeof import("./order-receipt-service");
       void sendBuyerOrderReceipt(o.order_id, "submitted").catch(() => { /* never fails the submit */ });
@@ -2056,7 +2125,9 @@ export function replaySubmittedCart(cartId: string): Extract<SubmitResult, { suc
         WHERE cart_id = ? AND mode = 'contact' AND chosen_agent_id = ?
         ORDER BY rowid
       `).all(cartId, agent_id) as Array<{ name: string; qty: number; unit: string | null }>;
-      const h = buildContactHandoff(agent_id, agentRow.name, [...itemLines, ...wishLines]);
+      const h = buildContactHandoff(agent_id, agentRow.name, [
+        ...itemLines.map((l) => ({ ...l, name: publicAgentProductName(agent_id, l.name, db) })), ...wishLines,
+      ]);
       if (!capNoticeOn) { contact_handoffs.push(h); continue; }
       let hit: { reason: OrderCapReason; cap: number; reason_detail: OrderCapDetail | null } | undefined;
       try {
@@ -2085,14 +2156,14 @@ export function buildOrderNotificationInput(orderId: string): OrderNotificationI
   const db = _cartTestDb ?? getDb();
   const o = db.prepare(`
     SELECT o.id, o.agent_id, o.buyer_ref, o.confirm_token, o.pickup_time, o.total_nok,
-           o.buyer_name, o.buyer_email, o.buyer_phone, o.delivery_note, a.name AS producer_name
+           o.buyer_name, o.buyer_email, o.buyer_phone, o.delivery_note, o.confirm_source, a.name AS producer_name
     FROM orders o INNER JOIN agents a ON a.id = o.agent_id
     WHERE o.id = ?
   `).get(orderId) as
     | {
         id: string; agent_id: string; buyer_ref: string; confirm_token: string | null; pickup_time: string | null;
         total_nok: number | null; buyer_name: string | null; buyer_email: string | null; buyer_phone: string | null;
-        delivery_note: string | null; producer_name: string;
+        delivery_note: string | null; confirm_source: string | null; producer_name: string;
       }
     | undefined;
   if (!o || !o.confirm_token) return null;
@@ -2116,6 +2187,8 @@ export function buildOrderNotificationInput(orderId: string): OrderNotificationI
     buyer_email: o.buyer_email,
     buyer_phone: o.buyer_phone,
     delivery_note: o.delivery_note,
+    // T18a: the one retry of a failed producer e-mail uses the same template.
+    ...(o.confirm_source === "auto" ? { auto_confirmed: true as const } : {}),
   };
 }
 
@@ -2274,7 +2347,7 @@ export function getOrder(orderId: string, buyerRef: string): OrderView {
     pickup_time: order.pickup_time,
     total_nok: order.total_nok,
     total_is_partial: summarizePricing(orderItems).is_partial,
-    items: orderItems,
+    items: withPublicSnapshotNames(order.agent_id, orderItems, db),
     timeline: getOrderTimeline(order.id),
     ...(() => { const payment = buyerPaymentView(db, order.id); return payment ? { payment } : {}; })(),
   };
@@ -2341,6 +2414,8 @@ export function transitionOrder(
     idempotencyKey?: string | null;
     /** Fase A1: stored on orders.completion_source when toStatus is 'completed'. */
     completionSource?: OrderCompletionSource | null;
+    /** T18a: stored on orders.confirm_source when toStatus is 'confirmed' ('auto' = confirmed by the platform). */
+    confirmSource?: "auto" | null;
     /** Fase A1: set orders.pickup_time in the same write (confirm with a pickup time). */
     pickupTime?: string | null;
     /**
@@ -2413,6 +2488,7 @@ export function transitionOrder(
   const completionSource: OrderCompletionSource | null = toStatus === "completed"
     ? (opts?.completionSource ?? (actorRole === "admin" ? "admin" : actorRole === "seller" ? "seller" : actorRole === "buyer" ? "buyer" : null))
     : null;
+  const confirmSource = toStatus === "confirmed" ? (opts?.confirmSource ?? null) : null;
   const pickupTime = toStatus === "confirmed" ? (opts?.pickupTime ?? null) : null;
   const cancelDetail = toStatus === "cancelled" || toStatus === "declined" ? (opts?.cancelDetail ?? null) : null;
 
@@ -2431,6 +2507,9 @@ export function transitionOrder(
     }
     if (completionSource) {
       db.prepare("UPDATE orders SET completion_source = ? WHERE id = ?").run(completionSource, orderId);
+    }
+    if (confirmSource) {
+      db.prepare("UPDATE orders SET confirm_source = ? WHERE id = ?").run(confirmSource, orderId);
     }
     if (pickupTime) {
       db.prepare("UPDATE orders SET pickup_time = ? WHERE id = ?").run(pickupTime, orderId);
@@ -2516,6 +2595,8 @@ export interface ProducerOrderView {
   total_nok: number | null;
   buyer_ref: string;
   created_at: string;
+  /** T18a: 'auto' = confirmed by the platform for the producer; null otherwise. */
+  confirm_source: string | null;
   /** F5/F6: 'prepay' / 'at_pickup' / null (null = pay at pickup). */
   payment_mode: string | null;
   /** F6: at least one line has no price. */
@@ -2566,7 +2647,7 @@ export function getOrderByConfirmToken(token: string): ProducerOrderView | null 
   const order = db.prepare(`
     SELECT o.id, o.agent_id, o.status, o.cancel_reason, o.fulfilment, o.pickup_time,
            o.total_nok, o.buyer_ref, o.created_at, a.name AS producer_name,
-           o.buyer_name, o.buyer_email, o.buyer_phone, o.delivery_note
+           o.buyer_name, o.buyer_email, o.buyer_phone, o.delivery_note, o.confirm_source
     FROM orders o
     INNER JOIN agents a ON a.id = o.agent_id
     WHERE o.confirm_token = ?
@@ -2576,7 +2657,7 @@ export function getOrderByConfirmToken(token: string): ProducerOrderView | null 
         fulfilment: string; pickup_time: string | null; total_nok: number | null;
         buyer_ref: string; created_at: string; producer_name: string;
         buyer_name: string | null; buyer_email: string | null; buyer_phone: string | null;
-        delivery_note: string | null;
+        delivery_note: string | null; confirm_source: string | null;
       }
     | undefined;
 
@@ -2598,13 +2679,14 @@ export function getOrderByConfirmToken(token: string): ProducerOrderView | null 
     total_nok: order.total_nok,
     buyer_ref: order.buyer_ref,
     created_at: order.created_at,
+    confirm_source: order.confirm_source ?? null,
     payment_mode: orderPaymentMode(db, order.id),
     total_is_partial: summarizePricing(items).is_partial,
     buyer_name: order.buyer_name ?? null,
     buyer_email: order.buyer_email ?? null,
     buyer_phone: order.buyer_phone ?? null,
     delivery_note: order.delivery_note ?? null,
-    items,
+    items: withPublicSnapshotNames(order.agent_id, items, db),
     timeline: getOrderTimeline(order.id),
   };
 }

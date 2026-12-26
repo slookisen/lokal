@@ -41,6 +41,12 @@
  * a producer or buyer) once per producer per Oslo day at the ceiling and once
  * at the pre-warning; order_cap_admin_alerts is the durable dedupe marker.
  *
+ * T17 (same dev-request; ORDER_OWNER_DAILY_CAP_ENABLED, default off, needs
+ * ORDER_CAP_V2_ENABLED): the owner's own daily cap (orders.daily_cap). A hit is
+ * reason 'producer_daily_cap' with reason_detail 'owner_daily_cap'. It never
+ * alerts the admin, and the digest says it was the owner's own limit. A day
+ * with both kinds of hits is still ONE e-mail, with both sentences.
+ *
  * Behind ORDER_CAP_NOTICE_ENABLED (default off). Off = today's behaviour
  * exactly: no cap fields in the submit response and no producer e-mail (AC8:
  * Daniel approves the template, recorded in daniel-responses/, before it is
@@ -64,9 +70,17 @@ export function isOrderCapV2Enabled(env: NodeJS.ProcessEnv = process.env): boole
   return env.ORDER_CAP_V2_ENABLED === "1" || env.ORDER_CAP_V2_ENABLED === "true";
 }
 
+/** T17: the owner's own daily cap (orders.daily_cap). Its own flag; needs ORDER_CAP_V2_ENABLED too. */
+export const ORDER_OWNER_DAILY_CAP_FLAG = "ORDER_OWNER_DAILY_CAP_ENABLED";
+
+/** T17: is the owner's own daily cap in force (both flags on)? Default off. */
+export function isOwnerDailyCapEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.ORDER_OWNER_DAILY_CAP_ENABLED === "1" || env.ORDER_OWNER_DAILY_CAP_ENABLED === "true") && isOrderCapV2Enabled(env);
+}
+
 /** T11: the CHECK-constrained reason a v2 detail is stored under (the CHECK is not widened). */
 export function orderCapReasonForDetail(detail: OrderCapDetail): OrderCapReason {
-  return detail === "platform_ceiling" ? "producer_daily_cap" : "buyer_open_cap";
+  return detail === "platform_ceiling" || detail === "owner_daily_cap" ? "producer_daily_cap" : "buyer_open_cap";
 }
 
 let _capNoticeTestDb: any = null;
@@ -158,8 +172,8 @@ export function orderCapHandoffFields(reason: OrderCapReason, cap: number): Orde
 
 /**
  * T11 (ORDER_CAP_V2_ENABLED): the same additive fields for a v2 hit;
- * cap_reason is the v2 detail (new values 'platform_ceiling' and
- * 'buyer_daily_cap' are additive), the text comes from order-texts.ts.
+ * cap_reason is the v2 detail (new values 'platform_ceiling',
+ * 'buyer_daily_cap' and, T17, 'owner_daily_cap' are additive), the text comes from order-texts.ts.
  */
 export function orderCapHandoffFieldsV2(detail: OrderCapDetail, cap: number): {
   cap_reached: true; cap_reason: OrderCapDetail; cap: number; cap_notice: string;
@@ -195,11 +209,13 @@ export function recordOrderCapEvent(
 }
 
 /** Over-cap counts per producer per Oslo day for the admin (newest first). */
-export function listOrderCapStats(opts: { days?: number; now?: Date; db?: any; detail?: boolean } = {}): Array<{
+export function listOrderCapStats(opts: { days?: number; now?: Date; db?: any; detail?: boolean; ownerCap?: boolean } = {}): Array<{
   oslo_day: string; agent_id: string; name: string | null; producer_daily_cap: number; buyer_open_cap: number;
   cap: number | null; notice_status: string | null; notice_sent_at: string | null;
   /** T11, only with opts.detail: counts per reason_detail and the admin alerts sent that day. */
   platform_ceiling?: number; buyer_daily_cap?: number; buyer_open_cap_v2?: number;
+  /** T17, only with opts.detail + opts.ownerCap: hits of the owner's own cap (also counted in producer_daily_cap). */
+  owner_daily_cap?: number;
   ceiling_alert_at?: string | null; prewarn_alert_at?: string | null;
 }> {
   const db = opts.db ?? _capNoticeTestDb ?? getDb();
@@ -215,7 +231,8 @@ export function listOrderCapStats(opts: { days?: number; now?: Date; db?: any; d
              SUM(CASE WHEN e.reason = 'buyer_open_cap' THEN 1 ELSE 0 END) AS buyer_open_cap,
              MAX(CASE WHEN e.reason = 'producer_daily_cap' THEN e.cap END) AS cap,
              n.status AS notice_status, n.sent_at AS notice_sent_at,
-             SUM(CASE WHEN e.reason_detail = 'platform_ceiling' THEN 1 ELSE 0 END) AS platform_ceiling,
+             SUM(CASE WHEN e.reason_detail = 'platform_ceiling' THEN 1 ELSE 0 END) AS platform_ceiling,${opts.ownerCap ? `
+             SUM(CASE WHEN e.reason_detail = 'owner_daily_cap' THEN 1 ELSE 0 END) AS owner_daily_cap,` : ""}
              SUM(CASE WHEN e.reason_detail = 'buyer_daily_cap' THEN 1 ELSE 0 END) AS buyer_daily_cap,
              SUM(CASE WHEN e.reason_detail = 'buyer_open_cap' THEN 1 ELSE 0 END) AS buyer_open_cap_v2,
              (SELECT c.created_at FROM order_cap_admin_alerts c WHERE c.agent_id = e.agent_id AND c.oslo_day = e.oslo_day AND c.kind = 'ceiling') AS ceiling_alert_at,
@@ -307,7 +324,8 @@ export interface OrderCapNoticeResult {
   failed: number;
 }
 
-export type OrderCapNoticeSender = (input: { agent_id: string; count: number; cap: number; oslo_day: string; v2?: boolean }) =>
+/** `owner_count` (T17): how many of `count` were hits of the owner's own cap; absent = none. */
+export type OrderCapNoticeSender = (input: { agent_id: string; count: number; cap: number; oslo_day: string; v2?: boolean; owner_count?: number }) =>
   Promise<"sent" | "skipped" | "failed">;
 
 /**
@@ -334,15 +352,21 @@ export async function processOrderCapNotices(
   // Tekstpakke C punkt 4: with ORDER_CAP_V2_ENABLED on, only platform-ceiling
   // hits (reason_detail 'platform_ceiling') count; a buyer's own limits never
   // give the producer an e-mail. Off: the query is exactly as before.
+  // T17: with the owner's own cap in force its hits count too, kept apart, and
+  // `cap` stays the platform ceiling when that was hit.
   const v2 = isOrderCapV2Enabled(env);
+  const ownerCapOn = isOwnerDailyCapEnabled(env);
   const rows = db.prepare(`
-    SELECT e.agent_id AS agent_id, COUNT(*) AS n, MAX(e.cap) AS cap
+    SELECT e.agent_id AS agent_id, COUNT(*) AS n, ${ownerCapOn
+      ? `COALESCE(MAX(CASE WHEN e.reason_detail = 'platform_ceiling' THEN e.cap END), MAX(e.cap)) AS cap,
+           SUM(CASE WHEN e.reason_detail = 'owner_daily_cap' THEN 1 ELSE 0 END) AS owner_n`
+      : "MAX(e.cap) AS cap"}
       FROM order_cap_events e
-     WHERE e.oslo_day = ? AND e.reason = 'producer_daily_cap'${v2 ? " AND e.reason_detail = 'platform_ceiling'" : ""}
+     WHERE e.oslo_day = ? AND e.reason = 'producer_daily_cap'${ownerCapOn ? " AND e.reason_detail IN ('platform_ceiling','owner_daily_cap')" : v2 ? " AND e.reason_detail = 'platform_ceiling'" : ""}
        AND NOT EXISTS (SELECT 1 FROM order_cap_notices x WHERE x.agent_id = e.agent_id AND x.oslo_day = e.oslo_day)
      GROUP BY e.agent_id
      ORDER BY e.agent_id
-  `).all(day) as Array<{ agent_id: string; n: number; cap: number }>;
+  `).all(day) as Array<{ agent_id: string; n: number; cap: number; owner_n?: number }>;
   out.candidates = rows.length;
 
   for (const r of rows) {
@@ -353,7 +377,7 @@ export async function processOrderCapNotices(
         VALUES (?, ?, ?, ?, 'claimed', datetime('now'))
       `).run(r.agent_id, day, r.n, r.cap);
       if (claimed.changes !== 1) continue;
-      const outcome = await send(v2 ? { agent_id: r.agent_id, count: r.n, cap: r.cap, oslo_day: day, v2: true } : { agent_id: r.agent_id, count: r.n, cap: r.cap, oslo_day: day });
+      const outcome = await send(v2 ? { agent_id: r.agent_id, count: r.n, cap: r.cap, oslo_day: day, v2: true, ...(r.owner_n ? { owner_count: r.owner_n } : {}) } : { agent_id: r.agent_id, count: r.n, cap: r.cap, oslo_day: day });
       db.prepare(`UPDATE order_cap_notices SET status = ?, sent_at = CASE WHEN ? = 'sent' THEN datetime('now') ELSE sent_at END WHERE agent_id = ? AND oslo_day = ?`)
         .run(outcome, outcome, r.agent_id, day);
       out[outcome]++;

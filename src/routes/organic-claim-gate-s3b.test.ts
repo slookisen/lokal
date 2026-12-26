@@ -129,6 +129,14 @@ export async function runOrganicClaimGateS3bTests(opts: { log?: boolean } = {}):
       "prod-1: names stripped, an organic-only product dropped, organic:true → false, plain string entry stripped",
     );
     assertEq(gateOrganicProductsForWrite([{ name: "Egg", note: "Fra økologisk drift" }]), { ok: false, field: "products[0].note" }, "prod-2: organic claim in a note → refused (prose not cut)");
+    // Independent review 2026-12-18 (S2): «Bio», «Eco» and «KRAV» are label words in a label list, not in the name of a product.
+    const fuelAndBags = [{ name: "Bio-olje" }, { name: "Bio ved" }, { name: "Eco-pose" }, { name: "Bio-egg" }, "Bio-pellets", { name: "KRAV-merket ost" }];
+    assertEq(gateOrganicProductsForWrite(fuelAndBags), { ok: true, products: fuelAndBags, changed: false }, "prod-2b: product names with «Bio», «Eco» or «KRAV» are written as they are");
+    // The same for a list of product names (the product refresh from the producer's own page), and the label rule for a label list.
+    const names = ["Bio-egg", "KRAV-merket ost", "Eco-ost", "Bio-olje", "Økologiske egg", "Økologisk"];
+    assertEq(stripOrganicListForWrite(names, "name"), { list: ["Bio-egg", "KRAV-merket ost", "Eco-ost", "Bio-olje", "Egg"], changed: true }, "prod-2c: a list of product names: only the words that were cut before are cut");
+    assertEq(stripOrganicListForWrite(names), { list: ["Egg", "Ost", "Ost", "Bio-olje", "Egg"], changed: true }, "prod-2d: the same entries as labels: «Bio», «KRAV» and «Eco» are label words there");
+    assertTrue(/stripOrganicListForWrite\(kept, "name"\)/.test(require("fs").readFileSync(require("path").join(__dirname, "admin-knowledge.ts"), "utf8")), "prod-2e: the product refresh hands its names in as names");
     const cleanProducts = [{ name: "Poteter", category: "vegetables", organic: false }];
     assertEq(gateOrganicProductsForWrite(cleanProducts), { ok: true, products: cleanProducts, changed: false }, "prod-3: clean products unchanged");
 

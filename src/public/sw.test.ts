@@ -188,7 +188,7 @@ export function runServiceWorkerTests(opts: { log?: boolean } = {}): TestSummary
         "/leaflet/leaflet.css",
         "/leaflet/leaflet.js",
         "/install-prompt.js",
-        "/agentplatform-geist-latin-wght.woff2",
+        "/a-font.woff2",
         "/site.webmanifest",
       ];
       for (const p of cacheable) {

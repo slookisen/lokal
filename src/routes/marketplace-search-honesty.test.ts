@@ -238,9 +238,26 @@ export async function runMarketplaceSearchHonestyTests(opts: { log?: boolean } =
     // 0d — name search must not switch geo filtering off
     // ════════════════════════════════════════════════════════════════
     {
+      // Since A2A dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted
+      // «gårdsutsalg» next to a place is no name search; the expectations on its
+      // answer below still hold. «gård i Agder» is the name search that keeps
+      // the bug's precondition, and gets the same expectations.
       const parsed = marketplaceRegistry.parseNaturalQuery("gårdsutsalg i Agder");
-      assertTrue(!!(parsed as any)._nameQuery,
-        "0d: `gårdsutsalg i Agder` really does take the _nameQuery branch (the bug's precondition)");
+      assertTrue(!(parsed as any)._nameQuery, "0d: `gårdsutsalg i Agder` is no longer a name search");
+      const byName = marketplaceRegistry.parseNaturalQuery("gård i Agder");
+      assertTrue(!!(byName as any)._nameQuery,
+        "0d: `gård i Agder` really does take the _nameQuery branch (the bug's precondition)");
+    }
+    {
+      const r = await callRoute(router, { url: "/search", query: { q: "gård i Agder" } });
+      const names: string[] = r.body.results.map((x: any) => x.agent.name);
+      const d = r.body.results[0]?.agent?.location?.distanceKm;
+      assertEq(names[0], "Sørlandet Gårdsutsalg", `0d: name search: the in-region Agder producer ranks FIRST (got ${names.join(", ")})`);
+      assertTrue(!names.includes("Sørum Gårdsutsalg") && !names.includes("Stange Gårdsutsalg"),
+        `0d: name search: the 277 km / 318 km namesakes are gone (got ${names.join(", ")})`);
+      // Since A2A dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok
+      // a fylke is no circle: the producers in it, and no distance from its middle.
+      assertEq(d, undefined, "0d: name search: no distance from the middle of Agder");
     }
     {
       const r = await callRoute(router, { url: "/search", query: { q: "gårdsutsalg i Agder" } });
@@ -255,8 +272,7 @@ export async function runMarketplaceSearchHonestyTests(opts: { log?: boolean } =
       assertTrue(new Set(scores).size === scores.length || scores.length === 1,
         `0d: scores are no longer a flat 0.750 tie (got ${JSON.stringify(scores)})`);
       const d = r.body.results[0]?.agent?.location?.distanceKm;
-      assertTrue(typeof d === "number" && d < 90,
-        `0d: the top hit carries a real distance inside the Agder radius (got ${d})`);
+      assertEq([d, r.body.geoRadiusKm, r.body.geoFiltered], [undefined, undefined, true], "0d: … nor here, and no radius");
     }
 
     // …but a pure name lookup with NO location must still find the producer
@@ -340,7 +356,10 @@ export async function runMarketplaceSearchHonestyTests(opts: { log?: boolean } =
       });
       assertEq(r.body.geoFiltered, false,
         "B1: «gårdsutsalg nær meg» from Vadsø does not claim a geo filter it did not apply");
-      assertEq(r.body.relaxed_filters, ["geo"], "B1: …and says which filter went");
+      // «gårdsutsalg nær meg» is the keyword «farm-shop» near a position (A2A
+      // dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted), and
+      // no producer in this fixture is marked as one, so both went.
+      assertEq(r.body.relaxed_filters, ["geo", "tags"], "B1: …and says which filters went");
     }
 
     // ════════════════════════════════════════════════════════════════

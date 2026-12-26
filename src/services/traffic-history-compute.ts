@@ -42,6 +42,7 @@ import {
   type Totals,
   type TrafficGroup,
 } from "./traffic-report";
+import { readBotFloor } from "./bot-view-retention";
 import { computeQueryStats, siteSearchCount, type AiLookups } from "./search-stats-compute";
 
 type Db = Database.Database;
@@ -117,7 +118,7 @@ export interface HistorySummary extends HistoryItem {
     singleViewVisits: number;
   };
   /** aiSearchViews / aiCrawlerViews: absent in rows stored before 2026-10-26 (only aiViews, both summed). */
-  topPages: Array<{ path: string; views: number; humanViews: number; aiViews: number; aiSearchViews?: number; aiCrawlerViews?: number; botViews: number; visitors: number; humanVisitors: number }>;
+  topPages: Array<{ path: string; views: number; humanViews: number; aiViews: number; aiSearchViews?: number; aiCrawlerViews?: number; botViews: number; visitors: number | null; humanVisitors: number }>;
   bots: Array<{ name: string; group: TrafficGroup; cls: SessionCategory; views: number; visitors: number }>;
   searches: SearchCounts & { topTerms: Array<{ query: string; count: number }> };
   /**
@@ -181,7 +182,9 @@ function tableExists(db: Db, name: string): boolean {
 }
 
 /**
- * The first UTC day whose raw page views are all still stored: the oldest
+ * The first UTC day whose raw page views are all still stored. Crawler and bot
+ * rows go after 30 days (bot-view-retention.ts), so this is that floor once the
+ * bot prune has run: an older day is never computed again. Otherwise the oldest
  * stored day, or the day after it while the nightly prune is part-way through
  * deleting it (retention-service.ts's delete-pending marker). Null when there
  * are no raw rows.
@@ -190,6 +193,8 @@ export function firstCompleteRawDay(db: Db): string | null {
   // created_at >= '1970': rows with an empty or broken timestamp are not a day.
   const oldest = (db.prepare("SELECT substr(MIN(created_at), 1, 10) AS d FROM analytics_page_views WHERE created_at >= '1970'").get() as { d: string | null } | undefined)?.d ?? null;
   if (!oldest || !isDay(oldest)) return null;
+  const botFloor = readBotFloor(db);
+  if (botFloor && botFloor > oldest) return botFloor;
   if (tableExists(db, "boot_job_state")) {
     const marker = (db.prepare("SELECT last_completed_at AS v FROM boot_job_state WHERE job = ?").get(PRUNE_MARKER_JOB) as { v: string } | undefined)?.v;
     if (marker && marker.slice(0, 10) === oldest) return addDays(oldest, 1);

@@ -1,4 +1,6 @@
 import { v4 as uuid } from "uuid";
+import { notRemovedSql } from "./removed-products";
+import { debioStatusShown } from "./debio-approval";
 import crypto from "crypto";
 import { getDb } from "../database/init";
 import { getConfig } from "../config/vertical-config";
@@ -9,8 +11,9 @@ import {
   DiscoveryResult,
 } from "../models/marketplace";
 import { slugify } from "../utils/slug";
-import { isJunkDescription, normalizeProse } from "./description-quality";
+import { isJunkDescription, normalizeProse, readableProse, storableName, storableProse } from "./description-quality";
 import { normalizeCityLabel } from "./city-normalizer";
+import { publicRowsInBox, withPublicPositions } from "../owner-features/hidden-position";
 import { formatRfbDistanceLabel, shouldSuppressDistance } from "./geo-precision";
 // dev-request 2026-07-25-reisesok…, Fase 2a: this file used to carry its own
 // private, byte-identical copy of the great-circle formula (plus a `toRad`).
@@ -40,7 +43,8 @@ import { classifyDrinkSubcategoryFromText, type DrinkSubcategory } from "./drink
 // public-listability predicate (catalog_hidden + RFB vertical). PURE (no
 // project imports; only node:async_hooks for the S2d-2 as-public view), same
 // isolation rule as geo-distance.ts above.
-import { isDebioVerifiedValue, stripOrganicCategories, stripOrganicTags } from "./organic-claims";
+import { stripOrganicCategories, stripOrganicTags, dropOrganicSentences, publicProductName } from "./organic-claims";
+import { publicAgentProductName } from "./organic-public";
 import { textEntries } from "../utils/text-entries";
 import { isDelistedAgentId, publicListableSql, isAgentPubliclyVisible, activeVettedListableSql, isAsPublicView, ownerPauseEnabled, readOwnerPauseRow, notOwnerHiddenSql, ownerVisibilityEnforced, type OwnerVisibilityAudience } from "./agent-visibility";
 // S3 of 2026-10-09-rfb-grunnmur-wal-backup-fts-spillbok: FTS5 prefilter for the
@@ -58,20 +62,27 @@ import {
 // bundled file read once), no DB and no network, so the same isolation rule
 // as above holds.
 import {
-  buildNorwegianGazetteer, detectPlaces, escapeLike, placeKey, PLACE_PREPOSITIONS, QUERY_STOPWORDS, tokenize, type PlaceGazetteer,
+  detectPlaces, escapeLike, placeKey, PLACE_PREPOSITIONS, QUERY_STOPWORDS, tokenize,
 } from "./search-intent/norwegian-query";
 // Slice I-W4: the search's own filler words, shared with the geocoder. Pure, same rule.
-import { FILLER_WORDS, isFillerNoPlaceAt, NO_PRODUCT_WORDS, QUALIFIER_WORDS } from "./search-intent/rfb-filler-words";
-import { officialPoststedFylker } from "./norway-postnummer";
-import { productNameMatch, type ProductNameMatch } from "../utils/product-name-match";
+import {
+  ASKED_ABOUT_WORDS, COUNTRY_WORDS, FARM_SHOP_TAG, FILLER_WORDS, SHOP_WORDS, isFillerNoPlaceAt, LOCAL_FOOD_WORDS, localFoodIntent, NO_PRODUCT_WORDS, QUALIFIER_WORDS,
+} from "./search-intent/rfb-filler-words";
+import { producerPlaceFylke } from "./producer-fylke";
+import { FYLKE_BOUNDS, inBounds } from "./fylke-bounds";
+import { isOnlyTownPart, rfbPlaceGazetteer } from "./rfb-search-area";
+import { COMPOUND_HEAD_MIN_LENGTH, productNameMatch, type ProductNameMatch } from "../utils/product-name-match";
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { isCategoryLabel } from "../utils/category-label";
+import { matCategoryWords } from "./rfb-mat-landing";
 import { safeHonestCatalogCount } from "./honest-count";
 import { registeredMcpTools } from "./mcp-tool-manifest";
 import { agentCardProvider } from "./company-legal";
 import { distributionFor } from "../config/distribution-channels";
+import { withoutPosition } from "../utils/public-record";
 // A2A dev-request F1-4: the ONE A2A protocol version (zero imports, PURE, same isolation rule).
 import { A2A_PROTOCOL_VERSION } from "./a2a-protocol-version";
+import { registerSkillDescription } from "./produsent-ai-flater";
 
 // ─── Marketplace Registry Service (SQLite-backed) ────────────
 // This is the CORE of what makes Lokal unique: the agent registry.
@@ -96,6 +107,10 @@ import { A2A_PROTOCOL_VERSION } from "./a2a-protocol-version";
  * existing caller is unaffected.
  */
 export interface DiscoverMeta {
+  /** The producers a search for goods names («brakstad kjøtt»): shown first. */
+  named?: ReadonlySet<string>;
+  /** Those named after the goods asked for («sjokolade»: «Fjell Sjokolade»), shown before the others that sell them. */
+  makers?: ReadonlySet<string>;
   /** True when a name match was kept despite being outside query.maxDistanceKm. */
   geoRelaxed?: boolean;
   /**
@@ -174,6 +189,30 @@ export function agentCreatedAtMs(createdAt: unknown): number {
   return Date.parse(hasZone ? s : (s.length === 10 ? `${s}T00:00:00Z` : `${s.replace(" ", "T")}Z`));
 }
 
+/**
+ * For a search that names a fylke or a part of the country (`_fylker`,
+ * rfb-search-area.ts): whether a producer lies there, by the rule of the fylke
+ * pages; null when it may: its town and its position do not say which fylke,
+ * and the position, if it has one, is not outside these. Null for every other
+ * search, also one widened to all of Norway (no `location`).
+ */
+function fylkeTest(query: DiscoveryQuery): ((a: RegisteredAgent) => boolean | null) | null {
+  const fylker = query.location ? ((query as any)._fylker as readonly string[] | undefined) : undefined;
+  if (!fylker) return null;
+  // A producer without a position has no `location`, so its town is read here, as on the fylke pages.
+  const towns = new Map((getDb().prepare("SELECT id, city FROM agents WHERE city IS NOT NULL AND (lat IS NULL OR lng IS NULL)")
+    .all() as Array<{ id: string; city: string }>).map((r) => [r.id, r.city]));
+  return (a) => {
+    const at = a.location;
+    const own = producerPlaceFylke(at?.city ?? towns.get(a.id), at);
+    if (own !== null) return fylker.includes(own);
+    return at && !fylker.some((f) => inBounds(FYLKE_BOUNDS[f], at.lat, at.lng)) ? false : null;
+  };
+}
+
+/** Where a shown distance is measured from. Not the middle of a fylke: that orders the producers, but is nobody's position. */
+const shownOrigin = (query: DiscoveryQuery): DiscoveryQuery["location"] => ((query as any)._fylker ? undefined : query.location);
+
 class MarketplaceRegistry {
   // ─── In-memory cache ──────────────────────────────────────────
   // Avoids re-querying + JSON.parse() on 1100+ agents per request.
@@ -181,6 +220,8 @@ class MarketplaceRegistry {
   // Public so ops agent can clear them via /ops/clear-cache.
   _agentsCache: RegisteredAgent[] | null = null;
   _agentsCacheTime = 0;
+  /** The database the list was read from. The app has one; a test that puts in another never gets the first one's producers. */
+  _agentsCacheDb: unknown = null;
   _statsCache: { totalAgents: number; activeProducers: number; cities: string[]; totalListings: number } | null = null;
   _statsCacheTime = 0;
   private static CACHE_TTL = 60_000; // 60 seconds
@@ -263,8 +304,10 @@ class MarketplaceRegistry {
 
     stmt.run(
       id,
-      registration.name,
-      registration.description,
+      // HTML codes from a scraped page («G&#229;rd») are decoded before the
+      // text is stored (storableProse; text without a code is stored as given).
+      storableName(registration.name),
+      storableProse(registration.description),
       registration.provider,
       registration.contactEmail,
       registration.url,
@@ -299,6 +342,9 @@ class MarketplaceRegistry {
     const trackDiscovery = opts.trackDiscovery !== false;
     // S2c-2: one id list per call ("" unless enforced and someone is hidden).
     const ownerAiSql = opts.audience === "ai" ? notOwnerHiddenSql("ai_assistants") : "";
+    // A search for a fylke or a part of the country counts a producer by its
+    // fylke, not by the radius (null: every other search).
+    const inArea = fylkeTest(query);
 
     // ── 0. Name-based search: if query contains a producer name, find it directly ──
     // This handles "Bjørndal Gård Oppdal", "hva tilbyr Bjørndal Gård?" etc.
@@ -343,11 +389,12 @@ class MarketplaceRegistry {
       const allRows = strictFts ?? fullScan();
       console.log(`[name-search] query="${nameQuery}", words=${JSON.stringify(nameWords)}, ${strictFts ? "ftsCandidates" : "totalAgents"}=${allRows.length}`);
 
-      const nameRows = allRows.filter(row => {
+      // A producer that hides its address is read with a coarse position from here on (owner-features/hidden-position.ts).
+      const nameRows = withPublicPositions(allRows.filter(row => {
         const agentName = (row.name || "").toLowerCase();
         // All name words must appear somewhere in the agent name
         return nameWords.every(word => agentName.includes(word));
-      });
+      }), r => r.id);
 
       console.log(`[name-search] matched=${nameRows.length}${nameRows.length > 0 ? ` → ${nameRows.map((r: any) => r.name).join(", ")}` : ""}`);
 
@@ -391,7 +438,10 @@ class MarketplaceRegistry {
       for (const distinctiveWords of tiers) if (distinctiveWords.length > 0) {
         // Same pool as before: every public row (a full scan already loaded is
         // reused), or the FTS rows whose name has at least one distinctive word.
-        const fuzzyPool = scanRows ?? ftsRows(nameFtsAnyWordMatch(distinctiveWords)) ?? fullScan();
+        const fuzzyPool = withPublicPositions(
+          (scanRows ?? ftsRows(nameFtsAnyWordMatch(distinctiveWords)) ?? fullScan())
+            .filter(row => distinctiveWords.some(w => (row.name || "").toLowerCase().includes(w))),
+          r => r.id);
         const fuzzyRows = fuzzyPool
           .map(row => {
             const agentName = (row.name || "").toLowerCase();
@@ -437,6 +487,14 @@ class MarketplaceRegistry {
     // shared public-listability predicate (catalog_hidden + RFB vertical).
     let sql = `SELECT * FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}${ownerAiSql}`;
     const params: any[] = [];
+    // «brakstad kjøtt»: the producers the search names come first (step 7), when they are in the category.
+    // `whole`: the search is the start of the name («hole kjøtt», Hole Kjøtt AS), so they count outside the place too.
+    // So does one whose name has the goods and the place («gelato svolvær», Arktis Gelato — Svolvær; step 3c).
+    const unknownTerms = ((query as any)._unknownTerms as string[] | undefined) ?? [];
+    const { ids: namedIds = [], whole: wholeIds = [] } = ((query as any)._named ?? {}) as Partial<NamedProducers>;
+    const besideGoods = !!query.categories?.length || unknownTerms.length > 0;
+    const named = new Set<string>(besideGoods ? namedIds : []);
+    const whole = new Set<string>(besideGoods ? wholeIds : []);
 
     // 1. Filter by role
     if (query.role) {
@@ -445,19 +503,29 @@ class MarketplaceRegistry {
     }
 
     // 2. Geo bounding-box pre-filter (much faster than full Haversine on all rows)
-    if (query.location && query.maxDistanceKm) {
+    // Both reads give a producer that hides its address a coarse position, so
+    // the radius, the score, the order and the label below never use the true
+    // one (owner-features/hidden-position.ts).
+    let rows: any[];
+    const anywhereSql = sql;
+    if (query.location && query.maxDistanceKm && !inArea) {
       const latDelta = query.maxDistanceKm / 111.0; // ~111km per degree lat
       const lngDelta = query.maxDistanceKm / (111.0 * Math.cos(toRad(query.location.lat)));
       sql += " AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?";
-      params.push(
-        query.location.lat - latDelta,
-        query.location.lat + latDelta,
-        query.location.lng - lngDelta,
-        query.location.lng + lngDelta,
-      );
+      const inBox = db.prepare(sql);
+      rows = publicRowsInBox({
+        minLat: query.location.lat - latDelta,
+        maxLat: query.location.lat + latDelta,
+        minLng: query.location.lng - lngDelta,
+        maxLng: query.location.lng + lngDelta,
+      }, b => inBox.all(...params, b.minLat, b.maxLat, b.minLng, b.maxLng) as any[], r => r.id);
+    } else {
+      rows = withPublicPositions(db.prepare(sql).all(...params) as any[], r => r.id);
     }
-
-    const rows = db.prepare(sql).all(...params) as any[];
+    if (whole.size > 0 && query.location && query.maxDistanceKm && !inArea) {
+      const read = new Set(rows.map(r => r.id));
+      rows = [...rows, ...withPublicPositions(db.prepare(`${anywhereSql} AND id IN (${[...whole].map(() => "?").join(", ")})`).all(...params, ...whole) as any[], r => r.id).filter(r => !read.has(r.id))];
+    }
     let candidates = rows.filter(r => !isDelistedAgentId(r.id)).map(r => this.rowToAgent(r)!);
 
     // 2b. S2 (2026-12-05): `added_since` — only rows created at or after it.
@@ -511,20 +579,43 @@ class MarketplaceRegistry {
     // Slice I-W2 (S4): next to a category («Which bakeries make kransekake»)
     // the words name no producer of their own. The category's producers stay,
     // and the ones whose products match the words rank first (step 7).
-    const unknownTerms = ((query as any)._unknownTerms as string[] | undefined) ?? [];
     let termMatches: Map<string, CatalogTermMatch> | null = null;
     let unmatched = false;
+    /** Those named after the goods («pølse»: «Annis Pølsemakeri»): first (step 7), or last when only a short word in the name says so. */
+    let makers: ReadonlySet<string> = new Set();
+    let maybeMakers: ReadonlySet<string> = new Set();
     if (unknownTerms.length > 0 && !((query as any)._productTerms as string[] | undefined)?.length) {
       termMatches = catalogTermMatches(db, unknownTerms, new Set(candidates.map(c => c.id)));
       if (termMatches && !query.categories?.length) {
-        if (termMatches.size > 0) {
-          candidates = candidates.filter(a => termMatches!.has(a.id));
+        // Those named after the goods come first, or last when the name only may be so.
+        const rank = new Map(candidates.map(a => [a.id, whole.has(a.id) ? "first"
+          : namedAfterGoods(a.name, a.description ?? "", unknownTerms, !!termMatches!.get(a.id)?.listed)]));
+        const ranked = (as: "first" | "last") => new Set(candidates.filter(a => rank.get(a.id) === as).map(a => a.id));
+        [makers, maybeMakers] = [ranked("first"), ranked("last")];
+        if (termMatches.size > 0 || makers.size > 0 || maybeMakers.size > 0) {
+          candidates = candidates.filter(a => termMatches!.has(a.id) || makers.has(a.id) || maybeMakers.has(a.id));
         } else {
           unmatched = true;
           if (meta) meta.unmatchedTerms = unknownTerms;
           if (!query.location) return [];
         }
       }
+    }
+
+    // 6. Precise distance filter (Haversine on the bounding-box survivors).
+    // dev-request 2026-12-17-rfb-sok-stikkord-proves-innenfor-avstanden: runs
+    // BEFORE the soft tag step (4), so the tag is tried among the producers
+    // inside the radius. Run after it, a tagged producer in a corner of the
+    // step-2 box (inside the square, outside the circle) kept the tag, was
+    // then removed here, and the result was empty without `tagsRelaxed`.
+    if (query.location && query.maxDistanceKm) {
+      candidates = candidates.filter(a => {
+        if (whole.has(a.id)) return true;
+        if (inArea) return inArea(a) === true;
+        if (!a.location) return false;
+        const dist = haversine(query.location!.lat, query.location!.lng, a.location.lat, a.location.lng);
+        return dist <= query.maxDistanceKm!;
+      });
     }
 
     // 4. Filter by tags — SOFT: dropped (not applied) when it would otherwise
@@ -540,7 +631,7 @@ class MarketplaceRegistry {
     // in particular has real, structured coverage — Debio certification — so
     // it keeps its selective effect whenever it doesn't wipe the set), and
     // dropping it — never silently — only when it would return nothing.
-    // Every downstream filter (skills/distance/product terms) still applies
+    // Every other filter (distance before it; skills/product terms after) still applies
     // to the un-tag-filtered set; only this one step is skipped.
     //
     // Guarded on `candidates.length > 0` BEFORE this step: without it, a query
@@ -549,9 +640,11 @@ class MarketplaceRegistry {
     // set `tagsRelaxed:true` — falsely blaming the tag filter, and falsely
     // telling the caller "tags were dropped" for a result that stayed empty
     // regardless. Only report a drop when tags are what caused the zero.
-    if (query.tags && query.tags.length > 0 && candidates.length > 0) {
+    // «farm-shop» is a filter of its own (4b): «økologisk gårdsbutikk» asks for both.
+    const wordTags = (query.tags ?? []).filter(tag => tag !== FARM_SHOP_TAG);
+    if (wordTags.length > 0 && candidates.length > 0) {
       const tagFiltered = candidates.filter(a =>
-        query.tags!.some(tag =>
+        wordTags.some(tag =>
           a.tags.some(at => at.toLowerCase().includes(tag.toLowerCase()))
         )
       );
@@ -562,6 +655,16 @@ class MarketplaceRegistry {
       }
     }
 
+    // 4b. «gårdsbutikk» (FARM_SHOP_TAG) by the same rule: the producers with
+    // the tag or marked with the sales channel when there are any here,
+    // otherwise the word is dropped, and said to be.
+    if (query.tags?.includes(FARM_SHOP_TAG) && candidates.length > 0) {
+      const members = new Set((db.prepare("SELECT agent_id FROM agent_salgskanal WHERE category_slug = 'gardsbutikk'").all() as { agent_id: string }[]).map(r => r.agent_id));
+      const farmShops = candidates.filter(a => members.has(a.id) || a.tags.some(t => t.toLowerCase() === FARM_SHOP_TAG));
+      if (farmShops.length > 0) candidates = farmShops;
+      else if (meta) meta.tagsRelaxed = true;
+    }
+
     // 5. Filter by skills
     if (query.skills && query.skills.length > 0) {
       candidates = candidates.filter(a =>
@@ -569,15 +672,6 @@ class MarketplaceRegistry {
           a.skills.some(s => s.id === skillId || s.tags.some(t => t.toLowerCase().includes(skillId.toLowerCase())))
         )
       );
-    }
-
-    // 6. Precise distance filter (Haversine on the bounding-box survivors)
-    if (query.location && query.maxDistanceKm) {
-      candidates = candidates.filter(a => {
-        if (!a.location) return false;
-        const dist = haversine(query.location!.lat, query.location!.lng, a.location.lat, a.location.lng);
-        return dist <= query.maxDistanceKm!;
-      });
     }
 
     // 6b. Product-level filtering — if user searched for specific products (e.g. "tomat"),
@@ -605,7 +699,9 @@ class MarketplaceRegistry {
               // Integration test 2026-10-17 (I-F): an entry's name is DB JSON. A
               // name that is not text (a number) threw here, and the catch below
               // then dropped every product match of the producer.
-              const name: string = typeof p === "string" ? p : typeof p?.name === "string" ? p.name : "";
+              const stored: string = typeof p === "string" ? p : typeof p?.name === "string" ? p.name : "";
+              // Matched and shown as the public reads it (no organic word without a Debio status).
+              const name = publicAgentProductName(row.agent_id, stored);
               const pName = name.toLowerCase();
               for (const term of productTerms) {
                 if (pName.includes(term) || new RegExp(`\\b${term}\\b`).test(pName)) {
@@ -654,6 +750,7 @@ class MarketplaceRegistry {
     // 7. Score and rank
     const results: DiscoveryResult[] = candidates.map(agent => {
       const { score, reasons } = this.calculateRelevance(agent, query, scoreTerms, productMatchMap);
+      if ((makers.has(agent.id) || maybeMakers.has(agent.id)) && !termMatches!.has(agent.id)) reasons.unshift(`Navnetreff: «${unknownTerms.join(" ")}» ikke oppført`);
 
       return {
         agent: {
@@ -668,7 +765,7 @@ class MarketplaceRegistry {
             description: s.description,
             tags: s.tags,
           })),
-          location: this.resultLocation(agent, query.location),
+          location: this.resultLocation(agent, shownOrigin(query)),
           trustScore: agent.trustScore,
           isVerified: agent.isVerified,
           categories: agent.categories,
@@ -702,7 +799,10 @@ class MarketplaceRegistry {
     if (termMatches && termMatches.size > 0) {
       const m = (r: DiscoveryResult) => termMatches!.get(r.agent.id) ?? NO_TERM_MATCH;
       results.sort((a, b) => Number(m(b).listed) - Number(m(a).listed) || m(b).terms - m(a).terms || m(b).best - m(a).best);
+      results.sort((a, b) => Number(makers.has(b.agent.id)) - Number(makers.has(a.agent.id)));
     }
+    if (meta) [meta.named, meta.makers] = [named, makers];
+    if (named.size > 0) results.sort((a, b) => Number(named.has(b.agent.id)) - Number(named.has(a.agent.id)));
 
     // S2 (2026-12-05): with `added_since`, newest first; the stable sort keeps
     // the ranking above for equal created_at.
@@ -738,6 +838,9 @@ class MarketplaceRegistry {
   // Ranking is untouched: callers keep sorting/filtering on the true
   // haversine (a centroid is still our best position estimate) — this governs
   // what we SAY, not what we compute.
+  // A producer that hides its address arrives here with a coarse position and
+  // a centroid tier (discover() reads its rows through owner-features/
+  // hidden-position.ts), so it never gets a number either.
   private resultLocation(
     agent: RegisteredAgent,
     origin?: { lat: number; lng: number },
@@ -756,6 +859,19 @@ class MarketplaceRegistry {
       ...(precision ? { geoPrecision: precision } : {}),
       ...(label ? { distanceLabel: label } : {}),
     };
+  }
+
+  /** True when `query` is a producer's name as written, or the first words of it («Hitra Sjømat» of «Hitra Sjømat AS»). */
+  private startsProducerName(query: string, rows: ReadonlyArray<{ name: string }>): boolean {
+    const typed = foldProducerName(query);
+    return rows.some((r) => foldProducerName(r.name).startsWith(typed));
+  }
+
+  /** True when discover() keeps the producer in a search for these categories and this kind of drink (steps 3 and 3b). */
+  private isFoundByGoods(id: string, categories: readonly string[], drink: DrinkSubcategory | undefined): boolean {
+    const agent = this.rowToAgent(getDb().prepare("SELECT * FROM agents WHERE id = ?").get(id) as any);
+    return !!agent && agent.categories.some((c) => categories.includes(c))
+      && (!drink || classifyDrinkSubcategoryFromText(`${agent.name} ${agent.description || ""}`) === drink);
   }
 
   // ─── Name-match result builder (geo-aware) ────────────────
@@ -789,6 +905,23 @@ class MarketplaceRegistry {
     const maxKm = query.maxDistanceKm;
     if (!origin || !maxKm) return candidates;
 
+    // A fylke lists only the producers we know are there. One we cannot place is
+    // kept when nobody of the name is known to be anywhere, or when the search
+    // holds its whole name («Tjamsland Ysteri — Agder»).
+    const inArea = fylkeTest(query);
+    if (inArea) {
+      const there = candidates.map(inArea);
+      if (there.every((t) => t === null)) return candidates;
+      const { _nameQuery, _fylker } = query as any;
+      const asked = new Set(foldProducerName(`${_nameQuery ?? ""} ${_fylker.join(" ")}`).split(" "));
+      const askedFor = (name: string) => foldProducerName(name).split(" ").every((w) => asked.has(w));
+      if (there.includes(true)) return candidates.filter((a, i) => there[i] ?? askedFor(a.name));
+      // One asked for by its name («Honning i Nord Troms») may still stand on the map there.
+      const onMap = candidates.filter((a, i) => there[i] === null && a.location && askedFor(a.name.split(" — ")[0]));
+      if (onMap.length > 0) return onMap;
+      if (meta) meta.geoRelaxed = true;
+      return candidates;
+    }
     const inRange: RegisteredAgent[] = [];
     const unknown: RegisteredAgent[] = [];
     for (const a of candidates) {
@@ -871,7 +1004,7 @@ class MarketplaceRegistry {
           id: agent.id, name: agent.name, description: agent.description,
           url: agent.url, role: agent.role,
           skills: agent.skills.map(s => ({ id: s.id, name: s.name, description: s.description, tags: s.tags })),
-          location: this.resultLocation(agent, origin),
+          location: this.resultLocation(agent, shownOrigin(query)),
           trustScore: agent.trustScore, isVerified: agent.isVerified,
           categories: agent.categories, tags: agent.tags,
         },
@@ -913,6 +1046,9 @@ class MarketplaceRegistry {
     // here: lokal_search and findOffers ask for a product before this.
     const qtySplit = splitQueryQuantity(query);
     if (qtySplit.product) query = qtySplit.product;
+    // «rekoringen Bergen»: the names say «REKO-ringen».
+    query = query.replace(/(?<![\p{L}\p{N}])reko\s?ring(?=(?:en)?(?![\p{L}\p{N}]))/giu, "REKO-ring");
+    query = shopWordsAsGoods(query);
     const q = query.toLowerCase().replace(/[?!.,]/g, "");
 
     // ── English queries (dev-request 2026-09-05-rfb-mcp-engelsk-sok-kategorifeil) ──
@@ -938,6 +1074,7 @@ class MarketplaceRegistry {
       _proximityIntent?: boolean;
       drinkSubcategory?: DrinkSubcategory;
       _unknownTerms?: string[];
+      _named?: NamedProducers;
     } = {};
 
     // ── Proximity intent (dev-request 2026-07-25 fix 0e) ──────────────
@@ -1063,7 +1200,14 @@ class MarketplaceRegistry {
         detectedTags.push(tag);
       }
     }
-    if (detectedTags.length > 0) parsed.tags = detectedTags;
+    // «lokal mat i Hamar», «lokalmat Hamar», «local food in Bergen»: every
+    // producer here is local, so in these words it is no filter. As a tag it
+    // left out most producers near the place («lokal mat i Hamar» gave 4, «mat
+    // i Hamar» more than 6, live 2026-12-24).
+    const intent = localFoodIntent(query);
+    const tags = intent.localFood ? detectedTags.filter((t) => t !== "local") : detectedTags;
+    if (intent.farmShop) tags.push(FARM_SHOP_TAG);
+    if (tags.length > 0) parsed.tags = tags;
 
     // Location resolution is handled by geocodingService in the search route.
     // This keeps parseNaturalQuery synchronous and fast — geocoding (which may
@@ -1084,6 +1228,10 @@ class MarketplaceRegistry {
 
     const nameIndicators = ["gård", "gard", "farm", "mat", "ysteri", "bakeri", "bryggeri",
       "marked", "butikk", "kooperativ", "meieri", "slakteri", "gardsmat", "gardsutsalg"];
+    const isKnownWord = (w: string): boolean =>
+      skipWords.has(w) || nameIndicators.includes(w) || LOCAL_FOOD_WORDS.has(w)
+      || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w)
+      || Object.values(tagMap).some((kws) => kws.some((kw) => !kw.includes(" ") && w.startsWith(kw)));
     const queryWords = query.split(/\s+/);
     // Slice I-W: the place words of this query (the gazetteer's; see isPlaceWord).
     const isPlace = placeWordTest(query);
@@ -1115,7 +1263,7 @@ class MarketplaceRegistry {
     // can't leak a result (discover()'s actual lookup is gated too).
     let publicRowsRead: any[] | null = null;
     const publicNameRows = (): any[] => (publicRowsRead ??= getDb()
-      .prepare(`SELECT id, name FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
+      .prepare(`SELECT id, name, city FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
       .all() as any[]);
     let publicNamesRead: string[] | null = null;
     const publicNames = (): string[] => (publicNamesRead ??= publicNameRows().map(r => (r.name || "").toLowerCase()));
@@ -1192,6 +1340,36 @@ class MarketplaceRegistry {
       return hit;
     };
 
+    // A2A dev-request 2026-12-25-rfb-sok-gardsbutikk-og-lokalmat-med-sted: the
+    // search asks for a farm shop or local food (LOCAL_FOOD_WORDS) and names
+    // no producer: it has no other word of names («gård», «ysteri», «marked»:
+    // «Slik rangerer vi» says that such a search is one for a name), none of
+    // its other words stands in a producer name, apart from places, categories
+    // and filler words, and it holds no producer's own name (namesProducer).
+    // Then it is no name search, and the words are no product to look up
+    // either. A search of one word is read as before («Gårdsutsalget» is a
+    // producer).
+    const plain = queryWords.map(w => w.replace(/[.,!?]/g, "").toLowerCase()).filter(Boolean);
+    // A producer whose own name (the part before « — ») has such a word: the
+    // whole search is in it («Bærum Gårdsmat»), or it is in the search and any
+    // place beside it is the producer's («hva har Gårdsutsalget»,
+    // «Gårdsutsalget Kristiansand», but not «gårdsutsalget i Hamar»).
+    const namesProducer = (): boolean => {
+      const search = ` ${plain.join(" ")} `;
+      return publicNameRows().some(r => {
+        const [own, ...after] = String(r.name || "").toLowerCase().split(/\s+[—–-]\s+/);
+        if (!own.split(/\s+/).some(w => LOCAL_FOOD_WORDS.has(w))) return false;
+        if (` ${own} `.includes(search)) return true;
+        if (!search.includes(` ${own} `)) return false;
+        const where = new Set(tokenize(`${after.join(" ")} ${r.city || ""}`));
+        return search.replace(` ${own} `, " ").split(/\s+/).every(w => !w || COUNTRY_WORDS.has(w) || !isPlace(w) || where.has(w));
+      });
+    };
+    const asksForLocalFood = !oneWord && plain.some(w => LOCAL_FOOD_WORDS.has(w)) && !plain.some(w =>
+      w.length >= 3 && !LOCAL_FOOD_WORDS.has(w) && (nameIndicators.includes(w) || (!skipWords.has(w) && !nameFiller(w) && !isPlace(w)
+      && !isCategoryOrTagWord(w, categoryMap, tagMap) && !isEnglishFoodWord(w) && inSomeName(w))))
+      && !namesProducer();
+
     // Slice I-W3 (FUNN rfb-sok-pass1-fyllord): an indicator counts only as a
     // whole word. «mat» counted at the end of every word, so «kortreist
     // sjømat» and «tomat fra Hardanger» went to Pass 1 and became name
@@ -1209,7 +1387,9 @@ class MarketplaceRegistry {
         || (nameIndicators.some(ind => low.endsWith(ind)) && (oneWord || isNameWord(low)));
     });
 
-    if (indicatorIndex >= 0) {
+    if (asksForLocalFood) {
+      // No name pass: the place and the categories answer.
+    } else if (indicatorIndex >= 0) {
       // Pass 1: Indicator word found — extract name from surrounding words.
       // dev-request 2026-09-05-rfb-mcp-engelsk-sok-kategorifeil: place names
       // and food words are filtered out here too, not just in Pass 2. Without
@@ -1229,16 +1409,48 @@ class MarketplaceRegistry {
       const lowAt = (i: number) => (queryWords[i] ?? "").replace(/[.,!?]/g, "").toLowerCase();
       let phraseWords: Set<string> | null = null;
       const placeOfOneWord = (w: string) => isPlace(w) && !(phraseWords ??= multiWordPlaceWordsIn(query)).has(w);
+      // A2A dev-request 2026-12-25-rfb-sok-bydeler-og-bakeri-med-sted: the
+      // preposition makes no difference when the indicator word is itself
+      // goods («bakeri», «meieri», «bryggeri», «sjømat»). «bakeri Voss» was
+      // the name query «Voss», so the producers named after Voss answered and
+      // no bakery; now it reads as «bakeri i Voss». Not when the search has
+      // another word of names too («sjømat butikk Svolvær»), or is a
+      // producer's name as written («Viken Bakeri Flateby»); two words like
+      // «Hardanger Bryggeri» are as much the goods and the place.
+      const kind = lowAt(indicatorIndex);
+      const endings = nameIndicators.includes(kind) ? [] : nameIndicators.filter(ind => kind.endsWith(ind));
+      const kindIsGoods = isCategoryOrTagWord(kind, categoryMap, tagMap)
+        && !queryWords.some((_, i) => nameIndicators.includes(lowAt(i)) && !isCategoryOrTagWord(lowAt(i), categoryMap, tagMap))
+        && !((endings.length > 0 || queryWords.length > 2) && this.startsProducerName(query, publicNameRows()));
+      // The place still names a producer in two cases, each place weighed once:
+      // a word that only ends in an indicator, and a name with the place and
+      // that ending in one word («Dyrøy Sjømat» is Dyrøymat); or a producer of
+      // the goods in that place that a search for them misses («bryggeri
+      // Vadsø»: nothing on Qvænbrygg's profile says beer).
+      const stem = KIND_STEMS[kind];
+      const placeInName = new Map<string, boolean>();
+      const namedAfter = (place: string): boolean => {
+        let hit = placeInName.get(place);
+        if (hit === undefined) placeInName.set(place, hit = publicNameRows().some(r => {
+          const name = String(r.name || "").toLowerCase();
+          if (!name.includes(place)) return false;
+          const words = tokenize(name);
+          return words.some(w => w.startsWith(place) && endings.some(e => w.endsWith(e)))
+            || (!!stem && words.includes(place) && words.some(w => w.includes(stem)) && !this.isFoundByGoods(r.id, detectedCategories, parsed.drinkSubcategory));
+        }));
+        return hit;
+      };
       const nameParts: string[] = [];
       for (let i = 0; i < queryWords.length; i++) {
         const clean = queryWords[i].replace(/[.,!?]/g, "");
         if (clean.length < 2) continue;
         const low = clean.toLowerCase();
         if (skipWords.has(low)) continue;
-        if (NAME_PASS_PLACE_WORDS.has(low)) continue;
+        if (NAME_PASS_PLACE_WORDS.has(low) || COUNTRY_WORDS.has(low)) continue;
         if (detectedCategories.length > 0
             && (isCategoryOrTagWord(low, categoryMap, tagMap) || isEnglishFoodWord(low))) continue;
-        if (detectedCategories.length > 0 && i > 0 && PLACE_PREPOSITIONS.has(lowAt(i - 1)) && placeOfOneWord(low)) continue;
+        if (detectedCategories.length > 0 && placeOfOneWord(low)
+            && ((kindIsGoods && !namedAfter(low)) || (i > 0 && PLACE_PREPOSITIONS.has(lowAt(i - 1))))) continue;
         nameParts.push(clean);
       }
       // Slice I-W3 (FUNN rfb-sok-pass1-fyllord): Pass 1 read neither
@@ -1289,8 +1501,12 @@ class MarketplaceRegistry {
       // (hoisted to module scope, and since slice I-W the gazetteer's: isPlace above)
 
       // Don't name-search if all words are food/location/place terms (avoid false positives)
+      // A search of places only, where one is a part of a town and a word of a
+      // producer's name («Bjørndal», «Bjørndal Oppdal»), is read as before: the
+      // producer, as «Slik rangerer vi» says of a word in a name.
+      const placesOnly = nonSkipWords.every(isPlace);
       const isKnownTerm = (w: string) => {
-        if (isPlace(w)) return true;
+        if (isPlace(w) && !(placesOnly && !PLACE_WORDS_OUTSIDE_GAZETTEER.has(w) && isOnlyTownPart(w) && isNameWord(w))) return true;
         for (const keywords of Object.values(categoryMap)) {
           if ((keywords as string[]).includes(w)) return true;
         }
@@ -1352,6 +1568,23 @@ class MarketplaceRegistry {
               allNames.some(name => name.includes(word) && productNameMatch(name, word) === 3)
               || !(known || lookups.filter(other => other !== word).slice(0, UNKNOWN_TERMS_MAX).some(inCatalog)));
           }
+          // 2026-12-25: goods are goods, also when a producer is named after them
+          // («sjokolade») or they sit inside a name («mel» in «Hjelmeland»), see
+          // isGoodsWord. discover() step 3c then gives those named after them
+          // first and the others that sell them next. Words that stand together
+          // in one name («Topp Sopp», «Bønes Pølsemakeri») are still that name,
+          // and one whose name has the place too («gelato svolvær», «sopp frogn»)
+          // is the first answer, wherever its position is.
+          if (nameSearch && nameMatches.length <= UNKNOWN_TERMS_MAX && nameMatches.every(word => unknownProductWords(word, isKnownWord, true).length > 0 && isGoodsWord(db, word, publicRows))) {
+            nameSearch = passWords.length > 1 && allNames.some(name => {
+              const own = name.split(/ [—–-] |\(/)[0];
+              return passWords.every(w => productNameMatch(own, w) > 0);
+            });
+            if (!nameSearch && nonSkipWords.some(isPlace)) {
+              const ids = publicRows.filter(r => nonSkipWords.every(w => productNameMatch(r.name, w) > (isPlace(w) ? 2 : 0))).map(r => r.id);
+              if (ids.length > 0 && ids.length <= NAMED_MAX) parsed._named = { ids, whole: ids, words: [] };
+            }
+          }
 
           if (nameSearch) {
             // At least one DISTINCTIVE word matches an agent name — use it as name query.
@@ -1375,6 +1608,20 @@ class MarketplaceRegistry {
       }
     }
 
+    // «ttmeat», «svea hjort», «bryggebakeren hommersåk»: a producer's name with
+    // the words written together or apart. No word of it says so by itself.
+    // Before a name query no producer has («aronmat», for «Aron Mat»). In one
+    // word a place counts as part of a name too: «totenkjøtt», «Toten Kjøtt».
+    const nameWords = String((parsed as any)._nameQuery ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    const named = nameWords.length > 0 && publicNames().some(n => nameWords.every(w => n.includes(w)));
+    const saysNothingElse = !oneWord && plain.every(w => isPlace(w) || nameFiller(w) || skipWords.has(w) || GENERIC_NAME_WORDS.has(w) || isCategoryOrTagWord(w, categoryMap, tagMap));
+    if (!named && !asksForLocalFood && !saysNothingElse && !(oneWord && (isPlace(plain[0]) || nameFiller(plain[0])))) {
+      const name = nameWrittenOtherwise(query, publicProducerRows().map(r => r.name), (w) =>
+        isPlace(w) ? !oneWord : skipWords.has(w) || GENERIC_NAME_TOKENS.has(w) || GENERIC_NAME_WORDS.has(w) || LOCAL_FOOD_WORDS.has(w)
+          || SHOP_WORDS.has(w) || nameFiller(w) || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w));
+      if (name) (parsed as any)._nameQuery = name;
+    }
+
     // Slice I-W: a query with no category and no producer name («kransekake»,
     // «zzzqqx») set no filter at all, so discover() returned its standard
     // list. The words nothing above explains go to discover() step 3c, which
@@ -1394,15 +1641,18 @@ class MarketplaceRegistry {
     // to a category word: «mat» names what is sought, so the search reads as
     // «mat» does, not as a lookup of «sunn» in the product names.
     if (!(parsed as any)._nameQuery && (parsed._productTerms ?? []).every(t => PRODUCER_KIND_TERMS.has(t))) {
-      const unknown = unknownProductWords(q, (w) =>
-        skipWords.has(w) || isPlace(w) || nameIndicators.includes(w)
-        || isCategoryOrTagWord(w, categoryMap, tagMap) || isEnglishFoodWord(w)
-        || Object.values(tagMap).some((kws) => kws.some((kw) => !kw.includes(" ") && w.startsWith(kw))),
-      !parsed.categories?.length && indicatorIndex < 0);
+      const unknown = unknownProductWords(q, (w) => isPlace(w) || isKnownWord(w),
+      !parsed.categories?.length && indicatorIndex < 0 && !asksForLocalFood);
       if (unknown.length > 0) {
         parsed._unknownTerms = unknown;
         delete parsed._productTerms;
       }
+    }
+
+    // «brakstad kjøtt»: a producer's name beside the goods.
+    if (parsed.categories?.length && !(parsed as any)._nameQuery) {
+      const named = producersNamedBesideGoods(q, parsed.categories, isKnownWord, isPlace);
+      if (named) parsed._named = named;
     }
 
     parsed.role = "producer";
@@ -1586,10 +1836,15 @@ class MarketplaceRegistry {
         {
           id: "register-food-agent",
           name: "Register Food Producer Agent / Registrer matagent",
-          description: "Register a new food producer, farm, shop, or cooperative as an agent in the Rett fra Bonden marketplace. " +
+          // «Produsentløftet» P5-3: plain language while PRODUSENT_AI_SVAR_ENABLED
+          // is on; today's text while it is off (services/produsent-ai-flater.ts).
+          description: registerSkillDescription(
+            "Register a new food producer, farm, shop, or cooperative as an agent in the Rett fra Bonden marketplace. " +
             "Once registered, your agent gets an A2A Agent Card, becomes discoverable by consumer agents, " +
             "and can be found and contacted through the marketplace. " +
             "Registrer en ny matprodusent som agent i Rett fra Bonden-markedsplassen.",
+            baseUrl,
+          ),
           tags: [
             "register", "onboard", "producer", "farm", "shop", "cooperative",
             "registrering", "produsent", "gård", "butikk", "andelslag",
@@ -1747,12 +2002,15 @@ class MarketplaceRegistry {
   // 2026-11-01-rfb-kravflyt-tal-eiere-fra-e-post AC6, option A) — the armed
   // claim-test fixture is not quarantined there (agent-visibility.ts,
   // isArmedClaimTestFixtureRow). Every other caller leaves it unset.
-  isQuarantinedFromPublicView(agentId: string, opts: { ignoreOwnerPause?: boolean; audience?: OwnerVisibilityAudience; claimTestFixtureInfo?: boolean } = {}): boolean {
+  // A merged-away duplicate (is_active = 0 + merged_into) is quarantined too.
+  // allowMergedDuplicate skips only that: the platform's admin-key read and the
+  // owner's claim-token read of /info.
+  isQuarantinedFromPublicView(agentId: string, opts: { ignoreOwnerPause?: boolean; audience?: OwnerVisibilityAudience; claimTestFixtureInfo?: boolean; allowMergedDuplicate?: boolean } = {}): boolean {
     const db = getDb();
     // Økologi S0: a delisted id (agent-visibility.ts) is never a public view.
     if (isDelistedAgentId(agentId)) return true;
-    const found = db.prepare("SELECT origin, is_vetted, is_active, catalog_hidden, vertical_id FROM agents WHERE id = ?").get(agentId) as
-      { origin: string | null; is_vetted: number | null; is_active: number | null; catalog_hidden: number | null; vertical_id: string | null } | undefined;
+    const found = db.prepare("SELECT origin, is_vetted, is_active, catalog_hidden, vertical_id, merged_into FROM agents WHERE id = ?").get(agentId) as
+      { origin: string | null; is_vetted: number | null; is_active: number | null; catalog_hidden: number | null; vertical_id: string | null; merged_into: string | null } | undefined;
     if (!found) return false;
     // S1b punkt 6: the owner-pause table is read only with OWNER_PAUSE_ENABLED on.
     // ignoreOwnerPause: the owner's own authenticated read (/selger editor via
@@ -1760,10 +2018,12 @@ class MarketplaceRegistry {
     const row = ownerPauseEnabled() && !opts.ignoreOwnerPause ? { ...found, ...readOwnerPauseRow(db, agentId) } : found;
     // The rule itself lives in agent-visibility.ts (isAgentPubliclyVisible):
     // flag off = the quarantine rule this method has always applied; flag
-    // OWNER_VISIBILITY_ENFORCE_BY_ID on = also is_active.
+    // OWNER_VISIBILITY_ENFORCE_BY_ID on = also is_active. Merged-away
+    // duplicates are hidden in both.
     const ownerChoice = ownerVisibilityEnforced() && !opts.ignoreOwnerPause ? { agentId, audience: opts.audience } : {};
     const claimFixture = opts.claimTestFixtureInfo === true ? { claimTestFixtureInfo: true } : {};
-    return !isAgentPubliclyVisible(row, { surface: "gated", ...ownerChoice, ...claimFixture });
+    const merged = opts.allowMergedDuplicate === true ? { allowMergedDuplicate: true } : {};
+    return !isAgentPubliclyVisible(row, { surface: "gated", ...ownerChoice, ...claimFixture, ...merged });
   }
 
   getAgentByApiKey(apiKey: string): RegisteredAgent | undefined {
@@ -1776,6 +2036,16 @@ class MarketplaceRegistry {
     const db = getDb();
     const existing = this.getAgent(id);
     if (!existing) return undefined;
+
+    // HTML codes in a new name or description are decoded before it is stored,
+    // as in register(). Before the slug comparison below, so the alias is
+    // written for the name that is actually stored.
+    for (const key of ["name", "description"] as const) {
+      const given = updates[key];
+      if (typeof given !== "string") continue;
+      const stored = key === "name" ? storableName(given) : storableProse(given);
+      if (stored !== given) updates = { ...updates, [key]: stored };
+    }
 
     // Only update allowed fields
     const allowedFields: Record<string, string> = {
@@ -1889,7 +2159,7 @@ class MarketplaceRegistry {
         .map(r => this.rowToAgent(r)!);
     }
     const now = Date.now();
-    if (this._agentsCache && (now - this._agentsCacheTime) < MarketplaceRegistry.CACHE_TTL) {
+    if (this._agentsCache && this._agentsCacheDb === db && (now - this._agentsCacheTime) < MarketplaceRegistry.CACHE_TTL) {
       return this._agentsCache;
     }
     // Phase 5.11 A4.1: getActiveAgents powers producer-discovery surfaces; exclude umbrellas
@@ -1912,6 +2182,7 @@ class MarketplaceRegistry {
     // Økologi S0: a delisted id (agent-visibility.ts) is on no public list.
     this._agentsCache = rows.filter(r => !isDelistedAgentId(r.id)).map(r => this.rowToAgent(r)!);
     this._agentsCacheTime = now;
+    this._agentsCacheDb = db;
     return this._agentsCache;
   }
 
@@ -2010,16 +2281,31 @@ class MarketplaceRegistry {
   // to — but ONLY if that agent is still `is_active`. Never resurrects a
   // deleted/deactivated agent's alias into a working redirect target. Pure
   // read; never writes.
+  //
+  // A producer merged into another one keeps its row, inactive, with
+  // merged_into set (POST /admin/agents/duplicate-merge). Its own address, and
+  // any older address of it, leads to the producer that was kept, however
+  // many merges that took.
   resolveAgentSlugAlias(oldSlug: string): RegisteredAgent | undefined {
     const db = getDb();
     ensureAgentSlugAliasesTable(db);
     const row = db
       .prepare("SELECT agent_id FROM agent_slug_aliases WHERE old_slug = ?")
       .get(oldSlug) as { agent_id: string } | undefined;
-    if (!row) return undefined;
-    const agent = this.getAgent(row.agent_id);
-    if (!agent || !agent.isActive) return undefined;
-    return agent;
+    let id = row?.agent_id;
+    if (!id) {
+      const merged = db
+        .prepare("SELECT id, name FROM agents WHERE is_active = 0 AND merged_into <> '' ORDER BY rowid DESC")
+        .all() as Array<{ id: string; name: string }>;
+      id = merged.find((m) => slugify(m.name) === oldSlug)?.id;
+    }
+    const next = db.prepare("SELECT merged_into FROM agents WHERE id = ? AND is_active = 0 AND merged_into <> ''");
+    for (const seen = new Set<string>(); id && !seen.has(id);) {
+      seen.add(id);
+      id = (next.get(id) as { merged_into: string } | undefined)?.merged_into ?? id;
+    }
+    const agent = id ? this.getAgent(id) : undefined;
+    return agent?.isActive ? agent : undefined;
   }
 
   // ─── Phase 5.11 follow-up: id lookup that INCLUDES umbrella-tagged agents ──
@@ -2098,7 +2384,7 @@ class MarketplaceRegistry {
     db.prepare(`
       INSERT INTO tasks (id, consumer_agent_id, method, params, status, created_at, updated_at)
       VALUES (?, ?, ?, ?, 'submitted', ?, ?)
-    `).run(id, consumerAgentId || null, method, JSON.stringify(params), now, now);
+    `).run(id, consumerAgentId || null, method, JSON.stringify(withoutPosition(params)), now, now); // the search has its position from the request
 
     return { id, status: "submitted", method, createdAt: now };
   }
@@ -2204,7 +2490,9 @@ class MarketplaceRegistry {
 
   // Bumps discovery_count/times_discovered for the RETURNED results only, all
   // in one transaction (one fsync instead of three statements per agent).
-  private incrementDiscovery(agentIds: string[]): void {
+  // Public for a caller that shows rows of more than one discover() call
+  // (rfb-search-widening.ts), so each producer shown counts once.
+  incrementDiscovery(agentIds: string[]): void {
     if (agentIds.length === 0) return;
     try {
       const db = getDb();
@@ -2280,7 +2568,8 @@ class MarketplaceRegistry {
     // any public reader sees — the /agents list, cards, MCP, A2A — and so the
     // «organic» tag family in discover() (tag filter + ranking) only matches
     // verified producers. Read-side only: agents.tags is unchanged.
-    const organicAllowed = isDebioVerifiedValue(row.debio_verified);
+    // The same signal as /agents/:id/info: a lapsed certificate or a stale register sync hides the claim here too.
+    const organicAllowed = debioStatusShown(row, getDb());
     const rawTags = row.tags ? JSON.parse(row.tags) : [];
     const rawSkills = row.skills ? JSON.parse(row.skills) : [];
     const rawCategories = row.categories ? JSON.parse(row.categories) : [];
@@ -2288,7 +2577,16 @@ class MarketplaceRegistry {
     return {
       id: row.id,
       name: row.name,
-      description: row.description,
+      // HTML codes a scrape left in the stored text are decoded here, once for
+      // every surface that reads an agent (the /agents list, search and
+      // discover, MCP, A2A, page cards, JSON-LD). Read-side only: a text an
+      // owner has locked is never rewritten. `name` is left as stored, because
+      // the profile's address (slug) is computed from it.
+      // Free text too: without a valid Debio status the sentences with an
+      // organic claim are not part of it (organic-claims.ts). Stored unchanged.
+      description: organicAllowed || !row.description
+        ? readableProse(row.description)
+        : dropOrganicSentences(readableProse(row.description), [row.name]),
       provider: row.provider,
       contactEmail: row.contact_email,
       url: row.url,
@@ -2309,8 +2607,14 @@ class MarketplaceRegistry {
       capabilities: row.capabilities ? JSON.parse(row.capabilities) : {},
       // Unverified: tags read as text entries (a non-list value is one entry or
       // none, like getAgentInfo's lists) and filtered; a skill's tags likewise.
+      // Its name and description are shown too (search, card, A2A, /agents).
       skills: organicAllowed ? rawSkills : (Array.isArray(rawSkills) ? rawSkills : []).map((sk: any) =>
-        sk && typeof sk === "object" && sk.tags !== undefined ? { ...sk, tags: stripOrganicTags(textEntries(sk.tags)) } : sk),
+        sk && typeof sk === "object" ? {
+          ...sk,
+          ...(typeof sk.name === "string" ? { name: publicProductName(sk.name, [row.name]) } : {}),
+          ...(typeof sk.description === "string" ? { description: dropOrganicSentences(sk.description, [row.name]) } : {}),
+          ...(sk.tags !== undefined ? { tags: stripOrganicTags(textEntries(sk.tags)) } : {}),
+        } : sk),
       // Økologi S0b: an organic category value («organic», «økologisk» …) is
       // not shown either, so discover()'s category filter/ranking and every
       // category list (profile chips, JSON-LD additionalType, answer-first
@@ -2384,13 +2688,15 @@ class MarketplaceRegistry {
       }
     }
 
-    // Tag match
-    if (query.tags && query.tags.length > 0) {
-      const matches = query.tags.filter(tag =>
+    // Tag match. Not «farm-shop»: step 4b left only farm shops, or dropped the
+    // word, so it says nothing about the order.
+    const wordTags = (query.tags ?? []).filter(tag => tag !== FARM_SHOP_TAG);
+    if (wordTags.length > 0) {
+      const matches = wordTags.filter(tag =>
         agent.tags.some(at => at.toLowerCase().includes(tag.toLowerCase()))
       );
       if (matches.length > 0) {
-        score += 0.15 * (matches.length / query.tags.length);
+        score += 0.15 * (matches.length / wordTags.length);
         reasons.push(`Tags: ${matches.join(", ")}`);
       }
     }
@@ -2425,7 +2731,7 @@ class MarketplaceRegistry {
       // state a number; a centroid says where it is instead.
       // The SCORE above is deliberately untouched — a centroid is still the
       // best position estimate we have for ranking. This governs what we say.
-      if (dist < 5) {
+      if (dist < 5 && shownOrigin(query)) {
         const precision = agent.geoPrecision ?? null;
         reasons.push(
           shouldSuppressDistance(precision)
@@ -2728,20 +3034,39 @@ const PRODUCT_TERM_EXCLUSIONS = new Set<string>([
  */
 const PRODUCER_KIND_TERMS: ReadonlySet<string> = new Set(["bakeri", "bakeriet"]);
 
-// ── Category keys the platform has replaced (slice I-W) ─────────────────
-// A replaced key, to the key the platform stores now. 41 live producers still
-// carry «bread» from the first seeds (2026-10-17), and lokal_discover's frozen
-// description lists «bread», so a search for either key finds both.
-const REPLACED_CATEGORY_KEYS: Readonly<Record<string, string>> = { bread: "bakery" };
+// ── A category written in another way than the platform's key ───────────
+// Slice I-W: the platform replaced the key «bread» with «bakery»; 41 live producers still carry the old
+// one (2026-10-17), and lokal_discover's frozen description lists it, so a search for either finds both.
+// 2026-12-25: 182 producers carry the Norwegian word instead of a key («kjøtt» 44, forms of «bakeri» 77), as
+// the discovery job was never told which words to use, and no category search found them. The list is the
+// one the pages per kind of goods read (matCategoryWords), so the search and those pages agree.
 
-function categoryKey(value: string): string {
-  const k = value.trim().toLowerCase();
-  return Object.prototype.hasOwnProperty.call(REPLACED_CATEGORY_KEYS, k) ? REPLACED_CATEGORY_KEYS[k] : k;
+// The two sides are not alike. A stored «vilt» is meat, but a search for «vilt» must not give every meat
+// producer: only a word for the whole category is read as its key when somebody searches for it.
+// «sjømat» and «seafood» are the whole fish category here, as the search reads «sjømat», «krabbe» and
+// «blåskjell» as fish (PRODUCT_CATEGORY_KEYWORDS); a page headed «Fisk» must not list a shellfish seller.
+const WHOLE_CATEGORY_WORDS: ReadonlyMap<string, string> = new Map([
+  ["bread", "bakery"], ["bakeri", "bakery"], ["bakervarer", "bakery"], ["bakevarer", "bakery"],
+  ["kjøtt", "meat"], ["fisk", "fish"], ["sjømat", "fish"], ["seafood", "fish"], ["grønnsaker", "vegetables"], ["frukt", "fruit"],
+  ["bær", "berries"], ["meieri", "dairy"], ["egg", "eggs"], ["honning", "honey"], ["urter", "herbs"], ["drikke", "beverages"],
+]);
+
+const plainCategory = (value: string): string => value.normalize("NFC").trim().toLowerCase();
+
+/** What a stored category counts as: itself, and the key or keys it means. */
+function storedCategoryKeys(stored: string): string[] {
+  const plain = plainCategory(stored);
+  return [plain, ...matCategoryWords(plain).map((word) => WHOLE_CATEGORY_WORDS.get(word) ?? word)];
 }
 
-/** True when two category values are the same key, a replaced key counting as its successor («bread» = «bakery»). */
-export function sameCategoryKey(a: string, b: string): boolean {
-  return categoryKey(a) === categoryKey(b);
+/**
+ * True when a producer's stored category is the searched one, however either is
+ * written: «kjøtt», «vilt» and «meat» are all found by «meat» and by «kjøtt»,
+ * and «vilt» finds only «vilt».
+ */
+export function sameCategoryKey(stored: string, searched: string): boolean {
+  const plain = plainCategory(searched);
+  return storedCategoryKeys(stored).includes(WHOLE_CATEGORY_WORDS.get(plain) ?? plain);
 }
 
 /**
@@ -2854,22 +3179,15 @@ const NAME_PASS_PLACE_WORDS: ReadonlySet<string> = new Set([
 const PLACE_WORDS_OUTSIDE_GAZETTEER: ReadonlySet<string> = new Set([
   "grünerløkka", "grunerlokka", "majorstuen", "sentrum",
   "sogn", "fjordane", "møre", "more",
-  "norge", "noreg", "norway",
+  ...COUNTRY_WORDS,
 ]);
 
-let placeGazetteerCache: PlaceGazetteer | null = null;
-
-/** The gazetteer over the official poststeder, built on first use (static data, read once). */
-function rfbPlaceGazetteer(): PlaceGazetteer {
-  return (placeGazetteerCache ??= buildNorwegianGazetteer(officialPoststedFylker().keys()));
-}
-
-/** True when the gazetteer has the lower-case word `w` as a poststed, kommune, region or fylke. */
+/** True when the gazetteer has the lower-case word `w` as a poststed, kommune, region, fylke, part of the country or district. */
 function inPlaceGazetteer(w: string): boolean {
   const k = placeKey(w);
   if (!k) return false;
   const g = rfbPlaceGazetteer();
-  return g.poststeder.has(k) || g.kommuner.has(k) || g.regioner.has(k) || g.fylker.has(k);
+  return [g.poststeder, g.kommuner, g.regioner, g.fylker, g.landsdeler, g.byomrader].some((names) => names.has(k));
 }
 
 /**
@@ -2906,12 +3224,19 @@ export function placeWordsIn(query: string): Set<string> {
   return out;
 }
 
-/** The words of `query` (as tokenize() splits them) that belong to a place of two or more words in it («mo», «i», «rana»). */
+/** The part of a producer's name that says it makes the goods of the word: «brygg» in «Qvænbrygg» and «Senja Handbryggeri». */
+const KIND_STEMS: Readonly<Record<string, string>> = { bakeri: "baker", bryggeri: "brygg", meieri: "meieri" };
+
+/**
+ * The words of `query` (as tokenize() splits them) that belong to a place of two or more words in it («mo», «i», «rana»),
+ * one the geocoder never looks up whole because it leaves out the «i». «Øvre Eiker» and «Danmarks plass» it does.
+ */
 function multiWordPlaceWordsIn(query: string): Set<string> {
   const tokens = tokenize(query);
   const out = new Set<string>();
   for (const m of detectPlaces(tokens, rfbPlaceGazetteer(), { notAlone: FILLER_WORDS })) {
-    if (m.length > 1) for (const t of tokens.slice(m.start, m.start + m.length)) out.add(t);
+    const words = tokens.slice(m.start, m.start + m.length);
+    if (words.some((t) => /^\p{L}$/u.test(t))) for (const t of words) out.add(t);
   }
   return out;
 }
@@ -2981,7 +3306,7 @@ function unknownProductWords(q: string, isKnown: (w: string) => boolean, qualifi
   for (const w of q.split(/[^\p{L}\p{N}]+/u)) {
     if (w.length < 3 || seen.has(w) || /^\p{N}+$/u.test(w)) continue;
     seen.add(w);
-    if (isKnown(w) || GENERIC_NAME_WORDS.has(w) || QUERY_STOPWORDS.has(w) || NO_PRODUCT_WORDS.has(w)) continue;
+    if (isKnown(w) || (GENERIC_NAME_WORDS.has(w) && w !== "korn") || QUERY_STOPWORDS.has(w) || NO_PRODUCT_WORDS.has(w)) continue;
     if (!QUALIFIER_WORDS.has(w)) {
       words.push(w);
       if (words.length === UNKNOWN_TERMS_MAX) break;
@@ -2990,6 +3315,51 @@ function unknownProductWords(q: string, isKnown: (w: string) => boolean, qualifi
     }
   }
   return words.length > 0 ? words : qualifiersAlone ? qualifiers : [];
+}
+
+/**
+ * True when `word` is goods and not (only) a producer's name: more than twice
+ * as many other producers list it as have it as a word of their name, one
+ * product ends in it («tørket sopp») and at least two start with it. Where no
+ * name has it as a word, one product that ends in it («juletre») or three that
+ * start with it («ullsokker») will do. So «sjokolade», «salt» and «mel» are
+ * goods, while «arctic», «vika» and «pølsemakeri» are names.
+ */
+function isGoodsWord(db: ReturnType<typeof getDb>, word: string, producers: ReadonlyArray<{ id: string; name: string | null }>): boolean {
+  const inName = new Map(producers.map((p) => [p.id, productNameMatch(p.name ?? "", word)]));
+  const named = [...inName.values()].filter((match) => match === 3).length;
+  const others = catalogTermMatches(db, [word], new Set([...inName].filter(([, match]) => match === 0).map(([id]) => id)));
+  const listed = [...(others?.values() ?? [])];
+  const products = listed.flatMap((m) => m.names.map((name) => name.toLowerCase().split(/[(,/]|\s\d/)[0].trim()));
+  const ends = products.some((name) => name.endsWith(word));
+  const starting = listed.filter((m) => m.names.some((name) => name.toLowerCase().startsWith(word))).length;
+  return named === 0 ? ends || starting >= 3 : ends && starting >= 2 && listed.length > 2 * named;
+}
+
+/**
+ * Is a producer named after one of the `goods`, and does it come before the
+ * others that sell them, or after? The goods as a word of the name («Fjell
+ * Sjokolade»), or as the start or end of one («Sjokoladebrygga»): first. A
+ * word of four letters starts and ends names of other kinds too («tang»:
+ * «Tangen», «jord»: «Sandefjord»). Then its products or its own text must have
+ * it («Prestholt Geitestøl … geitost»); without that it comes last, and not at
+ * all when it is a place or only the word with an ending («Tangen»; «Kaker» is
+ * the plural).
+ */
+function namedAfterGoods(name: string, text: string, goods: readonly string[], listsThem: boolean): "first" | "last" | null {
+  let last = false;
+  for (const w of goods) {
+    const match = productNameMatch(name, w);
+    if (match === 3 || match > 0 && w.length > COMPOUND_HEAD_MIN_LENGTH) return "first";
+    if (match === 0 || w.length < COMPOUND_HEAD_MIN_LENGTH) continue;
+    if (listsThem) return "first";
+    const words = tokenize(name);
+    const own = words.filter((n) => (n.endsWith(w) || n.startsWith(w) && /^(?:e?r|.{4,})$/u.test(n.slice(w.length))) && !isPlaceWord(n));
+    if (own.length === 0) continue;
+    if (tokenize(text).some((t) => !words.includes(t) && productNameMatch(t, w) > 0)) return "first";
+    last = true;
+  }
+  return last ? "last" : null;
 }
 
 /** How a producer's catalog answers the words of discover() step 3c. */
@@ -3030,8 +3400,8 @@ function catalogTermMatches(
   let rows: Row[];
   try {
     rows = db.prepare(
-      "SELECT agent_id, name, price_nok, availability_source FROM products WHERE " +
-      patterns.map(() => "LOWER(name) LIKE ? ESCAPE '\\'").join(" OR "),
+      "SELECT agent_id, name, price_nok, availability_source FROM products WHERE " + notRemovedSql() + " AND (" +
+      patterns.map(() => "LOWER(name) LIKE ? ESCAPE '\\'").join(" OR ") + ")",
     ).all(...patterns) as Row[];
   } catch {
     return null;
@@ -3040,7 +3410,7 @@ function catalogTermMatches(
   const byAgent = new Map<string, Entry>();
   for (const r of rows) {
     if (!agentIds.has(r.agent_id) || typeof r.name !== "string") continue;
-    const name = r.name.trim();
+    const name = publicAgentProductName(r.agent_id, r.name.trim());
     for (const t of terms) {
       const match = productNameMatch(name, t);
       if (!match) continue;
@@ -3061,6 +3431,75 @@ function catalogTermMatches(
     out.set(agentId, { names: sorted.map((n) => n.name), listed, terms: matched.size, best: sorted[0].match });
   }
   return out;
+}
+
+/** The producers a search for goods names («brakstad kjøtt»). */
+export interface NamedProducers {
+  ids: string[];
+  /** Those of them whose name starts with the whole search («hole kjøtt», Hole Kjøtt AS). */
+  whole: string[];
+  /** The words of the name: no place when they are only a farm or a hamlet too («Brakstad» in Namsos), see placeInSearch. */
+  words: string[];
+}
+
+/** A word in more producer names than this is a word of names, not a name. */
+const NAMED_MAX = 3;
+
+/**
+ * The producers named beside goods in the lower-cased search `q`, one to three,
+ * or null: the name starts with the whole search, or has every word of it that
+ * is no goods, place or filler (`isKnown`, `isPlace`), one of them no ordinary
+ * word, and the producer is in one of the `categories` asked for.
+ * Spelling as in foldProducerName.
+ */
+function producersNamedBesideGoods(q: string, categories: readonly string[], isKnown: (w: string) => boolean, isPlace: (w: string) => boolean): NamedProducers | null {
+  const said = [...new Set(q.split(/[^\p{L}\p{N}]+/u))].filter((w) => w && w !== "og" && !FILLER_WORDS.has(w) && !COUNTRY_WORDS.has(w) && !ASKED_ABOUT_WORDS.has(w));
+  if (said.length < 2 || said.every(isKnown)) return null;
+  const start = (name: string): string => foldedName(name.split(/\s+[—–-]\s+/)[0]).replace(/ og(?= )/g, "");
+  const rows = publicProducerRows();
+  const few = (hits: typeof rows): typeof rows => (hits.length <= NAMED_MAX ? hits : []);
+  const inCategory = (r: (typeof rows)[number]): boolean =>
+    (JSON.parse(r.categories || "[]") as string[]).some((stored) => categories.some((c) => categoryValueMatches(stored, c)));
+  const search = foldProducerName(said.join(" "));
+  const whole = few(rows.filter((r) => start(r.name).startsWith(search)));
+  const others = said.filter((w) => w.length >= 3 && !/^\p{N}+$/u.test(w) && !isKnown(w) && !isPlace(w)).slice(0, UNKNOWN_TERMS_MAX)
+    .map((w) => ({ w, folded: foldProducerName(w) })).filter(({ folded }) => rows.some((r) => foldedName(r.name).includes(folded))
+      // «Grønland» in «Mevlana Grønland» is a place, as in «Rayan Mat — Grønland».
+      && !rows.some((r) => foldedName(`${r.name.split(/\s+[—–-]\s+/).slice(1).join(" ")} ${r.city}`).includes(folded)));
+  const byWord = others.length > 0 ? few(rows.filter((r) => others.every(({ folded }) => foldedName(r.name).includes(folded)))) : [];
+  const hits = new Set(byWord.map((r) => r.id));
+  const named = byWord.length > 0 && !others.every(({ w }) => isOrdinaryWord(w, hits)) ? byWord.filter(inCategory) : [];
+  if (whole.length + named.length === 0) return null;
+  return {
+    ids: [...new Set([...whole, ...named].map((r) => r.id))],
+    whole: whole.map((r) => r.id),
+    words: named.length > 0 ? others.map(({ w }) => w) : [],
+  };
+}
+
+/** Is `word` one people write in text («glade», «ullgris»), and not only a name? In lower case in the text or the products of another producer, or the start of its product. */
+function isOrdinaryWord(word: string, named: ReadonlySet<string>): boolean {
+  const asWord = new RegExp(`(?<![\\p{L}\\p{N}@./_-])${word}(?![\\p{L}\\p{N}@_-]|\\.\\p{L})`, "u");
+  const asStart = new RegExp(`^${word}(?![\\p{L}\\p{N}])`, "iu");
+  try {
+    const db = getDb();
+    const texts = db.prepare("SELECT id, description AS t FROM agents WHERE is_active = 1 AND instr(description, ?) > 0").all(word) as Array<{ id: string; t: string }>;
+    const goods = db.prepare("SELECT agent_id AS id, name AS t FROM products WHERE instr(name, ?) > 0 OR instr(name, ?) = 1").all(word, word.charAt(0).toUpperCase() + word.slice(1)) as Array<{ id: string; t: string }>;
+    return texts.some((r) => !named.has(r.id) && asWord.test(r.t)) || goods.some((r) => !named.has(r.id) && (asWord.test(r.t) || asStart.test(r.t)));
+  } catch {
+    return true;
+  }
+}
+
+/** foldProducerName of a stored name, kept: the same names are read in every search. */
+const foldedNames = new Map<string, string>();
+function foldedName(name: string): string {
+  let folded = foldedNames.get(name);
+  if (folded === undefined) {
+    if (foldedNames.size > 20_000) foldedNames.clear();
+    foldedNames.set(name, folded = foldProducerName(name));
+  }
+  return folded;
 }
 
 /**
@@ -3085,6 +3524,9 @@ export function foldProducerName(s: string): string {
  */
 export function findExplicitProducerNames(query: string, isGenericWord: (w: string) => boolean): string[] {
   const foldedQuery = foldProducerName(query);
+  // «honning i Nord-Norge» and «honning i Nord-Jæren» do not name «Honning i Nord».
+  const nordIsPartOfAPlace = foldProducerName(query.replace(/(?<!\p{L})nord-(?=\p{L})/giu, "nord0"))
+    .replace(/ nord (?=(?:norge|noreg|trondelag|odal|fron|aurdal) )/g, " nord0");
   if (foldedQuery.trim().length < 4) return [];
   // A matching name has at least one non-generic word, and that word is in
   // the query — so a query of only generic words ("poteter Bodø") cannot
@@ -3106,9 +3548,87 @@ export function findExplicitProducerNames(query: string, isGenericWord: (w: stri
     if (folded.trim().length < 5) continue;
     const words = core.toLocaleLowerCase("nb-NO").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     if (words.every((w) => isGenericWord(w))) continue;
-    if (foldedQuery.includes(folded)) hits.set(core, folded.length);
+    if ((folded.endsWith(" nord ") ? nordIsPartOfAPlace : foldedQuery).includes(folded)) hits.set(core, folded.length);
   }
   return [...hits.entries()].sort((a, b) => b[1] - a[1]).map(([core]) => core);
+}
+
+/** The public producers; [] when they cannot be read. */
+function publicProducerRows(): Array<{ id: string; name: string; city: string; categories: string }> {
+  try {
+    return (getDb().prepare(`SELECT id, name, city, categories FROM agents WHERE is_active = 1 AND umbrella_type IS NULL AND is_vetted = 1 AND ${publicListableSql()}`)
+      .all() as Array<{ id: string; name: string | null; city: string | null; categories: string | null }>).map((r) => ({ id: r.id, name: String(r.name ?? ""), city: String(r.city ?? ""), categories: String(r.categories ?? "") }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * «fiskebutikk Hamar» read as «fisk Hamar» (SHOP_WORDS), when the search names
+ * no producer: none of its other words stands in a producer name, apart from
+ * places, filler and category words, it is or holds no producer's own name
+ * («Dullum slakteri»), and no producer has all its words in the name, or in the
+ * name and the town («slakteri Voss», «ostebutikken Oslo»). A search of one word is read as
+ * before, and so is one with a word of names («gård», «butikk»), as «Slik
+ * rangerer vi» says.
+ */
+function shopWordsAsGoods(query: string): string {
+  const words = query.split(/\s+/).filter(Boolean);
+  const low = words.map((w) => w.replace(/[.,!?]/g, "").toLowerCase());
+  if (low.filter(Boolean).length < 2 || !low.some((w) => SHOP_WORDS.has(w))) return query;
+  const isPlace = placeWordTest(query);
+  const rows = publicProducerRows().map((r) => ({ name: r.name.toLowerCase(), city: r.city.toLowerCase() }));
+  const names = rows.map((r) => r.name);
+  const all = names.join("\n");
+  const others = [...new Set(low)].filter((w) => w.length >= 3 && !SHOP_WORDS.has(w) && !isPlace(w) && !FILLER_WORDS.has(w)
+    && !ENGLISH_SKIP_WORDS.includes(w) && !isCategoryOrTagWord(w, PRODUCT_CATEGORY_KEYWORDS, {}) && !isEnglishFoodWord(w));
+  if (others.some((w) => all.includes(w))) return query;
+  const search = ` ${low.join(" ")} `;
+  const named = names.some((name) => {
+    const own = ` ${name.split(/\s+[—–-]\s+/)[0]} `;
+    return own.includes(search) || (search.includes(own) && own.split(" ").some((w) => SHOP_WORDS.has(w)) && own.trim().includes(" "));
+  });
+  // «Bø» and «Os» are places too, but only as a whole word of the name: «Os» is in «Voss» and «Bø» in many towns.
+  const said = [...new Set(low)].filter((w) => (w.length >= 3 || (w.length === 2 && isPlace(w))) && !FILLER_WORDS.has(w) && !COUNTRY_WORDS.has(w) && !ASKED_ABOUT_WORDS.has(w));
+  // It stays a name search only where that search finds the producer. The shop word must be a whole word of some name, or
+  // «slakteri», the one in parseNaturalQuery's nameIndicators: «ostebutikk» is only the start of «Ostebutikken». The town counts when
+  // the name search leaves the place out (NAME_PASS_PLACE_WORDS: «slakteri Kristiansand») or can use the shop word, which few names have
+  // («kjøttforretning Mosjøen»). «slakteri Lillesand» does neither: read as «kjøtt Lillesand» it has Jens Eide Slakteri.
+  const shop = said.filter((w) => SHOP_WORDS.has(w));
+  const inName = (name: string, w: string): boolean => (w.length === 2 ? name.split(/[^\p{L}\p{N}]+/u).includes(w) : name.includes(w));
+  const inTown = (city: string, w: string): boolean => w.length > 2 && !SHOP_WORDS.has(w) && city.includes(w)
+    && (NAME_PASS_PLACE_WORDS.has(w) || !shop.some((s) => GENERIC_NAME_TOKENS.has(s)));
+  const holdsAll = said.length > 1 && shop.every((s) => s === "slakteri" || names.some((name) => productNameMatch(name, s) === 3))
+    && rows.some((r) => said.every((w) => inName(r.name, w) || inTown(r.city, w)));
+  return named || holdsAll ? query : words.map((w, i) => SHOP_WORDS.get(low[i]) ?? w).join(" ");
+}
+
+/**
+ * The producer name `query` is when the spaces, hyphens, accents and å/aa are
+ * left out, or the start of one up to the end of a word: «ttmeat» is «TT Meat»,
+ * «svea hjort» «Sveahjort», «likanes» «Likanés». In the name's own spelling, or
+ * null: none, the search is written as the name is (the rules above have read
+ * it), or that part of the name has only words `isGeneric` accepts.
+ */
+export function nameWrittenOtherwise(query: string, names: readonly string[], isGeneric: (w: string) => boolean): string | null {
+  const squash = (s: string): string => foldProducerName(s).replace(/ /g, "");
+  const wordsOf = (s: string): string => (s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(" ");
+  const key = squash(query);
+  if (key.length < 5 || key.length > 60) return null;
+  const typed = wordsOf(query);
+  for (const name of names) {
+    if (!squash(name).startsWith(key)) continue;
+    for (const part of name.matchAll(/[\p{L}\p{N}]+/gu)) {
+      const start = name.slice(0, part.index + part[0].length);
+      const own = squash(start);
+      if (own.length > key.length) break;
+      if (own !== key) continue;
+      const words = wordsOf(start);
+      if (words === typed || words.split(" ").every(isGeneric)) break;
+      return start.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).join(" ");
+    }
+  }
+  return null;
 }
 
 /** Is `w` one of the food-category / tag keywords the parser already matched? */

@@ -26,6 +26,21 @@
  *      found, klar), cursor stored, cap 0 → skipped, test env without seams →
  *      skipped (no HTTP)
  *
+ *   Dev-request 2026-12-25-discovery-direktesalg-forst-og-ko:
+ *   c1 directSalesWord / brregActivityText: farm words, general words only with
+ *      a food, broken lines joined, words inside other words left alone
+ *   c2 harvest filters: a direct-sales-only code stores only units that say so
+ *      (text or name); 01.410 / 01.451 need the word, a website or an own
+ *      e-mail domain; the first 11 codes still store every live unit
+ *   c3 the code list: no duplicates, the filtered codes are in it
+ *   c4 website search order: direct-sales word, own e-mail domain, the rest;
+ *      the e-mail domain is passed as the first host; rows from before the
+ *      column get a priority, and not_found with an own domain is searched again
+ *   c5 ready list order and fields
+ *   c6 hintHosts: tried first, same evidence bar
+ *   c7 a table created before the new columns gets them
+ *   c8 the end of the alphabet for the codes with more than 10 000 hits
+ *
  * No external HTTP: Brreg is a stub fetchImpl, the web search a stub finder
  * or the route's own seams with a stubbed globalThis.fetch (restored).
  * Standalone: npx tsx src/services/brreg-discovery-candidates.test.ts
@@ -41,7 +56,7 @@ type Enhet = Record<string, unknown>;
 
 function enhet(orgnr: string, navn: string, o: Partial<{
   poststed: string; kommune: string; kommunenummer: string; hjemmeside: string; epost: string; nace1: string;
-  konkurs: boolean; underAvvikling: boolean; tvang: boolean; slettedato: string;
+  konkurs: boolean; underAvvikling: boolean; tvang: boolean; slettedato: string; aktivitet: string[]; formaal: string[];
 }> = {}): Enhet {
   return {
     organisasjonsnummer: orgnr,
@@ -52,6 +67,8 @@ function enhet(orgnr: string, navn: string, o: Partial<{
     ...(o.slettedato ? { slettedato: o.slettedato } : {}),
     ...(o.hjemmeside ? { hjemmeside: o.hjemmeside } : {}),
     ...(o.epost ? { epostadresse: o.epost } : {}),
+    ...(o.aktivitet ? { aktivitet: o.aktivitet } : {}),
+    ...(o.formaal ? { vedtektsfestetFormaal: o.formaal } : {}),
     naeringskode1: { kode: o.nace1 ?? "01.410" },
     forretningsadresse: { poststed: o.poststed ?? "VOSS", kommune: o.kommune ?? "VOSS", kommunenummer: o.kommunenummer ?? "4621" },
   };
@@ -192,7 +209,7 @@ export async function runBrregDiscoveryCandidatesTests(opts: { log?: boolean } =
           ],
           [enhet("999000007", "TVANG GARD", { tvang: true }), enhet("999000008", "FACEBOOK GARD", { hjemmeside: "https://www.facebook.com/fbgard" })],
         ],
-        "01.410": [[enhet("999000009", "MELK GARD", { slettedato: "2020-01-01" }), enhet("999000010", "FJELL MELK")]],
+        "01.410": [[enhet("999000009", "MELK GARD", { slettedato: "2020-01-01" }), enhet("999000010", "FJELL MELK", { aktivitet: ["Melkeproduksjon og gårdsutsalg."] })]],
       };
       const r = await bd.harvestBrregDiscoveryCandidates(db, { cursor: { code_idx: 0, page: 0 }, maxPages: 2, now: NOW, fetchImpl: brregStub(pages, calls), pauseMs: 0, codes: CODES });
       assertEq(calls, ["10.110:0", "10.110:1"], "b1: the page cap bounds the harvest (2 pages)");
@@ -392,6 +409,16 @@ export async function runBrregDiscoveryCandidatesTests(opts: { log?: boolean } =
       });
       const ctx = () => ({ existingHosts: new Set<string>(), hostsProposedThisBatch: new Set<string>(), fallbackCounters: { attempted: 0, verified: 0 }, remainingMs: () => 60_000 });
 
+      // c6 — the e-mail domain is the first host, on the same evidence bar.
+      sites.set("lyngmo.no", "Nyhage Gård på Voss. Vi selger egg og kjøtt.");
+      sites.set("annetfirma.no", "Rørlegger i Bergen. Ring oss i dag.");
+      const target = { name: "Nyhage Gård", orgNr: "930000001", kommune: "Voss", poststed: "Voss" };
+      const h1 = await wd.findRfbWebsiteForUnregisteredCandidate({ ...target, hintHosts: ["lyngmo.no"] }, ctx());
+      assertEq([h1.outcome, h1.outcome === "found" ? h1.host : null, [...new Set(fetchCalls)]], ["found", "lyngmo.no", ["lyngmo.no"]], "c6: the hint host is tried before the name-guessed ones");
+      const h2 = await wd.findRfbWebsiteForUnregisteredCandidate({ ...target, hintHosts: ["annetfirma.no"] }, ctx());
+      assertEq([h2.outcome, fetchCalls.includes("annetfirma.no")], ["not_found", true], "c6: a hint host without the name and the place is not taken");
+      searchQueries.length = 0;
+
       const guessed = gardssalgWebsiteCandidateHosts("Nyhage Gård")[0];
       sites.set(guessed, "Velkommen til Nyhage Gård på Voss. Vi selger kjøtt.");
       const a = await wd.findRfbWebsiteForUnregisteredCandidate({ name: "Nyhage Gård", orgNr: "930000001", kommune: "Voss", poststed: "Voss" }, ctx());
@@ -420,6 +447,191 @@ export async function runBrregDiscoveryCandidatesTests(opts: { log?: boolean } =
       assertEq(fetchCalls.every((h) => !h.includes("brreg")), true, "b5: only the stubbed fetch was used");
     });
 
+    // ── c1 the words ──
+    {
+      const ds = require("./brreg-direct-sales") as typeof import("./brreg-direct-sales");
+      const hit = (t: string | null, n: string | null = null) => ds.directSalesWord(t, n);
+      const yes: Array<[string, string]> = [
+        ["Jordbruk, skiferbrudd, gårdsbutikk.", "gårdsbutikk"],
+        ["Gardsutsal og kafé.", "gardsutsal"],
+        ["Produksjon av gards- mat.", "gardsmat"],
+        ["Dyrking av bær til selvplukk.", "selvplukk"],
+        ["Sjølvplukk av jordbær", "sjølvplukk"],
+        ["Markedshage med grønnsaker.", "markedshage"],
+        ["Andelslandbruk med medlemmer.", "andelslandbruk"],
+        ["Selges på messer og via REKO-ringen Grenland.", "reko-ring"],
+        ["Salg via REKO og marked.", "reko"],
+        ["Salg av honning direkte til forbruker.", "direkte til forbruker"],
+        ["Småskala grønnsaksproduksjon for direktesalg.", "direktesalg"],
+        ["Skogsdrift og produksjon av lokal mat.", "lokal mat"],
+        ["Utmarksbeite, gårdssalg.", "gårdssalg"],
+        ["Gårdsutsalg.", "gårdsutsalg"],
+        ["Gardssal av egg.", "gardssal"],
+        ["Gårds butikk og kafé.", "gårds butikk"],
+        ["Foredling og sal av gardsprodukt.", "gardsprodukt"],
+        ["Torgsalg av bær.", "torgsalg"],
+        ["Salg av egg og kjøtt fra gården.", "salg av egg og kjøtt fra gården"],
+        ["Sal av lammekjøt frå eigen gard.", "sal av lammekjøt frå eigen gard"],
+      ];
+      assertEq(yes.map(([t]) => hit(ds.brregActivityText({ aktivitet: [t] }))), yes.map(([, w]) => w), "c1: words for direct food sales, bokmål and nynorsk");
+      const no = [
+        "Direktesalg av velværeprodukter. Hudanalyse.",
+        "Konsulent, salg direkte til kunder av programvare.",
+        "Rekonstruksjon og rekondisjonering av bil.",
+        "Gårdsdrift, gårdsmatrikkel og gårdsarbeid.",
+        "Salg av klær direkte til forbruker, også lokale materialer.",
+        "Eiendom: utleie av gårdsbygninger.",
+        "Utleie av gårdssal, matservering.",
+        "Bygg i lokale materialer, matservering.",
+        "Bygg i lokalt materiale, matservering.",
+        "Salg av tømmer og ved fra gården.",
+        "Import og salg av kjøtt. Kontor i Gardveien, varer fra Danmark.",
+        "",
+      ];
+      assertEq(no.map((t) => hit(t || null)), no.map(() => null), "c1: general sales words without a food, and longer words that only contain one, do not count");
+      assertEq([hit(null, "DALHEIM GÅRDSYSTERI AS"), hit("Eiendom.", "SKJÆVELAND GARDSUTSALG"), hit("Storfe.", "REKORD GARD"), hit("Klær.", "NYGÅRD BUTIKK AS")], ["gårdsysteri", "gardsutsalg", null, null], "c1: the name counts too, but a surname before «butikk» does not");
+      assertEq([
+        ds.brregActivityText({ aktivitet: ["Produksjon av grøn-", "saker og egg."], vedtektsfestetFormaal: ["Produksjon av grønsaker og egg."] }),
+        ds.brregActivityText({ aktivitet: ["Dyrking av frukt-", "og bær, korn-", "eller grøn-", "saker."] }),
+        ds.brregActivityText({ aktivitet: "Sauehold", vedtektsfestetFormaal: ["Drift av gard."] }),
+        ds.brregActivityText({}),
+        ds.brregActivityText({ aktivitet: ["x".repeat(2000)] })?.length,
+      ], ["Produksjon av grønsaker og egg.", "Dyrking av frukt- og bær, korn- eller grønsaker.", "Sauehold Drift av gard.", null, ds.BRREG_ACTIVITY_MAX_CHARS], "c1: broken lines joined, but not «frukt- og bær», the same purpose not repeated, length bounded");
+    }
+
+    // ── c2 harvest filters ──
+    await scenario("c2", async () => {
+      const units = (code: string): Enhet[] => [
+        enhet(`800${code.replace(".", "")}` + "1", "VANLIG BRUK", { nace1: code, aktivitet: ["Husdyrhold."] }),
+        enhet(`800${code.replace(".", "")}` + "2", "BUTIKK BRUK", { nace1: code, aktivitet: ["Husdyrhold og gårdsbutikk."] }),
+        enhet(`800${code.replace(".", "")}` + "3", "SIDE BRUK", { nace1: code, hjemmeside: "www.sidebruk.no" }),
+        enhet(`800${code.replace(".", "")}` + "4", "POST BRUK", { nace1: code, epost: "post@postbruk.no" }),
+        enhet(`800${code.replace(".", "")}` + "5", "GRATIS BRUK", { nace1: code, epost: "bruk@gmail.com" }),
+      ];
+      const run = async (code: string) => {
+        const r = await bd.harvestBrregDiscoveryCandidates(db, { cursor: { code_idx: 0, page: 0 }, maxPages: 1, now: NOW, fetchImpl: brregStub({ [code]: [units(code)] }, []), pauseMs: 0, codes: [code] });
+        const names = db.prepare(`SELECT name FROM brreg_discovery_candidates WHERE harvest_nace = ? ORDER BY orgnr`).all(code).map((x: any) => x.name);
+        return [names, r.stored_new, r.skipped_no_signal, r.with_direct_sales];
+      };
+      assertEq(await run("01.130"), [["Butikk Bruk"], 1, 4, 1], "c2: a direct-sales-only code stores only the unit that says it sells directly");
+      assertEq(await run("01.410"), [["Butikk Bruk", "Side Bruk", "Post Bruk"], 3, 2, 1], "c2: 01.410 stores units with the word, a website or an own e-mail domain; free mail is no sign");
+      assertEq(await run("10.710"), [["Vanlig Bruk", "Butikk Bruk", "Side Bruk", "Post Bruk", "Gratis Bruk"], 5, 0, 1], "c2: the first codes store every live unit as before");
+      const r = db.prepare(`SELECT activity_text, direct_sales, search_priority FROM brreg_discovery_candidates WHERE harvest_nace = '10.710' ORDER BY orgnr`).all().map((x: any) => [x.direct_sales, x.search_priority]);
+      assertEq(r, [[null, 0], ["gårdsbutikk", 2], [null, 0], [null, 1], [null, 0]], "c2: the word and the search priority are stored");
+      // A stored unit stays when it no longer matches, and is updated.
+      await bd.harvestBrregDiscoveryCandidates(db, { cursor: { code_idx: 0, page: 0 }, maxPages: 1, now: NOW, pauseMs: 0, codes: ["01.130"],
+        fetchImpl: brregStub({ "01.130": [[enhet("800011302", "BUTIKK BRUK", { nace1: "01.130" }), enhet("800011309", "NYTT BRUK", { nace1: "01.130" })]] }, []) });
+      assertEq([row("800011302")?.direct_sales, row("800011302")?.search_priority, row("800011309") ?? null], [null, 0, null],
+        "c2: a stored unit stays when it no longer says so, a new one without the word is left out");
+    });
+
+    // ── c3 the code lists ──
+    assertEq([
+      new Set(bd.BRREG_DISCOVERY_HARVEST_CODES).size === bd.BRREG_DISCOVERY_HARVEST_CODES.length,
+      bd.BRREG_DISCOVERY_NACE_CODES.every((c) => bd.BRREG_DISCOVERY_HARVEST_CODES.includes(c)),
+      bd.BRREG_DISCOVERY_NACE_CODES.length,
+      bd.BRREG_DISCOVERY_DIRECT_SALES_ONLY_CODES.some((c) => bd.BRREG_DISCOVERY_NACE_CODES.includes(c)),
+      bd.BRREG_DISCOVERY_HARVEST_CODES.length,
+      bd.BRREG_DISCOVERY_HARVEST_CODES.every((c) => /^\d{2}\.\d{3}( Å-A)?$/.test(c)),
+      bd.BRREG_DISCOVERY_HARVEST_CODES.slice(26, 28),
+      bd.BRREG_DISCOVERY_HARVEST_CODES.slice(28),
+    ], [true, true, 13, false, 31, true, ["01.451", "01.410"], ["01.110 Å-A", "01.451 Å-A", "01.410 Å-A"]],
+      "c3: the harvest reads every code once; the filtered codes are not among the 13 food codes a registration accepts; the large livestock codes last, then the end of the alphabet");
+
+    // ── c8 past the 10 000 hits Brønnøysund serves ──
+    await scenario("c8", async () => {
+      const urls: string[] = [];
+      const page = (total: number, units: any[]) => (async (url: any) => {
+        urls.push(String(url).replace(/^.*\?/, ""));
+        return { ok: true, status: 200, json: async () => ({ _embedded: { enheter: units }, page: { totalPages: total } }) } as any;
+      }) as unknown as typeof fetch;
+      const at = (code: string, p: number, total: number, units: any[] = [enhet("980000001", "ØSTRE BRUK GARDSBUTIKK", { nace1: "01.110" })]) =>
+        bd.harvestBrregDiscoveryCandidates(db, { cursor: { code_idx: 0, page: p }, maxPages: 1, now: NOW, pauseMs: 0, codes: [code, "10.710"], fetchImpl: page(total, units) });
+      const TAIL = `01.110${bd.BRREG_DISCOVERY_TAIL}`;
+      const next = [(await at(TAIL, 0, 121)).next_cursor, (await at(TAIL, 19, 121)).next_cursor, (await at(TAIL, 20, 121)).next_cursor, (await at(TAIL, 0, 80)).next_cursor, (await at("01.110", 98, 121)).next_cursor, (await at("01.110", 99, 121)).next_cursor];
+      assertEq(next, [{ code_idx: 0, page: 1 }, { code_idx: 0, page: 20 }, { code_idx: 1, page: 0 }, { code_idx: 1, page: 0 }, { code_idx: 0, page: 99 }, { code_idx: 1, page: 0 }],
+        "c8: from the end only the pages the round from the start does not reach (121 pages: 21); one page when the code is not that long");
+      assertEq([urls[0], urls[4]], ["naeringskode=01.110&size=100&page=0&sort=navn,desc", "naeringskode=01.110&size=100&page=98"], "c8: the same code, read from the end");
+      assertEq([row("980000001")?.harvest_nace, row("980000001")?.direct_sales], ["01.110", "gardsbutikk"], "c8: stored under the code itself");
+      await at(TAIL, 0, 121, [enhet("980000002", "ØVRE BRUK", { nace1: "01.110" })]);
+      assertEq(row("980000002") ?? null, null, "c8: the filter of the code applies there too");
+    });
+
+    // ── c4 website search order ──
+    await scenario("c4", async () => {
+      brregRow("930000001", "Eldst Uten Tegn", { firstSeen: "2026-09-01T00:00:00.000Z" });
+      brregRow("930000002", "Post Gard", { email: "ola@postgard.no", firstSeen: "2026-10-01T00:00:00.000Z" });
+      brregRow("930000003", "Nyest Gårdsbutikk", { firstSeen: "2026-11-01T00:00:00.000Z" });
+      brregRow("930000004", "Gratis Gard", { email: "gard@online.no", firstSeen: "2026-09-02T00:00:00.000Z" });
+      brregRow("930000005", "Sokt Med Post", { email: "post@soktmedpost.no", status: "not_found", searchedAt: "2026-11-25T00:00:00.000Z", firstSeen: "2026-10-02T00:00:00.000Z" });
+      brregRow("930000006", "Sokt Uten Post", { status: "not_found", searchedAt: "2026-11-25T00:00:00.000Z" });
+      const seen: Array<[string, readonly string[] | undefined]> = [];
+      const r = await bd.runBrregWebsiteSearch(db, { cap: 5, now: NOW, deadlineMs: Date.now() + 60_000, finder: async (t) => {
+        seen.push([t.orgNr ?? "", t.hintHosts]);
+        return { outcome: "not_found", reason: "no_candidate_verified", tried: [], excluded: [], search_attempted: true };
+      } });
+      assertEq(seen, [["930000003", []], ["930000002", ["postgard.no"]], ["930000005", ["soktmedpost.no"]], ["930000001", []], ["930000004", []]],
+        "c4: direct-sales word first, then own e-mail domain (also one searched before the domain could be tried), then the rest by age; the domain is passed as a host to try");
+      assertEq([r.searched, row("930000005").search_priority], [5, 1], "c4: rows from before the column got their priority");
+      const again = await bd.runBrregWebsiteSearch(db, { cap: 5, now: NOW, deadlineMs: Date.now() + 60_000, finder: finderFrom({}, []) });
+      assertEq(again.selected, 0, "c4: searched once, not again the same night");
+      // A new e-mail domain in Brreg makes a not_found row searchable again; the same domain does not.
+      const harvest = (epost: string) => bd.harvestBrregDiscoveryCandidates(db, { cursor: { code_idx: 0, page: 0 }, maxPages: 1, now: NOW, pauseMs: 0, codes: ["10.710"],
+        fetchImpl: brregStub({ "10.710": [[enhet("930000002", "POST GARD", { epost })]] }, []) });
+      await harvest("kari@postgard.no");
+      const same = row("930000002").website_search_status;
+      await harvest("kari@nygard-mat.no");
+      assertEq([same, row("930000002").website_search_status], ["not_found", "pending"], "c4: only a new own domain puts a searched row back in line");
+      // Searched before the domain could be tried, and read again by the harvest before the search job filled in its priority.
+      brregRow("930000007", "Tidlig Gard", { email: "post@tidliggard.no", status: "not_found", searchedAt: "2026-11-25T00:00:00.000Z" });
+      await bd.harvestBrregDiscoveryCandidates(db, { cursor: { code_idx: 0, page: 0 }, maxPages: 1, now: NOW, pauseMs: 0, codes: ["10.710"],
+        fetchImpl: brregStub({ "10.710": [[enhet("930000007", "TIDLIG GARD", { epost: "post@tidliggard.no" })]] }, []) });
+      assertEq([row("930000007").website_search_status, row("930000007").search_priority], ["pending", 1], "c4: the harvest too puts back a row whose domain was never tried");
+      assertEq(["a@gmail.com", "a@online.no", "a@facebook.com", "a@gard.wixsite.com", "ikke-epost", "", "a@www.gard.no", "a@mail.gard.no", "a@gård.no"].map((e) => bd.ownDomainFromBrregEmail(e)),
+        [null, null, null, null, null, null, "gard.no", "gard.no", "gård.no"], "c4: free mail, internet providers and social hosts are not an own domain");
+    });
+
+    // ── c5 ready list order and fields ──
+    await scenario("c5", async () => {
+      brregRow("940000001", "Eldst Svak", { hjemmeside: "https://eldstsvak.no", firstSeen: "2026-09-01T00:00:00.000Z" });
+      brregRow("940000002", "Eldre Vanlig", { hjemmeside: "https://eldrevanlig.no", firstSeen: "2026-10-01T00:00:00.000Z" });
+      brregRow("940000003", "Nyest Direkte", { hjemmeside: "https://nyestdirekte.no", firstSeen: "2026-11-20T00:00:00.000Z" });
+      brregRow("940000004", "Svak Direkte", { hjemmeside: "https://svakdirekte.no", firstSeen: "2026-11-21T00:00:00.000Z" });
+      db.prepare(`UPDATE brreg_discovery_candidates SET nace_code = '47.270' WHERE orgnr IN ('940000001', '940000004')`).run();
+      for (const [i, c] of ["01.452", "01.500"].entries()) {
+        brregRow(`94000001${i}`, `Eldst Kode ${c}`, { hjemmeside: `https://kode${i}.no`, firstSeen: `2026-08-0${i + 1}T00:00:00.000Z` });
+        db.prepare(`UPDATE brreg_discovery_candidates SET nace_code = ? WHERE orgnr = ?`).run(c, `94000001${i}`);
+      }
+      db.prepare(`UPDATE brreg_discovery_candidates SET direct_sales = 'gårdsbutikk', activity_text = 'Sau og gårdsbutikk.' WHERE orgnr IN ('940000003', '940000004')`).run();
+      db.prepare(`INSERT INTO bm_unmatched_candidates (slug, name, city, source_url, website, first_seen, last_seen) VALUES ('bm-gard', 'Bm Gard', 'Voss', 'https://bondensmarked.no/produsenter/bm-gard', 'https://bmgard.no', '2026-11-10T00:00:00.000Z', '2026-11-10T00:00:00.000Z')`).run();
+      await screen.runDiscoveryPrescreen(db, { cap: 500, now: NOW });
+      const l = await screen.listDiscoveryReadyCandidates(db, 50);
+      assertEq(l.candidates.map((c) => [c.candidate_key, c.nace_code, c.direct_sales, c.activity]), [
+        ["bm-gard", null, null, null],
+        ["940000003", "01.410", "gårdsbutikk", "Sau og gårdsbutikk."],
+        ["940000004", "47.270", "gårdsbutikk", "Sau og gårdsbutikk."],
+        ["940000002", "01.410", null, null],
+        ["940000010", "01.452", null, null],
+        ["940000011", "01.500", null, null],
+        ["940000001", "47.270", null, null],
+      ], "c5: listings and direct sellers first, other Brreg rows next, low-yield codes last; nace_code, word and activity are served");
+      assertEq((await screen.listDiscoveryReadyCandidates(db, 2)).candidates.map((c) => c.candidate_key), ["bm-gard", "940000003"], "c5: a short page holds the first ranks");
+    });
+
+    // ── c7 an older table ──
+    await scenario("c7", async () => {
+      db.exec(`DROP TABLE brreg_discovery_candidates`);
+      db.exec(`CREATE TABLE brreg_discovery_candidates (orgnr TEXT PRIMARY KEY, name TEXT NOT NULL, brreg_navn TEXT NOT NULL, poststed TEXT, kommune TEXT, kommunenummer TEXT,
+        nace_code TEXT, harvest_nace TEXT, brreg_hjemmeside TEXT, brreg_email TEXT, website_search_status TEXT NOT NULL, website_search_reason TEXT, found_website TEXT, found_host TEXT,
+        found_evidence TEXT, searched_at TEXT, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL)`);
+      brregRow("960000001", "Gammel Rad", { poststed: "Vik", kommune: "Vik", hjemmeside: "https://gammelrad.no" });
+      await screen.runDiscoveryPrescreen(db, { cap: 10, now: NOW });
+      const l = await screen.listDiscoveryReadyCandidates(db, 10);
+      assertEq(l.candidates.map((c) => [c.candidate_key, c.direct_sales]), [["960000001", null]], "c7: the columns are added to an existing table and its rows still served");
+      bd.ensureBrregDiscoveryCandidatesTable(db);
+      assertEq(db.prepare(`SELECT COUNT(*) AS n FROM pragma_table_info('brreg_discovery_candidates')`).get().n, 21, "c7: adding them is idempotent");
+    });
+
     // ── b6 nightly wiring ──
     const CAPS_ZERO = {
       RFB_ENRICHMENT_NIGHTLY_ENABLED: "1",
@@ -444,7 +656,7 @@ export async function runBrregDiscoveryCandidatesTests(opts: { log?: boolean } =
         enhet("940000003", "INGEN GARD", { poststed: "VIK", kommune: "VIK" }),
         enhet("940000004", "VENTER GARD", { poststed: "VIK", kommune: "VIK" }),
       ];
-      const firstCode = bd.BRREG_DISCOVERY_NACE_CODES[0];
+      const firstCode = bd.BRREG_DISCOVERY_HARVEST_CODES[0];
       const seen: string[] = [];
       const r = await run({ brregDiscovery: { fetchImpl: brregStub({ [firstCode]: [units, []] }, calls), pauseMs: 0, finder: finderFrom({ "940000001": "found" }, seen) } });
       const b = r.brreg_discovery!;
@@ -470,7 +682,7 @@ export async function runBrregDiscoveryCandidatesTests(opts: { log?: boolean } =
       brregRow("950000001", "Ventende Gard");
       const r2 = await run({});
       assertEq([r2.brreg_discovery?.harvest.skipped_reason, r2.brreg_discovery?.harvest.cap_pages, r2.brreg_discovery?.website_search.skipped_reason, r2.brreg_discovery?.website_search.cap],
-        ["test_env_no_fetch", 5, "test_env_no_fetch", 40], "b6: default caps 5 pages / 40 searches; under NODE_ENV=test without seams nothing reaches Brreg or the web");
+        ["test_env_no_fetch", 15, "test_env_no_fetch", 40], "b6: default caps 15 pages / 40 searches; under NODE_ENV=test without seams nothing reaches Brreg or the web");
     });
   } finally {
     globalThis.fetch = prevFetch;

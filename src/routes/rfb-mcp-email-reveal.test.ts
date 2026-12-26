@@ -41,6 +41,8 @@
  *   H  switch on, no request in reach (not over HTTP), or no usable IP: no
  *      e-mail; the stateless answer to an unknown session id has the request
  *      in reach and follows the limit
+ *   N  a request of MCP 2026-07-28 (no session) has the request in reach and
+ *      follows the limit
  *   D  S-D2 (CONTACT_FORM_RFB): a contact-form-only producer has no e-mail
  *      over MCP and spends no budget; the flag is not read with the switch off
  *   R  the lokal://producers/{agentId} resource: resources/read with a real
@@ -57,6 +59,8 @@
 import Database from "better-sqlite3";
 import { RFB_EMAIL_FIXTURE } from "./rfb-profile-email-reveal.test";
 import { EMAIL_ONLY, seedRfbApiEmailFixture } from "./rfb-api-email-reveal.test";
+import { modernMcpRequest } from "../services/mcp-modern-era.test";
+import { MCP_MODERN_ERA_ENV } from "../services/mcp-protocol-version";
 
 export interface TestSummary {
   passed: number;
@@ -115,7 +119,7 @@ export async function runRfbMcpEmailRevealTests(opts: { log?: boolean } = {}): P
 
   const envKeys = [
     "EMAIL_REVEAL_GUARD_RFB", "EMAIL_REVEAL_PER_IP_PER_HOUR", "EMAIL_REVEAL_AI_READER_PER_HOUR", "CONTACT_FORM_RFB",
-    "OWNER_PAUSE_ENABLED", "OWNER_FEATURES_ENFORCE", "OWNER_FEATURES_ALLOWED_SUBJECTS", "PAYMENTS_ENABLED", "BASE_URL",
+    "OWNER_PAUSE_ENABLED", "OWNER_FEATURES_ENFORCE", "OWNER_FEATURES_ALLOWED_SUBJECTS", "PAYMENTS_ENABLED", "BASE_URL", MCP_MODERN_ERA_ENV,
   ];
   const prevEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
   for (const k of envKeys) delete process.env[k];
@@ -496,6 +500,21 @@ export async function runRfbMcpEmailRevealTests(opts: { log?: boolean } = {}): P
       eq(fromOutside, [1, 0], "A3: the same User-Agent from an IP outside the list -> the base limit (1)");
       delete process.env.EMAIL_REVEAL_AI_READER_PER_HOUR;
       aiReaderOpts = undefined as any;
+    }
+
+    // ── N: MCP 2026-07-28, no session ─────────────────────────────────────
+    freshGuard(1);
+    {
+      process.env[MCP_MODERN_ERA_ENV] = "1";
+      const modernInfo = async (id: string, ip: string) => {
+        const [body, headers] = modernMcpRequest("tools/call", { name: "lokal_info", arguments: { agentId: id } });
+        const r = await request("POST", "/mcp", ip, { ...accept, ...headers }, body);
+        return String(r.body?.result?.content?.[0]?.text ?? `no tool text: ${r.status} ${r.text.slice(0, 200)}`);
+      };
+      eq(await modernInfo(P[0]!.id, "198.51.100.97"), offInfo.get(P[0]!.id), "N1: the new form shows the e-mail within the limit");
+      eq(await modernInfo(P[1]!.id, "198.51.100.97"), dropInfoEmail(offInfo.get(P[1]!.id)!), "N2: ... and leaves it out over the limit");
+      eq(await info(P[1]!.id, "198.51.100.97"), dropInfoEmail(offInfo.get(P[1]!.id)!), "N3: ... on the same count as a session from that IP");
+      delete process.env[MCP_MODERN_ERA_ENV];
     }
 
     // ── H: switch on, no request in reach / no usable IP ──────────────────

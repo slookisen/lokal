@@ -1,4 +1,5 @@
 import type { Lang } from "../i18n/t";
+import { isNorwegianHolidayOrEve } from "./norwegian-holidays";
 
 /**
  * Opening hours of an RFB producer, read one way on every surface.
@@ -551,6 +552,14 @@ export function osloWeekdayAndMinutes(at: Date): { day: Weekday; minutes: number
 }
 
 /**
+ * The weekday (Monday = 0, in Norway) whose hours a page may mark as today's;
+ * null on a day in norwegian-holidays.ts, when they may not hold.
+ */
+export function weekdayOfTodaysHours(at: Date): Weekday | null {
+  return isNorwegianHolidayOrEve(at) ? null : osloWeekdayAndMinutes(at).day;
+}
+
+/**
  * Whether the producer is open at `at` in Norway, and the entry that says so
  * (the one open now, else the first for today). Only entries with weekdays,
  * two different clock times and no period or season note (isSeasonalEntry)
@@ -563,6 +572,10 @@ export function osloWeekdayAndMinutes(at: Date): { day: Weekday; minutes: number
  * the closing time; a closing time before the opening time is on the next day
  * (Tromsø Mikrobryggeri, mon 12:00–01:30, is open Tuesday 00:30 on Monday's
  * entry).
+ *
+ * null also on a day in norwegian-holidays.ts (public holidays, Easter
+ * Saturday, 24 and 31 December) and in the hours after midnight that belong to
+ * one: a weekly timetable does not say what holds then (Daniel 2026-12-25).
  */
 export function openingStatusAt(
   entries: readonly OpeningHoursEntry[],
@@ -574,12 +587,13 @@ export function openingStatusAt(
     const close = timeMinutes(entry.close);
     return open !== null && close !== null && open !== close ? [{ entry, open, close }] : [];
   });
-  if (!timed.length) return null;
+  if (!timed.length || isNorwegianHolidayOrEve(at)) return null;
   const now = osloWeekdayAndMinutes(at);
   const yesterday = ((now.day + 6) % 7) as Weekday;
   const today = timed.filter((t) => t.entry.days.includes(now.day));
-  const openNow =
-    today.find((t) => now.minutes >= t.open && (t.close < t.open || now.minutes < t.close)) ??
-    timed.find((t) => t.entry.days.includes(yesterday) && t.close < t.open && now.minutes < t.close);
+  const sinceYesterday = timed.find((t) => t.entry.days.includes(yesterday) && t.close < t.open && now.minutes < t.close);
+  const openNow = today.find((t) => now.minutes >= t.open && (t.close < t.open || now.minutes < t.close)) ?? sinceYesterday;
+  // Noon the day before, whatever the clock change in between.
+  if (openNow && openNow === sinceYesterday && isNorwegianHolidayOrEve(new Date(at.getTime() - (now.minutes + 720) * 60_000))) return null;
   return { isOpen: !!openNow, today: (openNow ?? today[0])?.entry };
 }

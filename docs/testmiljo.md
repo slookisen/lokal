@@ -49,6 +49,20 @@ Ingen e-post sendes. Alt appen ville sendt, ligger på `/testmiljo/epost`, nyest
 først, med emne, mottaker, innhold og tekstversjon. Lenkene i e-posten peker til
 testmiljøet. Listen ligger i `.testmiljo/outbox.jsonl` og tømmes ved nullstilling.
 
+### Månedsrapporten til eiere
+
+`/testmiljo/rapport` viser hvem som får månedsrapporten for forrige måned, med
+tallene hver eier får se, og hvorfor de andre ikke får den. Det er samme
+tørrkjøring som admin-ruten `GET /admin/owner-monthly-report/dry-run` gir i prod
+(admin-sidene svarer ikke i testmiljøet). «Se e-posten» viser e-posten for én
+produsent uten å sende den. Knappen «Send rapportene til e-postkassen» kjører
+sendejobben; e-postene havner på `/testmiljo/epost`, sammen med én kontrollkopi
+første gang. Avmeldingslenken i e-posten virker (testmiljøet lager en egen
+signeringsverdi ved hver oppstart, så en lenke fra forrige oppstart virker ikke).
+Seedingen gir «Testgården Nyeier» tall, søk og manglende varer, «Testgården
+Varebod» tall uten søk og uten mangler, og «Testgården Nettside» ingen tall.
+Flagget er `OWNER_MONTHLY_REPORT_SEND_ENABLED` (på i `testmiljo.env`, av i prod).
+
 ## Utgående kall
 
 Tjeneren får ikke koble til noe utenfor maskinen. Forsøk vises nederst på
@@ -72,8 +86,16 @@ av repoet. Prod leser den aldri, og testmiljøet leser ikke prod.
   eierdashbordene for de oppdiktede eierne: Rett fra Bonden-eierportalen og
   gårdssalg-dashbordet med adresseskjemaet, med
   `OWNER_FEATURES_ALLOWED_SUBJECTS` satt til eiernes faste id-er fra seedingen
-  (unntatt «Testgården Gratispost», se under).
-  Du trenger ikke sette noe selv for å se dem.
+  (unntatt «Testgården Gratispost» og «Testgården Avslått», se under).
+  Du trenger ikke sette noe selv for å se dem. Blokken slår også på
+  «Produsentløftet» (`PRODUSENTLOFTET_ENABLED=1`): siden «Slik rangerer vi»,
+  banneret på profiler uten eier, toppen av «For produsenter» og «For tilbydere»
+  og hilsenen «Hvorfor er dette gratis?». Flagget er på i prod, og ordlyden er
+  godkjent av Daniel 18.12.2026, unntatt to setninger på Opplevagent som står i
+  kommentaren over flagget i `testmiljo.env`. «Sist oppdatert» på «Slik rangerer vi»
+  og i guidene er dagen flagget ble slått på: `SLIK_RANGERER_VI_OPPDATERT` og
+  `PRODUSENTGUIDER_OPPDATERT` (ISO-dato, f.eks. `2026-12-20`) settes sammen med
+  flagget, og begge står i `fly.toml`. Uten verdi står dagen teksten sist ble endret.
 - **Navn som testen finner:** testen finner bare flagg med de vanlige navnemønstrene
   (`FLAG_NAME_RE` i `src/testmiljo/testmiljo.test.ts`: blant annet `*_ENABLED`,
   `*_DISABLED`, `*_LIVE`, `*_MODE`, `*_SYNC`, `ENABLE_*`, `DISABLE_*`, `SKIP_*`),
@@ -88,6 +110,180 @@ av repoet. Prod leser den aldri, og testmiljøet leser ikke prod.
   `src/testmiljo/testmiljo.test.ts`, med en grunn). En PR som legger til et
   flagg, legger det også inn i `testmiljo.env`.
 
+## AI-flatene og guidene («Produsentløftet» P5)
+
+Tre flagg står på i «UNDER TEST»-blokken. `PRODUSENT_AI_SVAR_ENABLED` og
+`PRODUSENTGUIDER_ENABLED` er på i prod. `PRODUSENT_INSTRUKS_ENABLED` er av i
+prod til portalene er sjekket. Ordlyden er godkjent av Daniel 18.12.2026.
+
+- **`PRODUSENTGUIDER_ENABLED`:** fire guider. På Rett fra Bonden:
+  <http://rettfrabonden.localhost:3100/guide-bli-funnet-av-ai>,
+  `/guide-sju-opplysninger` og `/guide-reko-uten-nettside`. På Opplevagent:
+  <http://opplevagent.localhost:3100/guide-bli-funnet-av-ai>. Guidene står i
+  `sitemap.xml` og `llms.txt`, og lenkes fra «For tilbydere» (og fra «For
+  produsenter» når `FOR_PRODUSENTER_PAGE_ENABLED` står på). Lenken «Sjekk om du
+  står oppført» bærer `utm_source=produsentguide`, så besøkene kan telles.
+- **`PRODUSENT_AI_SVAR_ENABLED`:** avsnittet «For produsenter» i
+  <http://rettfrabonden.localhost:3100/llms.txt> og «For tilbydere» i
+  <http://opplevagent.localhost:3100/llms.txt>, og beskrivelsen av
+  `register-food-agent` i `/.well-known/agent-card.json`.
+- **`PRODUSENT_INSTRUKS_ENABLED`:** tillegget i instruksen AI-assistenter får
+  når de kobler seg til (`initialize` på `/mcp`). Resten av instruksen er som
+  før. I prod skal dette flagget ikke på før portalene til ChatGPT og Claude er
+  sjekket (akseptkriterium 5 i saken).
+
+## 3D-kartet til de nye sidene
+
+De to nye sidene på Rett fra Bonden (`RFB_FORSIDE_V3_ENABLED` for forsiden,
+`RFB_FOR_PRODUSENTER_V2_ENABLED` for `/for-produsenter`) får et kart over Norge i
+3D. Med begge bryterne av svarer rutene under 404. Er minst én på, finnes de på
+Rett fra Bonden:
+
+- <http://rettfrabonden.localhost:3100/api/kart/rfb>: ett punkt per produsent som
+  er synlig i listene og har en plassering. Ingen adresse, e-post eller telefon.
+  Har eieren valgt å vise bare stedet, har gården ikke noe punkt.
+- <http://rettfrabonden.localhost:3100/api/kart/rfb/sok?q=honning>: de samme
+  produsentene i samme rekkefølge som `/sok`. Søket åpner ingen samtale og logges
+  som egen kilde `kart` i `analytics_queries`.
+- `/kart3d/<fil>`: de pakkede filene. `npm run testmiljo` pakker dem ved start;
+  `npm run build:kart3d` gjør det alene. Kildene ligger i `src/kart3d/`, og
+  `src/kart3d/data/LES-MEG.md` forteller hvor høydedataene kommer fra.
+
+Uten skjermkort, eller når maskinen er for treg, blir stillbildet stående.
+
+### Den nye forsiden for kjøpere
+
+`RFB_FORSIDE_V3_ENABLED=1` står i `testmiljo.env`, så <http://rettfrabonden.localhost:3100/>
+viser den nye forsiden (bare norsk; `/en` er som før). Sett 0 for å se dagens forside.
+
+- De nye tekstene ligger samlet i `src/routes/rfb-nye-forsider-tekster.ts`. En ny eller endret tekst må
+  godkjennes først; `rfb-nye-forsider-tekster.test.ts` feiler til den er det.
+- Samtalen på siden bytter spørsmål hver dag (`src/config/rfb-samtale-eksempler.ts`).
+- Prøv også med «reduser bevegelse» slått på i systemet, og uten JavaScript: da står
+  stillbildet, og søket går til `/sok`.
+
+### Kortet bak hvert lys
+
+`RFB_KARTKORT_ENABLED=1` står i `testmiljo.env`: trykk på et lys på forsiden, så kommer kortet til
+produsenten, og kartet flyr dit. «Utforsk kartet» åpner kartet i hele vinduet. Sett 0 for å se
+forsiden som før.
+
+- Varene på kortet hentes fra `/api/kart/rfb/kort/<id>`. Det teller ikke som et besøk på profilen;
+  det gjør først «Se profilen».
+- Tekstene ligger i `src/routes/rfb-undersider-tekster.ts` og godkjennes på samme måte som de andre.
+
+### Den nye profilsiden
+
+`RFB_PROFIL_V2_ENABLED=1` står i `testmiljo.env`: hver profil (bare norsk) står i landskapet rundt gården,
+med naboene på kartet og alt det samme innholdet under. Sett 0 for å se profilen som før.
+
+- Landskapet nær gårdene er en egen fil. Hent den én gang med `node scripts/kart3d/hent-terreng.js src/kart3d`.
+  Uten den vises landet med grovere høyder.
+
+### «Veien dit» på profilen
+
+`VEIEN_DIT_RFB_ENABLED=1` står i `testmiljo.env`: på den nye profilsiden åpner «Veien dit» et felt som sier hva
+posisjonen brukes til. Nettleseren spør først når du trykker en gang til. Sett 0 for å se lenken som før.
+
+- Ruta er oppdiktet og kommer fra testmiljøet selv (`ROUTING_PROVIDER=osrm`, `src/testmiljo/road-router.ts`), også på `/reise`.
+- `/produsent/testgarden-last` har nøyaktig posisjon og får en rute uten ferge. `/produsent/testgarden-gratispost` får en med
+  ferge. De andre får omtrentlig avstand til stedet, når stedet er kjent uten oppslag på nettet.
+- Prøv også å si nei til posisjonen, og å slå av JavaScript: knappen til Google Maps virker begge deler.
+- Åpninger og klikk til Google Maps telles per dag og profil i `rfb_veien_dit_daily`, uten posisjon, og leses på
+  `/admin/analytics/rfb-nye-forsider` (`veien_dit`). De er ikke med i kontaktklikkene.
+- Tekstene ligger i `src/routes/rfb-undersider-tekster.ts` (`VEIEN_TEKST`) og godkjennes på samme måte som de andre.
+
+### De nye listesidene
+
+`RFB_LISTER_V2_ENABLED=1` står i `testmiljo.env`: søket (`/sok`), stedene (`/hamar`, `/vestland`), salgskanalene
+(`/kategori`), `/mat/<vare>/<sted>` og `/verifisert-av-eier` (bare norsk) har lista på papir og de samme
+produsentene som lys på kartet ved siden av. Tallet på lyset er tallet i lista. Sett 0 for å se sidene som før.
+- Prøv en gård med nøyaktig sted, en med bare tettsted og en uten sted på kartet. Eieren bestemmer hva som vises.
+- Tekstene ligger i `src/routes/rfb-undersider-tekster.ts` og godkjennes på samme måte som de andre.
+
+### De andre sidene
+
+`RFB_SIDER_V2_ENABLED=1` står i `testmiljo.env` (bare norsk). Sett 0 for å se sidene som før.
+- Lesesidene (`/om`, `/personvern` og de andre) og skjemaene (`/kontakt`, `/tips-oss`): de samme ordene, med landet
+  bak overskriften og en liste over delene på siden.
+- `/reise`: søk fra Oslo til Trondheim. Stoppene er lys med tall, og en linje av lys viser rekkefølgen, ikke veien.
+- `/samtaler`: spørsmål og svar som bobler. Kartet følger samtalen du leser.
+- `/selger`: selve siden er `src/public/selger.html`, uendret. Landet og stilen legges rundt når den sendes. Søk etter
+  en gård: treffene lyser, og den du velger, vises på nært hold. Eierens egne sider bak innloggingen er som før.
+- En adresse som ikke finnes, for eksempel `/produsent/finnes-ikke`.
+
+### Den nye toppen på siden for produsenter
+
+`RFB_FOR_PRODUSENTER_V2_ENABLED=1` står i `testmiljo.env`, så
+<http://rettfrabonden.localhost:3100/for-produsenter> har den nye toppen (bare norsk).
+Menyen, spørsmålene og svarene under er som før. Sett 0 for å se dagens side.
+
+- Skriv «Kandal»: siden spør hvilken det er. Skriv hele navnet på en produsent: kortet
+  AI-assistentene får, og gården på kartet. «Ta over profilen» går til `/selger`.
+- Toppen følger «Produsentløftet» (`PRODUSENTLOFTET_ENABLED`) og sjekken på `/selger`
+  (`RFB_AI_SJEKK_ENABLED`). Er sjekken av, går feltet til `/selger`.
+
+### Åpen for en andel av de besøkende
+
+De to bryterne kan også settes til `10`, `50` eller `100` prosent. Alt annet enn det, `1` og
+`true` er av. Samme adresse får samme side hver gang, uten informasjonskapsel. Kjente roboter og
+AI-assistenter får dagens side til den er åpen for alle.
+
+På din egen maskin er du alltid én og samme besøkende, så du får enten den ene eller den andre.
+Hvem som får hva, prøves i `src/routes/rfb-andel-og-maaling.test.ts`.
+
+### Den anonyme målingen
+
+`RFB_SIDEMAALING_ENABLED` (på her, av i drift) lar hver av de to sidene sende én melding per besøk:
+om 3D-bildet eller stillbildet ble vist, og hvor raskt siden kunne brukes. Det som lagres, er
+et tall per dag og type nettleser i `rfb_sidemaaling_daily`. Ingen id, ingen IP-adresse.
+Tallene, og sammenligningen av de to gruppene, leses på
+`/admin/analytics/rfb-nye-forsider?dager=14` med admin-nøkkelen.
+
+### Filmene
+
+`RFB_FORKLARINGSFILM_ENABLED=1` står i `testmiljo.env`, så hver av de to sidene har en film på 40 sekunder:
+på forsiden etter bordet, på siden for produsenter etter de tre kortene. Sett 0 for å se sidene uten.
+
+- Filmen hentes først når noen trykker på den. Alt den sier, står som tekst ved siden av.
+- Hold telefonen i høyden: da får du en egen film i høydeformat.
+- Filene ligger i `src/kart3d/film/`, og `LES-MEG.md` der forteller hvordan de er laget.
+
+## WebMCP-forsøket (søkeverktøy på nettsiden)
+
+`RFB_WEBMCP_ENABLED=1` står i «UNDER TEST»-blokken (av i prod; Daniel slår det
+på med en egen flagg-PR). Da tilbyr forsiden og `/sok` på Rett fra Bonden (norsk
+og `/en`) ett leseverktøy, `search_producers`, til en KI-assistent i nettleseren.
+Verktøyet gir de samme produsentene, i samme rekkefølge, som søkesiden gir for de
+samme ordene, uten e-post, telefon eller adresse, og det åpner ingen samtale.
+Svaret kommer fra <http://rettfrabonden.localhost:3100/api/webmcp/rfb/sok?q=honning>,
+som kan åpnes rett i nettleseren. Kallene logges som egen kilde `webmcp` i
+`analytics_queries`. Med flagget av svarer ruten og de to skriptene 404, og sidene
+er som før.
+
+`OPPLEVAGENT_WEBMCP_ENABLED=1` står ved siden av (også av i prod, egen flagg-PR).
+Da tilbyr forsiden og `/sok` på Opplevagent ett leseverktøy, `search_experiences`.
+Det gir de samme opplevelsene, i samme rekkefølge, som søkesiden gir for de samme
+ordene (navn, sted, kategori, pris fra med enhet når den finnes, og lenke til
+opplevelsens side), uten e-post, telefon eller adresse. Gårdssalg-produsentene i
+søkesidens «Produsenter»-del er ikke med i denne runden. Svaret kommer fra
+<http://opplevagent.localhost:3100/api/webmcp/opplevagent/sok?q=testopplevelse>. Kallene
+logges som kilde `webmcp` med `vertical_id` `experiences`. Med flagget av svarer
+ruten og de to skriptene 404 på Opplevagent, og sidene er som før.
+
+Slik ses verktøyet:
+
+- **ChatGPTs skrivebordsapp:** åpne <http://rettfrabonden.localhost:3100/sok> eller
+  <http://opplevagent.localhost:3100/sok> i appens innebygde nettleser. Verktøyet skal stå under «Site tools». Før hvilket
+  grensesnitt som virket (`document.modelContext` eller `window.toolManager`). Kan
+  appen ikke åpne den lokale adressen, eller har kontoen ikke site tools, føres
+  det som resultat (AK8 i saken).
+- **Chrome:** slå på `chrome://flags/#enable-webmcp-testing`, start Chrome på nytt,
+  og installer utvidelsen «Model Context Tool Inspector». Åpne forsiden eller
+  `/sok`; utvidelsen viser verktøyet og kan kalle det (for eksempel med
+  `{"query": "honning"}` på Rett fra Bonden eller `{"query": "testopplevelse"}` på
+  Opplevagent).
+
 ## Hva som ligger i testdataene
 
 Alle e-postadresser er på `.invalid`-domener, alle navn er oppdiktet
@@ -95,7 +291,10 @@ Alle e-postadresser er på `.invalid`-domener, alle navn er oppdiktet
 mens besøks- og hentetider regnes fra dagen seedingen kjører (så «kommende»
 forblir kommende).
 
-- **Rett fra Bonden** (`lokal.db`): profil uten eier · profil med ny eier og
+- **Rett fra Bonden** (`lokal.db`): profil uten eier («Testgården Uteneier», med 37
+  sidevisninger fra mennesker og 12 AI-treff, så banneret «Ta over profilen» viser
+  profilens eget tall når `PRODUSENTLOFTET_ENABLED` er på; de andre profilene uten
+  eier har ingen tall og viser banneret uten) · profil med ny eier og
   ingen varer · eier med varer og bestillinger (pending, confirmed, ready,
   completed, declined, cancelled) og sjekket profil (`verification_status =
   'verified'`), så «Ta imot bestillinger» kan slås på og bestillinger tas imot ·
@@ -110,12 +309,43 @@ forblir kommende).
   i admin-køen `claim-review-queue` som «Manuell vurdering av merket». Denne
   eieren står med vilje ikke i `OWNER_FEATURES_ALLOWED_SUBJECTS`: uten «Mine valg»
   viser `/eier/<id>/portal` kortet «Bestillinger» med teksten om at merket kommer
-  når gården er bekreftet.
-- **Opplevagent gårdssalg** (`experiences.db`): produsent uten eier · eier uten
+  når gården er bekreftet · eier med avslått merke («Testgården Avslått»: som
+  over, men en admin har avslått merket, `badge_declined_at` satt, så den står ikke
+  lenger i admin-køen), heller ikke i `OWNER_FEATURES_ALLOWED_SUBJECTS`; kortet «Bestillinger» ber om lenke til
+  nettsiden eller org.nr.
+- **Opplevagent gårdssalg** (`experiences.db`): produsent uten eier («Testsideriet
+  Uteneier», med 5 AI-treff i `lokal.db`, der tallene for alle sidene ligger) · eier uten
   forespørsler · eier med besøksforespørsler i alle tilstander koden kjenner
   (venter, bekreftet kommende, bekreftet passert, nytt tidspunkt foreslått,
   avslått, utløpt, kansellert, møtt, ikke møtt).
 - **Finn-tannlege** (`dental.db`): fire klinikker.
+- **Forsidene («Produsentløftet» P2):** i `lokal.db` ligger én samtale der en
+  kjøper spurte etter poteter nær Gjøvik og fikk det automatiske svaret om
+  «Testgården Varebod» (del 2 på forsiden, og `/samtaler`), og ett
+  markedsnettverk, «Testmarkedet» (søkesiden og `/markedsnettverk`). Svaret har
+  samme form som et ekte automatisk svar, med kontaktdel og profillenke;
+  forsiden viser det fram til kontaktdelen. To av testgårdene står i
+  salgskanalen «Gårdsbutikk» og én i «Hjemlevering», så «Bla etter salgskanal»
+  på `/sok` viser «2 produsenter» og «1 produsent». Del 2 viser bare spørsmål
+  som står på lista i `src/config/forside-ekte-sporsmal.ts` (Daniel 18.12.2026:
+  bare spørsmål som er sett over på forhånd). Lista har sju ord fra 21.12.2026
+  (honning, brød, kjøtt, egg, grønnsaker, urter, fenalår), og i testmiljøet står
+  i tillegg spørsmålet fra den seedede samtalen på den, så delen kan ses her. Et
+  søk du selv gjør, blir en samtale, men kommer ikke på forsiden uten å stå på
+  lista. Søker du på ett av de sju ordene, viser forsiden søket ditt når søket
+  gir treff og nettleseren ikke er merket som vår egen (cookien fra
+  `/admin/analytics/mark-owner`; da telles søket som internt). Innlogging som
+  eier av en testgård endrer ikke dette. Testdataene har ingen produsent med
+  urter. Den engelske forsiden (`/en`) har ikke del 2: spørsmål og svar er på
+  norsk. Med
+  `RFB_FORSIDE_V2_ENABLED=1` (i «UNDER TEST»-blokken) viser forsiden søk og én
+  tallinje, spørsmålet, de tre eierverifiserte testgårdene og produsentbåndet.
+  Byttet fra dag til dag ses først med flere enn seks verifiserte, og er prøvd
+  med fast klokke i `src/routes/produsentloftet-p2.test.ts`. Tallet for AI-treff
+  i tallinja og båndet vises når databasen har AI-treff. «Spørsmål og svar»
+  nederst vises når `FOR_PRODUSENTER_PAGE_ENABLED` også er på.
+  `OPPLEVAGENT_FORSIDE_V2_ENABLED=1` gir tilbyderbåndet og blokken for
+  AI-assistenter uten kode på Opplevagents forside.
 
 ## Sikkerhet
 
@@ -164,6 +394,27 @@ forblir kommende).
   eksempel `testmiljo-agent-<n>`, `testmiljo-ordre-<n>`, `testmiljo-claim-<n>` og
   `testmiljo-svar-<tilstand>`. De er oppdiktede og finnes bare i den lokale databasen. De
   er ikke gyldige i prod. Bruk dem aldri andre steder.
+
+## Sjekken, forespørsler og tips («Produsentløftet» P4)
+
+Tre flagg står på i «UNDER TEST»-blokken (`RFB_AI_SJEKK_ENABLED`,
+`RFB_PROFILE_REQUESTS_ENABLED`, `OPPLEVAGENT_PROFILE_REQUESTS_ENABLED`). De to
+første er på i prod, den siste er av. Ordlyden er godkjent av Daniel 18.12.2026.
+
+- **Sjekken:** <http://rettfrabonden.localhost:3100/selger>. Søk på
+  «Testgården». Hvert treff har «Se kortet», som viser det AI-assistenter får
+  vite om profilen, hva som mangler, og «Ta over profilen». Et søk uten treff
+  gir de to veiene inn: «Registrer deg selv» og «La oss lage profilen for deg».
+- **Skjemaene:** `/lag-profilen` og `/tips-oss` på Rett fra Bonden,
+  `/for-tilbydere/lag-profilen` og `/for-tilbydere/tips` på Opplevagent.
+  Lenkene står nederst på sidene, under et tomt søk og på «For tilbydere».
+- **Køen:** <http://rettfrabonden.localhost:3100/testmiljo/foresporsler> viser
+  åpne og lukkede rader for begge plattformene. Der lukker du en rad, med eller
+  uten svar på e-post. Svaret havner i e-postkassen (`/testmiljo/epost`). Ingen
+  profil lages av køen: profilen lager du for hånd, og oppgir den når du lukker.
+- **Testdata:** fire rader ligger i køen fra start: en forespørsel som har
+  ventet over tre virkedager («Testgården Ventetid»), et ferskt tips, en
+  forespørsel på Opplevagent og en lukket rad.
 
 ## Øyeblikksbilder
 

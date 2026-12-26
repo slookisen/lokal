@@ -82,6 +82,8 @@ import {
 import { getReadyCard, readyCardDateText } from "../services/product-import/ready-card";
 import { autoSyncStatusView, importPageAutoSyncChoice, type AutoSyncStatusView } from "../services/product-import/auto-sync";
 import { ownerRowAnchor } from "../owner-features/anchors";
+import { removeOwnerProduct } from "../services/owner-item-remove";
+import { ownerItemsEditEnabled, ownerItemsEditEnabledFor, setOwnerProductPrice } from "../services/owner-item-price";
 import { OWNER_ITEMS_INVENTED_TEXT_NB, OWNER_ITEMS_TEXT_NB, readOwnerItems } from "../services/owner-items-view";
 import {
   OWNER_ITEMS_RETURN_FIELD, OWNER_ITEMS_RETURN_VARER, ownerItemAnchor, ownerItemsAddErrorText, ownerItemsAddFormValues,
@@ -1601,6 +1603,13 @@ router.post("/eier/:agentId/request", express.urlencoded({ extended: false }), a
 export const OWNER_BADGE_WITHHELD_TEXT =
   "Profilen er din. Merket «Verifisert» kommer når vi har bekreftet gården (telefon, egen nettside, Brreg eller Bondens marked).";
 
+/** What an owner reads once an admin has declined the withheld badge
+ *  (claim-review-reject on a badge_review entry, agent_claims.badge_declined_at).
+ *  Wording approved by Daniel 2026-12-21 (A2A daniel-responses/
+ *  2026-12-21-live-merkeavslag-rett-det-og-eiertekst.md). */
+export const OWNER_BADGE_DECLINED_TEXT =
+  "Vi har ikke kunnet bekrefte gården ennå. Send oss lenke til nettsiden eller org.nr., så ser vi på det igjen.";
+
 /**
  * Slice 6 (punkt 4 A): the profile's badge is withheld for its owner — not
  * verified (is_verified !== 1) while the current owner's claim (the latest
@@ -1612,6 +1621,17 @@ export function claimBadgeWithheld(db: ReturnType<typeof getDb>, agentId: string
   const row = db.prepare(
     `SELECT 1 AS hit FROM agent_claims c JOIN agents a ON a.id = c.agent_id
       WHERE c.agent_id = ? AND ${badgeWithheldClaimSql("c", "a")} LIMIT 1`
+  ).get(agentId) as { hit?: number } | undefined;
+  return !!row && row.hit === 1;
+}
+
+/** The withheld badge (claimBadgeWithheld) was declined by an admin: the
+ *  current owner's claim carries badge_declined_at. */
+export function claimBadgeDeclined(db: ReturnType<typeof getDb>, agentId: string): boolean {
+  if (!agentId) return false;
+  const row = db.prepare(
+    `SELECT 1 AS hit FROM agent_claims c JOIN agents a ON a.id = c.agent_id
+      WHERE c.agent_id = ? AND ${badgeWithheldClaimSql("c", "a")} AND c.badge_declined_at IS NOT NULL LIMIT 1`
   ).get(agentId) as { hit?: number } | undefined;
   return !!row && row.hit === 1;
 }
@@ -1630,19 +1650,23 @@ export function claimBadgeWithheld(db: ReturnType<typeof getDb>, agentId: string
 // was withheld (claimBadgeWithheld), so the card says the profile is theirs
 // and the badge comes after the farm is confirmed, instead of asking them to
 // claim it again. Omitted/false keeps the card byte-identical.
+// "declined" (an admin declined the withheld badge, claimBadgeDeclined): the
+// card says the farm could not be confirmed yet and asks for a website link
+// or org.nr. (OWNER_BADGE_DECLINED_TEXT).
 export function ordersCardHtml(
   agent: { id: string; order_notifications_opt_in?: number; is_verified?: number },
   extraHtml = "",
-  badgeWithheld = false,
+  badgeWithheld: boolean | "declined" = false,
 ): string {
   const optIn = agent.order_notifications_opt_in ? 1 : 0;
   const verified = agent.is_verified === 1;
   const id = encodeURIComponent(agent.id);
   if (!verified && !optIn && badgeWithheld) {
+    const badgeText = badgeWithheld === "declined" ? OWNER_BADGE_DECLINED_TEXT : OWNER_BADGE_WITHHELD_TEXT;
     return `<div class="ep-card" id="bestillinger">
         <h2>Bestillinger</h2>
         <p>Motta bestillinger på e-post: <strong>Av</strong></p>
-        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">${OWNER_BADGE_WITHHELD_TEXT}</p>${extraHtml}
+        <p style="margin-bottom:12px;color:#737373;font-size:0.88rem;">${badgeText}</p>${extraHtml}
       </div>`;
   }
   if (!verified && !optIn) {
@@ -2446,6 +2470,7 @@ function renderOwnerPortalPage(
             bannerHtml: banner,
             message: addForm ? null : ownerItemsMessageFromQuery(status, req.query as Record<string, unknown>),
             addForm,
+            priceEdit: ownerItemsEditEnabledFor(agentId),
           });
         }
       } catch (e) {
@@ -2521,10 +2546,12 @@ function renderOwnerPortalPage(
     // Slice 6 (punkt 4 A): a verified owner whose badge was withheld reads why
     // on the card instead of being asked to claim the profile. Read only when
     // the card would otherwise ask for the claim; a read failure keeps the old card.
-    let badgeWithheld = false;
+    // An admin-declined badge reads OWNER_BADGE_DECLINED_TEXT ("declined").
+    let badgeWithheld: boolean | "declined" = false;
     if (!hasOwnerFeatures && agent.is_verified !== 1 && !agent.order_notifications_opt_in) {
       try {
         badgeWithheld = isVerifiedOwner(agentId, session) && claimBadgeWithheld(db, agentId);
+        if (badgeWithheld && claimBadgeDeclined(db, agentId)) badgeWithheld = "declined";
       } catch (e) {
         console.error("[owner-portal] badge-withheld read failed:", e instanceof Error ? e.message : "error");
         badgeWithheld = false;
@@ -2939,6 +2966,7 @@ function renderOwnerItemsPage(req: Request, res: Response, addForm: OwnerItemsAd
       message: addForm ? null : ownerItemsMessageFromQuery(status, req.query as Record<string, unknown>),
       addForm,
       returnTo: OWNER_ITEMS_RETURN_VARER,
+      priceEdit: ownerItemsEditEnabledFor(agentId),
     });
     const body = `
       <div class="ep-card">
@@ -3615,6 +3643,14 @@ export function ownerSelgerCardHtml(agentId: string): string {
 
 export const ORDERABILITY_ANCHOR = "bestillbare-varer";
 
+/** felt=price,unit → the fields' error texts. */
+function fieldErrorDetail(rawFields: unknown): string {
+  const fields = String(typeof rawFields === "string" ? rawFields : "")
+    .split(",")
+    .filter((f): f is OwnerProductB1Field => Object.prototype.hasOwnProperty.call(OWNER_PRODUCT_FIELD_TEXT_NB, f));
+  return fields.map((f) => OWNER_PRODUCT_FIELD_TEXT_NB[f]).join(" ") || "Sjekk feltene og prøv igjen.";
+}
+
 /** status=… after a B1 POST → the portal alert. null = not a B1 status. */
 export function ownerOrderabilityAlert(status: string, rawFields: unknown, rawNoPrice?: unknown): { ok: boolean; text: string } | null {
   const noPriceN = typeof rawNoPrice === "string" && /^\d{1,5}$/.test(rawNoPrice) ? Number(rawNoPrice) : 0;
@@ -3635,13 +3671,14 @@ export function ownerOrderabilityAlert(status: string, rawFields: unknown, rawNo
     case "vare_utsolgt": return { ok: true, text: OWNER_ITEMS_TEXT_NB.markedSoldOut };
     case "vare_kan_ikke_merkes": return { ok: false, text: OWNER_ITEMS_INVENTED_TEXT_NB.cannotMarkSoldOut };
     case "vare_lagt_til_ikke_lager": return { ok: true, text: OWNER_ITEMS_INVENTED_TEXT_NB.addedNotInStock };
-    case "vare_ugyldig": {
-      const fields = String(typeof rawFields === "string" ? rawFields : "")
-        .split(",")
-        .filter((f): f is OwnerProductB1Field => Object.prototype.hasOwnProperty.call(OWNER_PRODUCT_FIELD_TEXT_NB, f));
-      const detail = fields.map((f) => OWNER_PRODUCT_FIELD_TEXT_NB[f]).join(" ");
-      return { ok: false, text: `Varen ble ikke lagt til. ${detail || "Sjekk feltene og prøv igjen."}` };
-    }
+    // T19a (flag off: not a status, as before)
+    case "vare_pris_lagret": return ownerItemsEditEnabled() ? { ok: true, text: OWNER_ITEMS_INVENTED_TEXT_NB.priceSaved } : null;
+    case "vare_kan_ikke_prises": return ownerItemsEditEnabled() ? { ok: false, text: OWNER_ITEMS_INVENTED_TEXT_NB.cannotSetPrice } : null;
+    case "vare_fjernet": return ownerItemsEditEnabled() ? { ok: true, text: OWNER_ITEMS_INVENTED_TEXT_NB.removed } : null; // T19b
+    case "vare_pris_ugyldig":
+      if (!ownerItemsEditEnabled()) return null;
+      return { ok: false, text: `${OWNER_ITEMS_INVENTED_TEXT_NB.priceNotSaved} ${fieldErrorDetail(rawFields)}` };
+    case "vare_ugyldig": return { ok: false, text: `Varen ble ikke lagt til. ${fieldErrorDetail(rawFields)}` };
     default: return null;
   }
 }
@@ -3828,9 +3865,9 @@ function orderabilityBack(agentId: string, status: string, extra = "", page: Own
 }
 
 /** T13 V1a: a row's own POST → back to that row, with the message placed there (`ved=vare-<id>#vare-<id>`). */
-function itemRowBack(agentId: string, status: string, productId: string, page: OwnerItemsBackPage = "portal"): string {
+function itemRowBack(agentId: string, status: string, productId: string, page: OwnerItemsBackPage = "portal", extra = ""): string {
   const anchor = encodeURIComponent(ownerItemAnchor(productId));
-  return `/eier/${encodeURIComponent(agentId)}/${page === "varer" ? "varer" : "portal"}?status=${status}&ved=${anchor}#${anchor}`;
+  return `/eier/${encodeURIComponent(agentId)}/${page === "varer" ? "varer" : "portal"}?status=${status}${extra}&ved=${anchor}#${anchor}`;
 }
 
 /** T15c: «Fant ikke varen» — its link back to the page the form stood on. */
@@ -3973,6 +4010,50 @@ router.post("/eier/:agentId/varer/:productId/utsolgt", express.urlencoded({ exte
     return res.redirect(303, itemRowBack(auth.agentId, "vare_kan_ikke_merkes", productId, page));
   } catch (err) {
     console.error("[owner-portal] POST varer/:productId/utsolgt error:", err instanceof Error ? err.message : "error");
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
+  }
+});
+
+// T19a «Endre pris» / «Legg inn pris»: 404 with OWNER_ITEMS_EDIT_ENABLED off,
+// else the same owner checks; the write is services/owner-item-price.
+router.post("/eier/:agentId/varer/:productId/pris", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  if (!ownerItemsEditEnabled()) {
+    return res.status(404).send(portalShell("Fant ikke siden", `<div class="ep-card"><h1>Fant ikke siden</h1></div>`));
+  }
+  const auth = ownerOrderabilityAuth(req, res);
+  if (!auth.ok) return;
+  const page = ownerItemsBackPage(req, auth.agentId);
+  try {
+    const productId = String((req.params as any).productId || "");
+    const b = (req.body || {}) as Record<string, unknown>;
+    const r = setOwnerProductPrice(auth.agentId, productId, { price: b.price, unit: b.unit }, { actorEmail: auth.email });
+    if (r.ok) return res.redirect(303, itemRowBack(auth.agentId, "vare_pris_lagret", productId, page));
+    if (r.error === "not_found") return res.status(404).send(itemNotFoundPage(auth.agentId, page));
+    if (r.error === "invalid") {
+      return res.redirect(303, itemRowBack(auth.agentId, "vare_pris_ugyldig", productId, page, `&felt=${encodeURIComponent(r.fields.join(","))}`));
+    }
+    return res.redirect(303, itemRowBack(auth.agentId, "vare_kan_ikke_prises", productId, page));
+  } catch (err) {
+    console.error("[owner-portal] POST varer/:productId/pris error:", err instanceof Error ? err.message : "error");
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
+  }
+});
+
+// T19b «Fjern vare»: same flag and owner checks as …/pris; the write is
+// services/owner-item-remove. The row is gone, so the answer goes to the card.
+router.post("/eier/:agentId/varer/:productId/fjern", express.urlencoded({ extended: false }), (req: Request, res: Response) => {
+  if (!ownerItemsEditEnabled()) {
+    return res.status(404).send(portalShell("Fant ikke siden", `<div class="ep-card"><h1>Fant ikke siden</h1></div>`));
+  }
+  const auth = ownerOrderabilityAuth(req, res);
+  if (!auth.ok) return;
+  const page = ownerItemsBackPage(req, auth.agentId);
+  try {
+    const r = removeOwnerProduct(auth.agentId, String((req.params as any).productId || ""), { actorEmail: auth.email });
+    if (!r.ok) return res.status(404).send(itemNotFoundPage(auth.agentId, page));
+    return res.redirect(303, orderabilityBack(auth.agentId, "vare_fjernet", "", page));
+  } catch (err) {
+    console.error("[owner-portal] POST varer/:productId/fjern error:", err instanceof Error ? err.message : "error");
     return res.redirect(303, orderabilityBack(auth.agentId, "vare_feil", "", page));
   }
 });

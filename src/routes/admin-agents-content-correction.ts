@@ -38,7 +38,9 @@
 //
 // Body: { apply?: boolean, reason: string, items: [ItemSpec] }, ItemSpec one of
 //   { agent_id, field: "description"|"about", text }
-//   { agent_id, field: "address", text, source_url? }  — see «address» below.
+//   { agent_id, field: "address", text, postal_code?, city?, source_url? }
+//   { agent_id, field: "address", remove: true, postal_code?, city?, source_url? }
+//       — see «address» below.
 //   { agent_id, field: "phone", remove: true }  — removal only, see «phone» below.
 //   { agent_id, field: "product_name", old_name, text }  — renames the ONE
 //       agent_knowledge.products entry whose name === old_name (0 or >1
@@ -159,12 +161,26 @@
 // eligibility and the inference-only outreach flag) without any new evidence,
 // and a homepage-typed record would be provenance we did not fetch. The audit
 // row (field_name address, changed_by admin, reason, source_url) is the record.
-// Residual risk: other writers can put the old value back — PUT
-// /admin/knowledge without allow_correct, and with allow_correct when the
-// stored provenance is inference-only or website ownership is unverified;
-// PUT /api/marketplace/agents/:id/knowledge; and the road-designation upgrade
-// paths. None of them knows about an admin correction. Follow-up dev-request:
-// those writers respect it.
+// The automatic address writers respect the audit row: see
+// services/admin-corrected-address.ts (dev-request 2026-11-08-rfb-adresse-
+// skriveveier-respekterer-admin-retting).
+//
+// Removal, postal code and city (dev-request 2026-12-22-rfb-feil-adresser-fra-
+// navnesok; Daniel approved a list where 21 producers keep only a postal code
+// and a place). `remove: true` (exactly true, and no `text`) empties the
+// address when the stored one belongs to somebody else and the right one is
+// not public. Optional on both shapes, for the place that belongs to the
+// correction: `postal_code` (four digits, or "" to clear a wrong one) writes
+// agent_knowledge.postal_code, `city` (non-empty) writes agents.city. Address,
+// postal code and city are ONE correction: planned together, written in one
+// transaction with one geocode reset, one audit row per column that changed
+// (new_value NULL for a removal), all listed in the item's `location`. A
+// curated_fields lock on any column named in the item stops the whole item.
+// With no street address the geocode worker places the producer at its town.
+// Re-fill guard: while a removed address is still empty, every automatic
+// address writer is refused ANY street address (not only the removed one), and
+// a corrected postal code / city is protected like a corrected address. The
+// owner, and a new correction here, still go through.
 //
 // ── phone (dev-request 2026-11-30-rfb-gammelt-lager-om-oss-og-telefon-…, 6) ──
 // { agent_id, field: "phone", remove: true } empties agent_knowledge.phone
@@ -186,12 +202,36 @@
 // digits) while the column is still empty after the removal. A different
 // number still goes through each path's normal rules. Owner lanes are not
 // guarded — the owner always wins.
+//
+// ── The owner's next request on a field customer service locked ─────────
+// (dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok, S2.) The change-
+// request job (services/cs-change-requests.ts) writes an owner's e-mailed
+// value here and then locks the field in curated_fields, so the same owner's
+// next request used to end as skipped_curated on the job's own lock. An
+// address or about item may carry `cs_change_request_id`: the change request
+// making the call (null/absent = none; anything but a non-empty string of at
+// most CONTENT_CORRECTION_MAX_CS_REQUEST_ID chars -> invalid_item). The id is
+// only a pointer; the proof is read from the database, in dry-run too and
+// FRESH inside the apply's per-row transaction (ownCsLockChecker):
+//   - the calling request is an rfb profile_update for this agent, is
+//     `executing` now, has the owner's authority (OWNER_REQUEST_AUTHORITIES; a
+//     Daniel-approved request does not count, as on Opplevagent), and asks for
+//     exactly the value written, or the column keeps the value it has;
+//   - the lock is by "rfb-customer-service" with request_summary exactly
+//     «cs-change-request <id>», and that request is an executed one for this
+//     agent, not filed after the calling one, with the owner's authority, that
+//     asked for this column, from the same requester e-mail. The calling
+//     request's own lock (a re-run after a restart) counts too.
+// Every locked column named in the item needs its own proof. Anything else,
+// malformed data included, is skipped_curated as before. It passes the
+// curated_fields lock ONLY: owner lock, junk and organic gates are unchanged.
+// The audit notes name the columns whose lock was passed.
 
 import { Router, Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
 import {
-  hasInternalNote, looksLikeCodeArtifact, looksLikeThemeSpam,
+  hasInternalNote, looksLikeCodeArtifact, looksLikeThemeSpam, storableProse,
   organicClaimGateEnabled, hasUnverifiedOrganicClaim, logOrganicClaimGate,
   REFUSED_ORGANIC_CLAIM_UNVERIFIED, type OrganicGateAgent,
 } from "../services/description-quality";
@@ -199,6 +239,8 @@ import { readDebioVerified } from "../services/debio-approval";
 import { isProductHeader, isProductNoise, parseProductPrice } from "../services/knowledge-service";
 import { normalizeName } from "../services/product-catalog-sync";
 import { phoneDigitsIdentity } from "../services/admin-removed-phone";
+import { OWNER_REQUEST_AUTHORITIES } from "../services/cs-owner-request";
+import { CS_LOCK_BY } from "../services/owner-cs-lock";
 import {
   enrichmentWritePauseBlockForAgents,
   ENRICHMENT_WRITE_PAUSE_HTTP_STATUS,
@@ -248,9 +290,11 @@ type Field = TextField | "address" | "phone" | "product_name" | "products_organi
 const LIST_FIELDS: readonly ListField[] = ["specialties", "certifications", "tags"];
 export const CONTENT_CORRECTION_MAX_PRODUCT_NAME = 200;
 export const CONTENT_CORRECTION_MAX_ADDRESS = 200;
+export const CONTENT_CORRECTION_MAX_CITY = 100;
 export const CONTENT_CORRECTION_MAX_SOURCE_URL = 500;
 export const CONTENT_CORRECTION_MAX_REMOVE = 100;
 export const CONTENT_CORRECTION_MAX_CONSENT_ID = 200;
+export const CONTENT_CORRECTION_MAX_CS_REQUEST_ID = 200;
 
 type ItemOutcome =
   | "would_write"
@@ -309,6 +353,15 @@ interface ResultItem {
   not_found_elements?: string[];
   changed_count?: number;
   catalog?: CatalogEffect;
+  /** address: every column the correction changes, old and new value. */
+  location?: LocationChange[];
+}
+
+/** One column of an address correction. to = null: emptied. */
+interface LocationChange {
+  column: "address" | "postal_code" | "city";
+  from: string | null;
+  to: string | null;
 }
 
 interface LockSnapshot {
@@ -317,6 +370,8 @@ interface LockSnapshot {
   description: string;
   about: string | null;
   address: string | null;
+  postal_code: string | null;
+  city: string | null;
   phone: string | null;
   field_provenance: string | null;
   products: string | null;
@@ -333,8 +388,10 @@ const LOCK_SNAPSHOT_SQL = `
          a.claimed_at   AS claimed_at,
          a.description  AS description,
          a.tags         AS tags,
+         a.city         AS city,
          k.about        AS about,
          k.address      AS address,
+         k.postal_code  AS postal_code,
          k.phone        AS phone,
          k.field_provenance AS field_provenance,
          k.products     AS products,
@@ -389,12 +446,13 @@ interface OwnerConsent {
 
 type ValidItem = (
   | { agent_id: string; field: TextField; text: string }
-  | { agent_id: string; field: "address"; text: string; source_url?: string }
+  // remove: text is "" (validateItemFields), so the stored address is emptied.
+  | { agent_id: string; field: "address"; text: string; remove?: true; postal_code?: string; city?: string; source_url?: string }
   | { agent_id: string; field: "phone"; remove: true }
   | { agent_id: string; field: "product_name"; old_name: string; text: string }
   | { agent_id: string; field: "products_organic_flag" }
   | { agent_id: string; field: ListField; remove: string[] }
-) & { owner_consent?: OwnerConsent };
+) & { owner_consent?: OwnerConsent; cs_change_request_id?: string };
 
 /** S2e-2: how old (days before the reply) our outbound notice may be. */
 const CONSENT_OUTBOUND_MAX_AGE_DAYS = 30;
@@ -452,6 +510,56 @@ function checkOwnerConsent(db: ReturnType<typeof getDb>, agentId: string, crmMes
   return { ok: true, crm_message_id: crmMessageId, thread_id: m.thread_id, contact_id: m.contact_id, basis_outbound_id: basis.id };
 }
 
+/** The columns the change-request job writes here, and their key in a request's `changes`. */
+const CS_CHANGE_KEYS: Record<string, string | undefined> = { address: "address", postal_code: "postalCode", about: "about" };
+
+/** Is the curated_fields lock on `column` passed for a write that takes it from `from` to `to`? */
+type OwnCsLockCheck = (curatedFieldsJson: string | null, column: string, from: string | null, to: string | null) => boolean;
+
+/** An rfb profile_update for this agent with the owner's authority, or null. */
+function ownerChangeRequest(db: ReturnType<typeof getDb>, id: string, agentId: string) {
+  const r = db.prepare(
+    `SELECT requester_email, authority, status, changes, created_at, executed_at FROM cs_change_requests
+      WHERE id = ? AND vertical = 'rfb' AND kind = 'profile_update' AND target_id = ?`,
+  ).get(id, agentId) as
+    | { requester_email: string; authority: string; status: string; changes: string; created_at: string; executed_at: string | null }
+    | undefined;
+  if (!r || !OWNER_REQUEST_AUTHORITIES.includes(r.authority)) return null;
+  return { ...r, email: r.requester_email.trim().toLowerCase(), changes: (JSON.parse(r.changes) ?? {}) as Record<string, unknown> };
+}
+
+/**
+ * The proof that a lock is the change-request job's own, for the same owner
+ * (see the header) — undefined when the item names no request. Read-only;
+ * called inside the per-row transaction on apply. Fails closed.
+ */
+function ownCsLockChecker(db: ReturnType<typeof getDb>, item: ValidItem): OwnCsLockCheck | undefined {
+  const callerId = item.cs_change_request_id;
+  if (!callerId) return undefined;
+  return (curatedFieldsJson, column, from, to) => {
+    const key = CS_CHANGE_KEYS[column];
+    if (!key) return false;
+    try {
+      const lock = JSON.parse(curatedFieldsJson ?? "{}")[column];
+      if (lock?.by !== CS_LOCK_BY || typeof lock.request_summary !== "string") return false;
+      const lockerId = /^cs-change-request (chg-[0-9a-f-]{36})$/.exec(lock.request_summary)?.[1];
+      if (!lockerId) return false;
+      const caller = ownerChangeRequest(db, callerId, item.agent_id);
+      const locker = ownerChangeRequest(db, lockerId, item.agent_id);
+      if (!caller || !locker || caller.status !== "executing") return false;
+      if (!caller.email || caller.email !== locker.email) return false;
+      if (lockerId !== callerId && (!locker.executed_at || locker.created_at > caller.created_at)) return false;
+      if (typeof locker.changes[key] !== "string") return false;
+      if ((from ?? "") === (to ?? "")) return true;
+      const asked = caller.changes[key];
+      if (typeof asked !== "string") return false;
+      return (column === "about" ? storableProse(asked.trim()) : asked.trim()) === (to ?? "");
+    } catch {
+      return false;
+    }
+  };
+}
+
 /** Outcome as reported: *_with_owner_consent when consent is what let it through. */
 function reportedOutcome(outcome: ItemOutcome, viaOwnerConsent: boolean | undefined): ItemOutcome {
   if (!viaOwnerConsent) return outcome;
@@ -477,10 +585,24 @@ function junkGate(text: string, agentId: string): Invalid | null {
  * Shape + content validation of one caller-supplied item, including the
  * optional owner_consent (S2e): absent or null = none; otherwise it must be
  * { crm_message_id: non-empty string <= CONTENT_CORRECTION_MAX_CONSENT_ID }.
+ * The optional cs_change_request_id likewise (a plain string id).
  */
 function validateItem(raw: unknown): { ok: true; item: ValidItem } | Invalid {
   const v = validateItemFields(raw);
   if (!v.ok) return v;
+  const cr = ((raw ?? {}) as Record<string, unknown>).cs_change_request_id;
+  if (cr !== undefined && cr !== null) {
+    const crId = typeof cr === "string" ? cr.trim() : "";
+    if (!crId || crId.length > CONTENT_CORRECTION_MAX_CS_REQUEST_ID) {
+      return {
+        ok: false,
+        outcome: "invalid_item",
+        detail: `cs_change_request_id must be a non-empty string of at most ${CONTENT_CORRECTION_MAX_CS_REQUEST_ID} chars`,
+        agent_id: v.item.agent_id,
+      };
+    }
+    v.item.cs_change_request_id = crId;
+  }
   const oc = ((raw ?? {}) as Record<string, unknown>).owner_consent;
   if (oc === undefined || oc === null) return v;
   const id = oc && typeof oc === "object" && !Array.isArray(oc) ? (oc as Record<string, unknown>).crm_message_id : undefined;
@@ -501,7 +623,9 @@ function validateItemFields(raw: unknown): { ok: true; item: ValidItem } | Inval
   const f = r.field;
 
   if (f === "description" || f === "about") {
-    const text = typeof r.text === "string" ? r.text.trim() : "";
+    // HTML codes are decoded first: the gates here and the organic one in
+    // plan() judge the text that is stored («&#248;kologisk» is «økologisk»).
+    const text = typeof r.text === "string" ? storableProse(r.text.trim()) : "";
     if (!text) return { ok: false, outcome: "invalid_item", detail: "text required (non-empty)", agent_id: agentId };
     if (text.length > CONTENT_CORRECTION_MAX_TEXT) {
       return { ok: false, outcome: "invalid_item", detail: `text exceeds ${CONTENT_CORRECTION_MAX_TEXT} chars`, agent_id: agentId };
@@ -513,8 +637,12 @@ function validateItemFields(raw: unknown): { ok: true; item: ValidItem } | Inval
   }
 
   if (f === "address") {
+    const remove = r.remove === true;
+    if (r.remove !== undefined && (!remove || r.text !== undefined)) {
+      return { ok: false, outcome: "invalid_item", detail: "address removal is { remove: true } without text", agent_id: agentId };
+    }
     const text = typeof r.text === "string" ? r.text.trim() : "";
-    if (!text) return { ok: false, outcome: "invalid_item", detail: "text required (non-empty)", agent_id: agentId };
+    if (!text && !remove) return { ok: false, outcome: "invalid_item", detail: "text required (non-empty)", agent_id: agentId };
     if (text.length > CONTENT_CORRECTION_MAX_ADDRESS) {
       return { ok: false, outcome: "invalid_item", detail: `text exceeds ${CONTENT_CORRECTION_MAX_ADDRESS} chars`, agent_id: agentId };
     }
@@ -532,9 +660,32 @@ function validateItemFields(raw: unknown): { ok: true; item: ValidItem } | Inval
       }
       sourceUrl = s;
     }
-    const junk = junkGate(text, agentId);
+    if (r.postal_code !== undefined && !(typeof r.postal_code === "string" && /^(?:\d{4})?$/.test(r.postal_code))) {
+      return { ok: false, outcome: "invalid_item", detail: 'postal_code must be four digits, or "" to clear it', agent_id: agentId };
+    }
+    const city = typeof r.city === "string" ? r.city.trim() : "";
+    if (r.city !== undefined && (!city || city.length > CONTENT_CORRECTION_MAX_CITY || /[\r\n]/.test(city))) {
+      return {
+        ok: false,
+        outcome: "invalid_item",
+        detail: `city must be one non-empty line of at most ${CONTENT_CORRECTION_MAX_CITY} chars`,
+        agent_id: agentId,
+      };
+    }
+    const junk = junkGate(`${text} ${city}`, agentId);
     if (junk) return junk;
-    return { ok: true, item: { agent_id: agentId, field: "address", text, ...(sourceUrl ? { source_url: sourceUrl } : {}) } };
+    return {
+      ok: true,
+      item: {
+        agent_id: agentId,
+        field: "address",
+        text,
+        ...(remove ? { remove: true as const } : {}),
+        ...(typeof r.postal_code === "string" ? { postal_code: r.postal_code } : {}),
+        ...(city ? { city } : {}),
+        ...(sourceUrl ? { source_url: sourceUrl } : {}),
+      },
+    };
   }
 
   if (f === "phone") {
@@ -658,6 +809,10 @@ interface Plan {
   renamedEntry?: Record<string, unknown>;
   /** product_name: the renamed entry is a plain string (not in the catalog). */
   renamedStringEntry?: boolean;
+  /** address: the columns that change (address, postal_code, city). */
+  location?: LocationChange[];
+  /** The columns whose lock was passed as the change-request job's own. */
+  viaOwnCsLock?: string[];
   /** S2e: the owner lock was passed on valid owner consent (thread/contact for crm_actions). */
   viaOwnerConsent?: { crm_message_id: string; thread_id: string; contact_id: string; basis_outbound_id: string };
 }
@@ -761,6 +916,7 @@ function plan(
   item: ValidItem,
   consentFor?: () => ConsentCheck,
   organicAgent?: OrganicGateAgent | null,
+  ownCsLock?: OwnCsLockCheck,
 ): Plan {
   if (!cur) return { outcome: "not_found" };
   // Økologi S3b: a correction never writes a new organic claim for a producer
@@ -783,18 +939,32 @@ function plan(
     const oldValue = item.field === "description" ? cur.description : cur.about;
     const base: Plan = { outcome: "would_write", column, oldValue, oldPreview: oldValue, newPreview: item.text, viaOwnerConsent };
     if (stop) return { ...base, outcome: stop.stop, detail: stop.detail, viaOwnerConsent: undefined };
-    if (isFieldCurated(cur.curated_fields, item.field)) return { ...base, outcome: "skipped_curated" };
+    const curated = isFieldCurated(cur.curated_fields, item.field);
+    if (curated && !ownCsLock?.(cur.curated_fields, item.field, oldValue, item.text)) return { ...base, outcome: "skipped_curated" };
     if ((oldValue ?? "") === item.text) return { ...base, outcome: "skipped_unchanged" };
-    return { ...base, outcome: "would_write", newValue: item.text };
+    return { ...base, outcome: "would_write", newValue: item.text, ...(curated ? { viaOwnCsLock: [item.field] } : {}) };
   }
 
   if (item.field === "address") {
     const oldValue = cur.address;
     const base: Plan = { outcome: "would_write", column, oldValue, oldPreview: oldValue, newPreview: item.text, viaOwnerConsent };
     if (stop) return { ...base, outcome: stop.stop, detail: stop.detail, viaOwnerConsent: undefined };
-    if (isFieldCurated(cur.curated_fields, "address")) return { ...base, outcome: "skipped_curated" };
-    if ((oldValue ?? "") === item.text) return { ...base, outcome: "skipped_unchanged" };
-    return { ...base, outcome: "would_write", newValue: item.text };
+    const wanted: LocationChange[] = [
+      { column: "address", from: oldValue, to: item.text || null },
+      ...(item.postal_code !== undefined ? [{ column: "postal_code" as const, from: cur.postal_code, to: item.postal_code || null }] : []),
+      ...(item.city !== undefined ? [{ column: "city" as const, from: cur.city, to: item.city }] : []),
+    ];
+    const locked = wanted.filter((c) => isFieldCurated(cur.curated_fields, c.column));
+    const curated = locked.filter((c) => !ownCsLock?.(cur.curated_fields, c.column, c.from, c.to)).map((c) => c.column);
+    if (curated.length > 0) {
+      return { ...base, outcome: "skipped_curated", ...(curated[0] === "address" ? {} : { detail: `locked: ${curated.join(", ")}` }) };
+    }
+    const location = wanted.filter((c) => (c.from ?? "") !== (c.to ?? ""));
+    if (location.length === 0) return { ...base, outcome: "skipped_unchanged" };
+    return {
+      ...base, outcome: "would_write", newValue: item.text, location,
+      ...(locked.length > 0 ? { viaOwnCsLock: locked.map((c) => c.column) } : {}),
+    };
   }
 
   if (item.field === "phone") {
@@ -942,32 +1112,48 @@ function applyCorrection(item: ValidItem, reason: string, batchTag: string): App
   try {
     const tx = db.transaction((): ApplyResult => {
       const cur = db.prepare(LOCK_SNAPSHOT_SQL).get(item.agent_id) as LockSnapshot | undefined;
-      // Owner consent is re-checked here, fresh, inside this row's transaction.
-      const p = plan(cur, item, consentChecker(db, item), organicGateAgentFor(db, item));
+      // Owner consent (and the proof of an own lock) is re-checked here, fresh, inside this row's transaction.
+      const p = plan(cur, item, consentChecker(db, item), organicGateAgentFor(db, item), ownCsLockChecker(db, item));
       if (p.outcome !== "would_write" && p.outcome !== "would_merge") return { ...p, name: cur?.name };
 
       const nowIso = new Date().toISOString();
       const col = p.column!;
       const newValue = p.newValue!;
       let addressNote = "";
-      let auditNewValue: string | null = newValue;
+      // One audit row per stored column that changes.
+      let audited: Array<{ column: string; from: string | null; to: string | null }> = [
+        { column: col, from: p.oldValue ?? null, to: newValue },
+      ];
       if (item.field === "phone") {
         // plan() only reaches here when a number is stored (so the row exists).
         db.prepare(`UPDATE agent_knowledge SET phone = NULL, updated_at = ? WHERE agent_id = ?`).run(nowIso, item.agent_id);
-        auditNewValue = null;
+        audited[0].to = null;
         addressNote = ` [phone removed; sources: ${removedPhoneSources(cur!.field_provenance, p.oldValue ?? "")}]`;
       } else if (item.field === "address") {
-        if (cur!.has_knowledge_row) {
-          db.prepare(`UPDATE agent_knowledge SET address = ?, updated_at = ? WHERE agent_id = ?`).run(newValue, nowIso, item.agent_id);
-        } else {
-          db.prepare(`INSERT INTO agent_knowledge (agent_id, address, updated_at) VALUES (?, ?, ?)`).run(item.agent_id, newValue, nowIso);
+        if (!cur!.has_knowledge_row) {
+          db.prepare(`INSERT INTO agent_knowledge (agent_id, updated_at) VALUES (?, ?)`).run(item.agent_id, nowIso);
+        }
+        for (const c of p.location!) {
+          if (c.column === "city") {
+            db.prepare(`UPDATE agents SET city = ? WHERE id = ?`).run(c.to, item.agent_id);
+          } else {
+            const column = c.column === "address" ? "address" : "postal_code";
+            db.prepare(`UPDATE agent_knowledge SET ${column} = ?, updated_at = ? WHERE agent_id = ?`).run(c.to, nowIso, item.agent_id);
+          }
+        }
+        audited = p.location!;
+        // A removal on a profile whose street address is already empty changes
+        // no column, but it is still a decision: '' -> NULL marks the column as
+        // deliberately empty, so the re-fill guard holds there too.
+        if (item.remove && !audited.some((c) => c.column === "address")) {
+          audited = [...audited, { column: "address", from: "", to: null }];
         }
         // plan() only reaches here on a real change: move the map pin too.
         db.prepare(
           `UPDATE agents SET geo_precision = NULL, lat = NULL, lng = NULL, geocode_source = NULL,
              geocode_outcome = NULL, geocode_attempts = 0, geocode_attempted_at = NULL WHERE id = ?`,
         ).run(item.agent_id);
-        addressNote = ` [geocode reset]${item.source_url ? ` [source_url: ${item.source_url}]` : ""}`;
+        addressNote = `${item.remove ? " [address removed]" : ""} [geocode reset]${item.source_url ? ` [source_url: ${item.source_url}]` : ""}`;
       } else if (col === "description") {
         db.prepare(`UPDATE agents SET description = ? WHERE id = ?`).run(newValue, item.agent_id);
       } else if (col === "tags") {
@@ -987,16 +1173,18 @@ function applyCorrection(item: ValidItem, reason: string, batchTag: string): App
       let notes = `${batchTag}: ${reason}`;
       const consent = p.viaOwnerConsent;
       if (consent) notes += ` · owner_consent=${consent.crm_message_id}`;
+      if (p.viaOwnCsLock) notes += ` · own_lock_passed=${p.viaOwnCsLock.join(",")} cs_change_request=${item.cs_change_request_id}`;
       if (p.merge) {
         notes += ` [merge: kept ${p.merge.kept} ${JSON.stringify(p.merge.kept_product)}; dropped ${JSON.stringify(p.merge.dropped_product)}]`;
       }
       if (catalog) notes += ` [catalog: ${JSON.stringify(catalog)}]`;
       notes += addressNote;
-      db.prepare(
+      const audit = db.prepare(
         `INSERT INTO agent_knowledge_audit
            (id, agent_id, field_name, old_value, new_value, changed_by, changed_by_email, changed_at, notes)
          VALUES (?, ?, ?, ?, ?, 'admin', NULL, datetime('now'), ?)`,
-      ).run(randomUUID(), item.agent_id, col, p.oldValue ?? null, auditNewValue, notes);
+      );
+      for (const a of audited) audit.run(randomUUID(), item.agent_id, a.column, a.from, a.to, notes);
       if (consent) {
         db.prepare(
           `INSERT INTO crm_actions (id, thread_id, contact_id, type, actor, payload)
@@ -1040,6 +1228,7 @@ function toResult(item: ValidItem, p: ApplyResult): ResultItem {
   if (p.not_found_elements) r.not_found_elements = p.not_found_elements;
   if (p.changed_count !== undefined) r.changed_count = p.changed_count;
   if (p.catalog) r.catalog = p.catalog;
+  if (p.location) r.location = p.location;
   return r;
 }
 
@@ -1091,7 +1280,7 @@ router.post("/", (req: Request, res: Response) => {
       // Dry-run reports the lock state too, so the caller sees what WOULD be
       // refused before spending an apply on it.
       const cur = db.prepare(LOCK_SNAPSHOT_SQL).get(item.agent_id) as LockSnapshot | undefined;
-      const p = plan(cur, item, consentChecker(db, item), organicGateAgentFor(db, item));
+      const p = plan(cur, item, consentChecker(db, item), organicGateAgentFor(db, item), ownCsLockChecker(db, item));
       const catalog = catalogFor(db, item, p);
       results.push(toResult(item, { ...p, outcome: reportedOutcome(p.outcome, !!p.viaOwnerConsent), name: cur?.name, catalog }));
     } else {

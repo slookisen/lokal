@@ -13,4 +13,7 @@ export const RFB_PARAPLY_EMAIL_DOMAINS: ReadonlySet<string> = new Set([
   "rekoring.no",
   "reko.no",
   "mathallenoslo.no",
+  "matarena.no",
+  "smakfravest.no",
+  "osteloypa.no",
 ]);

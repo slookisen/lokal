@@ -135,6 +135,9 @@ export function featureJson(entry: OwnerFeatureEntry, r: ResolvedOwnerFeature, s
     ...(e.min !== undefined ? { min: e.min } : {}),
     ...(e.max !== undefined ? { max: e.max } : {}),
     ...(e.nullable ? { nullable: true } : {}),
+    // T17: orders.daily_cap while it is live.
+    ...(e.nullLabel ? { null_label: e.nullLabel } : {}),
+    ...(e.suggestions ? { suggestions: e.suggestions } : {}),
     label: e.label,
     description: e.description,
     ...(todayText ? { today: todayText } : {}),

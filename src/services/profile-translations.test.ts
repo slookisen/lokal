@@ -365,6 +365,8 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
       insAgent.run("a1", "Solgården", "Vi selger økologiske grønnsaker og honning fra egen gård i Bø. Åpent lørdager 10–15.", "test", "a1@x.no", "https://a1.no", "producer", "k1", 1);
       insAgent.run("a2", "Inaktiv gård", "Skal ikke oversettes.", "test", "a2@x.no", "https://a2.no", "producer", "k2", 0);
       insAgent.run("a3", "Logistikk AS", "Ikke en produsent.", "test", "a3@x.no", "https://a3.no", "logistics", "k3", 1);
+      // With a valid Debio status: served translations of an unverified producer lose their organic sentences.
+      rfbDb.prepare("UPDATE agents SET debio_verified = 1 WHERE id = 'a1'").run();
       rfbDb.prepare(`INSERT INTO agent_knowledge (agent_id, about) VALUES (?, ?)`).run("a1", "Solgården har vært i familiens eie siden 1952. Vi dyrker gulrøtter, poteter og bær, og har bikuber på tunet.");
 
       const items = svc.collectSourceItems(rfbDb as any, "rfb");
@@ -394,15 +396,20 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
           for (let i = 0; i < 205; i++) {
             const id = `jb${String(i).padStart(3, "0")}`;
             bulkIds.push(id);
-            insAgent.run(id, `Junk ${String(204 - i).padStart(3, "0")}`, "Oppdaget via brreg-nace-discovery i Telemark fylke for testing", "test", `${id}@x.no`, `https://${id}.no`, "producer", `k${id}`, 1);
+            insAgent.run(id, `Junk ${String(204 - i).padStart(3, "0")}`, `${navMenu} ${i}`, "test", `${id}@x.no`, `https://${id}.no`, "producer", `k${id}`, 1);
           }
         });
         tx();
         const bPlan = svc.planTranslationBatch(rfbDb as any, "rfb", ["en"], 10, { entityIds: bulkIds });
         eq([bPlan.source_junk_items.length, bPlan.source_junk_items_total, bPlan.skipped.source_junk], [200, 205, 205], "B5f source_junk_items capped at 200, total 205");
-        eq([bPlan.source_junk_items[0].entity_name, bPlan.source_junk_items[199].entity_name, bPlan.source_junk_items[0].reason], ["Junk 000", "Junk 199", "pipeline_metadata"], "B5g sorted by entity_name before capping");
+        eq([bPlan.source_junk_items[0].entity_name, bPlan.source_junk_items[199].entity_name, bPlan.source_junk_items[0].reason], ["Junk 000", "Junk 199", "scraped_navigation"], "B5g sorted by entity_name before capping");
         ok(bPlan.source_junk_items.every((i: any) => i.excerpt.length <= 80), "B5h every excerpt ≤ 80 chars");
         rfbDb.prepare(`DELETE FROM agents WHERE id IN (${bulkIds.map(() => "?").join(",")})`).run(...bulkIds);
+        // Our own note about where a producer was found is no text at all, like the other internal notes.
+        insAgent.run("jn", "Notatgården", "Oppdaget via brreg-nace-discovery", "test", "jn@x.no", "https://jn.no", "producer", "kjn", 1);
+        const nPlan = svc.planTranslationBatch(rfbDb as any, "rfb", ["en"], 10, { entityIds: ["jn"] });
+        eq([nPlan.actionable.filter((p: any) => p.item.field === "description").length, nPlan.source_junk_items_total], [0, 0], "B5i a profile with only such a note has nothing to translate");
+        rfbDb.prepare("DELETE FROM agents WHERE id = 'jn'").run();
       }
 
       // B6: missing API key → translate_failed, stays draft, attempts 1, no fetch
@@ -677,7 +684,7 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
       const f11r = svc.summarizeOrphanDrafts(rfbDb as any, "rfb");
       ok(!f11r.ids.includes(eDesc.id), "F11e back in public: the draft is no longer an orphan", f11r);
       // a draft whose live source is planner junk is an orphan too (source_junk)
-      rfbDb.prepare("UPDATE agents SET description = ? WHERE id = ?").run("Oppdaget via brreg-nace-discovery", "a1");
+      rfbDb.prepare("UPDATE agents SET description = ? WHERE id = ?").run("AS hjem Historie Festkaker Bryllup Dåp Konfirmasjon Kontakt Welcome UTLEIE Nettbutikk hjem Historie Festkaker Bryllup Dåp Kontakt Welcome UTLEIE", "a1");
       const f11j = svc.summarizeOrphanDrafts(rfbDb as any, "rfb");
       ok(f11j.ids.includes(eDesc.id) && f11j.source_junk >= 1, "F11f a junk live source counts as source_junk", f11j);
       rfbDb.prepare("UPDATE agents SET description = ? WHERE id = ?").run("Vi selger nå også epler og plommer fra egen hage i Bø.", "a1");

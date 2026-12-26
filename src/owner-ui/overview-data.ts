@@ -30,6 +30,7 @@
 // shell pages) and «Dette bør du gjøre nå», so the numbers cannot differ.
 
 import { getDb } from "../database/init";
+import { notRemovedSql } from "../services/removed-products";
 import { readOwnerItems, ownerItemView } from "../services/owner-items-view";
 import { ownerOrderabilityPortalEnabledFor } from "../services/owner-orderability";
 import { countOrderableProducts, isEligibleForRealOrder } from "../services/cart-service";
@@ -164,7 +165,7 @@ export function ownerGetStartedFacts(
   let orderPortReady = false;
   try { orderPortReady = isEligibleForRealOrder(agentId, db); } catch { orderPortReady = false; }
   let hasItems = false;
-  try { hasItems = Number((db.prepare("SELECT COUNT(*) AS n FROM products WHERE agent_id = ?").get(agentId) as any)?.n) > 0; } catch { hasItems = false; }
+  try { hasItems = Number((db.prepare(`SELECT COUNT(*) AS n FROM products WHERE agent_id = ? AND ${notRemovedSql()}`).get(agentId) as any)?.n) > 0; } catch { hasItems = false; }
   let contactOnlyChosen = false;
   try { contactOnlyChosen = readOwnerLevelChoiceFor(VERTICAL, agentId, { db })?.level.key === OWNER_LEVEL_DEFAULT_KEY; } catch { contactOnlyChosen = false; }
   const stored = readOwnerGetStarted(agentId, db);

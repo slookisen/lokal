@@ -22,7 +22,8 @@
  *      report.discovery_prescreen; cap 0 → skipped; an error in the step is
  *      counted and the run still completes
  *   s6 performance: 500 candidates against 5000 active profiles stay well
- *      bounded (generous CI bound) and the step yields between batches
+ *      bounded (profiles read per lookup, and a CPU-time ceiling) and the step yields between batches
+ *      (counted in rows per event-loop turn, not in time)
  *
  * Fresh in-memory DB per scenario (pinned + restored).
  * Standalone: npx tsx src/services/discovery-candidate-screen.test.ts
@@ -184,6 +185,13 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       assertEq(s({ name: "Kjent Gard", place: "Voss", website: "https://kjentvoss.no" }), ["klar", null, null], "s1: same name, other place → klar");
       agent("a-short", { name: "Kort Sted Gard", city: "Lom" });
       assertEq(s({ name: "Kort Sted Gard", place: "Lom i Gudbrandsdalen, Innlandet", website: "https://kortsted.no" }), ["dublett", "a-short", "name_place"], "s1: prefix rule works the other way too (candidate place longer than profile place)");
+      agent("a-lefse", { name: "Lefsebua — Verdal", city: "Verdal" });
+      agent("a-kraft", { name: "Superkraftmat — Nes på Hedmarken", city: "" });
+      assertEq(s({ name: "Lefsebua", place: "Verdal", website: "https://ny-lefse.no" }), ["dublett", "a-lefse", "name_place"], "s1: the profile has its place behind the name → dublett name_place");
+      assertEq(s({ name: "Superkraftmat", place: "Nes på Hedmarken", website: "https://ny-kraft.no" }), ["dublett", "a-kraft", "name_place"], "s1: also a profile without a city");
+      assertEq(s({ name: "Lefsebua — Verdal", place: null, website: "https://ny-lefse.no" }), ["dublett", "a-lefse", "name_place"], "s1: a candidate without a place, but with one behind its name");
+      assertEq(s({ name: "Lefsebua", place: "Sortland", website: "https://ny-lefse.no" }), ["klar", null, null], "s1: the same name in another place is another producer");
+      assertEq(s({ name: "Lefsebua", place: null, website: "https://ny-lefse.no" }), ["klar", null, null], "s1: a name without any place says nothing");
       assertEq(s({ name: "Kort Sted Gard", place: "Lomen", website: "https://kortsted.no" }), ["klar", null, null], "s1: a place that only shares a letter prefix («Lomen» vs «Lom») is not the same place");
       assertEq(s({ name: "Kjent Gard", place: null, website: "https://kjentvoss.no" }), ["klar", null, null], "s1: no place → no name+place match");
       assertEq(s({ name: "Sovende Gård", place: "Lom", website: "https://sovende.no" }), ["klar", null, null], "s1: inactive profile never counts");
@@ -246,12 +254,12 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       ], "s3: only klar (no dublett / uten_nettside / unscreened), oldest first_seen first, both sources");
       assertEq(r.body?.candidates?.[1], {
         source: "hanen", candidate_key: String(h), name: "Hanen Midt", place: "Lom", website: "https://hanenmidt.no",
-        website_source: "listing", org_nr: null, kommunenummer: null,
+        website_source: "listing", org_nr: null, kommunenummer: null, nace_code: null, direct_sales: null, activity: null,
         source_url: "https://hanen.no/medlemmer", first_seen: "2026-10-01T12:00:00Z", screened_at: "2026-11-30T00:20:00.000Z",
-      }, "s3: a row carries source, name, place, website (+ its source), org_nr/kommunenummer (Brreg only), source page, first_seen, screened_at");
+      }, "s3: a row carries source, name, place, website (+ its source), org_nr/kommunenummer/nace_code/direct_sales/activity (Brreg only), source page, first_seen, screened_at");
       const one = await ready({ limit: "1" });
       assertEq([one.body?.limit, one.body?.candidates?.length, one.body?.remaining_klar], [1, 1, 3], "s3: limit applies; remaining_klar is the whole klar list");
-      assertEq((await ready({ limit: "99999" })).body?.limit, 500, "s3: limit hard cap 500");
+      assertEq((await ready({ limit: "99999" })).body?.limit, 2000, "s3: limit hard cap 2000");
       assertEq((await ready({ limit: "abc" })).body?.limit, 50, "s3: junk limit → 50");
       assertEq((await ready({ limit: "0" })).body?.limit, 50, "s3: limit 0 → 50");
 
@@ -303,19 +311,24 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       await svc.runDiscoveryPrescreen(db, { cap: 500, now: new Date("2026-11-30T00:20:00Z") });
       const r = await ready();
       assertEq(r.body?.candidates?.map((c: any) => [c.source, c.candidate_key, c.website_source, c.org_nr, c.kommunenummer]), [
-        ["brreg", "960000001", "brreg", "960000001", "4640"],
         ["bondens_marked", "bm-klar", "listing", null, null],
+        ["brreg", "960000001", "brreg", "960000001", "4640"],
         ["brreg", "960000002", "search", "960000002", "4640"],
-      ], "s3c: the route serves klar Brreg rows next to the lists (oldest first), never an unsearched one");
+      ], "s3c: the route serves klar Brreg rows after the lists (their own text does not say direct sales), never an unsearched one");
       agent("a-reg", { name: "Annet Navn", city: "Oslo" });
       db.prepare(`UPDATE agents SET org_nr = '960000002' WHERE id = 'a-reg'`).run();
       const after = await ready();
-      assertEq([after.body?.candidates?.map((c: any) => c.candidate_key), after.body?.remaining_klar], [["960000001", "bm-klar"], 2],
+      assertEq([after.body?.candidates?.map((c: any) => c.candidate_key), after.body?.remaining_klar], [["bm-klar", "960000001"], 2],
         "s3c: a Brreg org registered since (its org.nr on an active profile) disappears from the route at once");
     });
 
     // ── s6 performance: 500 candidates against 5000 active profiles ──
     await scenario("s6", async () => {
+      const CEILING_MS = 10_000;
+      const cpuMs = (since: NodeJS.CpuUsage): number => {
+        const u = process.cpuUsage(since);
+        return Math.round((u.user + u.system) / 1000);
+      };
       const ins = db.prepare(
         `INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, city, vertical_id, is_active, merged_into)
          VALUES (?, ?, 'test', 'test', 'kontakt@rettfrabonden.com', ?, 'producer', ?, ?, 'rfb', 1, NULL)`,
@@ -326,27 +339,53 @@ export async function runDiscoveryCandidateScreenTests(opts: { log?: boolean } =
       })();
       // One known name+place hit, so the benchmark also exercises the matching path.
       bm("perf-hit", "Produsent Gard 7 Mat", "Sted7", "https://ny-perf7.no", "2026-01-02T00:00:00.000Z");
-      let maxGap = 0;
-      let last = Date.now();
-      const timer = setInterval(() => {
-        const now = Date.now();
-        maxGap = Math.max(maxGap, now - last);
-        last = now;
-      }, 5);
-      const t0 = Date.now();
+      // The yield check counts rows, not time: a wall-clock gap went red on a
+      // slow runner (lokal#1891: 1287 ms where 1000 ms was allowed, 81 ms
+      // locally). On every event-loop turn, how many rows were stamped since
+      // the previous turn?
+      const stamped = () => (db.prepare(`SELECT COUNT(*) AS n FROM discovery_candidate_screen`).get() as { n: number }).n;
+      svc.ensureDiscoveryCandidateScreenTable(db);
+      const perTurn: number[] = [];
+      let seen = stamped();
+      const countTurn = () => {
+        const n = stamped();
+        if (n > seen) perTurn.push(n - seen);
+        seen = n;
+      };
+      let watching = true;
+      const watch = () => {
+        if (!watching) return;
+        countTurn();
+        setImmediate(watch);
+      };
+      setImmediate(watch);
+      const c0 = process.cpuUsage();
       const r = await svc.runDiscoveryPrescreen(db, { cap: 501, now: new Date("2026-11-30T00:20:00Z") });
-      const ms = Date.now() - t0;
-      clearInterval(timer);
+      const ms = cpuMs(c0);
+      watching = false;
+      countTurn(); // the last batch
       const hit = db.prepare(`SELECT screen_status, screen_match_agent_id FROM discovery_candidate_screen WHERE candidate_key = 'perf-hit'`).get();
       assertEq([r.screened, r.klar, r.dublett, hit], [501, 500, 1, { screen_status: "dublett", screen_match_agent_id: "perf-7" }], "s6: 501 candidates screened against 5000 profiles, one name+place hit");
-      if (log) console.log(`  [s6] prescreen 501 × 5000: ${ms} ms, longest timer gap ${maxGap} ms`);
-      // Generous CI bounds: was ~14 s on a dev box before the place-grouped index.
-      assertEq(ms < 4000, true, `s6: screening 500 candidates against 5000 profiles stays well bounded (${ms} ms < 4000 ms)`);
-      assertEq(maxGap < 1000, true, `s6: the step yields to the event loop between batches (longest gap ${maxGap} ms < 1000 ms)`);
-      const t1 = Date.now();
+      if (log) console.log(`  [s6] prescreen 501 × 5000: ${ms} ms, rows per event-loop turn ${perTurn.join("/")}`);
+      // Was ~14 s on a dev box before the place-grouped index. What the index
+      // saves is counted: how many profiles does one lookup read? The time
+      // limits are only a ceiling, in CPU time, so a busy machine passes.
+      let read = 0;
+      const index = svc.loadActiveProfileNameIndex(db);
+      const byPlaceToken: typeof index.byPlaceToken = new Map();
+      for (const [tok, group] of index.byPlaceToken) {
+        byPlaceToken.set(tok, group.map((e) => Object.defineProperty({ ...e }, "placeKey", { get: () => (read++, e.placeKey) })));
+      }
+      const found = svc.findNamePlaceMatch({ ...index, byPlaceToken }, "Produsent Gard 7 Mat", "Sted7");
+      assertEq([found, read > 0 && read <= 50], ["perf-7", true], `s6: a name+place lookup reads only the profiles of that place (${read} of 5000, 50 allowed)`);
+      assertEq(ms < CEILING_MS, true, `s6: screening 500 candidates against 5000 profiles stays well bounded (${ms} ms CPU < ${CEILING_MS} ms)`);
+      const MOST_ROWS = 50; // the step yields every 25 rows; fixed here so that a raised constant is caught too
+      const most = Math.max(...perTurn);
+      assertEq([perTurn.reduce((x, y) => x + y, 0), most <= MOST_ROWS], [501, true], `s6: the step yields to the event loop between batches (at most ${most} of 501 rows in one turn, ${MOST_ROWS} allowed)`);
+      const c1 = process.cpuUsage();
       const l = await svc.listDiscoveryReadyCandidates(db, 500);
-      const lms = Date.now() - t1;
-      assertEq([l.candidates.length, lms < 4000], [500, true], `s6: ready list with limit 500 stays well bounded (${lms} ms < 4000 ms)`);
+      const lms = cpuMs(c1);
+      assertEq([l.candidates.length, lms < CEILING_MS], [500, true], `s6: ready list with limit 500 stays well bounded (${lms} ms CPU < ${CEILING_MS} ms)`);
     });
 
     // ── s4 auth + params ──

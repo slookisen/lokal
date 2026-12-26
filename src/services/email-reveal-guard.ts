@@ -135,6 +135,11 @@
  * text instead of «grensen er nådd».
  *
  * S-D (contact form per profile): services/contact-form-only.ts.
+ *
+ * Daily counter: where the `email_reveal_withheld` line is written, the same
+ * answer is counted per UTC day, host and reason (counts only), so it can be
+ * read with the admin key after a deploy: services/email-reveal-withheld-store.ts
+ * and GET /admin/email-reveal/withheld.
  */
 
 import crypto from "crypto";
@@ -142,6 +147,7 @@ import type { Request, Response } from "express";
 import { createStatsKey } from "../middleware/client-ip";
 import { AiReaderVerifier, aiReaderEntryOf, type AiReaderVerifierOptions } from "./email-reveal-ai-readers";
 import { withEmailsRedactedIn } from "./email-text-redact";
+import { createEmailRevealWithheldStore, emailRevealWithheldStore, __setEmailRevealWithheldStoreForTesting, type EmailRevealWithheldStore } from "./email-reveal-withheld-store";
 
 export type EmailRevealHost = "dental" | "rfb" | "experiences";
 
@@ -576,6 +582,7 @@ export function revealEmailFor(req: Request, host: EmailRevealHost, profileIds: 
       withheld: withheld.length,
       profile_ids: withheld.slice(0, LOGGED_IDS),
     }));
+    emailRevealWithheldStore().record(host, reason, withheld.length);
   }
   return allowed;
 }
@@ -618,15 +625,18 @@ export function withKnowledgeEmailNull<T extends { knowledge: { email?: string |
  * resolver, IP-list fetcher, clock, timeout, bounds). Without
  * `aiReaders.resolver` / `aiReaders.ipListFetcher` the real DNS resolver /
  * global fetch would be used, so tests that reach a verification pass them.
+ * `withheld` replaces the daily counter (default: a fresh memory-only one, so
+ * a test never writes counts to a DB it did not ask for).
  */
 export function __resetEmailRevealGuardForTesting(
-  opts: EmailRevealStoreOptions & { log?: (line: string) => void; aiReaders?: Omit<AiReaderVerifierOptions, "onVerified" | "onIpListEvent">; trap?: Omit<EmailRevealTrapStoreOptions, "now"> } = {}
+  opts: EmailRevealStoreOptions & { log?: (line: string) => void; aiReaders?: Omit<AiReaderVerifierOptions, "onVerified" | "onIpListEvent">; trap?: Omit<EmailRevealTrapStoreOptions, "now">; withheld?: EmailRevealWithheldStore } = {}
 ): void {
   store = new EmailRevealStore(opts);
   trapStore = new EmailRevealTrapStore({ ...(opts.trap ?? {}), ...(opts.now ? { now: opts.now } : {}) });
   logLine = opts.log ?? ((line) => console.log(line));
   aiReaders = null;
   aiReaderOpts = opts.aiReaders ?? {};
+  __setEmailRevealWithheldStoreForTesting(opts.withheld ?? createEmailRevealWithheldStore({ flushEveryMs: null }));
 }
 
 /** Test-only: resolves when every background AI-reader verification has finished. */

@@ -582,6 +582,8 @@ export async function runRfbSokMengdeFlerordTests(opts: { log?: boolean } = {}):
   __setDbForTesting(conn as any);
   __initSchemaForTesting(conn as any);
   seedCategoryLabelOfferFixtures(conn, sqliteTimestamp(new Date(Date.now() - 24 * 3600 * 1000)), SEEDS);
+  // With a Debio status: an unverified producer's «Økologisk honning» is shown and matched as «Honning».
+  conn.prepare("UPDATE agents SET debio_verified = 1 WHERE name = ?").run(OKO);
   __setGeocodingFetchForTesting((async () => ({ ok: false, status: 404, json: async () => ({}) } as Response)) as typeof fetch);
   __clearGeocodeCacheForTesting();
   const { marketplaceRegistry } = require("../services/marketplace-registry") as typeof import("../services/marketplace-registry");

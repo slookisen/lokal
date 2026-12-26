@@ -114,7 +114,7 @@ export async function runOrganicOwnerGateS3cTests(opts: { log?: boolean } = {}):
   assertEq(dropOrganicSentences("Vi har ca. 20 kyr, f.eks. NRF. Alt er økologisk."), "Vi har ca. 20 kyr, f.eks. NRF.", "unit-drop-12: «f.eks.» mid-sentence kept verbatim");
   assertEq(dropOrganicSentences("Skriv til post@gard.no for bestilling. Alt er økologisk."), "Skriv til post@gard.no for bestilling.", "unit-drop-13: e-mail address intact");
   assertEq(dropOrganicSentences("Se https://www.gard.no/butikk.html?a=1 for mer. Alt er økologisk!"), "Se https://www.gard.no/butikk.html?a=1 for mer.", "unit-drop-14: URL intact");
-  assertEq(dropOrganicSentences("Ca. 20 kyr, f.eks. økologisk melk. Vi har også sau."), "Ca. 20 kyr, f.eks. Vi har også sau.", "unit-drop-15: abbreviation before a space may end a piece — claim-free pieces verbatim, the claim piece dropped");
+  assertEq(dropOrganicSentences("Ca. 20 kyr, f.eks. økologisk melk. Vi har også sau."), "Vi har også sau.", "unit-drop-15: «Ca.» and «f.eks.» do not end a sentence — no stub is left");
   assertEq(dropOrganicSentences("Hei… Alt er økologisk… Velkommen."), "Hei… Velkommen.", "unit-drop-16: «…» ends a sentence");
   for (const t of ["Vi har 1.5 tonn økologisk honning. Velkommen!", "Ca. 20 kyr, f.eks. økologisk melk. Vi har også sau.", "Økologisk.Gården ligger i Hurdal.", "Les mer på https://okologisk.example.no/ nå."]) {
     assertTrue(!containsOrganicClaim(dropOrganicSentences(t)), `unit-drop-17: never outputs a claim («${t}»)`, dropOrganicSentences(t));
@@ -537,15 +537,15 @@ export async function runOrganicOwnerGateS3cTests(opts: { log?: boolean } = {}):
       seed(V, { verified: true, about: OWNER_TEXT, ownerAbout: true });
       seed(N, { verified: false, about: OWNER_TEXT, ownerAbout: false });
 
-      // Flags off: unchanged.
+      // The read filter needs no flag.
       flags(false, false);
       const offNo = await page(U);
-      assertEq([offNo.status, descOf(offNo.html)], [200, OWNER_TEXT], "s2-off-1: flags off → full owner text in the body");
-      assertTrue(ldDescriptions(offNo.html).includes(OWNER_TEXT), "s2-off-2: flags off → JSON-LD description unchanged", ldDescriptions(offNo.html));
+      assertEq([offNo.status, descOf(offNo.html)], [200, KEPT], "s2-off-1: flags off → full owner text in the body");
+      assertTrue(ldDescriptions(offNo.html).includes(KEPT), "s2-off-2: flags off → JSON-LD description filtered all the same", ldDescriptions(offNo.html));
       flags(true, false);
-      assertEq(descOf((await page(U)).html), OWNER_TEXT, "s2-off-3: claim gate only → unchanged");
+      assertEq(descOf((await page(U)).html), KEPT, "s2-off-3: claim gate only → filtered all the same");
       flags(false, true);
-      assertEq(descOf((await page(U)).html), OWNER_TEXT, "s2-off-4: owner gate only → unchanged");
+      assertEq(descOf((await page(U)).html), KEPT, "s2-off-4: owner gate only → filtered all the same");
 
       flags(true, true);
       const no = await page(U);
@@ -569,7 +569,7 @@ export async function runOrganicOwnerGateS3cTests(opts: { log?: boolean } = {}):
       assertEq(descOf(svT.html), KEPT, "s2-sv-2: SV translation filtered");
       assertTrue(!own(svT.html).includes("ekologiskt lammkött"), "s2-sv-3: no «ekologiskt lammkött» on the SV page");
       flags(false, false);
-      assertEq(descOf((await page(U, "en")).html), EN_TEXT, "s2-off-5: flags off → EN translation unchanged");
+      assertEq(descOf((await page(U, "en")).html), "The farm is in Hurdal.", "s2-off-5: flags off → EN translation filtered all the same");
       flags(true, true);
 
       // Everything organic → empty about → the existing fallback (no pf-desc).
@@ -584,9 +584,9 @@ export async function runOrganicOwnerGateS3cTests(opts: { log?: boolean } = {}):
       assertEq(descOf(ver.html), OWNER_TEXT, "s2-ver-1: verified producer → text unchanged");
       assertTrue(ldDescriptions(ver.html).includes(OWNER_TEXT), "s2-ver-2: verified → JSON-LD unchanged");
       const non = await page(N);
-      assertEq(descOf(non.html), OWNER_TEXT, "s2-non-1: non-owner about → unchanged (S3c touches owner text only)");
+      assertEq(descOf(non.html), KEPT, "s2-non-1: non-owner about → filtered too");
       addTranslation(N, "en", EN_TEXT);
-      assertEq(descOf((await page(N, "en")).html), EN_TEXT, "s2-non-2: non-owner about → EN translation unchanged");
+      assertEq(descOf((await page(N, "en")).html), "The farm is in Hurdal.", "s2-non-2: non-owner about → EN translation filtered too");
     }
   } catch (err: any) {
     failed++;

@@ -27,7 +27,7 @@
  * (pure, sync) and folds its pass/fail counts into the `npm test` summary.
  */
 
-import { buildProducerPageTitle, buildProducerMetaDescription, formatCatEn, safeMetaDescription } from "./seo";
+import { aboutAsMetaDescription, buildProducerPageTitle, buildProducerMetaDescription, formatCatEn, safeMetaDescription } from "./seo";
 import { t } from "../i18n/t";
 
 export interface TestSummary {
@@ -140,6 +140,20 @@ export function runRfbProducerEnSeoTests(opts: { log?: boolean } = {}): TestSumm
       "Nordfjord Bakeri. Lokalprodusert mat i Norge.",
       "c4: NB meta-description with no city and no description falls back to 'Lokalprodusert mat i Norge.' unchanged"
     );
+  }
+
+  // ── A profile with only the longer text ───────────────────────────────
+  {
+    const s1 = "Familiedrevet gård i Oppdal med lam og storfe på utmarksbeite siden 1952.";
+    const s2 = "Kjøttet selges i gårdsbutikken og på Bondens marked.";
+    const s3 = "Du kan også bestille på forhånd og hente på gården når det passer for begge parter gjennom hele høsten.";
+    assertEq(aboutAsMetaDescription(`${s1}\n\n ${s2}`), `${s1} ${s2}`, "e1: a short text is used whole, on one line");
+    assertEq(aboutAsMetaDescription(`${s1} ${s2} ${s3}`), `${s1} ${s2}`, "e2: whole sentences up to 200 characters");
+    const long = `Gården ${"dyrker poteter, gulrøtter og kål, ".repeat(9)}og selger alt selv.`;
+    const cut = aboutAsMetaDescription(long);
+    assertEq([cut.length <= 201, cut.endsWith("…"), long.startsWith(cut.slice(0, -1)), /[\s,]…$/.test(cut)], [true, true, true, false], "e3: one long sentence is cut at a word");
+    assertEq(aboutAsMetaDescription(`Kort start. ${long}`).startsWith("Kort start. Gården dyrker"), true, "e4: a very short first sentence is not used alone");
+    assertEq(aboutAsMetaDescription(""), "", "e5: no text gives none");
   }
 
   // ── formatCatEn() sanity — sibling helper used by the EN meta-description

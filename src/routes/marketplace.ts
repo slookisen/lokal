@@ -1,13 +1,20 @@
 import { Router, Request, Response } from "express";
+import { debioStatusShown } from "../services/debio-approval";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
+import { noProductMatchText, placeInSearch } from "../services/rfb-search-reading";
+import { countNear, nearFirst } from "../services/rfb-search-widening";
 import { getConfig } from "../config/vertical-config";
 import { AgentRegistrationSchema, AdminRegistrationSchema, DiscoveryQuerySchema } from "../models/marketplace";
 import { interactionLogger } from "../services/interaction-logger";
 import { knowledgeService, parseProductPrice, isProductHeader, isProductNoise, productPriceText, productsWriteError, isSingleEmailAddress, CLAIM_CODE_VALID_HOURS, EMAIL_ADDRESS_MAX_LENGTH, formatClaimTime, parseStoredClaimAssessment, type ClaimReviewReason, type SkippedKnowledgeField, type ClaimRateLimitScope, type ClaimCodeRoute, type ClaimResendRefusal } from "../services/knowledge-service";
-import { isDebioVerifiedValue, isOrganicClaimUmbrella, stripOrganicCategories } from "../services/organic-claims";
+import { isDebioVerifiedValue, isOrganicClaimUmbrella, stripOrganicCategories, dropOrganicSentences } from "../services/organic-claims";
+import { publicAgentText, withheldTextBlocksWrite } from "../services/organic-public";
 import { textEntries } from "../utils/text-entries";
 import { geocodingService } from "../services/geocoding-service";
+import { searchRadiusKm } from "../services/rfb-search-area";
+import { marketsAskedFor, producersBesideMarkets } from "../services/rfb-market-search";
 import { getDb } from "../database/init";
+import { claimBannerWeeklyReport, type ClaimBannerWeek } from "../services/claim-banner-clicks";
 import { emailService } from "../services/email-service";
 import { deleteAgentProfileTranslations } from "../services/profile-translations";
 import { handleInboundEmailWebhook } from "../services/inbound-email-webhook";
@@ -18,6 +25,7 @@ import { conversationService, buildRequestMeta } from "../services/conversation-
 import { slugify } from "../utils/slug";
 import { normalizeBmEventTime } from "../utils/bm-event-time";
 import { publicListableSql, hasProducerPage, failsProducerRoleGate, ownerPauseEnabled, ownerVisibilityEnforced, isAsPublicView } from "../services/agent-visibility";
+import { shownUmbrellaType } from "../services/umbrella-indexability";
 import {
   SALGSKANAL_CATEGORY_SLUGS,
   SALGSKANAL_CATEGORY_NAMES,
@@ -45,12 +53,12 @@ import {
   isStreetAddressPreferredSource,
   canCorrectRoadOnlyAddress,
 } from "../services/street-address-parse";
-import { ADMIN_CORRECTED, adminCorrectedAddressBlocks } from "../services/admin-corrected-address";
+import { ADMIN_CORRECTED, adminCorrectedAddressBlocks, adminCorrectedFieldBlocks } from "../services/admin-corrected-address";
 import { adminCorrectedAboutBlocks } from "../services/admin-corrected-about";
 import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 import { randomUUID } from "crypto";
 import {
-  isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam,
+  isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam, readableProse, storableName, storableProse,
   organicClaimGateEnabled, hasValidDebioStatus, gateOrganicFieldsForWrite, logOrganicClaimGate,
   REFUSED_ORGANIC_CLAIM_UNVERIFIED, STRIPPED_ORGANIC_CLAIM_UNVERIFIED, type OrganicFieldsGate,
 } from "../services/description-quality";
@@ -80,6 +88,7 @@ import { HOMEPAGE_CONTACT_PROVENANCE_EXCLUSION_SQL } from "../services/homepage-
 import { emailWithheldIds, withKnowledgeEmailNull } from "../services/email-reveal-guard";
 import { redactEmailsInText, withEmailsRedactedIn } from "../services/email-text-redact";
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
+import { readPrunedSelgerOpens } from "../services/bot-view-retention";
 import { hasContactRetentionMarkers } from "../services/privacy-retention";
 import { invalidateAgentGeocode } from "../services/agent-geocode-reset";
 import { scheduleRegistrationConfirmation } from "../services/registration-confirmation";
@@ -563,6 +572,10 @@ router.post("/register", (req: Request, res: Response) => {
     }
 
     const registration = AgentRegistrationSchema.parse(req.body);
+    // register() stores name and text with their HTML codes decoded: judge
+    // those, in the text gates and in the blocklist lookup further down.
+    registration.name = storableName(registration.name);
+    registration.description = storableProse(registration.description);
 
     // dev-request 2026-08-24-produsentbeskrivelser-skrapt-js-opprydding
     // (round-3 repo-wide re-search finding): marketplaceRegistry.register()
@@ -883,6 +896,8 @@ router.get("/search", async (req: Request, res: Response) => {
 
   let geoSource = "none";
   let geoPlaceLabel: string | undefined;
+  // The text names a fylke: discover() counts a producer by its fylke, not by distance.
+  let fylker: readonly string[] | undefined;
 
   if (!heleNorge) {
     if (hasBrowserCoords) {
@@ -893,12 +908,13 @@ router.get("/search", async (req: Request, res: Response) => {
       geoPlaceLabel = "din posisjon";
     } else if (!parsed.location && q) {
       // Try to extract place name from query and geocode it
-      const geoResult = await geocodingService.extractAndGeocode(q);
+      const geoResult = await placeInSearch(parsed, q);
       if (geoResult) {
         parsed.location = { lat: geoResult.lat, lng: geoResult.lng };
-        parsed.maxDistanceKm = geoResult.radiusKm;
+        parsed.maxDistanceKm = searchRadiusKm(geoResult, (parsed as any)._nameQuery);
         geoSource = geoResult.source;
         geoPlaceLabel = formatPlaceLabel(geoResult.name);
+        if (geoResult.fylker) (parsed as any)._fylker = fylker = geoResult.fylker;
       }
     }
   }
@@ -912,6 +928,11 @@ router.get("/search", async (req: Request, res: Response) => {
   // Preserve internal fields through schema parsing (Zod strips unknown fields)
   const productTerms = parsed._productTerms;
   const nameQuery = (parsed as any)._nameQuery;
+  const named = (parsed as any)._named;
+  // The words no category explains («sjokolade»), looked up in the product
+  // names (discover() step 3c). Without them they set no filter here, and the
+  // answer was the standard list.
+  const unknownTerms = (parsed as any)._unknownTerms;
   const requestedLimit = parseInt(req.query.limit as string) || 20;
   const query = DiscoveryQuerySchema.parse({
     ...parsed,
@@ -920,6 +941,9 @@ router.get("/search", async (req: Request, res: Response) => {
   });
   if (productTerms) (query as any)._productTerms = productTerms;
   if (nameQuery) (query as any)._nameQuery = nameQuery;
+  if (named) (query as any)._named = named;
+  if (unknownTerms) (query as any)._unknownTerms = unknownTerms;
+  if (fylker) (query as any)._fylker = fylker;
 
   const startTime = Date.now();
   // REVIEW FOLLOW-UP B1: discover() can widen a NAME search past the caller's
@@ -935,12 +959,25 @@ router.get("/search", async (req: Request, res: Response) => {
   // S2c-2 (dev-request 2026-10-22-rfb-mine-valg-eierbrytere): this REST API
   // is what AI agents call (openapi.json, GPT actions), so a profile hidden
   // from AI assistants is left out, as on MCP. The /sok web page is not this.
-  let results = marketplaceRegistry.discover(query, discoverMeta, { trackDiscovery: countable, audience: "ai" });
+  // The markets the text asks for («bondens marked oslo»), before the producers.
+  const markets = marketsAskedFor(q, hasBrowserCoords ? { lat: frontendLat, lng: frontendLng } : null, "ai");
+  // Words no product name matches: the producers near the place are then no
+  // answer to them, as on /sok (rfb-sok-search.ts), and the search looks further.
+  const search = (step: typeof query, meta: DiscoverMeta) => {
+    const found = marketplaceRegistry.discover(step, meta, { trackDiscovery: countable && markets.length === 0, audience: "ai", countUnmatched: false });
+    return meta.unmatchedTerms ? [] : found;
+  };
+  let results = search(query, discoverMeta);
+  let lastMeta = discoverMeta;
+  if (markets.length > 0) results = producersBesideMarkets(results, query, discoverMeta);
+  const nearIds = new Set(discoverMeta.geoRelaxed ? [] : results.map(r => r.agent.id));
 
   // ── Auto-expanding radius ──
   // If geo-filtered and too few results, widen the search automatically.
   // This handles rural areas where 30km might only have 1-2 sellers.
-  const MIN_RESULTS = 3;
+  // Never more than the caller asked for: with limit=1 every search was widened
+  // to all of Norway and said «Ingen treff nær …» (2026-12-25).
+  const MIN_RESULTS = fylker ? 1 : Math.min(3, query.limit);
   const RADIUS_STEPS = [50, 100, 200]; // km
 
   // Don't expand if we got results from a name-based search — those are exact
@@ -985,7 +1022,7 @@ router.get("/search", async (req: Request, res: Response) => {
   let appliedRadiusKm = parsed.maxDistanceKm;
   // Seeded from discover()'s own relaxation (B1) so the name-search path and
   // the auto-expand path report identically.
-  let geoDropped = !!discoverMeta.geoRelaxed;
+  let geoDropped = !!discoverMeta.geoRelaxed && markets.length === 0;
   // dev-request 2026-09-06-rfb-sok-adjektiv-tags-er-hardt-filter: seeded from
   // the first call, but RE-CAPTURED at every ladder step below — tag-filter
   // membership is monotonic in the candidate set, so a query can legitimately
@@ -997,10 +1034,11 @@ router.get("/search", async (req: Request, res: Response) => {
   // relaxed_filters:["tags"] for a result that WAS honestly tag-filtered.
   let tagsDropped = !!discoverMeta.tagsRelaxed;
 
-  if (parsed.location && results.length < MIN_RESULTS && !heleNorge && !wasNameMatch) {
+  // A fylke has no wider circle to try (as in rfb-sok-search.ts).
+  if (parsed.location && results.length < MIN_RESULTS && !heleNorge && !wasNameMatch && markets.length === 0) {
     // Only ever WIDEN. RADIUS_STEPS is a fixed ladder, so a caller who asked
     // for 90 km used to be silently narrowed to 50 km on the first step.
-    const steps = RADIUS_STEPS.filter(r => r > (parsed.maxDistanceKm ?? 0));
+    const steps = fylker ? [] : RADIUS_STEPS.filter(r => r > (parsed.maxDistanceKm ?? 0));
     for (const expandedRadius of steps) {
       if (results.length >= MIN_RESULTS) break;
       const expandedQuery = DiscoveryQuerySchema.parse({
@@ -1010,8 +1048,11 @@ router.get("/search", async (req: Request, res: Response) => {
         offset: 0,
       });
       if (productTerms) (expandedQuery as any)._productTerms = productTerms;
+      if (named) (expandedQuery as any)._named = named;
+      if (unknownTerms) (expandedQuery as any)._unknownTerms = unknownTerms;
       const expandedMeta: DiscoverMeta = {};
-      results = marketplaceRegistry.discover(expandedQuery, expandedMeta, { trackDiscovery: countable, audience: "ai" });
+      results = search(expandedQuery, expandedMeta);
+      lastMeta = expandedMeta;
       appliedRadiusKm = expandedRadius;
       tagsDropped = !!expandedMeta.tagsRelaxed;
     }
@@ -1026,8 +1067,12 @@ router.get("/search", async (req: Request, res: Response) => {
         offset: 0,
       });
       if (productTerms) (noGeoQuery as any)._productTerms = productTerms;
+      if (named) (noGeoQuery as any)._named = named;
+      if (unknownTerms) (noGeoQuery as any)._unknownTerms = unknownTerms;
       const noGeoMeta: DiscoverMeta = {};
-      results = marketplaceRegistry.discover(noGeoQuery, noGeoMeta, { trackDiscovery: countable, audience: "ai" });
+      const all = search(noGeoQuery, noGeoMeta);
+      results = nearFirst(results, lastMeta, all, noGeoMeta, query.limit);
+      lastMeta = noGeoMeta;
       tagsDropped = !!noGeoMeta.tagsRelaxed;
       geoDropped = true;
       appliedRadiusKm = undefined;
@@ -1156,7 +1201,8 @@ router.get("/search", async (req: Request, res: Response) => {
     parsed: {
       ...parsed,
       location: geoDropped ? undefined : parsed.location,
-      maxDistanceKm: geoDropped ? undefined : appliedRadiusKm,
+      maxDistanceKm: geoDropped || fylker ? undefined : appliedRadiusKm,
+      _fylker: geoDropped ? undefined : fylker,
       _nameQuery: nameQuery || undefined,
       _proximityIntent: proximityIntent || undefined,
     },
@@ -1168,18 +1214,33 @@ router.get("/search", async (req: Request, res: Response) => {
     route_suggestion: routeSuggestion,
     // Honest radius actually applied (may be wider than the one requested,
     // because of the auto-expand ladder above).
-    geoRadiusKm: geoFiltered ? appliedRadiusKm : undefined,
+    geoRadiusKm: geoFiltered && !fylker ? appliedRadiusKm : undefined,
     // Same shape discoverExperiencesRelaxed() already uses on OpplevAgent.
     relaxed_filters: geoDropped || tagsDropped
       ? [...(geoDropped ? ["geo"] : []), ...(tagsDropped ? ["tags"] : [])]
       : undefined,
     needs_location: needsLocation || undefined,
-    note: buildSearchNote({ geoDropped, geoPlaceLabel, needsLocation, nameQuery, tagsDropped }),
+    note: results.length === 0 && markets.length === 0 && lastMeta.unmatchedTerms ? noProductMatchText(lastMeta.unmatchedTerms)
+      : buildSearchNote({ geoDropped, geoPlaceLabel, needsLocation, nameQuery, tagsDropped, nearCount: countNear(results, nearIds, nameQuery) }),
+    // Present only when the text asks for a market by name.
+    markets: markets.length > 0 ? markets.map((m) => ({
+      id: m.id, name: m.name, type: m.type, city: m.city || undefined, description: m.description || undefined, distanceKm: m.distanceKm,
+      nextMarketDay: m.next ?? null, profileUrl: `${BASE_URL}/produsent/${m.slug}`,
+    })) : undefined,
     count: enrichedResults.length,
     results: enrichedResults,
     conversations,
   });
 });
+
+/**
+ * The platform's own admin-key read (never an admin's «Vis som offentlig»
+ * view). card/info/vcard/trust still serve a merged-away duplicate to it.
+ */
+function isAdminRead(req: Request): boolean {
+  const adminKey = getAdminKey();
+  return !!adminKey && req.headers["x-admin-key"] === adminKey && !isAsPublicView();
+}
 
 // ─── GET /agents/:id/vcard — Download vCard for contacts ─────
 // Returns a standard RFC 6350 vCard 3.0 payload so buyers can
@@ -1193,7 +1254,7 @@ router.get("/agents/:id/vcard", (req: Request, res: Response) => {
   // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
   // the vCard is the "add to contacts" file a person saves on their phone,
   // not an AI read surface; visibility.profile still applies.
-  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId)) {
+  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, { allowMergedDuplicate: isAdminRead(req) })) {
     res.status(404).json({ success: false, error: "Agent ikke funnet" });
     return;
   }
@@ -1241,12 +1302,11 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
   // visibility.ai_assistants choice applies too (audience "ai", like the
   // per-agent A2A card route in a2a.ts). The one exception is the platform's own
   // admin-key read (cs-change-requests confirming a change): it skips only the
-  // AI audience — quarantine, pause and visibility.profile still apply. An
+  // AI audience and the merged-duplicate rule — the rest of the quarantine,
+  // pause and visibility.profile still apply. An
   // admin's «Vis som offentlig» view (?as_public=1, the switch probe) is a
   // public read and keeps the AI audience.
-  const adminKey = getAdminKey();
-  const adminRead = !!adminKey && req.headers["x-admin-key"] === adminKey && !isAsPublicView();
-  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, adminRead ? {} : { audience: "ai" })) {
+  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, isAdminRead(req) ? { allowMergedDuplicate: true } : { audience: "ai" })) {
     res.status(404).json({ error: "Agent ikke funnet" });
     return;
   }
@@ -1389,7 +1449,7 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
             id: "umbrella-members",
             name: "Produsenter i nettverket",
             description: "Liste over produsenter som er medlem av denne paraplyen.",
-            tags: ["umbrella", "members", "network", a.umbrella_type],
+            tags: ["umbrella", "members", "network", shownUmbrellaType(a.umbrella_type)],
             members: members.map(m => ({
               producer_id: m.id,
               producer_name: m.name,
@@ -1404,7 +1464,7 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
         }
         // Always expose umbrella metadata so AI clients can parse type + parent
         card.umbrella = {
-          type: a.umbrella_type,
+          type: shownUmbrellaType(a.umbrella_type),
           parent_umbrella_id: a.parent_umbrella_id || null,
           member_count: a.umbrella_member_count || 0,
         };
@@ -1432,7 +1492,7 @@ router.get("/agents/:id/card", (req: Request, res: Response) => {
             affiliations: affs.map(u => ({
               umbrella_id: u.id,
               umbrella_name: u.name,
-              umbrella_type: u.umbrella_type,
+              umbrella_type: shownUmbrellaType(u.umbrella_type),
               labels: u.labels ? (() => { try { return JSON.parse(u.labels); } catch { return []; } })() : [],
               card_url: `${getBaseUrl(req)}/api/marketplace/agents/${u.id}/card`,
               profile_url: `https://rettfrabonden.com/produsent/${slugify(u.name)}`,
@@ -1499,6 +1559,9 @@ function descriptionWriteGuardError(description: unknown): { status: number; bod
   if (description === null) {
     return { status: 400, body: { error: "description cannot be null — agents.description is NOT NULL" } };
   }
+  // updateAgent() stores the text with its HTML codes decoded, so that is the
+  // text the checks below judge.
+  if (typeof description === "string") description = storableProse(description);
   if (looksLikeCodeArtifact(description as string | null | undefined)) {
     return { status: 400, body: { error: "description contains code/script artifacts — rejected" } };
   }
@@ -1537,6 +1600,19 @@ function organicRefusalBody(field: string, agentId: string | null): Record<strin
     outcome: REFUSED_ORGANIC_CLAIM_UNVERIFIED,
     field,
     ...(agentId ? { agent_id: agentId } : {}),
+  };
+}
+
+const WITHHELD_ORGANIC_TEXT = "stored_organic_text_withheld";
+
+/** The 409 body of a write that would replace text the public reads withhold. */
+function withheldRefusalBody(field: string, agentId: string): Record<string, unknown> {
+  return {
+    success: false,
+    error: `the stored ${field} has an organic sentence that public reads leave out — not replaced from here; use POST /admin/agents/content-correction`,
+    outcome: WITHHELD_ORGANIC_TEXT,
+    field,
+    agent_id: agentId,
   };
 }
 
@@ -1631,7 +1707,10 @@ router.patch("/agents/:id", (req: Request, res: Response) => {
   // Økologi S3b: admin lane only (the agent's own API key is S3c).
   let patchBody = req.body;
   if (adminLane && req.body && typeof req.body === "object") {
-    const og = adminOrganicGate(agentId, req.body as Record<string, unknown>);
+    // Judged as updateAgent() stores it: «&#248;kologisk» is «økologisk».
+    const asStored = typeof req.body.description === "string"
+      ? { ...req.body, description: storableProse(req.body.description) } : req.body;
+    const og = adminOrganicGate(agentId, asStored as Record<string, unknown>);
     if (og && og.refused.length > 0) {
       logOrganicClaimGate("PATCH /agents/:id", REFUSED_ORGANIC_CLAIM_UNVERIFIED, agentId, og.refused[0].field);
       res.status(400).json(organicRefusalBody(og.refused[0].field, agentId));
@@ -1640,6 +1719,11 @@ router.patch("/agents/:id", (req: Request, res: Response) => {
     if (og && og.stripped.length > 0) {
       patchBody = og.data;
       logOrganicStripped("PATCH /agents/:id", agentId, og.stripped);
+    }
+    // As PUT /agents/:id/description: no overwrite of text the public reads withhold.
+    if (withheldTextBlocksWrite(getDb(), agentId, "description", asStored.description)) {
+      res.status(409).json(withheldRefusalBody("description", agentId));
+      return;
     }
   }
 
@@ -1830,16 +1914,18 @@ router.get("/agents/:id/info", (req: Request, res: Response) => {
   // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
   // /info is the /selger lookup and the owner dashboard (people), not an AI
   // surface — AI agents read lokal_info (MCP, audience "ai") or /card.
-  const INFO_VIEW = { claimTestFixtureInfo: true } as const;
+  // A merged-away duplicate: the admin key, and a valid X-Claim-Token for
+  // exactly this agent (an owner keeps their /selger editor), still read it.
+  const claimToken = (req.headers["x-claim-token"] as string) || "";
+  const isOwnerRead = !!claimToken && knowledgeService.getClaimByToken(claimToken)?.agentId === agentId;
+  const INFO_VIEW = { claimTestFixtureInfo: true, allowMergedDuplicate: isOwnerRead || isAdminRead(req) };
   if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, INFO_VIEW)) {
     // S1b punkt 6 (OWNER_PAUSE_ENABLED): the owner of a paused profile still
     // loads their own /selger editor. A valid X-Claim-Token for exactly this
     // agent skips the pause check only (is_active / catalog_hidden / vetting
     // still apply). Flag off = never reached differently.
-    const claimToken = (req.headers["x-claim-token"] as string) || "";
     // S2c-2: the same holds for the owner's visibility.profile choice.
-    const ownerRead = (ownerPauseEnabled() || ownerVisibilityEnforced()) && !!claimToken &&
-      knowledgeService.getClaimByToken(claimToken)?.agentId === agentId &&
+    const ownerRead = (ownerPauseEnabled() || ownerVisibilityEnforced()) && isOwnerRead &&
       !marketplaceRegistry.isQuarantinedFromPublicView(agentId, { ignoreOwnerPause: true, ...INFO_VIEW });
     if (!ownerRead) {
       res.status(404).json({ success: false, error: "Agent ikke funnet" });
@@ -1849,8 +1935,6 @@ router.get("/agents/:id/info", (req: Request, res: Response) => {
   // The owner's own /selger editor (X-Claim-Token for exactly this agent)
   // reads the full stored record — see S2c-1 below; økologi S0 likewise
   // (ownerView: the stored certifications/specialties/products unfiltered).
-  const claimToken = (req.headers["x-claim-token"] as string) || "";
-  const isOwnerRead = !!claimToken && knowledgeService.getClaimByToken(claimToken)?.agentId === agentId;
   let info = knowledgeService.getAgentInfo(agentId, { ownerView: isOwnerRead });
   if (!info) {
     res.status(404).json({ success: false, error: "Agent ikke funnet" });
@@ -2798,6 +2882,9 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
   // producer pasting scraped page text into their own profile is exactly as
   // real a path as the automated enrichment one (see the sibling
   // `/agents/:id/description` gate's own comment for that precedent).
+  // upsertKnowledge() stores about with its HTML codes decoded: every check
+  // from here on, the organic one included, judges that text.
+  if (typeof req.body?.about === "string") req.body.about = storableProse(req.body.about);
   if (typeof req.body?.about === "string" && looksLikeCodeArtifact(req.body.about)) {
     res.status(400).json({ success: false, error: "about contains code/script artifacts — rejected" });
     return;
@@ -2867,6 +2954,15 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
     const { address: _droppedAddress, ...restBody } = body;
     body = restBody;
   }
+  // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: same rule for the
+  // postal code that was corrected together with the address.
+  let postalCodeRejectedReason: string | undefined;
+  if (isAdmin && body.postalCode !== undefined && body.postalCode !== null && adminCorrectedFieldBlocks(getDb(), agentId, "postal_code", body.postalCode)) {
+    postalCodeRejectedReason = ADMIN_CORRECTED;
+    console.log(`[knowledge PUT] admin postal code write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+    const { postalCode: _droppedPostalCode, ...restBody } = body;
+    body = restBody;
+  }
   // dev-request 2026-12-04-rfb-om-oss-tekst-uten-privatpersoners-navn (slice
   // 2): same rule for an about text corrected with content-correction
   // (incident 2026-12-11 — the enrichment routine's admin-key call through
@@ -2878,6 +2974,14 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
     aboutRejectedReason = ADMIN_CORRECTED;
     console.log(`[knowledge PUT] admin about write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
     const { about: _droppedAbout, ...restBody } = body;
+    body = restBody;
+  }
+  // Økologi: the routine reads this about without its organic sentences (or as
+  // empty), so it does not replace it from here (organic-public.ts).
+  if (isAdmin && withheldTextBlocksWrite(getDb(), agentId, "about", body.about)) {
+    aboutRejectedReason = WITHHELD_ORGANIC_TEXT;
+    console.log(`[knowledge PUT] admin about write REFUSED for agent ${agentId} — ${WITHHELD_ORGANIC_TEXT}; not written`);
+    const { about: _withheldAbout, ...restBody } = body;
     body = restBody;
   }
   let phoneWrite: PhoneWriteVerdict | undefined;
@@ -2912,6 +3016,7 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
           phone_write: phoneWrite,
           phone_rejected_reason: phoneWrite.outcome,
           ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
+          ...(postalCodeRejectedReason ? { postal_code_rejected_reason: postalCodeRejectedReason } : {}),
           ...(aboutRejectedReason ? { about_rejected_reason: aboutRejectedReason } : {}),
         });
         return;
@@ -2971,6 +3076,7 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
       ...(phoneWrite && !phoneWrite.allowed ? { phone_rejected_reason: phoneWrite.outcome } : {}),
       // Present only when an admin-corrected address was left alone ("admin_corrected").
       ...(addressRejectedReason ? { address_rejected_reason: addressRejectedReason } : {}),
+      ...(postalCodeRejectedReason ? { postal_code_rejected_reason: postalCodeRejectedReason } : {}),
       // Present only when an admin-corrected about was left alone ("admin_corrected").
       ...(aboutRejectedReason ? { about_rejected_reason: aboutRejectedReason } : {}),
     });
@@ -3063,7 +3169,8 @@ router.put("/agents/:id/description", (req: Request, res: Response) => {
   }
 
   if (typeof body.description === "string") {
-    const trimmed = body.description.trim();
+    // storableProse: the text updateAgent() stores is the one judged here.
+    const trimmed = storableProse(body.description.trim());
     if (trimmed.length < 1 || trimmed.length > 500) {
       res.status(400).json({ success: false, error: "description må være 1-500 tegn etter trim." });
       return;
@@ -3097,6 +3204,10 @@ router.put("/agents/:id/description", (req: Request, res: Response) => {
         res.status(400).json(organicRefusalBody("description", agentId));
         return;
       }
+    }
+    if (adminLane && withheldTextBlocksWrite(getDb(), agentId, "description", trimmed)) {
+      res.status(409).json(withheldRefusalBody("description", agentId));
+      return;
     }
     updates.description = trimmed;
   } else if (body.description !== undefined) {
@@ -3233,6 +3344,10 @@ router.post("/admin/register", (req: Request, res: Response) => {
 
   try {
     const registration = AdminRegistrationSchema.parse(req.body);
+    // register() stores name and text with their HTML codes decoded: judge
+    // those, in the text gates and in the blocklist lookup further down.
+    registration.name = storableName(registration.name);
+    registration.description = storableProse(registration.description);
 
     // dev-request 2026-08-24-produsentbeskrivelser-skrapt-js-opprydding
     // (round-3 repo-wide re-search finding): this is the endpoint
@@ -3387,6 +3502,8 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
     // whole batch) over one bad field.
     let aboutRejected = 0;
     for (const e of enrichments) {
+      // Judged as upsertKnowledge() stores it, here and in the organic gate below.
+      if (typeof e.data?.about === "string") e.data = { ...e.data, about: storableProse(e.data.about) };
       if (typeof e.data?.about === "string" && looksLikeCodeArtifact(e.data.about)) {
         console.log(
           `[admin/bulk-enrich] ${e.agentId} about candidate REJECTED by code-artifact detector — not written`,
@@ -3427,6 +3544,12 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
     // NO owner-relay exemption here at all (no owner_relay_evidence, no owner
     // provenance record) — a batch is never a CS relay. Page checks run at
     // most BULK_PHONE_CHECK_CONCURRENCY at a time.
+    for (const e of enrichments) {
+      if (typeof e.agentId === "string" && withheldTextBlocksWrite(getDb(), e.agentId, "about", e.data?.about)) {
+        organicGateResults.push({ agentId: e.agentId, field: "about", outcome: WITHHELD_ORGANIC_TEXT });
+        e.data = { ...e.data, about: undefined };
+      }
+    }
     const phoneRejections: Array<{ agentId: string; outcome: string; source_url: string | null }> = [];
     const phoneEntries = enrichments.filter((e: any) => typeof e.data?.phone === "string");
     let nextPhoneEntry = 0;
@@ -3452,6 +3575,21 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
       Array.from({ length: Math.min(BULK_PHONE_CHECK_CONCURRENCY, phoneEntries.length) }, () => phoneWorker()),
     );
 
+    // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: the address and
+    // postal code a person corrected or removed with content-correction are
+    // not replaced here either; the rest of the entry is written as before.
+    const addressRejections: Array<{ agentId: string; field: "address" | "postal_code"; outcome: string }> = [];
+    for (const e of enrichments) {
+      if (!e.data || typeof e.data !== "object" || typeof e.agentId !== "string") continue;
+      for (const [prop, field] of [["address", "address"], ["postalCode", "postal_code"]] as const) {
+        const value = (e.data as Record<string, unknown>)[prop];
+        if (value === undefined || value === null || !adminCorrectedFieldBlocks(getDb(), e.agentId, field, value)) continue;
+        e.data = { ...e.data, [prop]: undefined };
+        addressRejections.push({ agentId: e.agentId, field, outcome: ADMIN_CORRECTED });
+        console.log(`[admin/bulk-enrich] ${e.agentId} ${field} REFUSED — ${ADMIN_CORRECTED}; not written`);
+      }
+    }
+
     const count = knowledgeService.bulkEnrich(enrichments);
 
     // Recalculate trust scores for all enriched agents
@@ -3473,6 +3611,8 @@ router.post("/admin/bulk-enrich", async (req: Request, res: Response) => {
         aboutCodeArtifactRejected: aboutRejected,
         phoneRejected: phoneRejections.length,
         phoneRejections,
+        // Present only when an admin-corrected address/postal code was left alone.
+        ...(addressRejections.length ? { addressRejections } : {}),
         // Økologi S3b: present only when the organic-claim gate acted.
         ...(organicGateResults.length ? { organicClaimGate: organicGateResults } : {}),
       },
@@ -4089,6 +4229,8 @@ router.post("/admin/google-rating-batch", async (req: Request, res: Response) =>
                 hitOrgNr: brregHit.orgnumber,
                 hitPostal: brregHit.brreg_postal,
                 hitPoststed: brregHit.brreg_poststed,
+                hitNameConfidence: brregHit.confidence,
+                hitExactTies: brregHit.exact_ties,
               });
               if (verdict.accept) brregAddr = brregHit.address;
               else console.warn(`[brreg-address-guard] rejected name hit for agent ${agentId}: ${verdict.reason} (hit ${brregHit.orgnumber} "${brregHit.name}", ${brregHit.brreg_postal ?? "-"} ${brregHit.brreg_poststed ?? "-"})`);
@@ -4172,6 +4314,12 @@ router.post("/admin/google-rating-batch", async (req: Request, res: Response) =>
             // Decide which columns we're allowed to overwrite (empty only —
             // plus the W40 road-designation correction below).
             let writeAddr = !currAddr && !!gAddrRaw;
+            // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: an address
+            // removed with content-correction is never filled again here.
+            if (writeAddr && adminCorrectedAddressBlocks(db, agentId, gAddrRaw)) {
+              writeAddr = false;
+              addressSkippedReason = ADMIN_CORRECTED;
+            }
             // dev-request 2026-11-30 (point 6): never re-fill the number an
             // admin removed with content-correction (provenance still merged).
             const writePhone = !currPhone && !!gPhone && !adminRemovedPhoneBlocks(db, agentId, gPhone);
@@ -4247,8 +4395,8 @@ router.post("/admin/google-rating-batch", async (req: Request, res: Response) =>
               ) {
                 // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-
                 // admin-retting: never over an address a person corrected
-                // with content-correction (the empty-column fill above is
-                // unchanged — an empty column is never admin-corrected).
+                // with content-correction (the empty-column fill above has
+                // the same check, for an address that was removed there).
                 if (adminCorrectedAddressBlocks(db, agentId, gAddrRaw)) {
                   addressSkippedReason = ADMIN_CORRECTED;
                 } else {
@@ -4998,7 +5146,7 @@ router.get("/agents/:id/trust", (req: Request, res: Response) => {
   // it's gated the same way rather than treated as an owner-only dashboard.
   // No audience "ai" (dev-request 2026-12-05-rfb-produsentkort-foelger-ki-bryteren):
   // the sellers' trust breakdown («incentive dashboard»), not an AI surface.
-  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId)) {
+  if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, { allowMergedDuplicate: isAdminRead(req) })) {
     res.status(404).json({ success: false, error: "Agent ikke funnet" });
     return;
   }
@@ -5188,7 +5336,9 @@ router.get("/find-match", (req: Request, res: Response) => {
 
     // ── Lenient threshold: 0.35 lets partial matches through ──
     if (score >= 0.35) {
-      let matchDescription = agent.description || "";
+      let matchDescription = readableProse(agent.description as string | null) || "";
+      const organicShown = debioStatusShown(agent, db);
+      if (!organicShown) matchDescription = dropOrganicSentences(matchDescription, [agent.name]);
       if (isJunkDescription(matchDescription)) {
         console.log(`[description-guard] suppressed junk description (name-match) for ${agent.id} (${agent.name})`);
         matchDescription = "";
@@ -5199,7 +5349,7 @@ router.get("/find-match", (req: Request, res: Response) => {
         city: agent.city,
         description: matchDescription.substring(0, 120),
         // Økologi S0b: an organic category only with a valid Debio status.
-        categories: isDebioVerifiedValue(agent.debio_verified)
+        categories: organicShown
           ? JSON.parse(agent.categories || "[]")
           : stripOrganicCategories(textEntries(JSON.parse(agent.categories || "[]"))),
         trustScore: agent.trust_score,
@@ -5366,6 +5516,8 @@ router.get("/admin/claim-funnel", (req: Request, res: Response) => {
          AND path LIKE '/selger.html?%'
          AND path LIKE '%agent=%'`
   ).all(modifier) as Array<{ path: string }>;
+  // Bots' opens older than 30 days are no longer raw rows.
+  for (const path of readPrunedSelgerOpens(db, windowDays)) openedRows.push({ path });
 
   const openedAgentIds = new Set<string>();
   for (const row of openedRows) {
@@ -5416,6 +5568,14 @@ router.get("/admin/claim-funnel", (req: Request, res: Response) => {
       verified_rate: rate(counts.verified, counts.started),
     }));
 
+  // «Produsentløftet» P1-3 / AK6: the profile banner week by week (clicks on
+  // its button, and claims started and verified with source 'profilbanner').
+  // Read-only; an empty list if the read fails.
+  let profile_banner: ClaimBannerWeek[] = [];
+  try {
+    profile_banner = claimBannerWeeklyReport(db);
+  } catch { /* empty */ }
+
   res.json({
     success: true,
     data: {
@@ -5430,6 +5590,7 @@ router.get("/admin/claim-funnel", (req: Request, res: Response) => {
         invited_to_opened_rate: rate(opened, invited),
       },
       by_source,
+      profile_banner,
       // "opened" only reflects /selger.html page-views recorded from the
       // orch-pr-20260714-claim-opened-instrumentation deploy forward — there
       // is no retroactive page-view data, so a low number early on is NOT
@@ -6389,7 +6550,7 @@ router.get("/umbrellas", (req: Request, res: Response) => {
     // confirm, but the additional review-status filter is defensive.
     wheres.push("(umbrella_type != \'bm_venue\' OR agent_review_status = \'confirmed\')");
     const params: any[] = [];
-    if (umbrellaType) { wheres.push("umbrella_type = ?"); params.push(umbrellaType); }
+    if (umbrellaType) { wheres.push("REPLACE(umbrella_type, 'bm_venue', 'venue') = ?"); params.push(shownUmbrellaType(umbrellaType)); }
     params.push(limit);
 
     const rows = db.prepare(`
@@ -6404,7 +6565,7 @@ router.get("/umbrellas", (req: Request, res: Response) => {
     `).all(...params) as any[];
 
     const umbrellas = rows.map(r => {
-      let description = r.description;
+      let description = publicAgentText(r.id, readableProse(r.description as string | null));
       if (description && isJunkDescription(description)) {
         console.log(`[description-guard] suppressed junk description (GET /umbrellas) for ${r.id} (${r.name})`);
         description = "";
@@ -6413,7 +6574,7 @@ router.get("/umbrellas", (req: Request, res: Response) => {
         id: r.id,
         name: r.name,
         description,
-        umbrella_type: r.umbrella_type,
+        umbrella_type: shownUmbrellaType(r.umbrella_type),
         parent_umbrella_id: r.parent_umbrella_id,
         member_count: r.umbrella_member_count || 0,
         city: r.city,
@@ -6492,7 +6653,7 @@ router.get("/umbrellas/:id/members", (req: Request, res: Response) => {
     res.json({
       success: true,
       count: members.length,
-      umbrella: { id: umbrella.id, name: umbrella.name, umbrella_type: umbrella.umbrella_type },
+      umbrella: { id: umbrella.id, name: umbrella.name, umbrella_type: shownUmbrellaType(umbrella.umbrella_type) },
       members,
     });
   } catch (err: any) {
@@ -6548,7 +6709,7 @@ router.get("/producers/:id/affiliations", (req: Request, res: Response) => {
       umbrella: {
         id: r.id,
         name: r.name,
-        umbrella_type: r.umbrella_type,
+        umbrella_type: shownUmbrellaType(r.umbrella_type),
         parent_umbrella_id: r.parent_umbrella_id,
         slug: slugify(r.name),
         profile_url: `${getBaseUrl(req)}/produsent/${slugify(r.name)}`,
@@ -6706,9 +6867,10 @@ router.post("/admin/umbrellas", (req: Request, res: Response) => {
 
   try {
     const body = req.body || {};
-    const name = typeof body.name === "string" ? body.name.trim() : "";
+    // Decoded before the checks below, which then judge the stored text.
+    const name = typeof body.name === "string" ? storableName(body.name.trim()) : "";
     const umbrellaType = typeof body.umbrella_type === "string" ? body.umbrella_type.trim() : "";
-    const description = typeof body.description === "string" ? body.description.trim() : "";
+    const description = typeof body.description === "string" ? storableProse(body.description.trim()) : "";
     const contactEmail = typeof body.contact_email === "string" ? body.contact_email.trim() : "";
     const url = typeof body.url === "string" ? body.url.trim() : "";
     const city = typeof body.city === "string" ? body.city.trim() : null;
@@ -6876,6 +7038,9 @@ router.patch("/admin/agents/:id/umbrella-meta", (req: Request, res: Response) =>
       }
     }
 
+    // Decoded before the checks below, which then judge the stored text.
+    if (typeof body.name === "string") body.name = storableName(body.name);
+    if (typeof body.description === "string") body.description = storableProse(body.description);
     // Length bounds for text fields
     if (typeof body.name === "string" && (body.name.length < 1 || body.name.length > 200)) {
       res.status(400).json({ success: false, error: "name length 1-200" });
@@ -6909,6 +7074,12 @@ router.patch("/admin/agents/:id/umbrella-meta", (req: Request, res: Response) =>
     }
     if (typeof body.description === "string" && looksLikeCodeArtifact(body.description)) {
       res.status(400).json({ success: false, error: "description contains code/script artifacts — rejected" });
+      return;
+    }
+
+    // The public umbrella list filters this text too: same 409 as the agent routes.
+    if (withheldTextBlocksWrite(db, agentId, "description", body.description)) {
+      res.status(409).json(withheldRefusalBody("description", agentId));
       return;
     }
 
@@ -7618,7 +7789,7 @@ router.get("/bm-events", (req: Request, res: Response) => {
         agent_id: r.venue_agent_id,
         name: r.venue_name,
         slug: slugify(r.venue_name),
-        type: r.venue_type,
+        type: shownUmbrellaType(r.venue_type),
       },
       location_text: r.location_text,
       start_at: normalizeBmEventTime(r.start_at),
@@ -9237,7 +9408,11 @@ export async function runHomepageProvenanceBatch(reqBody: unknown): Promise<Home
         params.push(gatedPhone);
         columnWritten = true;
       }
-      if (!currAddr && extractedAddress) {
+      if (!currAddr && extractedAddress && adminCorrectedAddressBlocks(db, agentId, extractedAddress)) {
+        // dev-request 2026-12-22-rfb-feil-adresser-fra-navnesok: removed with
+        // content-correction — not filled again (provenance is still merged).
+        addressAdminCorrected = true;
+      } else if (!currAddr && extractedAddress) {
         sets.push("address = ?");
         params.push(extractedAddress);
         columnWritten = true;

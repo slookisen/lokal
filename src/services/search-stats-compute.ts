@@ -23,12 +23,25 @@ export interface QueryStats {
   /** Free-text queries from the web and API channels, owner and bots excluded. */
   topSearchTerms: Array<{ query: string; count: number }>;
   /**
-   * web/api: a person or a program on the search page or the API; mcp/a2a:
+   * web/api: a person or a program on the search page (or the map) or the API; mcp/a2a:
    * AI assistants' search tools and A2A requests; ai: an AI assistant
    * fetching the search page or API for someone (client class ai_search).
    */
   byChannel?: { web: number; api: number; mcp: number; a2a: number; ai: number };
   botQueries?: number;
+  /**
+   * Calls from the sites' WebMCP search tools (protocol 'webmcp', A2A
+   * dev-request 2026-12-21-webmcp-forsok-…, S4), owner and bots excluded.
+   * Counted apart: not in byChannel, totalQueries or topSearchTerms. Absent when 0.
+   */
+  webmcpQueries?: number;
+  /**
+   * How many of byChannel.web came from the map on Rett fra Bonden's new pages
+   * (protocol 'kart', A2A dev-request 2026-12-22-rfb-nye-forsider-…): the map
+   * takes over searches the front page used to send to /sok, so both are the
+   * site's own search. Absent when 0.
+   */
+  mapQueries?: number;
   /** AI agents' lookups over MCP data tools and countable A2A requests (computeAiLookups, S7). */
   aiLookups?: AiLookups;
 }
@@ -70,7 +83,7 @@ export function notBotSearchSql(db: Db, alias?: string): string {
   const c = (col: string) => (alias ? `${alias}.${col}` : col);
   const cls = `COALESCE(${c("client_class")}, '')`;
   const proto = columnExists(db, "analytics_queries", "protocol") ? c("protocol") : "'api'";
-  return ` AND ${cls} NOT IN (${BOT_SEARCH_CLASSES.map((x) => `'${x}'`).join(", ")}) AND NOT (${proto} = 'web' AND ${cls} = 'dev')`;
+  return ` AND ${cls} NOT IN (${BOT_SEARCH_CLASSES.map((x) => `'${x}'`).join(", ")}) AND NOT (${proto} IN ('web', 'kart') AND ${cls} = 'dev')`;
 }
 
 export interface QueryStatsOptions {
@@ -99,7 +112,7 @@ export function computeQueryStats(
   const botClasses = BOT_SEARCH_CLASSES.map((c) => `'${c}'`).join(", ");
   // A bot search: a bot class (AI crawlers included) on any channel, or a
   // script on the web page.
-  const isBot = `(${cls} IN (${botClasses}) OR (${proto} = 'web' AND ${cls} = 'dev'))`;
+  const isBot = `(${cls} IN (${botClasses}) OR (${proto} IN ('web', 'kart') AND ${cls} = 'dev'))`;
   const isAssistant = `(${cls} = '${ASSISTANT_SEARCH_CLASS}')`;
 
   const byChannel = { web: 0, api: 0, mcp: 0, a2a: 0, ai: 0 };
@@ -110,10 +123,17 @@ export function computeQueryStats(
     WHERE ${timeSql}${V}
     GROUP BY 1, is_owner, bot, assistant
   `).all(...tp, ...vp) as Array<{ protocol: string; is_owner: number | null; bot: number; assistant: number; n: number }>;
+  let webmcpQueries = 0;
+  let mapQueries = 0;
   for (const r of rows) {
+    if (r.protocol === "webmcp") {
+      if (r.is_owner !== 1 && !r.bot) webmcpQueries += r.n;
+      continue;
+    }
     if (r.is_owner === 1) { ownerQueries += r.n; continue; }
     if (r.bot) { botQueries += r.n; continue; }
     if (r.assistant) { byChannel.ai += r.n; continue; }
+    if (r.protocol === "kart") { byChannel.web += r.n; mapQueries += r.n; continue; }
     // Legacy protocol values ('search') and anything unknown are API calls.
     const ch = r.protocol === "web" || r.protocol === "mcp" || r.protocol === "a2a" ? r.protocol : "api";
     byChannel[ch] += r.n;
@@ -153,6 +173,7 @@ export function computeQueryStats(
       AND (is_owner IS NULL OR is_owner = 0)
       AND NOT ${isBot}
       AND query IS NOT NULL AND LENGTH(TRIM(query)) >= 2 AND TRIM(query) NOT LIKE '[%'
+      AND ${proto} != 'webmcp'
     GROUP BY trim(query)
   `).all(...tp, ...vp) as Array<{ query: string; count: number }>) {
     const k = r.query.toLocaleLowerCase("nb-NO");
@@ -170,6 +191,8 @@ export function computeQueryStats(
     topSearchTerms,
     byChannel,
     botQueries,
+    ...(webmcpQueries ? { webmcpQueries } : {}),
+    ...(mapQueries ? { mapQueries } : {}),
     aiLookups: computeAiLookups(db, hoursBack, vertical, nowMs, opts),
   };
 }

@@ -19,6 +19,7 @@
  * Referrer-Policy: no-referrer, so the ref in the URL is not passed on.
  */
 
+import { publicAgentProductName } from "../services/organic-public";
 import express, { Router, Request, Response } from "express";
 import { rateLimit } from "express-rate-limit";
 import { randomUUID } from "crypto";
@@ -185,7 +186,7 @@ export function renderBuyerOrderCard(orderId: string, ref: string, done: string,
   }
 
   const itemRows = items.map((i) =>
-    `<li><span>${esc(i.qty ?? "?")} × ${esc(i.name_snapshot || "Vare")}</span><span>${i.line_total != null ? `${esc(i.line_total)} kr` : esc(PRICE_BY_AGREEMENT)}</span></li>`,
+    `<li><span>${esc(i.qty ?? "?")} × ${esc(publicAgentProductName(o.agent_id, i.name_snapshot, db) || "Vare")}</span><span>${i.line_total != null ? `${esc(i.line_total)} kr` : esc(PRICE_BY_AGREEMENT)}</span></li>`,
   ).join("");
   const sum = row.total_nok != null ? `<p class="mo-sum">Sum: ${esc(row.total_nok)} kr</p>` : "";
   const contactHtml = [

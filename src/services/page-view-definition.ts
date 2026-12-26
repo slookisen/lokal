@@ -24,8 +24,8 @@ import { SCANNER_PATH_PATTERNS } from "./traffic-classifier";
 /** Service-worker offline fallbacks: precached on install, never navigated to. */
 export const OFFLINE_FALLBACK_PATHS = ["/offline.html", "/opplevagent-offline.html"] as const;
 
-/** Agent endpoints that answer GET with JSON or an event stream, not a page. */
-export const NON_PAGE_PATH_PREFIXES = ["/mcp", "/a2a"] as const;
+/** Agent endpoints that answer GET with JSON or an event stream, and the parts of the 3D map and of Opplevagent's «Bank på» pages: not pages. */
+export const NON_PAGE_PATH_PREFIXES = ["/mcp", "/a2a", "/kart3d", "/bankpaa"] as const;
 
 function lastSegment(path: string): string {
   const i = path.lastIndexOf("/");

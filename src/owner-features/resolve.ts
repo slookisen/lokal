@@ -301,19 +301,20 @@ export function loadOwnerFeatureSubject(vertical: OwnerFeatureVertical, subjectI
 
 interface StoredSetting {
   value: OwnerFeatureValue;
+  set_at: string;
   set_by: string;
   admin_locked: boolean;
 }
 
 function loadStoredSettings(vertical: string, subjectId: string, db: any): Map<string, StoredSetting> {
   const rows = db
-    .prepare(`SELECT key, value_json, set_by, admin_locked FROM owner_feature_settings WHERE vertical = ? AND subject_id = ?`)
-    .all(vertical, subjectId) as Array<{ key: string; value_json: string; set_by: string; admin_locked: number }>;
+    .prepare(`SELECT key, value_json, set_by, admin_locked, set_at FROM owner_feature_settings WHERE vertical = ? AND subject_id = ?`)
+    .all(vertical, subjectId) as Array<{ key: string; value_json: string; set_by: string; admin_locked: number; set_at: string }>;
   const out = new Map<string, StoredSetting>();
   for (const r of rows) {
     let value: OwnerFeatureValue;
     try { value = JSON.parse(r.value_json); } catch { continue; /* unreadable row → registry default */ }
-    out.set(r.key, { value, set_by: r.set_by, admin_locked: r.admin_locked === 1 });
+    out.set(r.key, { value, set_at: String(r.set_at ?? ""), set_by: r.set_by, admin_locked: r.admin_locked === 1 });
   }
   return out;
 }
@@ -404,6 +405,16 @@ class Resolver {
     return this.subject.segment === "owner" ? x.default.owner : x.default.unclaimed;
   }
 
+  /**
+   * T17 (entry.storedFrom): a stored row from before the entry went live, or
+   * with a value the entry does not allow, never takes effect. Only asked
+   * about live entries; every entry without storedFrom is as before.
+   */
+  private storedValueStale(e: OwnerFeatureEntry, s: StoredSetting): boolean {
+    if (!e.storedFrom || ownerFeatureStatus(e, this.env) === "coming_soon") return false;
+    return s.set_at.slice(0, 10) < e.storedFrom || !validateOwnerFeatureValue(e, s.value).ok;
+  }
+
   /** The owner's explicit value: adapter column or stored row. undefined = none. */
   explicitValue(e: OwnerFeatureEntry): { value: OwnerFeatureValue; source: OwnerFeatureSource } | undefined {
     if (e.storage) {
@@ -413,7 +424,7 @@ class Resolver {
       return { value: v, source: sameValue(v, this.segmentDefault(e)) ? "default" : "owner" };
     }
     const s = this.stored.get(e.key);
-    if (!s || s.admin_locked) return undefined;
+    if (!s || s.admin_locked || this.storedValueStale(e, s)) return undefined;
     return { value: s.value, source: s.set_by === "owner" ? "owner" : "admin" };
   }
 
@@ -461,7 +472,7 @@ class Resolver {
     if (envOn(this.env, e.killSwitch)) return fixed(offValue(e, d), "killswitch", "killswitch", REASON_KILLSWITCH);
     // 2. admin lock
     const s = this.stored.get(e.key);
-    if (s && s.admin_locked) return fixed(s.value, "admin", "admin_locked", this.reasonAdmin());
+    if (s && s.admin_locked) return fixed(this.storedValueStale(e, s) ? d : s.value, "admin", "admin_locked", this.reasonAdmin());
     // 3. not changeable / requirements (a liveFlag entry with its flag off is coming_soon)
     //    S5-4: a stored recipient opt-out (entry.recipientOptOut) is honoured
     //    while coming_soon; any other stored value is not (the default applies).
@@ -556,14 +567,14 @@ export function resolveOwnerFeatureKeysForSubjects(
   const rows = db
     .prepare(
       `SELECT a.id AS id, a.is_verified AS is_verified, ${customerRuleSql("a")} AS owned,
-              s.key AS key, s.value_json AS value_json, s.set_by AS set_by, s.admin_locked AS admin_locked
+              s.key AS key, s.value_json AS value_json, s.set_by AS set_by, s.admin_locked AS admin_locked, s.set_at AS set_at
          FROM agents a
          LEFT JOIN owner_feature_settings s ON s.vertical = ? AND s.subject_id = a.id
         WHERE a.id IN (${ids.map(() => "?").join(",")})`,
     )
     .all(vertical, ...ids) as Array<{
       id: string; is_verified: number | null; owned: number;
-      key: string | null; value_json: string | null; set_by: string | null; admin_locked: number | null;
+      key: string | null; value_json: string | null; set_by: string | null; admin_locked: number | null; set_at: string | null;
     }>;
   const subjects = new Map<string, { subject: OwnerFeatureSubject; stored: Map<string, StoredSetting> }>();
   for (const r of rows) {
@@ -581,7 +592,7 @@ export function resolveOwnerFeatureKeysForSubjects(
     }
     if (r.key === null || r.value_json === null) continue;
     try {
-      s.stored.set(r.key, { value: JSON.parse(r.value_json), set_by: r.set_by || "", admin_locked: r.admin_locked === 1 });
+      s.stored.set(r.key, { value: JSON.parse(r.value_json), set_at: r.set_at || "", set_by: r.set_by || "", admin_locked: r.admin_locked === 1 });
     } catch { /* unreadable row → registry default */ }
   }
   const env = opts.env ?? process.env;

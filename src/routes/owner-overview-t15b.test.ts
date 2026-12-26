@@ -302,7 +302,11 @@ export async function runOwnerOverviewT15bTests(opts: { log?: boolean } = {}): P
     };
     type PageKey = "portal" | "orders" | "valg";
     const PAGES: PageKey[] = ["portal", "orders", "valg"];
-    const noIdem = (h: string) => h.replace(/name="idem" value="[^"]*"/g, `name="idem" value="*"`);
+    // The pickup field's min is "now" to the minute, so it is masked like the key: two snapshots taken
+    // across a minute boundary differ (determinism gate, run 51704560362). Same mask as owner-shell-t15a.
+    const noIdem = (h: string) => h
+      .replace(/name="idem" value="[^"]*"/g, `name="idem" value="*"`)
+      .replace(/name="pickup_time" min="[^"]*"/g, `name="pickup_time" min="*"`);
     const get = async (p: PageKey, id: string, tokenOf: string | null = id, q: Record<string, string> = p === "orders" ? { tab: "venter" } : {}) => {
       const r = await invoke(H[p], makeReq(id, tokenOf, q));
       return { status: r.status, html: typeof r.body === "string" ? noIdem(r.body) : JSON.stringify(r.body) };

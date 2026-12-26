@@ -18,16 +18,17 @@
  */
 
 import { resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
-import express, { Router, Request, Response } from "express";
+import express, { Router, Request, Response, NextFunction } from "express";
+import { createHash } from "node:crypto";
 import { RFB_CHATGPT_APP_URL, RFB_CLAUDE_CONNECTOR_URL } from "../config/distribution-channels";
-import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
+import { marketplaceRegistry, PRODUCT_CATEGORY_KEYWORDS, isPlaceWord, sameCategoryKey, type DiscoverMeta } from "../services/marketplace-registry";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { resolveRouteIntent } from "../services/route-intent";
 import { productAutoSyncEnabled } from "../services/product-import/auto-sync";
-import { knowledgeService, productPriceText, parseProductPrice, OWNER_PRODUCT_SOURCES, ownerWroteAbout, publicOwnerAboutText } from "../services/knowledge-service";
+import { knowledgeService, productPriceText, parseProductPrice, OWNER_PRODUCT_SOURCES, publicOwnerAboutText } from "../services/knowledge-service";
 import { formatVariantList } from "../services/product-variants";
 import { catalogNameNorm, softStockByNameNorm, stockSoftExpiryBuyerText, type SoftStockFields } from "../services/stock-soft-expiry";
-import { containsOrganicClaim, dropOrganicSentences } from "../services/organic-claims";
+import { containsOrganicClaim } from "../services/organic-claims";
 import { publicFieldChoices, publicFieldChoicesForMany, withoutHiddenFields, hidesAddress, hidesPrices, debioSwitchOffAgentIds, affiliationsPageMode, categoriesSwitchOffAgentIds } from "../owner-features/enforce";
 import { producerAffiliationRows } from "../services/producer-affiliations";
 import { debioApprovalText, debioProcessText, debioRegisterSyncEnabled, finnokoSearchUrl, readDebioStatusRow } from "../services/debio-approval";
@@ -52,26 +53,35 @@ import { textEntries } from "../utils/text-entries";
 import { serializeJsonForScript } from "../services/safe-script-json";
 import { getConfig } from "../config/vertical-config";
 import { renderKjopsvilkarContent, KJOPSVILKAR_PATH } from "./rfb-kjopsvilkar";
+import { renderSlikRangererViRfb, slikRangererViMeta, SLIK_RANGERER_VI_PATH } from "./slik-rangerer-vi";
+import { CLAIM_BANNER_REF, claimBannerText, isProdusentloftetEnabled, LOFTET_GREETING_CSS, loftetGreetingHtml } from "../services/produsentloftet";
 import { renderForProdusenterPage, FOR_PRODUSENTER_PATH, forProdusenterPageCss, isForProdusenterPageEnabled, forProdusenterSitemapPaths, forProducersNavHref, buildForProdusenterFaqLd } from "./rfb-for-produsenter";
 // A2A dev-request 2026-11-06-faq-fra-forsiden-begge-plattformer: «Spørsmål og
 // svar» on the front page + menu/footer link, behind FOR_PRODUSENTER_PAGE_ENABLED.
 import { FRONT_PAGE_FAQ_ANCHOR, FRONT_PAGE_FAQ_LABELS, RFB_FRONT_FAQ_QUESTIONS, RFB_FRONT_FAQ_CSS, pickFaqPairs, renderFrontPageFaqColumns } from "./front-page-faq";
 import { renderProdusentvilkarContent } from "./rfb-produsentvilkar";
+import { guideByPath, guideCss, guideFaqJsonLd, guidePaths, guideSitemapPaths, renderGuideContent } from "./produsentguider";
+import { isProdusentguiderEnabled } from "../services/produsent-ai-flater";
 import { PRODUSENTVILKAR_PATH } from "../config/producer-terms";
 import { generalLimiter } from "../middleware/security";
 import { geocodingService } from "../services/geocoding-service";
 import { analyticsService, parseUserAgent, getVerticalFromHost } from "../services/analytics-service";
 import { readSearchText, geocodeSearchPlace, discoveryQueryOf, outsideNorwayText, noProductMatchText } from "../services/rfb-search-reading";
+import { runSokSearch } from "../services/rfb-sok-search";
+import { rfbWebMcpScriptTags } from "../services/webmcp-flags";
 import { isValidLatLng, resolveSearchRadiusKm, formatPlaceLabel } from "../utils/geo-query";
 import { capFreeText } from "../utils/free-text";
 import { getDb } from "../database/init";
 import { conversationService, buildRequestMeta, thirdPersonAutoReply, AUTO_REPLY_MARKER, AUTO_REPLY_MARKER_LINE } from "../services/conversation-service";
 import { withoutSellerEmailAlways } from "../services/conversation-email-guard";
+import { isPublicQueryTerm } from "../services/a2a-traffic-classifier";
+import { isHumanInitiatedUA } from "../services/traffic-classifier";
+import { publicMessage } from "../utils/public-record";
 import { getTrafficStats, getTrafficStatsSnapshot } from "../services/traffic-stats";
 import { publicTrafficYearBlock, TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYearKey } from "../services/traffic-year-compute";
 import { aiDeliveriesYearPeriodLabel } from "../services/profile-year-compute";
 import { isDisplayablePhone } from "../services/contact-normalizer";
-import { isJunkDescription, stripInternalNotes, normalizeProse, organicOwnerGateActive } from "../services/description-quality";
+import { isJunkDescription, stripInternalNotes, normalizeProse, readableProse } from "../services/description-quality";
 import { getProfileActivity } from "../services/profile-activity-service";
 import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
@@ -82,13 +92,15 @@ import {
   AI_DELIVERIES_LABEL, AI_DELIVERIES_SUBTITLE, aiDeliveriesCountingSince,
 } from "../services/profile-ai-deliveries-compute";
 import { slugify } from "../utils/slug";
+import { rfbFooterTipsLinkHtml, rfbSearchTipsHtml } from "../services/profile-request-links";
+import type { RequestPageRenderer } from "./profile-requests";
 import { normalizeBmEventTime } from "../utils/bm-event-time";
 // dev-request 2026-10-01-rfb-skjult-testprodusent-for-ordreflyt: ONE shared
 // public-listability predicate (catalog_hidden fixture + RFB vertical).
-import { publicListableSql, isPubliclyListable, isAsPublicView, failsProducerRoleGate, isAgentIdPubliclyVisible, ownerPauseEnabled, ownerVisibilityEnforced, isProfileOwnerHidden, ownerHiddenChoices, ownerHiddenAgentIds, isAwaitingSelfRegisteredReview } from "../services/agent-visibility";
+import { HIDDEN_CONTACT_NOTE_NB, publicListableSql, isPubliclyListable, isAsPublicView, failsProducerRoleGate, isAgentIdPubliclyVisible, ownerPauseEnabled, ownerVisibilityEnforced, isProfileOwnerHidden, ownerHiddenChoices, ownerHiddenAgentIds, isAwaitingSelfRegisteredReview } from "../services/agent-visibility";
 import { verifyOwnerSession, isVerifiedOwner } from "./owner-portal";
 import { ownerShellLinks } from "../owner-ui/shell";
-import { umbrellaHasContent, indexableUmbrellas } from "../services/umbrella-indexability";
+import { umbrellaHasContent, indexableUmbrellas, shownUmbrellaType } from "../services/umbrella-indexability";
 // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt:
 // rating markup, Offer return/shipping terms, the visible rating text and
 // whether the producer page has Product nodes (S6 del B).
@@ -101,6 +113,7 @@ import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
 import {
   SALGSKANAL_CATEGORY_SLUGS,
   SALGSKANAL_CATEGORY_NAMES,
+  saysOwnFarmShop,
   type SalgskanalCategorySlug,
 } from "../services/salgskanal-matcher";
 import { addUtmParams, withRequestQuery } from "../utils/url-utm";
@@ -113,16 +126,32 @@ import {
   collectMatLandingCombos,
   buildMatLandingAnswerFirst,
   buildMatLandingFaqJsonLd,
+  matCategoriesOf,
+  matCategoryWord,
+  matNationalPath,
+  MAT_CATEGORIES,
+  MAT_NATIONAL_MAX_ROWS,
+  type MatCategory,
   type MatLandingCombo,
   type MatLandingChannels,
 } from "../services/rfb-mat-landing";
+import {
+  buildPlaceEntries,
+  fylkePlaces,
+  isRfbPlaceLinksEnabled,
+  nearbyPlaces,
+  placesInFylke,
+  sameGoodsElsewhere,
+  type GoodsAtPlace,
+  type PlaceEntry,
+} from "../services/rfb-place-links";
 import {
   normalizeOpeningHours,
   parseOpeningHoursText,
   parseDayLabel,
   weekdaysLabel,
   entryDaysLabel,
-  osloWeekdayAndMinutes,
+  weekdayOfTodaysHours,
   openingStatusAt,
   isSeasonalEntry,
   clockTime,
@@ -133,16 +162,40 @@ import { INDEXNOW_KEY } from "../services/indexnow-service";
 import { t, htmlLangAttr, ogLocale, localizedPath, isSvLocaleEnabled, type Lang, isLangCookieRedirectEnabled } from "../i18n/t";
 import { rfbLangSessionMiddleware } from "../i18n/middleware";
 import { translateProductName, translateDeliveryTerm, type TranslateProductNameOptions } from "../i18n/product-glossary";
+import {
+  HVORDAN_DET_FUNGERER_PATH, MARKEDSNETTVERK_ANCHOR, MARKEDSNETTVERK_PATH, RFB_FORSIDE_V2_CSS, SALGSKANAL_ANCHOR, SLIK_TELLER_VI_PATH, V2_BROWSE_CSS, V2_CATEGORY_EMOJI,
+  V2_FOOTER_LABELS, V2_FOOTER_TAGLINE, V2_NAV_CSS, V2_PAGE_CSS, V2_SEARCH_CSS, applyV2FooterLinks, dailySelection, hasTradeWords, hvordanDescription, isRfbForsideV2Enabled, markedsnettverkMeta, markedsnettverkWords, osloDayIndex,
+  renderHvordanDetFungerer, renderMarkedsnettverk, renderRfbForsideV2, renderSlikTellerVi, renderSokStart, slikTellerViMeta, slikTellerViSumLine, sokStartHeading, sokStartLede, rfbForsideV2Text, v2PeriodText,
+  type V2Lang, type V2Producer, type V2Question,
+} from "./rfb-forside-v2";
+import { renderRfbForsideV3, rfbForsideV3Css } from "./rfb-forside-v3";
+import { nyeForsiderPreloads } from "./rfb-nye-forsider-grunn";
+import { renderRfbProfilV2, rfbProfilV2Css } from "./rfb-profil-v2";
+import { listSearchForm, renderRfbListeV2, rfbListerV2Css, type ListRow } from "./rfb-lister-v2";
+import { mapboxAttribution } from "../services/mapbox-attribution";
+import { nettverkV2Css, reiseV2Css, renderNettverkV2, renderReiseV2, rfbSiderV2Css, rfbSideV2, type SideV2 } from "./rfb-sider-v2";
+import { PROFIL_TEKST, VEIEN_TEKST } from "./rfb-undersider-tekster";
+import { googleRouteUrl, VEIEN_LINK_ID, veienPanel } from "./rfb-veien-felt";
+import { isVeienDitEnabled } from "../services/veien-dit-service";
+import { isCartContactSweepLive } from "../services/cart-contact-sweep";
+import { kart3dEntryUrl } from "../services/rfb-kart-filer";
+import { mapNeighbours } from "../services/rfb-kart";
+import { groundUrl } from "../services/rfb-terreng";
+import { conversationOfTheDay } from "../services/rfb-samtale";
+import { isNyeForsiderPreview, isRfbListerV2Enabled, isRfbProfilV2Enabled, isRfbSiderV2Enabled, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
+import { getsNewPage, isPartlyOpen } from "../services/rfb-andel";
+import { RFB_PREVIEW_BADGE } from "../middleware/rfb-forhandsvisning";
+import { isRfbAiSjekkEnabled, isRfbProfileRequestsEnabled } from "../services/veier-inn-flags";
+import { forProdusenterV2Css, SELGER_LOGIN_HREF } from "./rfb-for-produsenter-v2";
+import { reviewedQuestionKey, reviewedQuestionKeys } from "../config/forside-ekte-sporsmal";
 import { getPublishedProfileTranslationsBulk } from "../services/profile-translations";
 import { fieldHasOnlyInferenceSources } from "../services/cross-source-validator";
 import { getPublishedProfileTranslations } from "../services/profile-translations";
 // dev-request 2026-10-17-integrasjonstest-oppfolging, I-E: visible FAQ from the
 // FAQPage object (SD-01) and fylke-named place pages (SD-02).
 import { faqPairsFromJsonLd, renderFaqSection } from "../services/faq-section";
-import { cityToFylke, normaliseFylke, EQUIVALENCE_CLASSES } from "../services/norway-fylke";
-import { resolveFylke2024 } from "../services/fylke-2024-migration";
-import { FYLKE_BOUNDS, inBounds, sharedKommuneNameBounds, type Bounds } from "../services/fylke-bounds";
-import { isPlausibleNorwayCoord } from "../services/geo-distance";
+import { normaliseFylke, EQUIVALENCE_CLASSES } from "../services/norway-fylke";
+import { placeByName, producerPlaceFylke, type PlaceCoord } from "../services/producer-fylke";
 import {
   parseIsoOrSqlite,
   formatUpdatedPrettyNo,
@@ -320,11 +373,21 @@ const CATEGORY_MAP: Record<string, { name: string; en: string; sv: string; emoji
 const CATEGORY_BADGE_LABELS_ONLY: Record<string, string> = {
   bakery: "Bakeri", beverages: "Drikke", preserves: "Syltetøy", other: "Annet",
 };
+// Display only, and not in CATEGORY_NAME_TO_KEY below: a product named «Ost»,
+// «Kaffe» or «Sopp» is a product, not a category word (isCategoryWord()
+// decides what the cart and the offers take for a product).
+const CATEGORY_DISPLAY_LABELS: Record<string, string> = {
+  reko: "REKO-ring", market: "Marked", "farm-shop": "Gårdsbutikk", "farm-pickup": "Henting på gården",
+  grain: "Korn", seafood: "Sjømat", cheese: "Ost", mushrooms: "Sopp", coffee: "Kaffe", chocolate: "Sjokolade", cakes: "Kaker", beer: "Øl",
+};
 const CATEGORY_BADGE_LABELS_EN: Record<string, string> = {
   bakery: "Bakery", beverages: "Beverages", preserves: "Preserves", other: "Other",
+  reko: "REKO ring", "farm-shop": "Farm shop", "farm-pickup": "Farm pickup",
 };
 const CATEGORY_BADGE_LABELS_SV: Record<string, string> = {
   bakery: "Bageri", beverages: "Dryck", preserves: "Sylt", other: "Annat",
+  reko: "REKO-ring", market: "Marknad", "farm-shop": "Gårdsbutik", "farm-pickup": "Hämtning på gården",
+  grain: "Spannmål", seafood: "Fisk och skaldjur", cheese: "Ost", mushrooms: "Svamp", coffee: "Kaffe", chocolate: "Choklad", cakes: "Kakor", beer: "Öl",
 };
 
 /**
@@ -333,10 +396,13 @@ const CATEGORY_BADGE_LABELS_SV: Record<string, string> = {
  * and fall back to the capitalised key so an unmapped key never renders as a
  * raw slug in another language either.
  */
+/** A stored category can be named like a part of every object («__proto__»): that is not one of ours. */
+const own = <T>(labels: Record<string, T>, cat: string): T | undefined => (Object.hasOwn(labels, cat) ? labels[cat] : undefined);
+
 export function catLabel(cat: string, lang: Lang): string {
   if (!cat) return "";
-  if (lang === "en") return CATEGORY_MAP[cat]?.en || CATEGORY_BADGE_LABELS_EN[cat] || cat.charAt(0).toUpperCase() + cat.slice(1);
-  if (lang === "sv") return CATEGORY_MAP[cat]?.sv || CATEGORY_BADGE_LABELS_SV[cat] || cat.charAt(0).toUpperCase() + cat.slice(1);
+  if (lang === "en") return own(CATEGORY_MAP, cat)?.en || own(CATEGORY_BADGE_LABELS_EN, cat) || cat.charAt(0).toUpperCase() + cat.slice(1);
+  if (lang === "sv") return own(CATEGORY_MAP, cat)?.sv || own(CATEGORY_BADGE_LABELS_SV, cat) || cat.charAt(0).toUpperCase() + cat.slice(1);
   return formatCat(cat);
 }
 
@@ -433,6 +499,74 @@ function loadSalgskanalMembers(preloadedAgents?: any[]): {
   return { byCategory, counts };
 }
 
+/**
+ * «Markedsnettverk i Norge»: the national networks, largest first. "" when
+ * there are none or the query fails. On the front page; with
+ * RFB_FORSIDE_V2_ENABLED on the search page instead, and all of them
+ * (`wrap` false: the cards alone) on /markedsnettverk.
+ */
+function buildUmbrellaHomeSection(lang: Lang, limit: number = 6, wrap: boolean = true): string {
+    // Phase 5.11 A6: Top-level umbrella shortcut (national-level only).
+    // parent_umbrella_id IS NULL filters out lokallag/venues — those are
+    // reachable via drilldown from the national umbrella profile.
+    // Render-gated: if there are zero rows, the section is omitted.
+    let umbrellaCards = "";
+    let umbrellaSectionHtml = "";
+    try {
+      const umbDb = getDb();
+      const umbRows = umbDb.prepare(`
+        SELECT id, name, umbrella_type, umbrella_member_count
+        FROM agents
+        WHERE umbrella_type IS NOT NULL
+          AND umbrella_type NOT IN ('venue', 'bm_venue')
+          AND is_active = 1
+          AND parent_umbrella_id IS NULL
+        ORDER BY COALESCE(umbrella_member_count, 0) DESC, name ASC
+        LIMIT ?
+      `).all(limit) as Array<{ id: string; name: string; umbrella_type: string; umbrella_member_count: number | null }>;
+
+      if (umbRows.length > 0) {
+        const umbBadgeLabel = lang === "en" ? "Market network" : "Marked-nettverk";
+        const umbCountSuffix = lang === "en" ? "local chapters" : "lokallag";
+        umbrellaCards = umbRows.map((u) => {
+          const slug = slugify(u.name);
+          const memberCount = u.umbrella_member_count || 0;
+          const metaLine = memberCount > 0
+            ? `${memberCount} ${escapeHtml(umbCountSuffix)}`
+            : (lang === "en" ? "National network" : "Nasjonalt nettverk");
+          return `<a href="${localizedPath("/produsent/" + slug, lang)}" class="umb-card">
+            <span class="umb-card-badge">${escapeHtml(umbBadgeLabel)}</span>
+            <div class="umb-card-name">${escapeHtml(u.name)}</div>
+            <div class="umb-card-meta">${metaLine}</div>
+          </a>`;
+        }).join("");
+        if (!wrap) return `<div class="umb-grid">${umbrellaCards}</div>`;
+
+        const umbLabel = lang === "en" ? "Markets & Networks" : "Markeder og paraplyer";
+        const umbTitle = lang === "en" ? "Norwegian market networks" : "Markedsnettverk i Norge";
+        const umbSub = lang === "en"
+          ? "Discover food networks like Bondens marked — local farmers' markets nationwide."
+          : "Oppdag matnettverk som Bondens marked — lokale bondemarkeder over hele landet.";
+
+        umbrellaSectionHtml = `
+    <section class="sec umb-section">
+      <div class="sh">
+        <div class="sh-label">${escapeHtml(umbLabel)}</div>
+        <div class="sh-title">${escapeHtml(umbTitle)}</div>
+        <div class="sh-sub">${escapeHtml(umbSub)}</div>
+      </div>
+      <div class="umb-grid">${umbrellaCards}</div>
+    </section>`;
+      }
+    } catch (umbErr) {
+      // Defensive: if the umbrella query fails (e.g. column missing in dev
+      // DB pre-migration), skip the section entirely rather than crash the
+      // homepage. Logged at warn-level.
+      console.warn("[seo /] umbrella discovery query failed:", umbErr);
+    }
+    return umbrellaSectionHtml;
+}
+
 /** Homepage "browse by sales channel" section. Render-gated: categories with
  *  zero live members are dropped, and the whole section disappears if none
  *  have members (so a thin cohort never shows a dead card — dev-request risk
@@ -449,7 +583,7 @@ function buildSalgskanalHomeSection(
       return `<a href="${localizedPath("/kategori/" + slug, lang)}" class="cat-card">
           <span class="cat-emoji">${SALGSKANAL_DISPLAY[slug].emoji}</span>
           <div class="cat-name">${escapeHtml(SALGSKANAL_CATEGORY_NAMES[slug])}</div>
-          <div class="cat-count">${n} ${escapeHtml(t(lang, "home.cats_count_suffix"))}</div>
+          <div class="cat-count">${n} ${escapeHtml(isRfbForsideV2Enabled() && n === 1 ? (lang === "en" ? "producer" : "produsent") : t(lang, "home.cats_count_suffix"))}</div>
         </a>`;
     })
     .join("");
@@ -473,7 +607,7 @@ function buildSalgskanalHomeSection(
 
 // Exported for unit tests (translation-completeness sweep).
 export function formatCat(cat: string): string {
-  return CATEGORY_MAP[cat]?.name || CATEGORY_BADGE_LABELS_ONLY[cat] || cat;
+  return own(CATEGORY_MAP, cat)?.name || own(CATEGORY_BADGE_LABELS_ONLY, cat) || own(CATEGORY_DISPLAY_LABELS, cat) || cat;
 }
 // English category display label — sibling to formatCat() above, which
 // returns a NORWEGIAN label via CATEGORY_MAP. Category keys themselves
@@ -650,6 +784,8 @@ export function splitNamePrice(rawName: string, lang: Lang, opts: TranslateProdu
 }
 
 function catEmoji(cat: string): string {
+  // P2-4: bread wore a pot and bakery, drinks and preserves a seedling.
+  if (isRfbForsideV2Enabled() && V2_CATEGORY_EMOJI[cat]) return V2_CATEGORY_EMOJI[cat];
   return CATEGORY_MAP[cat]?.emoji || "&#127793;";
 }
 
@@ -883,7 +1019,60 @@ export function renderTeknologiProducerBox(lang: Lang): string {
   </section>`;
 }
 
+/** Footer link to «Slik rangerer vi» (Produsentløftet P1-2); "" while PRODUSENTLOFTET_ENABLED is off, so the footer is byte-identical. Exported for tests. */
+export function slikRangererViFooterLink(lang: Lang): string {
+  if (!isProdusentloftetEnabled()) return "";
+  return `<a href="${localizedPath(SLIK_RANGERER_VI_PATH, lang)}">${lang === "en" ? "How we rank" : "Slik rangerer vi"}</a>`;
+}
+
 /** Extra «Les hvordan det fungerer» line in the «Eier denne butikken?» banner; "" while the flag is off. Exported for tests. */
+/**
+ * «Produsentløftet» T3 (A2A dev-request 2026-12-15-produsentloftet-p1, P1-3):
+ * the banner on a profile nobody has taken over, while PRODUSENTLOFTET_ENABLED
+ * is on. The headline is the variant without a number. When the profile shows
+ * public counts, it also carries the variant with a number as a template
+ * (data-claim-banner-count), and the page's own statistics script fills it in
+ * from the very value and period the «Med i AI-søk» tile gets
+ * (rfbClaimBannerCountJs), and only with at least one. The button carries
+ * `ref=profilbanner`, so the click and the claim can be counted.
+ */
+export function rfbClaimBannerLoftetHtml(agentId: string, name: string, lang: Lang, publicCountsOn: boolean): string {
+  const tx = claimBannerText(lang === "en" ? "en" : "no", name);
+  const countAttrs = publicCountsOn
+    ? ` data-claim-banner-count="${escapeHtml(tx.countTemplate)}" data-claim-banner-one="${escapeHtml(tx.times.one)}" data-claim-banner-many="${escapeHtml(tx.times.many)}"`
+    : "";
+  return `<div class="claim-hero" data-loftet="banner">
+           <div>
+             <h2${countAttrs}>${escapeHtml(tx.plain)}</h2>
+             <p>${escapeHtml(tx.body)}</p>${claimHeroHowItWorksLink(lang)}
+           </div>
+           <a href="/selger?agent=${encodeURIComponent(agentId)}&amp;ref=${CLAIM_BANNER_REF}" class="claim-hero-btn">${escapeHtml(tx.button)}</a>
+         </div>`;
+}
+
+/**
+ * The lines of the profile's statistics script that put the number into the
+ * banner's headline: `d` is the year's «Med i AI-søk» count, `lb` the period
+ * labels and `fmt` the number format, all three the tile's own. "" while the
+ * flag is off, so the page is byte-identical to before. The period wording
+ * mirrors claimBannerPeriod() in services/produsentloftet.ts.
+ */
+export function rfbClaimBannerCountJs(lang: Lang, env: NodeJS.ProcessEnv = process.env): string {
+  if (!isProdusentloftetEnabled(env)) return "";
+  return `
+            var bn = document.querySelector("[data-claim-banner-count]");
+            if (bn && d && d.value > 0 && lb.aiDeliveries) {
+              var per = lb.aiDeliveries;${lang === "en" ? `
+              if (per.indexOf("last") === 0) per = "in the " + per;` : `
+              per = per.replace(/^siste (\\d+) måneder$/, "de siste $1 månedene");`}
+              var one = bn.getAttribute("data-claim-banner-one"), many = bn.getAttribute("data-claim-banner-many");
+              bn.textContent = bn.getAttribute("data-claim-banner-count")
+                .replace("{n}", function () { return fmt(d.value); })
+                .replace("{ganger}", function () { return d.value === 1 ? one : many; })
+                .replace("{periode}", function () { return per; });
+            }`;
+}
+
 export function claimHeroHowItWorksLink(lang: Lang): string {
   if (!isForProdusenterPageEnabled()) return "";
   const en = lang === "en";
@@ -893,15 +1082,48 @@ export function claimHeroHowItWorksLink(lang: Lang): string {
 
 // ─── Page shell ─────────────────────────────────────────────
 
+/**
+ * «Produsentløftet» P4: the shell around «Vi lager profilen for deg» and
+ * «Tips oss om en produsent» (routes/profile-requests.ts gets it injected
+ * from index.ts, so that file does not import this one). The pages are
+ * forms: noindex.
+ */
+export const rfbProfileRequestPage: RequestPageRenderer = (o) =>
+  shell(`${o.title} | Rett fra Bonden`, o.title, o.main, {
+    canonical: BASE_URL + (o.lang === "en" ? "/en" : "") + o.path,
+    pathForAlternate: o.path,
+    extraCss: o.css,
+    lang: o.lang,
+    robots: "noindex, nofollow",
+  });
+
 export function shell(
   title: string,
   description: string,
   content: string,
   extra?: { canonical?: string; jsonLd?: object | object[]; extraCss?: string; lang?: Lang; pathForAlternate?: string; robots?: string; alternateUrls?: { no: string; en: string };
     /** S2c-2 (visibility.english off): no EN hreflang alternate and no EN switcher link. */
-    noEnglish?: boolean }
+    noEnglish?: boolean;
+    /**
+     * The WebMCP producer search tool (A2A dev-request 2026-12-21-webmcp-forsok-…):
+     * the front page and /sok pass true. Adds the two script tags only while
+     * RFB_WEBMCP_ENABLED is on; off, the page is byte for byte as before.
+     */
+    webmcp?: boolean;
+    /** Preload links, first in <head> so they are asked for before the styles are read. */
+    preloads?: string;
+    /** «Logg inn» in the menu bar itself, on phones too («For produsenter»). */
+    navLoginHref?: string;
+    /** What the page is, for the new look (rfb-sider-v2.ts), when its address does not say it. */
+    side?: SideV2 }
 ): string {
   const lang: Lang = extra?.lang || "no";
+  // The rest of the pages in the look of the new ones: the same words, moved. See routes/rfb-sider-v2.ts.
+  const moved = lang === "no" && isRfbSiderV2Enabled() ? rfbSideV2(extra?.pathForAlternate, content, sideWords(), extra?.side) : null;
+  if (moved !== null) {
+    content = moved;
+    extra = { ...extra, extraCss: rfbSiderV2Css(), preloads: nyeForsiderPreloads() };
+  }
   const canonicalUrl = extra?.canonical || BASE_URL;
   // Safety net: repair a "�"-mangled description before it reaches any meta
   // tag, regardless of which route/DB value produced it (see
@@ -985,7 +1207,7 @@ export function shell(
   })();
   </script>`;
 
-  return `<!DOCTYPE html>
+  const page = `<!DOCTYPE html>
 <html lang="${htmlLangAttr(lang)}">
 <head>
   <meta charset="UTF-8">
@@ -998,8 +1220,8 @@ export function shell(
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#2D5016">
   <script>if('serviceWorker' in navigator&&!/finn-tannlege\.com|opplevagent\.no/.test(location.hostname)){window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){});});}</script>
-  <script defer src="/install-prompt.js"></script>
-  <title>${escapeHtml(title)}</title>
+  <script defer src="/install-prompt.js"></script>${extra?.webmcp ? rfbWebMcpScriptTags() : ""}
+  ${extra?.preloads ?? ""}<title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(description)}">
   <link rel="canonical" href="${canonicalUrl}">
   <meta property="og:title" content="${escapeHtml(title)}">
@@ -1026,7 +1248,7 @@ export function shell(
   ${CSS}
   <style>${langSwitcherCss}</style>
   <noscript><style>@media (max-width: 768px) { .nav-menu-btn { display: none !important; } .nav { height: auto; min-height: 56px; flex-wrap: wrap; padding: 8px 16px; } .nav-links { display: flex; flex-wrap: wrap; gap: 8px 16px; width: 100%; padding: 4px 0 8px; } }</style></noscript>
-  ${extra?.extraCss ? `<style>${extra.extraCss}</style>` : ""}
+  ${extra?.extraCss ? `<style>${extra.extraCss}</style>` : ""}${isRfbForsideV2Enabled() ? `<style>${V2_NAV_CSS}</style>` : ""}
 </head>
 <body>
   <nav class="nav">
@@ -1035,39 +1257,51 @@ export function shell(
     <div class="nav-links" id="navLinks">
       <a href="/samtaler">${escapeHtml(t(lang, "nav.conversations"))}</a>
       <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "nav.search"))}</a>
-      <a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "nav.how_it_works"))}</a>
+      <a href="${localizedPath(isRfbForsideV2Enabled() ? HVORDAN_DET_FUNGERER_PATH : "/teknologi", lang)}">${escapeHtml(t(lang, "nav.how_it_works"))}</a>
       <a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "nav.about"))}</a>${rfbFrontFaqNavLink(lang)}
       ${langSwitcher}
       <a href="${forProducersNavHref(lang)}" class="nav-cta">${escapeHtml(t(lang, "nav.for_producers"))}</a>
-    </div>
+    </div>${extra?.navLoginHref ? `
+    <a href="${extra.navLoginHref}" class="nav-login">${escapeHtml(t(lang, "footer.login"))}</a>` : ""}
   </nav>
   ${content}
   <footer class="ft">
     <div class="ft-inner">
       <div>
         <div class="ft-brand"><span translate="no">${getConfig().display_name}</span></div>
-        <div class="ft-desc">${escapeHtml(t(lang, "footer.tagline"))}</div>
+        <div class="ft-desc">${escapeHtml(isRfbForsideV2Enabled() ? V2_FOOTER_TAGLINE[lang === "en" ? "en" : "no"] : t(lang, "footer.tagline"))}</div>
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.platform"))}</h4>
-        <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "footer.search_producers"))}</a><a href="${localizedPath("/reise", lang)}">${lang === "en" ? "Along your route" : "Langs ruten"}</a><a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a><a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a><a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "footer.about_link"))}</a><a href="${localizedPath("/personvern", lang)}">${escapeHtml(t(lang, "footer.privacy"))}</a><a href="${localizedPath(KJOPSVILKAR_PATH, lang)}">${escapeHtml(t(lang, "footer.terms_of_purchase"))}</a><a href="${localizedPath("/kontakt", lang)}">${lang === "en" ? "Contact us" : "Kontakt oss"}</a>${rfbFrontFaqFooterLink(lang)}
+        <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "footer.search_producers"))}</a><a href="${localizedPath("/reise", lang)}">${lang === "en" ? "Along your route" : "Langs ruten"}</a><a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a><a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a><a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "footer.about_link"))}</a><a href="${localizedPath("/personvern", lang)}">${escapeHtml(t(lang, "footer.privacy"))}</a><a href="${localizedPath(KJOPSVILKAR_PATH, lang)}">${escapeHtml(t(lang, "footer.terms_of_purchase"))}</a>${slikRangererViFooterLink(lang)}<a href="${localizedPath("/kontakt", lang)}">${lang === "en" ? "Contact us" : "Kontakt oss"}</a>${rfbFrontFaqFooterLink(lang)}
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_producers"))}</h4>
-        ${isForProdusenterPageEnabled() ? `<a href="${localizedPath(FOR_PRODUSENTER_PATH, lang)}">${lang === "en" ? "How it works for producers" : "Slik fungerer det"}</a>` : ""}<a href="/selger">${escapeHtml(t(lang, "footer.register"))}</a><a href="/selger">${escapeHtml(t(lang, "footer.login"))}</a>
+        ${isForProdusenterPageEnabled() ? `<a href="${localizedPath(FOR_PRODUSENTER_PATH, lang)}">${lang === "en" ? "How it works for producers" : "Slik fungerer det"}</a>` : ""}<a href="/selger">${escapeHtml(t(lang, "footer.register"))}</a><a href="/selger">${escapeHtml(t(lang, "footer.login"))}</a>${rfbFooterTipsLinkHtml(lang === "en" ? "en" : "no")}
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_developers"))}</h4>
-        <a href="/api/marketplace/search?q=mat">${escapeHtml(t(lang, "footer.api"))}</a><a href="https://github.com/slookisen/lokal">${escapeHtml(t(lang, "footer.github"))}</a><a href="https://www.npmjs.com/package/lokal-mcp">${escapeHtml(t(lang, "footer.mcp_server"))}</a>
+        ${isRfbForsideV2Enabled() ? `<a href="${localizedPath("/teknologi", lang)}">${escapeHtml(V2_FOOTER_LABELS[lang === "en" ? "en" : "no"].technology)}</a>` : ""}<a href="/api/marketplace/search?q=mat">${escapeHtml(t(lang, "footer.api"))}</a><a href="https://github.com/slookisen/lokal">${escapeHtml(t(lang, "footer.github"))}</a><a href="https://www.npmjs.com/package/lokal-mcp">${escapeHtml(isRfbForsideV2Enabled() ? V2_FOOTER_LABELS[lang === "en" ? "en" : "no"].aiConnection : t(lang, "footer.mcp_server"))}</a>
       </div>
     </div>
     <div class="ft-bottom">${escapeHtml(t(lang, "footer.copyright", { year: new Date().getFullYear() }))}</div>
     <div class="ft-company">${companyFooterLineHtml(toSiteLang(lang), { contactHref: localizedPath("/kontakt", lang) })}</div>
-  </footer>
+  </footer>${isNyeForsiderPreview() ? RFB_PREVIEW_BADGE : ""}
   ${langSwitcherJs}
   ${NAV_MENU_JS}
 </body>
 </html>`;
+  // P2: in the footer «Hvordan det fungerer» goes to the page for buyers, and
+  // the market networks get a link beside the sales channels. Done on the
+  // finished footer so the column's own line stays as it is.
+  if (!isRfbForsideV2Enabled()) return page;
+  const v2L: V2Lang = lang === "en" ? "en" : "no";
+  return applyV2FooterLinks(page, {
+    howFrom: `<a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a>`,
+    howTo: `<a href="${localizedPath(HVORDAN_DET_FUNGERER_PATH, lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a>`,
+    channels: `<a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a>`,
+    networks: `<a href="${localizedPath(MARKEDSNETTVERK_PATH, lang)}">${escapeHtml(V2_FOOTER_LABELS[v2L].networks)}</a>`,
+  });
 }
 
 // ─── Producer card HTML (reused across pages) ───────────────
@@ -1094,15 +1328,62 @@ function cardLocationText(a: any, suffix: string = ""): string {
   return base;
 }
 
+/**
+ * P2-4: the profile's own «om oss» text for a card on a Norwegian page, so a
+ * profile whose short description is stored in English shows its Norwegian
+ * text where it has one. "" while RFB_FORSIDE_V2_ENABLED is off, on other
+ * languages, and when the profile has no such text. Read as the profile page
+ * reads it: publicOwnerAboutText, then normalizeProse, which takes out the
+ * enrichment job's internal notes («NB: …», «kontakt bør bekreftes av
+ * verifier») and decodes HTML entities; then cut to card length.
+ */
+function norwegianCardAbout(agentId: unknown, lang: Lang): string {
+  if (lang !== "no" || typeof agentId !== "string" || !agentId || !isRfbForsideV2Enabled()) return "";
+  try {
+    const row = getDb().prepare("SELECT about FROM agent_knowledge WHERE agent_id = ?").get(agentId) as { about: string | null } | undefined;
+    const raw = publicOwnerAboutText(agentId, typeof row?.about === "string" ? row.about.trim() : "");
+    if (!raw || isJunkDescription(raw)) return "";
+    // readableProse: read straight from the table, so codes for tags and a tag
+    // the scrape cut off are taken away here, as getKnowledge() does elsewhere.
+    const about = normalizeProse(readableProse(raw)).replace(/\s+/g, " ").trim();
+    if (about.length <= 20) return "";
+    return about.length > 180 ? `${about.slice(0, 177).trimEnd()}…` : about;
+  } catch {
+    return "";
+  }
+}
+
+/** What a list says about a producer, in both looks. */
+function cardDescription(a: any, lang: Lang): string {
+  const desc = norwegianCardAbout(a.id, lang) || a.description || "";
+  if (!isJunkDescription(desc)) return desc;
+  console.log(`[description-guard] suppressed junk description (producerCard) for ${a.id} (${a.name})`);
+  return "";
+}
+
+/** The same producer as a row in the new look's lists (rfb-lister-v2.ts), Norwegian only. */
+function listRow(a: any): ListRow {
+  return {
+    id: String(a.id),
+    href: localizedPath("/produsent/" + slugify(a.name), "no"),
+    name: String(a.name || ""),
+    placeHtml: cardLocationText(a),
+    about: cardDescription(a, "no"),
+    kinds: [...new Set<string>((a.categories || []).filter((c: unknown) => typeof c === "string" && c).map((c: string) => catLabel(c, "no")))],
+    verified: !!a.isVerified,
+  };
+}
+
+/** What every list page in the new look needs from this file. */
+const listPageWords = () => ({ allKinds: Object.keys(CATEGORY_MAP).map((key) => ({ key, label: catLabel(key, "no") })), searchButton: t("no", "home.search_btn") });
+export const sideWords = () => ({ ...listPageWords(), home: t("no", "nav.home"), searchAria: t("no", "home.search_aria") });
+const listHome = () => ({ name: t("no", "nav.home"), href: localizedPath("/", "no") });
+
 function producerCard(a: any, _matchReasons?: string[], lang: Lang = "no"): string {
   const cityText = cardLocationText(a);
   const slug = slugify(a.name);
   const cats = (a.categories || []).slice(0, 3).map((c: string) => `<span class="tag">${catEmoji(c)} ${escapeHtml(catLabel(c, lang))}</span>`).join("");
-  let desc = a.description || "";
-  if (isJunkDescription(desc)) {
-    console.log(`[description-guard] suppressed junk description (producerCard) for ${a.id} (${a.name})`);
-    desc = "";
-  }
+  const desc = cardDescription(a, lang);
   const verified = a.isVerified ? `<span class="badge badge-v">&#10003; ${escapeHtml(t(lang, "producer.verified"))}</span>` : "";
   // EN viewers see a discreet "Norwegian original" hint when descriptions
   // have not been translated yet (we only have NO descriptions for now).
@@ -1206,10 +1487,11 @@ export function productDateLineHtml(products: unknown[], lang: Lang, env: NodeJS
  * Norway) highlights every entry that covers it, ranges too, except an entry
  * that holds only in part of the year: a period ("Mai–September") or, slice
  * I-O, a season note ("Sesongåpent til ca. 20. september"; isSeasonalEntry).
- * It may not hold today. For the declared form ({day, open, close, note}) the
- * rows are the ones I-G gave.
+ * It may not hold today. null (weekdayOfTodaysHours: a holiday) highlights
+ * none. For the declared form ({day, open, close, note}) the rows are the ones
+ * I-G gave.
  */
-export function openingHoursCardHtml(entries: readonly OpeningHoursEntry[], lang: Lang, today: number): string {
+export function openingHoursCardHtml(entries: readonly OpeningHoursEntry[], lang: Lang, today: number | null): string {
   return entries.map((h) => {
     const label = entryDaysLabel(h, lang);
     const qualifier = [h.period, h.note].filter(Boolean).join("; ");
@@ -1217,7 +1499,7 @@ export function openingHoursCardHtml(entries: readonly OpeningHoursEntry[], lang
       ? `${escapeHtml(h.open)} \u2013 ${escapeHtml(h.close)}${qualifier ? ` (${escapeHtml(qualifier)})` : ""}`
       : escapeHtml(qualifier);
     if (!label) return `<div class="hrs-day"></div><div class="hrs-time">${time}</div>`;
-    const isToday = !isSeasonalEntry(h) && h.days.includes(today as OpeningHoursEntry["days"][number]);
+    const isToday = today !== null && !isSeasonalEntry(h) && h.days.includes(today as OpeningHoursEntry["days"][number]);
     const cls = isToday ? " hrs-today" : "";
     const todayBadge = isToday ? `<span class="hrs-open"><span class="hrs-dot"></span> ${escapeHtml(t(lang, "producer.today"))}</span>` : "";
     return `<div class="hrs-day${cls}">${escapeHtml(label)}${todayBadge}</div><div class="hrs-time${cls}">${time}</div>`;
@@ -1236,7 +1518,7 @@ export function openingHoursCardHtml(entries: readonly OpeningHoursEntry[], lang
  * Slice I-O: free text for the whole field in the day-and-time form ("Man-Fre
  * 07-22, Lor 08-22") counts as its day rows, as on the producer page; other
  * text still says nothing. An entry with a season note counts for nothing,
- * as one with a period.
+ * as one with a period. No line on a holiday either.
  */
 export function isOpenNow(openingHours: unknown, at: Date = new Date()): { isOpen: boolean; todayLabel?: string } | null {
   const status = openingStatusAt(normalizeOpeningHours(openingHours), at);
@@ -1396,6 +1678,273 @@ function producerCardMediumRich(a: any, knowledge: any, lang: Lang = "no"): stri
   </a>`;
 }
 
+// ─── The front page in five parts (RFB_FORSIDE_V2_ENABLED) ──
+// A2A dev-request 2026-12-15-produsentloftet-p2-forsidene-ryddes. The texts,
+// the daily selection and the markup are in routes/rfb-forside-v2.ts.
+
+/**
+ * What a question on the front page may be made of, next to the search's own
+ * words for goods and its place names. A search on the site makes a
+ * conversation, so the question is free text from anyone, and part 2 shows it
+ * under our name, right above an answer about a named producer (first and
+ * second review of lokal#1830, B1). A list of allowed words was not enough:
+ * «er», «et» and a category word make a sentence about someone («… er et
+ * svin»), and signs that are not letters were never read. So a question is
+ * shown only when it has one of a few fixed shapes (frontPageQuestionText).
+ */
+const FRONT_PAGE_OPENINGS: string[][] = [
+  "hvor kan jeg kjøpe", "hvor kan man kjøpe", "hvor kan jeg finne", "hvor finner jeg", "hvor får jeg kjøpt", "hvor får jeg tak i",
+  "hvem selger", "finnes det", "fins det", "where can i buy", "where can i find", "where to buy", "who sells",
+].map((phrase) => phrase.split(" "));
+/** Words that may stand in front of the goods. They describe the goods; none of them judges. */
+const FRONT_PAGE_MODIFIERS = new Set(["fersk", "ferske", "ferskt", "økologisk", "økologiske", "lokal", "lokale", "lokalt", "kortreist", "kortreiste", "fresh", "local", "organic"]);
+/** Goods and ways of selling that are no category keyword of the search. */
+const FRONT_PAGE_GOODS = new Set(["lokalmat", "gårdsmat", "gårdsbutikk", "gårdsbutikker", "gårdsutsalg", "selvplukk", "reko", "rekoring"]);
+const FRONT_PAGE_JOINS = new Set(["og", "eller", "and", "or"]);
+/** What may stand between the goods and the place, the longest first. */
+const FRONT_PAGE_PLACE_LINKS: string[][] = ["i nærheten av", "i", "på", "ved", "nær", "rundt", "near", "in", "around"].map((phrase) => phrase.split(" "));
+/**
+ * Place names that are also everyday words, some of them pronouns or verbs
+ * («hennes» is a postal town in Hadsel, «his» one in Arendal). The search
+ * knows them as places as before; the front page shows no question with one
+ * of them, since «pølser i hennes» reads as something else than a search
+ * (third review of lokal#1830, R-2).
+ */
+const FRONT_PAGE_PLACE_WORDS_NOT_SHOWN = new Set(["hennes", "his", "son", "herre", "ler", "tro", "fall", "drag", "hole", "hell"]);
+/**
+ * A word the front page may show as a place. The list is read without
+ * hyphens, as isPlaceWord() reads the word: «hen-nes» is «hennes» to both
+ * (fourth review of lokal#1830, R-1).
+ */
+const isFrontPagePlace = (w: string): boolean => !FRONT_PAGE_PLACE_WORDS_NOT_SHOWN.has(w.replace(/-/g, "")) && isPlaceWord(w);
+/** Plain letters in words, one space or hyphen between them, and at most one question mark at the end. Nothing else: no digit, no sign, no dot. */
+const FRONT_PAGE_QUESTION_TEXT = /^[a-zæøåéèêóòôüöä]+(?:[ -][a-zæøåéèêóòôüöä]+)*\??$/;
+const FRONT_PAGE_QUESTION_MAX_LENGTH = 80;
+/**
+ * How many of the newest conversations part 2 looks through for one it may
+ * show. The part says «Spurt nylig», so it does not look further back than
+ * this; a question on the list that nobody has asked lately is not shown.
+ */
+export const FRONT_PAGE_QUESTION_LOOKBACK = 24;
+
+let frontPageCategoryWords: Set<string> | null = null;
+/** Every word of the search's category keywords («egg», «poteter», «honning», «rå melk» as «rå» and «melk»). */
+function categoryWordsOfSearch(): Set<string> {
+  if (!frontPageCategoryWords) {
+    const words = new Set<string>();
+    for (const [category, keywords] of Object.entries(PRODUCT_CATEGORY_KEYWORDS)) {
+      for (const keyword of [category, ...keywords]) for (const w of keyword.toLowerCase().match(/\p{L}+/gu) || []) words.add(w);
+    }
+    frontPageCategoryWords = words;
+  }
+  return frontPageCategoryWords;
+}
+
+/**
+ * The text of a question as the front page may show it, or null when it may
+ * not be shown. Two ways in:
+ *
+ *   1. The whole question is the name of a producer in the catalog, letter
+ *      for letter (case and runs of spaces aside). The text shown is the
+ *      name as the catalog has it.
+ *   2. The question is written with plain letters only
+ *      (FRONT_PAGE_QUESTION_TEXT) and has this shape: an optional opening
+ *      («hvor kan jeg kjøpe», «finnes det», …), then goods (category
+ *      keywords of the search, joined by «og»/«eller», each with optional
+ *      words like «ferske» in front), then optionally a link word («i»,
+ *      «i nærheten av», …) and one place word. Or one place word alone.
+ *
+ * Everything else is passed over: a digit, an emoji, a letter-like sign, a
+ * dot, a word outside the lists, a person's name next to goods. The
+ * question still stands on /samtaler as before. The sign check is the only
+ * lock against signs next to a place word: isPlaceWord() looks a place up
+ * with every sign removed, so «Hamar🖕» is «hamar» to it. What is left:
+ * goods that are also words for people («svin»), and the place names that
+ * are also other words and do not stand in
+ * FRONT_PAGE_PLACE_WORDS_NOT_SHOWN, can be shown as what they are in a
+ * search, alone or as «goods in place».
+ * `producerNames` is read only when the shape does not fit.
+ */
+export function frontPageQuestionText(question: string, producerNames: () => string[]): string | null {
+  const raw = String(question ?? "").normalize("NFC").replace(/ +/g, " ").trim();
+  if (!raw || raw.length > FRONT_PAGE_QUESTION_MAX_LENGTH) return null;
+  const lower = raw.toLowerCase();
+  if (FRONT_PAGE_QUESTION_TEXT.test(lower) && frontPageQuestionHasShape(lower.replace(/\?$/, "").split(" "))) return raw;
+  try {
+    const fold = (text: string): string => String(text ?? "").normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+    const name = producerNames().find((n) => fold(n) === lower);
+    return name ? String(name).replace(/\s+/g, " ").trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a question may stand on the front page as «Et ekte spørsmål» (frontPageQuestionText says what is shown). */
+export function frontPageQuestionMayBeShown(question: string, producerNames: () => string[]): boolean {
+  return frontPageQuestionText(question, producerNames) !== null;
+}
+
+/** The second way in of frontPageQuestionText: [opening] goods [link place] | place. `tokens` are lower-case words. */
+function frontPageQuestionHasShape(tokens: string[]): boolean {
+  const categoryWords = categoryWordsOfSearch();
+  const isGoods = (w: string | undefined): boolean => !!w && (categoryWords.has(w) || FRONT_PAGE_GOODS.has(w));
+  const startsAt = (phrases: string[][], at: number): string[] | undefined => phrases.find((ph) => ph.every((w, k) => tokens[at + k] === w));
+  const opening = startsAt(FRONT_PAGE_OPENINGS, 0);
+  let i = opening ? opening.length : 0;
+  let goods = 0;
+  while (i < tokens.length && goods < 4) {
+    let j = i;
+    if (goods > 0 && FRONT_PAGE_JOINS.has(tokens[j]!)) j++;
+    while (j < tokens.length && FRONT_PAGE_MODIFIERS.has(tokens[j]!)) j++;
+    if (!isGoods(tokens[j])) break;
+    goods++;
+    i = j + 1;
+  }
+  if (i === tokens.length) return goods > 0;
+  // What is left is a place: after goods it needs its link word, alone it is one word and nothing else.
+  const link = startsAt(FRONT_PAGE_PLACE_LINKS, i);
+  if (goods === 0) return !opening && !link && tokens.length === 1 && isFrontPagePlace(tokens[0]!);
+  if (!link) return false;
+  const place = tokens.slice(i + link.length);
+  return place.length === 1 && isFrontPagePlace(place[0]!);
+}
+
+/** A line of an automatic answer that starts its contact part or what follows it (address, phone, e-mail, web, profile link, delivery, payment). */
+const AUTO_REPLY_CONTACT_LINE = /^(?:Kontakt(?: oss)?:|\u{1F4CD}|\u{1F4DE}|\u2709|\u{1F310}|\u{1F517}|\u{1F69A}|\u{1F4B3}|Ta kontakt med )/u;
+
+/**
+ * The part of an automatic answer the front page shows: its lines up to the
+ * contact part (what the profile says it has, and the opening hours), as one
+ * line of at most 240 characters. A line with an e-mail address or a link is
+ * left out wherever it stands (the owner's own text can hold one). First
+ * review of lokal#1830 (R1): the whole answer, flattened, put the address,
+ * the e-mail address and a raw link on the front page.
+ */
+export function frontPageAnswerText(body: string): string {
+  const kept: string[] = [];
+  for (const raw of String(body ?? "").split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (AUTO_REPLY_CONTACT_LINE.test(line) || line === HIDDEN_CONTACT_NOTE_NB) break;
+    if (/@|https?:\/\/|www\./i.test(line)) continue;
+    kept.push(line);
+  }
+  // The answer is written for a chat: drop its bold and italic marks and line breaks.
+  const answer = kept.join(" ").replace(/\*\*|(^|\s)_|_(\s|$)/g, "$1$2").replace(/\s+/g, " ").trim();
+  // Second review (R-3): a thin profile leaves only the heading («Ifølge profilen til X:»). That is no answer.
+  if (answer.endsWith(":")) return "";
+  return answer.length > 240 ? `${answer.slice(0, 240).trimEnd()}…` : answer;
+}
+
+/**
+ * Part 2: the newest conversation whose question is on the list that has
+ * been read through in advance (config/forside-ekte-sporsmal.ts; Daniel
+ * 2026-12-18, post 20, alternative a), that may be shown (no phone number,
+ * e-mail address or national identity number, no machine text, and one of
+ * the shapes frontPageQuestionText accepts), that got an automatic answer
+ * with something in it, and whose producer is on the public lists today.
+ * null when there is none: the part is then left out. An empty list gives
+ * null before anything is read, and nothing here falls back to a question
+ * that is not on the list.
+ *
+ * The producer: the answer names the producer and says what its profile
+ * says. A profile that has since been hidden, paused by its owner or taken
+ * off the lists is on no public list (getActiveAgents()), and must not stand
+ * on the front page in an old answer either.
+ *
+ * `reviewed` is a parameter so a test can give its own list.
+ */
+export function pickFrontPageQuestion(reviewed: ReadonlySet<string> = reviewedQuestionKeys()): V2Question | null {
+  try {
+    if (reviewed.size === 0) return null;
+    const convs = withoutSellerEmailAlways(conversationService.listConversations({ limit: FRONT_PAGE_QUESTION_LOOKBACK }));
+    let active: any[] | null = null;
+    const activeAgents = (): any[] => (active ??= marketplaceRegistry.getActiveAgents());
+    const producerNames = (): string[] => activeAgents().map((a: any) => String(a?.name ?? "")).filter(Boolean);
+    for (const conv of convs) {
+      const question = (conv.queryText || "").trim();
+      if (!reviewed.has(reviewedQuestionKey(question))) continue;
+      if (!isPublicQueryTerm(question, { maxLen: 140, maxWords: 24 })) continue;
+      const shown = frontPageQuestionText(question, producerNames);
+      if (!shown) continue;
+      if (!conv.sellerAgentId || !activeAgents().some((a: any) => a?.id === conv.sellerAgentId)) continue;
+      const last = conv.messages[conv.messages.length - 1];
+      if (conv.messages.length < 2 || !last || last.senderRole !== "seller" || !last.metadata?.autoGenerated) continue;
+      const third = thirdPersonAutoReply(last.content, conv.sellerAgentName);
+      const body = third.startsWith(`${AUTO_REPLY_MARKER_LINE}\n`) ? third.slice(AUTO_REPLY_MARKER_LINE.length + 1) : third;
+      const answer = frontPageAnswerText(body);
+      if (!answer) continue;
+      return { question: shown, answer, href: `/samtale/${conv.id}` };
+    }
+  } catch { /* the front page never fails on the feed */ }
+  return null;
+}
+
+/** Part 3: today's six among the producers verified by their owner (the list on /verifisert-av-eier). */
+export function pickFrontPageProducers(agents: any[], lang: Lang, nowMs: number = Date.now()): V2Producer[] {
+  const verified = agents.filter((a: any) => a.isVerified === true && typeof a.id === "string" && typeof a.name === "string");
+  return dailySelection(verified, osloDayIndex(nowMs)).map((a: any) => {
+    const cat = Array.isArray(a.categories) && typeof a.categories[0] === "string" ? a.categories[0] : "";
+    return {
+      id: a.id,
+      name: a.name,
+      href: localizedPath("/produsent/" + slugify(a.name), lang),
+      city: String(a.city || a.location?.city || ""),
+      categoryEmoji: cat ? catEmoji(cat) : "",
+      categoryLabel: cat ? catLabel(cat, lang) : "",
+    };
+  });
+}
+
+/** The two sections the front page no longer carries, for the search page and the sales-channel index. */
+function rfbBrowseSectionsHtml(lang: Lang, agents?: any[]): string {
+  let channels = "";
+  try {
+    channels = buildSalgskanalHomeSection(loadSalgskanalMembers(agents).counts, lang)
+      .replace('<section class="cats-section"', `<section class="cats-section" id="${SALGSKANAL_ANCHOR}"`);
+  } catch { channels = ""; }
+  const more = `<div class="umb-section-more"><a href="${localizedPath(MARKEDSNETTVERK_PATH, lang)}">${escapeHtml(V2_FOOTER_LABELS[lang === "en" ? "en" : "no"].allNetworks)} &rarr;</a></div>\n    </section>`;
+  const section = buildUmbrellaHomeSection(lang);
+  const networks = section
+    ? section.replace('<section class="sec umb-section">', `<section class="sec umb-section" id="${MARKEDSNETTVERK_ANCHOR}">`).replace(/<\/section>$/, more)
+    : "";
+  // Always there, also when the catalogue has no channel or network to show:
+  // the two index pages must be reachable from the search page (AK3).
+  const L = V2_FOOTER_LABELS[lang === "en" ? "en" : "no"];
+  const links = `
+    <p class="v2-browse-links" data-v2="bla-videre">${escapeHtml(L.browse)} <a href="${localizedPath("/kategori", lang)}">${escapeHtml(L.channels)}</a> &middot; <a href="${localizedPath(MARKEDSNETTVERK_PATH, lang)}">${escapeHtml(L.networks)}</a></p>`;
+  return channels + networks + links;
+}
+
+/**
+ * Part 5 with the flag on: «Spørsmål og svar» without the questions and
+ * answers that use trade words (AK1). A column left without questions is not
+ * shown. "" while FOR_PRODUSENTER_PAGE_ENABLED is off, as before.
+ */
+export function renderRfbFrontPageFaqV2(lang: Lang): string {
+  if (!isForProdusenterPageEnabled()) return "";
+  const columns = rfbFrontPageFaqColumns(lang)
+    .map((c) => ({ ...c, pairs: c.pairs.filter((p) => !hasTradeWords(`${p.q} ${p.a}`)) }))
+    .filter((c) => c.pairs.length > 0);
+  if (columns.length === 0) return "";
+  const L = rfbFrontFaqLabels(lang);
+  const grid = renderFrontPageFaqColumns(columns);
+  return `<section class="sec fq-sec" id="${FRONT_PAGE_FAQ_ANCHOR}" aria-labelledby="fq-title">
+      <div class="sh">
+        <h2 class="sh-title" id="fq-title">${escapeHtml(L.heading)}</h2>
+      </div>
+      ${columns.length === 1 ? grid.replace('<div class="fq-grid">', '<div class="fq-grid fq-one">') : grid}
+    </section>`;
+}
+
+/** The front page's «Med i AI-søk» number for the number line and the producer band; null at 0 or while it is not available. */
+export function frontPageAiNumber(year: ReturnType<typeof getTrafficStats>["year"], yearLang: ReturnType<typeof trafficYearLangOf>, numFmt: string): { valueText: string; since: string | null; sinceLabel: string } | null {
+  const c = year?.aiDeliveries;
+  if (!year || !c || !(c.value > 0)) return null;
+  const cell = trafficYearCell(year, "aiDeliveries", yearLang, numFmt);
+  return { valueText: cell.value, since: c.since ?? null, sinceLabel: c.since ? cell.period : "" };
+}
+
 // ─── Live conversation showcase for landing page ────────────
 
 function buildConversationShowcase(_lang: Lang = "no"): string {
@@ -1425,7 +1974,7 @@ function buildConversationShowcase(_lang: Lang = "no"): string {
       const last = conv.messages[conv.messages.length - 1];
       const lastIsAuto = !!(last && last.senderRole === "seller" && last.metadata?.autoGenerated);
       const thirdPerson = lastIsAuto ? thirdPersonAutoReply(last!.content, conv.sellerAgentName) : "";
-      const lastText = !lastIsAuto ? last?.content || ""
+      const lastText = !lastIsAuto ? (last && publicMessage(last).content) || ""
         : thirdPerson.startsWith(`${AUTO_REPLY_MARKER_LINE}\n`) ? thirdPerson.slice(AUTO_REPLY_MARKER_LINE.length + 1) : thirdPerson;
       const autoLabel = lastIsAuto && conv.messages.length > 1
         ? `<div class="cv-auto">${escapeHtml(AUTO_REPLY_MARKER)}</div>`
@@ -1546,6 +2095,7 @@ const LANDING_CSS = `
   .hero-sub { font-size: 1.1rem; color: var(--g500); max-width: 500px; margin: 0 auto 28px; }
   .hero-search { max-width: 540px; margin: 0 auto 20px; }
   .hero-search form { display: flex; gap: 0; }
+  @media (pointer: coarse) { #homeRadius { font-size: 16px !important; } } /* Safari zooms in on less */
   .hero-search input { flex: 1; padding: 16px 20px; border: 2px solid var(--g200); border-right: none; border-radius: 14px 0 0 14px; font-size: 1rem; outline: none; transition: border-color 0.3s; background: var(--white); box-shadow: var(--shadow-lg); }
   .hero-search input:focus { border-color: var(--green-700); }
   .hero-search button { padding: 16px 28px; background: var(--green-700); color: var(--white); border: 2px solid var(--green-700); border-radius: 0 14px 14px 0; font-weight: 700; font-size: 0.95rem; cursor: pointer; transition: background 0.2s; }
@@ -1672,7 +2222,7 @@ const LANDING_CSS = `
   .umb-section-more a:hover { text-decoration: underline; }
 `;
 
-router.get("/", (req: Request, res: Response) => {
+router.get("/", async (req: Request, res: Response) => {
   const lang = req.lang;
   try {
     const agents = marketplaceRegistry.getActiveAgents();
@@ -1692,6 +2242,11 @@ router.get("/", (req: Request, res: Response) => {
         categoryCounts[c] = (categoryCounts[c] || 0) + 1;
       });
     });
+    // The number beside a kind of goods is what its search finds: «kjøtt» counts as meat (sameCategoryKey).
+    const goodsCounts: Record<string, number> = Object.fromEntries(Object.keys(CATEGORY_MAP).map((key) => {
+      const values = new Set(Object.keys(categoryCounts).filter((stored) => sameCategoryKey(stored, key)));
+      return [key, agents.filter((a: any) => (a.categories || []).some((c: string) => values.has(c))).length];
+    }));
 
     // PR-85: marketplaceRegistry.getActiveAgents() does NOT populate
     // isClaimed (that's only set at API-response time in marketplace.ts:854).
@@ -1726,7 +2281,7 @@ router.get("/", (req: Request, res: Response) => {
     // deliberately not folded in here.
     const categoryChips = Object.entries(CATEGORY_MAP)
       .map(([_key, val]) => {
-        const count = categoryCounts[_key] || 0;
+        const count = goodsCounts[_key] || 0;
         return `<a href="${localizedPath("/sok", lang)}?q=${encodeURIComponent(val.name.toLowerCase())}" class="chip">${val.emoji} ${escapeHtml(catLabel(_key, lang))} (${count})</a>`;
       }).join("");
 
@@ -1753,63 +2308,7 @@ router.get("/", (req: Request, res: Response) => {
       return producerCard(a, undefined, lang);
     }).join("");
 
-    // Phase 5.11 A6: Top-level umbrella shortcut (national-level only).
-    // parent_umbrella_id IS NULL filters out lokallag/venues — those are
-    // reachable via drilldown from the national umbrella profile.
-    // Render-gated: if there are zero rows, the section is omitted.
-    let umbrellaCards = "";
-    let umbrellaSectionHtml = "";
-    try {
-      const umbDb = getDb();
-      const umbRows = umbDb.prepare(`
-        SELECT id, name, umbrella_type, umbrella_member_count
-        FROM agents
-        WHERE umbrella_type IS NOT NULL
-          AND umbrella_type != 'venue'
-          AND is_active = 1
-          AND parent_umbrella_id IS NULL
-        ORDER BY COALESCE(umbrella_member_count, 0) DESC, name ASC
-        LIMIT 6
-      `).all() as Array<{ id: string; name: string; umbrella_type: string; umbrella_member_count: number | null }>;
-
-      if (umbRows.length > 0) {
-        const umbBadgeLabel = lang === "en" ? "Market network" : "Marked-nettverk";
-        const umbCountSuffix = lang === "en" ? "local chapters" : "lokallag";
-        umbrellaCards = umbRows.map((u) => {
-          const slug = slugify(u.name);
-          const memberCount = u.umbrella_member_count || 0;
-          const metaLine = memberCount > 0
-            ? `${memberCount} ${escapeHtml(umbCountSuffix)}`
-            : (lang === "en" ? "National network" : "Nasjonalt nettverk");
-          return `<a href="${localizedPath("/produsent/" + slug, lang)}" class="umb-card">
-            <span class="umb-card-badge">${escapeHtml(umbBadgeLabel)}</span>
-            <div class="umb-card-name">${escapeHtml(u.name)}</div>
-            <div class="umb-card-meta">${metaLine}</div>
-          </a>`;
-        }).join("");
-
-        const umbLabel = lang === "en" ? "Markets & Networks" : "Markeder og paraplyer";
-        const umbTitle = lang === "en" ? "Norwegian market networks" : "Markedsnettverk i Norge";
-        const umbSub = lang === "en"
-          ? "Discover food networks like Bondens marked — local farmers' markets nationwide."
-          : "Oppdag matnettverk som Bondens marked — lokale bondemarkeder over hele landet.";
-
-        umbrellaSectionHtml = `
-    <section class="sec umb-section">
-      <div class="sh">
-        <div class="sh-label">${escapeHtml(umbLabel)}</div>
-        <div class="sh-title">${escapeHtml(umbTitle)}</div>
-        <div class="sh-sub">${escapeHtml(umbSub)}</div>
-      </div>
-      <div class="umb-grid">${umbrellaCards}</div>
-    </section>`;
-      }
-    } catch (umbErr) {
-      // Defensive: if the umbrella query fails (e.g. column missing in dev
-      // DB pre-migration), skip the section entirely rather than crash the
-      // homepage. Logged at warn-level.
-      console.warn("[seo /] umbrella discovery query failed:", umbErr);
-    }
+    const umbrellaSectionHtml = buildUmbrellaHomeSection(lang);
 
     // dev-request 2026-07-06-rfb-salgskanal-kategorier (public slice): homepage
     // "browse by sales channel" section. Reuses the already-loaded `agents` so
@@ -1871,6 +2370,89 @@ router.get("/", (req: Request, res: Response) => {
     // "" while FOR_PRODUSENTER_PAGE_ENABLED is off, so the page is unchanged.
     const frontFaqHtml = renderRfbFrontPageFaq(lang);
 
+    // The front page for buyers (A2A dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S2),
+    // Norwegian only: same title, description, canonical, JSON-LD and assistant tool as below.
+    // While it is open to a share of the visitors, services/rfb-andel.ts says who gets it.
+    if (lang === "no" && isPartlyOpen(RFB_FORSIDE_V3_FLAG)) res.set("Cache-Control", "private");
+    if (lang === "no" && getsNewPage(req, RFB_FORSIDE_V3_FLAG)) {
+      try {
+        const v3FaqHtml = renderRfbFrontPageFaqV2(lang);
+        const v3Content = renderRfbForsideV3({
+          heroTitleHtml: t(lang, "home.hero_title"),
+          heroSub: t(lang, "home.hero_sub"),
+          searchAction: localizedPath("/sok", lang),
+          searchAria: t(lang, "home.search_aria"),
+          searchButton: t(lang, "home.search_btn"),
+          producers: totalAgents,
+          places: uniqueCities,
+          ai: frontPageAiNumber(trafficYear, yearLang, numFmt),
+          slikTellerViHref: localizedPath(SLIK_TELLER_VI_PATH, lang),
+          slikRangererViHref: localizedPath(SLIK_RANGERER_VI_PATH, lang),
+          conversation: await conversationOfTheDay(),
+          samtalerHref: "/samtaler",
+          chatgptUrl: RFB_CHATGPT_APP_URL,
+          claudeUrl: RFB_CLAUDE_CONNECTOR_URL,
+          goods: Object.entries(CATEGORY_MAP).map(([key, val]) => ({ key, label: catLabel(key, lang), query: val.name.toLowerCase(), count: goodsCounts[key] || 0 })),
+          featured: pickFrontPageProducers(agents, lang),
+          verifiedHref: localizedPath("/verifisert-av-eier", lang),
+          selgerHref: "/selger",
+          faqHtml: v3FaqHtml,
+        });
+        res.send(shell(
+          t(lang, "home.title"),
+          t(lang, "home.description", { count: totalAgents }),
+          v3Content,
+          { canonical: BASE_URL, jsonLd: [jsonLd, orgJsonLd], extraCss: (v3FaqHtml ? RFB_FRONT_FAQ_CSS : "") + rfbForsideV3Css(), preloads: nyeForsiderPreloads(), lang, pathForAlternate: "/", webmcp: true }
+        ));
+        return;
+      } catch (err) {
+        // The front page is never down because of the new one: the one before it is shown instead.
+        if (res.headersSent) throw err;
+        console.error("[forside] the new front page failed, showing the one before it:", err);
+      }
+    }
+
+    if (isRfbForsideV2Enabled()) {
+      const v2Lang: V2Lang = lang === "en" ? "en" : "no";
+      const v2Chips = Object.entries(CATEGORY_MAP)
+        .map(([key, val]) => `<a href="${localizedPath("/sok", lang)}?q=${encodeURIComponent(val.name.toLowerCase())}" class="chip">${catEmoji(key)} ${escapeHtml(catLabel(key, lang))} (${goodsCounts[key] || 0})</a>`)
+        .join("");
+      const v2FaqHtml = renderRfbFrontPageFaqV2(lang);
+      const v2Content = renderRfbForsideV2({
+        lang: v2Lang,
+        heroTitleHtml: t(lang, "home.hero_title"),
+        heroSub: t(lang, "home.hero_sub"),
+        searchAction: localizedPath("/sok", lang),
+        searchPlaceholder: t(lang, "home.search_placeholder"),
+        searchAria: t(lang, "home.search_aria"),
+        searchButton: t(lang, "home.search_btn"),
+        categoryChipsHtml: v2Chips,
+        producers: totalAgents,
+        places: uniqueCities,
+        ai: frontPageAiNumber(trafficYear, yearLang, numFmt),
+        numberFormat: numFmt,
+        chatgptUrl: RFB_CHATGPT_APP_URL,
+        claudeUrl: RFB_CLAUDE_CONNECTOR_URL,
+        slikTellerViHref: localizedPath(SLIK_TELLER_VI_PATH, lang),
+        // The question and the answer are Norwegian as they were written, so the
+        // English front page leaves the part out (it showed them under an
+        // English heading). Its English texts stay in rfb-forside-v2.ts.
+        question: v2Lang === "no" ? pickFrontPageQuestion() : null,
+        samtalerHref: "/samtaler",
+        featured: pickFrontPageProducers(agents, lang),
+        verifiedHref: localizedPath("/verifisert-av-eier", lang),
+        selgerHref: "/selger",
+        faqHtml: v2FaqHtml,
+      });
+      res.send(shell(
+        t(lang, "home.title"),
+        t(lang, "home.description", { count: totalAgents }),
+        v2Content,
+        { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: LANDING_CSS + (v2FaqHtml ? RFB_FRONT_FAQ_CSS : "") + RFB_FORSIDE_V2_CSS, lang, pathForAlternate: "/", webmcp: true }
+      ));
+      return;
+    }
+
     const content = `
     <section class="hero">
       <div class="hero-inner">
@@ -1908,7 +2490,7 @@ router.get("/", (req: Request, res: Response) => {
             navigator.geolocation.getCurrentPosition(function(pos){
               var sel = document.getElementById('homeRadius');
               var r = (sel && sel.value) || '30';
-              window.location.href = "${localizedPath("/sok", lang)}?lat=" + pos.coords.latitude + '&lng=' + pos.coords.longitude + '&radius=' + encodeURIComponent(r);
+              window.location.href = "${localizedPath("/sok", lang)}?lat=" + pos.coords.latitude.toFixed(3) + '&lng=' + pos.coords.longitude.toFixed(3) + '&radius=' + encodeURIComponent(r);
             }, function(){
               b.textContent = '\\u274C ${lang === "en" ? "Location denied" : "Posisjon avslått"}';
               b.disabled = false;
@@ -2014,7 +2596,7 @@ ${umbrellaSectionHtml}
       t(lang, "home.title"),
       t(lang, "home.description", { count: totalAgents }),
       content,
-      { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: frontFaqHtml ? LANDING_CSS + RFB_FRONT_FAQ_CSS : LANDING_CSS, lang, pathForAlternate: "/" }
+      { canonical: BASE_URL + (lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: frontFaqHtml ? LANDING_CSS + RFB_FRONT_FAQ_CSS : LANDING_CSS, lang, pathForAlternate: "/", webmcp: true }
     ));
   } catch (err) {
     console.error("SEO / error:", err);
@@ -2023,9 +2605,102 @@ ${umbrellaSectionHtml}
 });
 
 // ═══════════════════════════════════════════════════════════════
+// GET /slik-teller-vi, GET /hvordan-det-fungerer — RFB_FORSIDE_V2_ENABLED
+// ═══════════════════════════════════════════════════════════════
+// The long explanation of the front page's numbers, and the three steps for
+// buyers the menu's «Hvordan det fungerer» goes to. Flag off: no such pages.
+
+router.get(SLIK_TELLER_VI_PATH, (req: Request, res: Response, next: NextFunction) => {
+  if (!isRfbForsideV2Enabled()) return next();
+  const lang = req.lang;
+  const v2Lang: V2Lang = lang === "en" ? "en" : "no";
+  try {
+    const agents = marketplaceRegistry.getActiveAgents();
+    const totalAgents = safeHonestCatalogCount("rfb") ?? agents.length;
+    const places = new Set(agents.map((a: any) => a.city || a.location?.city).filter(Boolean)).size;
+    const year = getTrafficStats("rfb").year;
+    const yearLang = trafficYearLangOf(lang);
+    const numFmt = lang === "en" ? "en-US" : "nb-NO";
+    const labels: Record<TrafficYearKey, string> = {
+      humanVisits: t(lang, "home.proof_human_visits"),
+      humanViews: t(lang, "home.proof_human_views"),
+      aiSearch: t(lang, "home.proof_ai_search"),
+      aiCrawlerViews: t(lang, "home.proof_ai_crawlers"),
+      aiDeliveries: t(lang, "home.proof_ai_deliveries"),
+    };
+    const rows = TRAFFIC_YEAR_KEYS.map((key) => {
+      const c = trafficYearCell(year, key, yearLang, numFmt);
+      return { label: labels[key], value: c.value, period: year ? v2PeriodText(v2Lang, year[key].since ?? null, year[key].since ? c.period : "") : "" };
+    });
+    const n = (v: number | undefined) => (v === undefined ? "–" : v.toLocaleString(numFmt));
+    const sumLine = year
+      ? slikTellerViSumLine(v2Lang, {
+          period: v2PeriodText(v2Lang, year.humanViews.since ?? null, year.humanViews.since ? trafficYearCell(year, "humanViews", yearLang, numFmt).period : ""),
+          total: n(year.pageViews.value), human: n(year.humanViews.value), ai: n(year.aiSearchViews.value),
+          crawlers: n(year.aiCrawlerViews.value), other: n(year.otherBotViews.value),
+        })
+      : "";
+    const meta = slikTellerViMeta(v2Lang);
+    res.send(shell(
+      `${meta.title} | ${getConfig().display_name}`,
+      meta.description,
+      renderSlikTellerVi({ lang: v2Lang, rows, sumLine, producers: totalAgents, places, numberFormat: numFmt, homeHref: localizedPath("/", lang) }),
+      { canonical: BASE_URL + localizedPath(SLIK_TELLER_VI_PATH, lang), extraCss: V2_PAGE_CSS, lang, pathForAlternate: SLIK_TELLER_VI_PATH },
+    ));
+  } catch (err) {
+    console.error("SEO /slik-teller-vi error:", err);
+    res.status(500).send(lang === "en" ? "Internal error" : "Intern feil");
+  }
+});
+
+router.get(HVORDAN_DET_FUNGERER_PATH, (req: Request, res: Response, next: NextFunction) => {
+  if (!isRfbForsideV2Enabled()) return next();
+  const lang = req.lang;
+  const v2Lang: V2Lang = lang === "en" ? "en" : "no";
+  const heading = t(lang, "nav.how_it_works");
+  res.send(shell(
+    `${heading} | ${getConfig().display_name}`,
+    hvordanDescription(v2Lang),
+    renderHvordanDetFungerer({
+      lang: v2Lang,
+      heading,
+      steps: [1, 2, 3].map((i) => ({ title: t(lang, `home.how_step${i}_title`), body: t(lang, `home.how_step${i}_body`) })),
+      homeHref: localizedPath("/", lang),
+      chatgptUrl: RFB_CHATGPT_APP_URL,
+      claudeUrl: RFB_CLAUDE_CONNECTOR_URL,
+      technologyHref: localizedPath("/teknologi", lang),
+      guideHref: localizedPath("/guide-mat-ai", lang),
+    }),
+    { canonical: BASE_URL + localizedPath(HVORDAN_DET_FUNGERER_PATH, lang), extraCss: V2_PAGE_CSS, lang, pathForAlternate: HVORDAN_DET_FUNGERER_PATH },
+  ));
+});
+
+router.get(MARKEDSNETTVERK_PATH, (req: Request, res: Response, next: NextFunction) => {
+  if (!isRfbForsideV2Enabled()) return next();
+  const lang = req.lang;
+  const v2Lang: V2Lang = lang === "en" ? "en" : "no";
+  const meta = markedsnettverkMeta(v2Lang);
+  const newLook = isRfbSiderV2Enabled() && lang === "no";
+  const cardsHtml = buildUmbrellaHomeSection(lang, 200, false);
+  const searchHref = localizedPath("/sok", lang);
+  const words = markedsnettverkWords();
+  res.send(shell(
+    `${meta.title} | ${getConfig().display_name}`,
+    meta.description,
+    newLook ? renderNettverkV2({
+      words: sideWords(), heading: words.title, lede: words.lede, beforeHtml: cardsHtml || `<p>${escapeHtml(words.none)}</p>`,
+      afterHtml: `<div class="v2-actions"><a href="${searchHref}">${escapeHtml(words.search)}</a></div>`,
+    }) : renderMarkedsnettverk({ lang: v2Lang, cardsHtml, searchHref }),
+    { canonical: BASE_URL + localizedPath(MARKEDSNETTVERK_PATH, lang), extraCss: newLook ? nettverkV2Css() : V2_PAGE_CSS + V2_BROWSE_CSS, lang, pathForAlternate: MARKEDSNETTVERK_PATH, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) },
+  ));
+});
+
+// ═══════════════════════════════════════════════════════════════
 // GET /sok?q=... — Search results
 // ═══════════════════════════════════════════════════════════════
 
+/** For the English search page, which has the older look: Safari on a phone zooms in on a field with smaller type. */
+const SEARCH_TOUCH_CSS = "  @media (pointer: coarse) { .search-form input, #radiusSelect { font-size: 16px !important; } }\n";
 const SEARCH_CSS = `
   .search-hero { background: var(--green-50); padding: 32px 24px; }
   .search-hero .container { max-width: 1100px; margin: 0 auto; }
@@ -2051,7 +2726,43 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   // /sok used to bounce straight back to the homepage without ?q=, so the
   // "Nær meg" button could only ever re-run an existing text query and there
   // was no way to search purely by position.
-  if (!q && !hasBrowserCoords) { res.redirect(localizedPath("/", lang)); return; }
+  if (!q && !hasBrowserCoords) {
+    // P2: the search page stands on its own, with the sales channels and the
+    // market networks the front page no longer carries.
+    if (isRfbForsideV2Enabled()) {
+      const v2L: V2Lang = lang === "en" ? "en" : "no";
+      const newLook = isRfbListerV2Enabled() && lang === "no";
+      const form = {
+        action: localizedPath("/sok", lang),
+        placeholder: t(lang, "home.search_placeholder"),
+        aria: t(lang, "home.search_aria"),
+        button: t(lang, "home.search_btn"),
+      };
+      res.send(shell(
+        `${sokStartHeading(v2L)} | ${getConfig().display_name}`,
+        t(lang, "home.description", { count: safeHonestCatalogCount("rfb") ?? marketplaceRegistry.getActiveAgents().length }),
+        newLook ? renderRfbListeV2({
+          ...listPageWords(),
+          crumbs: [listHome()],
+          here: sokStartHeading(v2L),
+          headingHtml: escapeHtml(sokStartHeading(v2L)),
+          lines: [escapeHtml(sokStartLede(v2L))],
+          searchHtml: listSearchForm({ ...form, q: "", near: null }),
+          rows: [],
+          afterHtml: rfbBrowseSectionsHtml(lang),
+        }) : renderSokStart({
+          lang: v2L,
+          homeHref: localizedPath("/", lang),
+          ...form,
+          browseHtml: rfbBrowseSectionsHtml(lang),
+        }),
+        { canonical: BASE_URL + localizedPath("/sok", lang), extraCss: newLook ? rfbListerV2Css() : (lang === "en" ? SEARCH_TOUCH_CSS : "") + SEARCH_CSS + V2_BROWSE_CSS + V2_SEARCH_CSS, lang, pathForAlternate: "/sok", webmcp: true, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) },
+      ));
+      return;
+    }
+    res.redirect(localizedPath("/", lang));
+    return;
+  }
   const searchRadiusKm = resolveSearchRadiusKm(req.query.radius);
 
   // ── Fase 3a: route intent in the ONE search box ───────────────────
@@ -2086,25 +2797,34 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
 
   try {
     const heleNorge = req.query.heleNorge === "true";
-    // Slice I-AA (dev-request 2026-10-17-integrasjonstest-oppfolging): read as
-    // MCP lokal_search reads it (services/rfb-search-reading.ts): a place
-    // outside Norway gets no producers («cheese in Stockholm» listed Norwegian
-    // dairies), and the place in the text is geocoded as before (e.g.
-    // "honning oslo" → Oslo coords), unless the visitor's position or «hele
-    // Norge» decides the area.
-    const { outsideNorway, parsed } = readSearchText(q);
-    const proximityIntent = !outsideNorway && !!(parsed as any)._proximityIntent;
+    // Slice I-Z: our own traffic, probes and spam see the same page but raise
+    // no discovery counter, and the conversation below is stored as theirs
+    // (search-tracking.ts searchTrafficClass).
+    const requestMeta = buildRequestMeta(req);
+    const trafficClass = searchTrafficClass({ meta: requestMeta, text: q });
+    const trackDiscovery = trafficClass === "external";
+    // The search itself (reading, place, discover() and the widening ladder)
+    // is runSokSearch() (services/rfb-sok-search.ts), shared with the WebMCP
+    // search tool's endpoint (routes/rfb-webmcp.ts) so both give the same
+    // producers in the same order.
+    const sok = await runSokSearch({
+      q,
+      coords: hasBrowserCoords ? { lat: frontendLat, lng: frontendLng } : null,
+      radiusKm: searchRadiusKm,
+      heleNorge,
+      trackDiscovery,
+    });
+    const { outsideNorway, parsed, proximityIntent, nameQuery, unmatchedTerms, geoDropped, nearCount, tagsDropped, appliedRadiusKm } = sok;
+    const results = sok.results;
+    // The markets the text asks for («bondens marked oslo»), as rows before the producers.
+    const markets = sok.markets.map((m) => ({
+      id: m.id, name: m.name, city: m.city, description: m.description, categories: [], isVerified: false,
+      ...(m.distanceKm != null ? { location: { city: m.city, distanceKm: m.distanceKm } } : {}),
+    }));
     let geoPlaceLabel: string | undefined;
-
     if (!outsideNorway && !heleNorge) {
-      if (hasBrowserCoords) {
-        parsed.location = { lat: frontendLat, lng: frontendLng };
-        parsed.maxDistanceKm = searchRadiusKm;
-        geoPlaceLabel = lang === "en" ? "your location" : "din posisjon";
-      } else if (q) {
-        const place = await geocodeSearchPlace(parsed, q);
-        if (place) geoPlaceLabel = formatPlaceLabel(place.name);
-      }
+      if (hasBrowserCoords) geoPlaceLabel = lang === "en" ? "your location" : "din posisjon";
+      else if (sok.place) geoPlaceLabel = formatPlaceLabel(sok.place.name);
     }
 
     // fix 0e — the user asked for "near me" but gave us no position. The page
@@ -2112,86 +2832,10 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     // different question with a nationwide trust-ranked list.
     const needsLocation = proximityIntent && !parsed.location && !heleNorge;
 
-    // Preserve internal fields through Zod parsing (Zod strips unknown keys):
-    // discoveryQueryOf puts the parser's words back on every query below.
-    // _nameQuery is critical: when present, discover() returns name-matched
-    // agents anywhere in Norway and skips geo. Without this re-attach, /sok
-    // silently fell back to geo-rank fallback and surfaced unrelated nearby
-    // producers when the user typed a producer name not present locally.
-    // Slice I-AA: _unknownTerms too, so discover() step 3c looks the words
-    // up in the product names: «kransekake» showed the standard list.
-    const nameQuery = (parsed as any)._nameQuery as string | undefined;
-    const query = discoveryQueryOf(parsed, { limit: 30, offset: 0 });
-
-    // REVIEW FOLLOW-UP B1: same out-param as /api/marketplace/search —
-    // discover() can widen a NAME search past our radius by itself, and the
-    // ladder below never runs in that case (wasNameMatch short-circuits it).
-    const discoverMeta: DiscoverMeta = {};
-    // Slice I-Z: our own traffic, probes and spam see the same page but raise
-    // no discovery counter, and the conversation below is stored as theirs
-    // (search-tracking.ts searchTrafficClass).
-    const requestMeta = buildRequestMeta(req);
-    const trafficClass = searchTrafficClass({ meta: requestMeta, text: q });
-    const trackDiscovery = trafficClass === "external";
-    // Slice I-AA: a page whose unknown words match no product name
-    // (meta.unmatchedTerms) is the producers near the place, not results: it
-    // is shown as none, so the ladder below widens as for an empty page, and
-    // it is not counted as discovered. unmatchedTerms is the last step's.
-    const search = (stepQuery: typeof query, meta: DiscoverMeta) => {
-      const found = marketplaceRegistry.discover(stepQuery, meta, { trackDiscovery, countUnmatched: false });
-      return meta.unmatchedTerms ? [] : found;
-    };
-    let results = outsideNorway ? [] : search(query, discoverMeta);
-    let unmatchedTerms = discoverMeta.unmatchedTerms;
-
-    // If discover returned name-matched results (relevanceScore≥0.9 +
-    // matchReasons starts with "Navnematch"), don't run the geo-fallback —
-    // we already have the user's actual target. Mirrors /api/marketplace/search.
-    const wasNameMatch = !!nameQuery && results.length > 0 &&
-      results[0]?.matchReasons?.some((r: string) => r.startsWith("Navnematch"));
-
-    // Auto-expanding radius if too few results.
-    // Skip entirely when the first pass was a name match — name matches are
-    // exact targets the user typed; widening geo would dilute them with
-    // unrelated nearby producers (the bug Daniel hit on 2026-04-30 with
-    // "Erga Gårdsutsalg": 7 random Trondheim hits instead of the 1 in Kleppe).
-    const MIN_RESULTS = 3;
-    let geoDropped = !!discoverMeta.geoRelaxed;
-    // dev-request 2026-09-06-rfb-sok-adjektiv-tags-er-hardt-filter: seeded
-    // from the first call, but RE-CAPTURED at every ladder step below — see
-    // the matching comment in /api/marketplace/search (marketplace.ts) for
-    // why a stale first-call flag is wrong once the ladder actually widens.
-    // Slice I-AA: a tag dropped for a page shown as none is no news.
-    let tagsDropped = !unmatchedTerms && !!discoverMeta.tagsRelaxed;
-    let appliedRadiusKm = parsed.maxDistanceKm;
-    if (parsed.location && results.length < MIN_RESULTS && !heleNorge && !wasNameMatch) {
-      // REVIEW FOLLOW-UP item 6: only ever WIDEN. This ladder is fixed at
-      // [50,100,200], so a user who picked 100 km in the new radius control was
-      // silently narrowed to 50 km on the first step. /api/marketplace/search
-      // already got this guard; /sok is where the control actually lives.
-      const steps = [50, 100, 200].filter((r) => r > (parsed.maxDistanceKm ?? 0));
-      for (const radius of steps) {
-        if (results.length >= MIN_RESULTS) break;
-        const expandedMeta: DiscoverMeta = {};
-        results = search(discoveryQueryOf(parsed, { maxDistanceKm: radius, limit: 30, offset: 0 }), expandedMeta);
-        unmatchedTerms = expandedMeta.unmatchedTerms;
-        appliedRadiusKm = radius;
-        tagsDropped = !unmatchedTerms && !!expandedMeta.tagsRelaxed;
-      }
-      if (results.length < MIN_RESULTS) {
-        const noGeoMeta: DiscoverMeta = {};
-        results = search(discoveryQueryOf(parsed, { location: undefined, maxDistanceKm: undefined, limit: 30, offset: 0 }), noGeoMeta);
-        unmatchedTerms = noGeoMeta.unmatchedTerms;
-        geoDropped = true;
-        tagsDropped = !unmatchedTerms && !!noGeoMeta.tagsRelaxed;
-      }
-    }
-    if (geoDropped) appliedRadiusKm = undefined;
-
     // dev-request 2026-07-25 fix 0b: once the geo filter has been dropped, the
     // page may not keep claiming «Resultater filtrert etter sted» — it says
     // «Ingen treff nær <sted> — utvidet til hele Norge» instead.
-    const geoFiltered = !!parsed.location && !heleNorge && !geoDropped;
+    const geoFiltered = !!parsed.location && !heleNorge && !geoDropped && (results.length > 0 || markets.length === 0);
 
     // ── Total-count probe ─────────────────────────────────────
     // The display block above renders `results.length` (capped at 30) — but
@@ -2209,7 +2853,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
           location: heleNorge ? undefined : parsed.location,
           maxDistanceKm: heleNorge ? undefined : parsed.maxDistanceKm,
           limit: 100, offset: 0,
-        }, ["_productTerms", "_unknownTerms"]);
+        }, ["_productTerms", "_unknownTerms", "_named"]);
         // Count-only: these rows are never shown, so they are not "discovered".
         const countResults = marketplaceRegistry.discover(countQuery, undefined, { trackDiscovery: false });
         totalCount = countResults.length;
@@ -2217,7 +2861,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       } catch { /* keep results.length as fallback */ }
     }
     const headerText = results.length >= totalCount
-      ? `${totalCount}${totalAtMax ? "+" : ""} ${lang === "en" ? "results" : "treff"}`
+      ? `${totalCount + markets.length}${totalAtMax ? "+" : ""} ${lang === "en" ? "results" : "treff"}`
       : `${lang === "en" ? "showing" : "viser"} ${results.length} ${lang === "en" ? "of" : "av"} ${totalCount}${totalAtMax ? "+" : ""}`;
 
     // ─── Fuzzy-match banner ──────────────────────────────────────
@@ -2242,25 +2886,18 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     // "[nær meg]": counted, but kept out of the top search terms.
     analyticsService.logWebSearch(req, Date.now() - searchStarted, {
       query: q.trim() || "[nær meg]",
-      resultCount: results.length,
+      resultCount: results.length + markets.length,
     });
 
     const searcherIsBot = parseUserAgent(req.get("user-agent") || "").isBot;
-    if (results.length > 0 && !searcherIsBot) {
+    // A search with the visitor's position («Nær meg») is no conversation:
+    // those are open to everyone, and the producer nearest to the visitor
+    // tells roughly where that is. logWebSearch above counts it.
+    if (results.length > 0 && !searcherIsBot && !hasBrowserCoords) {
       try {
         conversationService.startConversation({
           sellerAgentId: results[0].agent.id,
-          // REVIEW FOLLOW-UP B2 — PRIVACY. This used to log
-          // `nær <lat>, <lng>` at 3 decimals (~110 m, household level) for a
-          // coordinates-only search. conversations.query_text is rendered on
-          // the UNAUTHENTICATED /samtaler list and /samtale/<uuid> pages, which
-          // this file's own comments note Googlebot crawls, and redactPII()
-          // does not recognise coordinates. With the new homepage «Finn i
-          // nærheten» button this route is now the PRIMARY way a coordinates-
-          // only search happens. The dev-request's own §6d rule is "truncate to
-          // ~2 decimals if logged at all"; the simplest compliant choice — and
-          // the one taken here — is not to log a position at all.
-          queryText: q || "nærhetssøk",
+          queryText: q,
           source: "web",
           buyerAgentName: "Besøkende",
           requestMeta, // (item 3) internal-traffic classification
@@ -2271,7 +2908,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     }
 
     applyPublishedTranslations(results.map((r: any) => r.agent), lang);
-    const resultCards = results.map((r: any) => producerCard(r.agent, r.matchReasons, lang)).join("");
+    const newLook = isRfbListerV2Enabled() && lang === "no";
+    const resultCards = newLook ? "" : markets.map((m) => producerCard(m, undefined, lang)).join("") + results.map((r: any) => producerCard(r.agent, r.matchReasons, lang)).join("");
 
     // REVIEW FOLLOW-UP item 7: on a coordinates-only search this used to build
     // `?q=&heleNorge=true`, which hits the "no q and no coords" branch at the
@@ -2284,8 +2922,9 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       heleNorgeParams.set("lng", String(frontendLng));
     }
     heleNorgeParams.set("heleNorge", "true");
+    const heleNorgeHref = `${localizedPath("/sok", lang)}?${heleNorgeParams.toString()}`;
     const heleNorgeLink = geoFiltered
-      ? `<a href="${localizedPath("/sok", lang)}?${heleNorgeParams.toString()}" style="display:inline-block;margin-top:12px;padding:7px 18px;background:var(--green-100,#e8f0e0);color:var(--green-700,#2D5016);border:1.5px solid var(--green-700,#2D5016);border-radius:8px;text-decoration:none;font-weight:600;font-size:0.85rem;">\u{1F30D} ${lang === "en" ? "Show all of Norway" : "Vis hele Norge"}</a>`
+      ? `<a href="${heleNorgeHref}" style="display:inline-block;margin-top:12px;padding:7px 18px;background:var(--green-100,#e8f0e0);color:var(--green-700,#2D5016);border:1.5px solid var(--green-700,#2D5016);border-radius:8px;text-decoration:none;font-weight:600;font-size:0.85rem;">\u{1F30D} ${lang === "en" ? "Show all of Norway" : "Vis hele Norge"}</a>`
       : "";
 
     // ── fix 0b: honest banner when the geo filter was dropped ──────────
@@ -2295,13 +2934,14 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     // REVIEW FOLLOW-UP B1: geoDropped is now also set when discover() widened a
     // NAME search on its own, so the banner distinguishes the two cases the
     // same way the API's `note` does.
+    const few = nearCount > 0 ? `${lang === "en" ? "Only" : "Bare"} ${nearCount}` : lang === "en" ? "No" : "Ingen";
     const relaxedBody = nameQuery
       ? (lang === "en"
-          ? `No «${escapeHtml(nameQuery)}» matches near ${placeLabel} — showing name matches from all of Norway.`
-          : `Ingen treff på «${escapeHtml(nameQuery)}» nær ${placeLabel} — viser navnetreff fra hele Norge.`)
+          ? `${few} «${escapeHtml(nameQuery)}» ${nearCount === 1 ? "match" : "matches"} near ${placeLabel} — showing name matches from all of Norway.`
+          : `${few} treff på «${escapeHtml(nameQuery)}» nær ${placeLabel} — viser navnetreff fra hele Norge.`)
       : (lang === "en"
-          ? `No matches near ${placeLabel} — expanded to all of Norway.`
-          : `Ingen treff nær ${placeLabel} — utvidet til hele Norge.`);
+          ? `${few} ${nearCount === 1 ? "match" : "matches"} near ${placeLabel} — expanded to all of Norway.`
+          : `${few} treff nær ${placeLabel} — utvidet til hele Norge.`);
     const relaxedNote = geoDropped
       ? `<p id="geoRelaxedNote" style="color:var(--g700,#444);font-size:0.9rem;margin-top:8px;padding:9px 14px;background:#fff8e6;border:1px solid #f0d99a;border-radius:8px;">\u{1F30D} ${relaxedBody}</p>`
       : "";
@@ -2315,10 +2955,11 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       ? `<p id="tagsRelaxedNote" style="color:var(--g700,#444);font-size:0.9rem;margin-top:8px;padding:9px 14px;background:#fff8e6;border:1px solid #f0d99a;border-radius:8px;">\u{1F3F7}️ ${tagsRelaxedBody}</p>`
       : "";
 
+    const needsLocationBody = lang === "en"
+      ? "To show what is near you we need your location — allow it in your browser, or type a place name."
+      : "For å vise hva som er nær deg trenger vi posisjonen din — tillat den i nettleseren, eller skriv inn et stedsnavn.";
     const needsLocationNote = needsLocation
-      ? `<p id="needsLocationNote" style="color:var(--g700,#444);font-size:0.9rem;margin-top:8px;padding:9px 14px;background:#eef5ff;border:1px solid #b9d3f5;border-radius:8px;">\u{1F4CD} ${lang === "en"
-          ? "To show what is near you we need your location — allow it in your browser, or type a place name."
-          : "For å vise hva som er nær deg trenger vi posisjonen din — tillat den i nettleseren, eller skriv inn et stedsnavn."}</p>`
+      ? `<p id="needsLocationNote" style="color:var(--g700,#444);font-size:0.9rem;margin-top:8px;padding:9px 14px;background:#eef5ff;border:1px solid #b9d3f5;border-radius:8px;">\u{1F4CD} ${needsLocationBody}</p>`
       : "";
 
     const geoNote = geoFiltered
@@ -2380,12 +3021,34 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         // same misreport as item 8's radius control.
         : `${lang === "en" ? "Producers near you" : "Produsenter n\u00e6r deg"} (${appliedRadiusKm ?? searchRadiusKm} km)`;
 
-    const content = `
+    const similarNames = `${lang === "en" ? "No exact name match for" : "Fant ingen eksakte navnematch for"} ${queryLabel} \u2014 ${lang === "en" ? "showing producers with similar names." : "viser produsenter med lignende navn."}`;
+    const v2BrowseHtml = isRfbForsideV2Enabled() ? rfbBrowseSectionsHtml(lang) : "";
+    const words = rfbForsideV2Text("no");
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome()],
+      here: `${t(lang, "search.page_title")}: ${q ? `\u201c${q}\u201d` : "din posisjon"}`,
+      headingHtml: `${q ? pageHeading.replace(queryLabel, () => `<em>${queryLabel}</em>`) : pageHeading} <small>${headerText}</small>`,
+      lines: [allFuzzy ? similarNames : ""],
+      searchHtml: listSearchForm({
+        action: localizedPath("/sok", lang), q, aria: t(lang, "search.btn_search"), placeholder: t(lang, "home.search_placeholder"), button: t(lang, "search.btn_search"),
+        near: { button: "N\u00e6r meg", radiusAria: "S\u00f8keradius", radius: searchRadiusKm, choices: radiusChoices, needed: needsLocation, waiting: words.locating, denied: words.denied },
+      }) + [
+        needsLocation ? `<p class="li2-merk" id="needsLocationNote">${needsLocationBody}</p>` : "",
+        geoDropped ? `<p class="li2-merk" id="geoRelaxedNote">${relaxedBody}</p>` : "",
+        tagsDropped ? `<p class="li2-merk" id="tagsRelaxedNote">${tagsRelaxedBody}</p>` : "",
+        geoFiltered ? `<p class="li2-merk">Resultater filtrert etter sted. <a href="${escapeHtml(heleNorgeHref)}">Vis hele Norge</a></p>` : "",
+      ].join(""),
+      rows: [...markets, ...results.map((r: any) => r.agent)].map(listRow),
+      food: results.length && parsed.categories?.length === 1 ? parsed.categories[0] : undefined,
+      emptyHtml: `<p${nullNote ? ' id="searchNullNote"' : ""}>${nullNote ? escapeHtml(nullNote) : `Ingen resultater for ${queryLabel}`}</p><p><a href="${localizedPath("/", lang)}">Pr\u00f8v et annet s\u00f8k</a></p>${rfbSearchTipsHtml("no", q)}`,
+      afterHtml: v2BrowseHtml,
+    }) : `
     <section class="search-hero">
       <div class="container">
         <div class="bc" style="padding:0 0 12px;"><a href="${localizedPath("/", lang)}">${lang === "en" ? "Home" : "Hjem"}</a><span>/</span>${escapeHtml(t(lang, "search.page_title"))}: ${queryLabel}</div>
         <h1>${pageHeading} \u2014 ${headerText}</h1>
-        ${allFuzzy ? `<p style="color:var(--g500,#666);font-size:0.9rem;margin-top:4px;">${lang === "en" ? "No exact name match for" : "Fant ingen eksakte navnematch for"} ${queryLabel} \u2014 ${lang === "en" ? "showing producers with similar names." : "viser produsenter med lignende navn."}</p>` : ""}
+        ${allFuzzy ? `<p style="color:var(--g500,#666);font-size:0.9rem;margin-top:4px;">${similarNames}</p>` : ""}
         <form class="search-form" action="${localizedPath("/sok", lang)}" method="GET">
           <input type="text" name="q" value="${escapeHtml(q)}" aria-label="${escapeHtml(t(lang, "search.btn_search"))}">
           <select name="radius" id="radiusSelect" aria-label="${lang === "en" ? "Search radius" : "S\u00f8keradius"}" style="padding:12px 8px;border:2px solid var(--g200);border-left:none;border-right:none;font-size:0.85rem;background:var(--white,#fff);cursor:pointer;">${radiusOptions}</select>
@@ -2399,11 +3062,11 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       </div>
     </section>
     <section class="sec">
-      ${results.length > 0
+      ${results.length + markets.length > 0
         ? `<div class="results-grid">${resultCards}</div>`
         : `<div style="text-align:center;padding:48px 0;color:var(--g500);">
             ${emptyLine}
-            <p style="margin-top:8px;"><a href="${localizedPath("/", lang)}">${lang === "en" ? "Try a different search" : "Pr\u00f8v et annet s\u00f8k"}</a></p>
+            <p style="margin-top:8px;"><a href="${localizedPath("/", lang)}">${lang === "en" ? "Try a different search" : "Pr\u00f8v et annet s\u00f8k"}</a></p>${rfbSearchTipsHtml(lang === "en" ? "en" : "no", q)}
           </div>`
       }
     </section>
@@ -2416,7 +3079,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         var q = form.querySelector('input[name=q]').value;
         var sel = document.getElementById('radiusSelect');
         var radius = (sel && sel.value) || '${searchRadiusKm}';
-        window.location.href = "${localizedPath("/sok", lang)}?q=" + encodeURIComponent(q) + '&lat=' + pos.coords.latitude + '&lng=' + pos.coords.longitude + '&radius=' + encodeURIComponent(radius);
+        window.location.href = "${localizedPath("/sok", lang)}?q=" + encodeURIComponent(q) + '&lat=' + pos.coords.latitude.toFixed(3) + '&lng=' + pos.coords.longitude.toFixed(3) + '&radius=' + encodeURIComponent(radius);
       }
       function ask() {
         geoBtn.textContent = '\u23F3 Henter...';
@@ -2458,18 +3121,18 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
         // only the first is an apology.
         : geoDropped
           ? (lang === "en"
-              ? "No local food producers found near your location \u2014 showing producers across Norway."
-              : "Ingen matprodusenter funnet n\u00e6r posisjonen din \u2014 viser produsenter i hele Norge.")
+              ? `${nearCount > 0 ? "Few" : "No"} local food producers found near your location \u2014 showing producers across Norway.`
+              : `${nearCount > 0 ? "F\u00e5" : "Ingen"} matprodusenter funnet n\u00e6r posisjonen din \u2014 viser produsenter i hele Norge.`)
         : heleNorge
           ? (lang === "en"
               ? "Local food producers across Norway."
               : "Lokale matprodusenter i hele Norge.")
           : (lang === "en" ? "Local food producers near your location." : "Lokale matprodusenter n\u00e6r posisjonen din."),
-      content,
+      newLook ? content : content + v2BrowseHtml,
       // noindex: /sok?q= is an unbounded query space — GSC 2026-07 showed ~1k
       // of these stuck in "crawled, not indexed". follow keeps link equity
       // flowing to the producer pages listed in the results.
-      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: SEARCH_CSS, lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow" }
+      { canonical: `${BASE_URL}${localizedPath("/sok", lang)}?q=${encodeURIComponent(q)}`, extraCss: newLook ? rfbListerV2Css() : (lang === "en" ? SEARCH_TOUCH_CSS : "") + SEARCH_CSS + (v2BrowseHtml ? V2_BROWSE_CSS + V2_SEARCH_CSS : ""), lang, pathForAlternate: `/sok?q=${encodeURIComponent(q)}`, robots: "noindex, follow", webmcp: true, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
     ));
   } catch (err) {
     console.error("SEO /sok error:", err);
@@ -2507,6 +3170,13 @@ router.get("/om", (req: Request, res: Response) => {
   const lang = req.lang;
   const brand = `<span translate="no">${getConfig().display_name}</span>`;
   const en = lang === "en";
+  // «Produsentløftet» (A2A dev-request 2026-12-15-produsentloftet-p1): while
+  // the flag is on the page gets the greeting «Hvorfor er dette gratis?» (T2,
+  // P1-5), says «gratis» without «i dag» (P1-1) and does not use the word
+  // «protokoll» (rule 7). Off: the page is byte-identical to before.
+  const pl = isProdusentloftetEnabled();
+  const hilsen = pl ? `
+    ${loftetGreetingHtml("rfb", en ? "en" : "no", "om-h-hilsen")}` : "";
   const content = en ? `
   <section class="om-hero">
     <h1>Food deserves to be <em>found</em></h1>
@@ -2524,7 +3194,7 @@ router.get("/om", (req: Request, res: Response) => {
     </div>
 
     <h2>What we do</h2>
-    <p>${brand} is an open catalogue that automatically collects information about local ${getConfig().domain_dictionary.entity_plural_long} \u2014 products, opening hours, contact info, certifications \u2014 and makes it all available through standard protocols that AI systems understand.</p>
+    <p>${brand} is an open catalogue that automatically collects information about local ${pl ? "food producers" : getConfig().domain_dictionary.entity_plural_long} \u2014 products, opening hours, contact info, certifications \u2014 and makes it all available ${pl ? "in a format AI systems understand" : "through standard protocols that AI systems understand"}.</p>
     <p>When someone asks ChatGPT, Claude or another AI assistant about local food in Norway, they find the answers here.</p>
 
     <div class="om-values">
@@ -2552,7 +3222,7 @@ router.get("/om", (req: Request, res: Response) => {
 
     <h2>Our vision</h2>
     <p>We believe the future of commerce is about visibility. Whoever gets found, gets the customer. We're building the infrastructure that lets local producers compete on equal terms with the big chains \u2014 in a world where more and more shopping happens through AI.</p>
-    <p>Free to join today. Run by AGENTPLATFORM.NO AS. The code is open source.</p>
+    <p>${pl ? "Free to be listed. Run by AGENTPLATFORM.NO AS." : "Free to join today. Run by AGENTPLATFORM.NO AS."} The code is open source.</p>${hilsen}
   </section>` : `
   <section class="om-hero">
     <h1>Maten fortjener \u00e5 bli <em>funnet</em></h1>
@@ -2570,7 +3240,7 @@ router.get("/om", (req: Request, res: Response) => {
     </div>
 
     <h2>Hva vi gj\u00f8r</h2>
-    <p>${brand} er en \u00e5pen katalog som automatisk samler informasjon om lokale ${getConfig().domain_dictionary.entity_plural_long} \u2014 produkter, \u00e5pningstider, kontaktinfo, sertifiseringer \u2014 og gj\u00f8r alt tilgjengelig via standardprotokoller som AI-systemer forst\u00e5r.</p>
+    <p>${brand} er en \u00e5pen katalog som automatisk samler informasjon om lokale ${getConfig().domain_dictionary.entity_plural_long} \u2014 produkter, \u00e5pningstider, kontaktinfo, sertifiseringer \u2014 og gj\u00f8r alt tilgjengelig ${pl ? "i et format AI-systemer forst\u00e5r" : "via standardprotokoller som AI-systemer forst\u00e5r"}.</p>
     <p>N\u00e5r noen sp\u00f8r ChatGPT, Claude eller en annen AI-assistent om lokal mat i Norge, finner de svarene her.</p>
 
     <div class="om-values">
@@ -2598,14 +3268,14 @@ router.get("/om", (req: Request, res: Response) => {
 
     <h2>Visjonen v\u00e5r</h2>
     <p>Vi tror at fremtidens handel handler om synlighet. Den som blir funnet, f\u00e5r kunden. Vi bygger infrastrukturen som gj\u00f8r at lokale produsenter konkurrerer p\u00e5 like vilk\u00e5r med de store kjedene \u2014 i en verden der stadig flere handler gjennom AI.</p>
-    <p>Gratis \u00e5 v\u00e6re med i dag. Drevet av AGENTPLATFORM.NO AS. Koden er \u00e5pen kildekode.</p>
+    <p>${pl ? "Gratis \u00e5 st\u00e5 oppf\u00f8rt. Drevet av AGENTPLATFORM.NO AS." : "Gratis \u00e5 v\u00e6re med i dag. Drevet av AGENTPLATFORM.NO AS."} Koden er \u00e5pen kildekode.</p>${hilsen}
   </section>`;
 
   res.send(shell(
     t(lang, "about.title"),
     t(lang, "about.description"),
     content,
-    { canonical: `${BASE_URL}${localizedPath("/om", lang)}`, extraCss: OM_CSS, lang, pathForAlternate: "/om" }
+    { canonical: `${BASE_URL}${localizedPath("/om", lang)}`, extraCss: pl ? `${OM_CSS}${LOFTET_GREETING_CSS}  .om-sec .pl-hilsen { border-color: var(--g200); background: var(--white); }\n` : OM_CSS, lang, pathForAlternate: "/om" }
   ));
 });
 
@@ -3115,6 +3785,10 @@ router.get("/reise", async (req: Request, res: Response) => {
   <div><button type="submit">${en ? "Find stops" : "Finn stopp"}</button></div>
 </form>`;
 
+  const newLook = isRfbSiderV2Enabled() && lang === "no";
+  const look = newLook ? { extraCss: reiseV2Css(), preloads: nyeForsiderPreloads() } : { extraCss: REISE_CSS };
+  const formValues = { from, to, detourKm, drinkOnly };
+
   // No query yet → the form and an honest description of what it does.
   if (!from || !to) {
     const intro = `
@@ -3134,10 +3808,10 @@ router.get("/reise", async (req: Request, res: Response) => {
   </div>
 </section>`;
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.send(shell(title, desc, intro, {
+    res.send(shell(title, desc, newLook ? renderReiseV2({ words: sideWords(), heading: "Hva ligger langs veien?", lede: desc, form: formValues, stops: [], beforeHtml: /<div class="reise-empty">[\s\S]*?<\/div>/.exec(intro)![0] }) : intro, {
       canonical: `${BASE_URL}${localizedPath("/reise", lang)}`,
       pathForAlternate: "/reise",
-      extraCss: REISE_CSS,
+      ...look,
       lang,
       robots: "noindex, follow",
     }));
@@ -3154,6 +3828,8 @@ router.get("/reise", async (req: Request, res: Response) => {
       // architecture decision; host isolation is not something this page bends.
       sources: ["rfb"],
       limit: 30,
+      // A robot gets the page without a metered (Mapbox) route call.
+      meteredRouting: isHumanInitiatedUA(String(req.headers["user-agent"] || "")),
     });
   } catch {
     res.status(500).send(en ? "Internal error" : "Intern feil");
@@ -3161,8 +3837,10 @@ router.get("/reise", async (req: Request, res: Response) => {
   }
 
   let body: string;
+  let parts: Pick<Parameters<typeof renderReiseV2>[0], "way" | "stops" | "beforeHtml" | "emptyHtml" | "afterHtml"> = { stops: [] };
   if (!result.ok) {
     body = `<div class="reise-empty"><p><strong>${escapeHtml(result.reason || "")}</strong></p></div>`;
+    parts.beforeHtml = body;
   } else {
     const notes = result.notes.map((n) => `<div class="reise-note">${escapeHtml(n)}</div>`).join("");
 
@@ -3176,6 +3854,7 @@ router.get("/reise", async (req: Request, res: Response) => {
       ? `${result.stops.length} stops within ${detourKm} km of the route.`
       : `${result.stops.length} stopp innenfor ${detourKm} km fra ruten.`)}</p>`;
 
+    const stops: ListRow[] = [];
     const items = result.stops.map((s) => {
       // The detour line is the honest one: `label` comes from
       // formatRfbDistanceLabel, which refuses to print a km figure for
@@ -3186,6 +3865,10 @@ router.get("/reise", async (req: Request, res: Response) => {
             ? `${s.detourKm.toFixed(1)} km from the route`
             : `${s.detourKm.toLocaleString("nb-NO", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km fra ruten`)
         : escapeHtml(en ? "along the route" : "langs ruten");
+      if (newLook) stops.push({
+        id: String(s.id), href: s.url, name: s.name, about: "", verified: false, whenHtml: escapeHtml(`etter ${Math.round(s.alongKm)} km`),
+        placeHtml: `${detour}${s.place ? " · " + escapeHtml(s.place) : ""}`, kinds: [...new Set<string>(s.categories.filter((c: unknown) => typeof c === "string" && c).map((c: string) => catLabel(c, "no")))],
+      });
       return `<li class="reise-item">
   <div class="reise-along">${escapeHtml(en ? `after ${Math.round(s.alongKm)} km` : `etter ${Math.round(s.alongKm)} km`)}</div>
   <div class="reise-name"><a href="${escapeHtml(s.url)}">${escapeHtml(s.name)}</a></div>
@@ -3212,7 +3895,11 @@ router.get("/reise", async (req: Request, res: Response) => {
           : "Vi fant ingenting langs denne ruten ennå. Dekningen er tynnest nord for Trondheim — prøv Østlandet, Trøndelag eller Sørlandet, eller øk omveien."}</p></div>`
       : "";
 
-    body = `${notes}${meta}${result.stops.length ? `<ul class="reise-list">${items}</ul>` : ""}${empty}${approx}`;
+    const credit = mapboxAttribution(result.route?.provider, en ? "en" : "no");
+
+    body = `${notes}${meta}${result.stops.length ? `<ul class="reise-list">${items}</ul>` : ""}${empty}${credit}${approx}`;
+    const at = (p: { lat: number; lng: number }): [number, number] => [Number(p.lat.toFixed(3)), Number(p.lng.toFixed(3))];
+    parts = { stops, beforeHtml: notes + meta, emptyHtml: empty, afterHtml: credit + approx, ...(result.from && result.to ? { way: [at(result.from), at(result.to)] } : {}) };
   }
 
   const content = `
@@ -3223,16 +3910,45 @@ router.get("/reise", async (req: Request, res: Response) => {
 <section class="wrap">${body}</section>`;
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.send(shell(title, desc, content, {
+  if (result.noStore) res.setHeader("Cache-Control", "no-store");
+  res.send(shell(title, desc, newLook ? renderReiseV2({ words: sideWords(), heading: `${from} → ${to}`, form: formValues, ...parts }) : content, {
     canonical: `${BASE_URL}${localizedPath("/reise", lang)}`,
     pathForAlternate: "/reise",
-    extraCss: REISE_CSS,
+    ...look,
     lang,
     // See the header comment: unbounded from/to combinations are exactly the
     // scaled-template pattern Google penalises. Fase 8's hand-written corridor
     // pages are the indexable surface.
     robots: "noindex, follow",
   }));
+});
+
+// GET /guide-bli-funnet-av-ai, /guide-sju-opplysninger, /guide-reko-uten-nettside
+// — the guides for producers («Produsentløftet» P5-4, A2A dev-request
+// 2026-12-15-produsentloftet-p5-ai-flatene-svarer-produsenter). Behind
+// PRODUSENTGUIDER_ENABLED: off (default) => next(), so the address is answered
+// by router.get("/:city") below exactly as before the guides existed.
+// Norwegian only: /en/<guide> redirects to the Norwegian address.
+// Text: produsentguider-tekster.ts. Registered above router.get("/:city").
+router.get(guidePaths("rfb"), (req: Request, res: Response, next: express.NextFunction) => {
+  if (!isProdusentguiderEnabled()) return next();
+  const guide = guideByPath("rfb", req.path);
+  if (!guide) return next();
+  if (req.lang === "en") return res.redirect(302, guide.path);
+  const canonical = `${BASE_URL}${guide.path}`;
+  res.send(shell(
+    `${guide.title} | Rett fra Bonden`,
+    guide.metaDescription,
+    renderGuideContent(guide, { layout: "gma", aboutPage: isForProdusenterPageEnabled() }),
+    {
+      canonical,
+      extraCss: GUIDE_MAT_AI_CSS + guideCss("gma"),
+      lang: "no",
+      pathForAlternate: guide.path,
+      noEnglish: true,
+      jsonLd: [guideFaqJsonLd(guide, canonical)],
+    }
+  ));
 });
 
 router.get("/guide-mat-ai", (req: Request, res: Response) => {
@@ -3416,6 +4132,8 @@ router.get("/personvern", (req: Request, res: Response) => {
   // payment lifecycle is on — otherwise the page is exactly as before.
   const pp = isPaymentsLifecycleActive() ? renderPrepaymentPrivacy(lang) : null;
   const rc = isBuyerReceiptsEnabled();
+  // «Veien dit» on the Norwegian profiles: Mapbox as a recipient, only while it is on.
+  const veien = isVeienDitEnabled("rfb");
   // OWNER_SESSION_SLIDING_ENABLED (dev-request 2026-11-09-rfb-eierokt-fornyes-
   // ved-bruk): the sign-in cookie sentence in Daniel's approved wording
   // (2026-11-09), numbers from the same settings as the session code. Off →
@@ -3427,6 +4145,9 @@ router.get("/personvern", (req: Request, res: Response) => {
   const loginCookieNb = sliding
     ? `en innloggings-cookie for selgere som verifiserer en magisk lenke (httpOnly, utløper etter ${ownerSessionIdleDays()} dager uten bruk og senest etter ${ownerSessionMaxDays()} dager) eller et gårdssalg-eierskapskrav (httpOnly, utløper etter 7 dager)`
     : `en innloggings-cookie for selgere som verifiserer en magisk lenke eller et gårdssalg-eierskapskrav (httpOnly, utløper etter 7 dager)`;
+  // The nightly job deletes the buyers' contact details only while CART_CONTACT_SWEEP_LIVE is on
+  // (services/cart-contact-sweep.ts), so the page promises it only then. It does not reach the send log.
+  const buyerSweep = isCartContactSweepLive();
   const content = en ? `
   <section class="pv-hero">
     <h1>Privacy</h1>
@@ -3446,7 +4167,7 @@ router.get("/personvern", (req: Request, res: Response) => {
       <li>Which page you visit (URL path)</li>
       <li>Referrer URL (where you came from)</li>
       <li>A pseudonymised, salted hash of your IP address (SHA-256, truncated \u2014 we do not store your full IP address) and a separate hash of your browser type</li>
-      <li>For human visitors, a coarse device category (mobile / tablet / desktop) \u2014 never your full, raw browser string. Automated tools and crawlers (e.g. GPTBot, Googlebot) are instead identified by their own self-declared, non-personal client name, so we can see which bots and AI crawlers visit the site</li>
+      <li>For human visitors, a coarse device category (mobile / tablet / desktop) \u2014 in this log never your full, raw browser string. Automated tools and crawlers (e.g. GPTBot, Googlebot) are instead identified by their own self-declared, non-personal client name, so we can see which bots and AI crawlers visit the site</li>
       <li>Timestamp of the visit</li>
       <li>A classification of the client (human, AI assistant, search engine or other bot), derived from the browser string when the visit was recorded</li>
       <li>The marker on the link you arrived from (<code>utm_source</code>, <code>utm_medium</code>, <code>utm_campaign</code>), if it has one</li>
@@ -3455,6 +4176,7 @@ router.get("/personvern", (req: Request, res: Response) => {
     <p>Links to producer pages that we give AI assistants such as ChatGPT and Claude carry a marker (for example <code>utm_source=claude&amp;utm_campaign=ai_search</code>). The marker only says which AI service the link was given to — it contains nothing about you. Together with the referrer it lets us count visits that came from an AI answer. These visits are summed per day, page and AI service, without the IP hash or any other link to the visitor, and the totals are shown on the producer pages.</p>
     <p>When you click a contact button on a producer page (email, phone, website or social media), we count the click: which producer, which button, the time, which source the visit came from (for example an AI answer) and the visit ID. The visit ID contains the same salted, truncated hash of your IP address as the page visits (never the full IP address). Unlike the page visits, contact clicks are not deleted automatically today. Producers see the number of clicks in their dashboard.</p>
     <p>We use only a small number of essential cookies: ${loginCookieEn}, and one or two cookies that remember your language choice — a cookie set when you use the language switcher (expires after 1 year), and a session-only cookie the server may set when you follow a language-specific link (cleared when you close your browser). We set no third-party analytics, advertising or tracking cookies such as Google Analytics — all analysis happens in our own database.</p>
+    <p>Your browser also remembers some choices for you: the language, your shopping list and whether you have stopped the motion on the page. If you are a producer, it also remembers your sign-in and a claim to a profile that you have started. All of this stays in your browser until you delete it. Where you came from, for example an AI answer, it remembers until you close the tab.</p>
 
     <h3>Search and AI queries</h3>
     <p>When you search for producers \u2014 via the website, ChatGPT, Claude MCP or the API \u2014 we store:</p>
@@ -3462,15 +4184,19 @@ router.get("/personvern", (req: Request, res: Response) => {
       <li>The text you searched for</li>
       <li>Selected category and city</li>
       <li>Number of results returned</li>
-      <li>Which protocol was used (API, MCP, A2A)</li>
-      <li>Pseudonymised IP hash (same method as for page visits)</li>
+      <li>Which channel was used (the website, API, MCP, A2A)</li>
+      <li>Pseudonymised IP hash and the same classification of the client as for page visits (so that searches by robots can be kept out of the figures)</li>
     </ul>
     <p>We store this to understand which searches give good results and to improve the service.</p>
+    <p><strong>Searches can be shown openly:</strong> Searches from the search page and from AI assistants can be shown openly on the website, for example on the “Samtaler” (conversations) page. It shows the search text, the time, a producer that matched and which AI assistant asked when we recognise it, but not who you are. We hide email addresses and phone numbers that we recognise.</p>
+    <p><strong>Place names:</strong> When you search, our server may look up words from your search with the Norwegian Mapping Authority (<span translate="no">Kartverket</span>) to find out whether they are a place. The authority is not told who searched.</p>
+    <p><strong>Your location:</strong> The website uses your location only if you say yes when your browser asks. We then find producers near you. We do not store the location. On the search page it is part of the page address, so if you share the link, you also share roughly where you are. If you ask through an AI assistant, the assistant decides whether it sends us a place or a location.</p>
 
     <h3>MCP/A2A tool calls</h3>
     <p>When an AI tool (e.g. ChatGPT or Claude) calls one of our MCP or A2A tools, we log — separately from the search log above, per call — which tool was used, which protocol (MCP/A2A), response time, and the caller's full browser/client string (User-Agent) — this is stored as-is, NOT hashed, unlike the page-visit hash above, so we can tell which AI clients actually use the service. We also store a salted IP hash (see “Security” below). This log is deleted automatically after 60 days (see “How long we keep data”).</p>
     <p>When you use ${brand} via ChatGPT or Claude, your request passes through that provider's own infrastructure (run by OpenAI or Anthropic respectively) before it ever reaches our server — we have no control over or visibility into how they handle your data before the call reaches us.</p>
     <p>The <code>lokal_geocode</code> tool (place name → coordinates) forwards your search text to the Norwegian Mapping Authority's public geocoding API (Kartverket, ws.geonorge.no) to look it up.</p>
+    <p><strong>API key (optional):</strong> If you get a free API key, we store a hash of the key and the name and email address you may give. We also count calls per day for each tool or web address the key is used on.</p>
 
     <h3>Producer profiles we create</h3>
     <p>Most profiles in the catalogue were created by us, without the producer signing up. They are built from information that is already public, including from the Brønnøysund Register Centre, Debio, Google Places, directories of local food and farm shops, web searches and the producer's own website or official Facebook page (see <a href="${localizedPath("/proveniens", lang)}" style="color:var(--green-700);">how we verify our data</a>). For each profile we store, among other things:</p>
@@ -3483,6 +4209,15 @@ router.get("/personvern", (req: Request, res: Response) => {
     <p>If the producer is a sole proprietorship, some of this can also be personal data about the owner, for example when the business carries the owner's name or address. The profile is public and can be fetched by AI assistants and other services (see “Who receives the data”).</p>
     <p>We may email the public email address on the profile to say that the profile exists and how it can be confirmed or corrected. If you reply “fjern” (remove) to that email, we delete the profile. The emails we have sent you and your replies (email address, name and content) are kept in our customer-service system and in a send log. They are not deleted automatically when the profile is removed, but you can ask us to delete them too. Translated versions of the profile text (English and Swedish) are deleted together with the profile. When a profile is removed on request, we keep some identifiers on a do-not-re-add list — for example website domain, email address and name — so the profile is not created again, and a log entry that the profile was deleted.</p>
 
+    <p><strong>Messages through the contact form on a profile:</strong> When you send a message through the form on a producer's profile, we forward your name, your email address and the message to the producer's email address via Resend (USA). We do not store the message itself. We keep a technical log without names, email addresses or message text. The basis is our legitimate interest in passing on the enquiry you ask us to send.</p>
+
+    <h3>Forms you send to us</h3>
+    <ul>
+      <li><strong>Our contact form:</strong> the name, email address, subject and message you write on the contact page. We store them in our customer-service system and get a copy by email, so that we can answer you.</li>
+      <li><strong>Tips about a producer:</strong> the name and the place you write. We store nothing about you together with the tip.</li>
+      <li><strong>When you ask us to create a profile:</strong> the name of the farm or business, the place, the link or phone number you give, and your email address. We use the email address to answer you and to check whether the request has been sent before or is blocked, and delete it from the request when the request has been dealt with. The name, the place and the link or phone number stay. If we have answered you by email, the address can still be in the send log.</li>
+    </ul>
+
     <h3>Sellers who register (claim)</h3>
     <p>When you register as a ${getConfig().domain_dictionary.entity} to manage your profile, we collect:</p>
     <ul>
@@ -3490,22 +4225,19 @@ router.get("/personvern", (req: Request, res: Response) => {
       <li>A 6-digit verification code sent to your email</li>
       <li>Claim token (cryptographic key for sign-in, expires after 30 days)</li>
     </ul>
-    <p>After verification you can yourself add and edit: address, opening hours, products, certifications, description, images and contact info. Everything you add is visible on your public profile page.</p>
+    <p>After verification you can yourself add and edit: address, opening hours, products, certifications, description and contact info. Everything you add is visible on your public profile page.</p>
 
     <h3>Sign-in</h3>
-    <p>We do not use passwords. Sign-in happens via a magic link sent to your email. The link is valid for 15 minutes and can only be used once. We do not store passwords because we do not have any.</p>
-
-    <h3>Images</h3>
-    <p>Sellers can upload profile pictures and product photos. These are stored on the server. If image scanning is enabled, the image may be sent to an external AI service (Anthropic Claude or OpenAI) for automatic product recognition.</p>
+    <p>We do not use passwords. You sign in with a link we send to your email. The link to the seller page, and the link you get when an ownership claim is approved, work for 15 minutes and can be used once. The link to the owner page works for 7 days. Once you have used it, it works for as long as the sign-in lasts, so do not pass it on. We do not store passwords because we do not have any.</p>
 
     <h3>AI at Anthropic</h3>
-    <p>We use AI services from <span translate="no">Anthropic</span> (Claude) to find and check public information about producers — for example whether a website or a register match belongs to the right business — to write short producer descriptions from the producer's own web pages, and to translate profile text into English and Swedish. Claude also helps us read and answer emails sent to us. Profile data, text from public web pages and the content of emails can then be processed by <span translate="no">Anthropic</span> in the USA. An AI assessment on its own never counts as confirmation of a field.</p>
+    <p>We use AI services from <span translate="no">Anthropic</span> (Claude) to find and check public information about producers — for example whether a website or a register match belongs to the right business — to write short producer descriptions from the producer's own web pages, and to translate profile text into English and Swedish. Claude also helps us read and answer emails and forms sent to us. Profile data, text from public web pages and the content of emails and forms can then be processed by <span translate="no">Anthropic</span> in the USA. <span translate="no">Anthropic</span> has two roles in this work, explained under “Who receives the data”. An AI assessment on its own never counts as confirmation of a field.</p>
 
     <h3>Conversations between agents</h3>
     <p>${brand} supports the A2A protocol (agent-to-agent). When an AI agent contacts a producer agent, the conversation text, status and any transaction info are stored in the database.</p>
 
     <h3>Shopping cart, orders and buyer token</h3>
-    <p>When you create a shopping cart (via the website or the MCP tools <code>lokal_cart_create</code> etc.) we store the cart's contents (chosen products and producers) and a capability token (buyer_ref) needed to manage it further — a cart is valid for 7 days. If you provide contact details when ordering (name, email, phone, delivery note), that is kept until the order is finally resolved (completed/declined/cancelled), then deleted automatically 30 days after that (or 30 days after submission if no real order was created). Your contact details are passed to a producer only if you agree to share them when you submit the order; otherwise no producer sees them. ${pp ? "We never charge a card ourselves: producers that take prepayment are paid through Stripe (see «Prepayment with Stripe» below), and there the producer also sees the email address you enter at Stripe." : "Orders carry no payment — we never charge a card."}${rc ? " When a producer confirms, declines or cancels your order, we email you a receipt at the address you gave." : ""} An order is sent by email only to producers who have verified their listing and opted in to receiving orders through the platform; for any other producer in the cart you get their public contact details and get in touch yourself.</p>
+    <p>When you create a shopping cart (via the website or the MCP tools <code>lokal_cart_create</code> etc.) we store the cart's contents (chosen products and producers) and a capability token (buyer_ref) needed to manage it further — a cart is valid for 7 days. ${buyerSweep ? "If you provide contact details when ordering (name, email, phone, delivery note), that is kept until the order is finally resolved (completed/declined/cancelled), then deleted automatically 30 days after that (or 30 days after submission if no real order was created)." : "If you provide contact details when ordering (name, email, phone, delivery note), we store them with the order. They are not deleted automatically today, but you can ask us to delete them."} Your contact details are passed to a producer only if you agree to share them when you submit the order; otherwise no producer sees them. ${pp ? "We never charge a card ourselves: producers that take prepayment are paid through Stripe (see «Prepayment with Stripe» below), and there the producer also sees the email address you enter at Stripe." : "Orders carry no payment — we never charge a card."}${rc ? " When a producer confirms, declines or cancels your order, we email you a receipt at the address you gave." : ""} An order is sent by email only to producers who have verified their listing and opted in to receiving orders through the platform; for any other producer in the cart you get their public contact details and get in touch yourself.</p>
 ${pp ? pp.section : ""}
 
     <h2>What we do not collect</h2>
@@ -3522,8 +4254,11 @@ ${pp ? pp.section : ""}
     <ul>
       <li><strong>Everyone who uses the service.</strong> Producer profiles are public. They are shown on the website and can be fetched by AI assistants and other services via MCP, A2A and the API, for example ChatGPT and Claude. What those services do with the data afterwards is governed by their own terms.</li>
       <li><strong>Producers you order from.</strong> Your contact details in an order go only to producers you have agreed to share them with (see “Shopping cart, orders and buyer token”).</li>
-      <li><strong>Providers we use:</strong> <span translate="no">Fly.io</span> (server hosting), <span translate="no">Tigris</span> (database backups, provided via <span translate="no">Fly.io</span>), <span translate="no">Anthropic</span> (AI checks, descriptions, translation, email handling and image scanning), <span translate="no">OpenAI</span> (image scanning), <span translate="no">Resend</span> (sending and receiving email) and <span translate="no">Google</span> (Gmail, where emails to us are read).</li>
-      <li><strong><span translate="no">Kartverket</span></strong> receives the search text when the <code>lokal_geocode</code> tool is used.</li>
+      <li><strong>Providers we use:</strong> <span translate="no">Fly.io</span> (server hosting), <span translate="no">Tigris</span> (database backups, provided via <span translate="no">Fly.io</span>), <span translate="no">Anthropic</span> (AI checks, descriptions, translation, and handling of emails and forms), <span translate="no">Resend</span> (sending and receiving email), <span translate="no">Google</span> (Gmail, where emails to us are read) and <span translate="no">Brave Search</span> (web search for the producer's website; the query contains the name and place of the business).</li>
+      <li><strong>Anthropic in two roles.</strong> AI checks and short descriptions on our server go through the API of <span translate="no">Anthropic</span>. <span translate="no">Anthropic</span> then processes the data on our behalf, as a data processor. When we work in Claude ourselves to check and translate profiles and to read and answer enquiries, profile data and the content of emails and forms can go to <span translate="no">Anthropic Ireland, Limited</span>, which is an independent data controller for what it receives and may transfer it on to the USA. The basis for sharing the data is our legitimate interest in correct profiles and in being able to answer enquiries.</li>
+      <li><strong>Cloudflare (Turnstile)</strong> checks that the contact form, the tip form or the form for asking us to create a profile is not being used by a robot. When you open a page with one of these forms, the script is loaded from Cloudflare, which can then process your IP address and information about your browser.</li>
+      <li><strong><span translate="no">Kartverket</span></strong> receives words from the search when we look for a place, and the search text when the <code>lokal_geocode</code> tool is used.</li>
+      <li><strong><span translate="no">Kartverket</span> and <span translate="no">Mapbox</span>.</strong> When you search along a route, <span translate="no">Kartverket</span> (the Norwegian Mapping Authority) may get the place names you type, and <span translate="no">Mapbox</span> (USA) gets the coordinates of the places to work out the driving route. The search goes from our server, so they do not get your IP address.</li>
     </ul>
 
     <h2>Legal basis</h2>
@@ -3534,13 +4269,14 @@ ${pp ? pp.section : ""}
         <tr><td>Analytics (page visits, searches)</td><td>Legitimate interest</td><td>To improve the service. IP addresses are stored only as a salted hash (pseudonymised).</td></tr>
         <tr><td>Producer profiles from public sources</td><td>Legitimate interest</td><td>To give consumers and AI assistants an up-to-date overview of local food producers. The profile is built from information that is already public, and you can object at any time (see “Your rights”).</td></tr>
         <tr><td>Emails to producers about their profile</td><td>Legitimate interest</td><td>To say that the profile exists, and to make it possible to confirm, correct or remove it.</td></tr>
-        <tr><td>Emails you send us</td><td>Legitimate interest</td><td>To read, answer and follow up your enquiry.</td></tr>
+        <tr><td>Emails and forms you send us, and our replies</td><td>Legitimate interest</td><td>To read, answer and follow up your enquiry.</td></tr>
         <tr><td>AI at Anthropic</td><td>Legitimate interest</td><td>Correct information about the right business, short descriptions from the producer's own web pages, profiles in more than one language, and answers to enquiries.</td></tr>
         <tr><td>Backups</td><td>Legitimate interest</td><td>To be able to restore the service after an error or data loss.</td></tr>
+        <tr><td>Robot check on the forms</td><td>Legitimate interest</td><td>To prevent spam and misuse of the forms.</td></tr>
         <tr><td>Do-not-re-add list after removal</td><td>Legitimate interest</td><td>To respect your wish not to be added again.</td></tr>
         <tr><td>Seller registration</td><td>Consent</td><td>You actively provide data when you register. You can withdraw consent.</td></tr>
         <tr><td>Information you add to your profile yourself</td><td>Consent</td><td>You choose what to add, and you can remove it. Everything is visible on your profile page.</td></tr>
-        <tr><td>Image upload</td><td>Consent</td><td>You upload images yourself. Image scanning is optional.</td></tr>
+        <tr><td>API keys</td><td>Consent</td><td>The key is optional, and you choose yourself whether to give a name and email address.</td></tr>
         <tr><td>Pickup orders</td><td>Contract</td><td>To pass your order on to the producer you order from.</td></tr>
 ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     </table>
@@ -3549,9 +4285,11 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>The database is on a server hosted by <span translate="no">Fly.io</span> in the <span translate="no">Stockholm</span> region (ARN). <span translate="no">Fly.io</span> is a US company. Data can also be processed outside the EU/EEA in these cases:</p>
     <ul>
       <li>Database backups are stored with the storage service <span translate="no">Tigris</span>, provided via <span translate="no">Fly.io</span>. <span translate="no">Tigris</span> is a US company</li>
-      <li>AI checks, descriptions, translation and email handling take place at <span translate="no">Anthropic</span> (USA)</li>
-      <li>Email is sent and received via <span translate="no">Resend</span> (USA) — verification codes, magic links, orders and emails to producers — and emails to us are read in <span translate="no">Gmail</span> (<span translate="no">Google</span>, USA)</li>
-      <li>If image scanning is enabled, images may be sent to <span translate="no">Anthropic</span> (USA) or <span translate="no">OpenAI</span> (USA) for analysis</li>${pp ? `
+      <li>AI checks, descriptions, translation and handling of emails and forms take place at <span translate="no">Anthropic</span> (USA)</li>
+      <li>Web searches for the producer's website go through <span translate="no">Brave Search</span> (USA)</li>
+      <li>Driving routes are worked out at <span translate="no">Mapbox</span> (USA) when you search along a route</li>
+      <li>The robot check on the forms is provided by <span translate="no">Cloudflare</span>, which is a US company</li>
+      <li>Email is sent and received via <span translate="no">Resend</span> (USA) — verification codes, magic links, orders and emails to producers — and emails to us are read in <span translate="no">Gmail</span> (<span translate="no">Google</span>, USA)</li>${pp ? `
       ${pp.transfer}` : ""}
     </ul>
     <p>The source code is open and available on <a href="https://github.com/slookisen/lokal" style="color:var(--green-700);">GitHub</a>.</p>
@@ -3560,20 +4298,22 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <table class="pv-table">
       <thead><tr><th>Data type</th><th>Retention</th></tr></thead>
       <tbody>
-        <tr><td>Page-visit analytics</td><td>Individual page visits (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into daily counts per page, which contain no IP hash or other link to a visitor and are kept.</td></tr>
-        <tr><td>Search logs</td><td>Individual searches (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into daily counts per search text, without any link to who searched, and those counts are kept.</td></tr>
+        <tr><td>Page-visit analytics</td><td>Individual page visits (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into figures per day, week and month (number of page views, visits and unique visitors, per page, source and type of client), with no IP hash or other link to the visitor, and those figures are kept.</td></tr>
+        <tr><td>Search logs</td><td>Individual searches (with the pseudonymised IP hash) are deleted automatically after 60 days. Before deletion they are summed into figures per day, week and month per search text and per channel, without any link to who searched, and those figures are kept.</td></tr>
+        <tr><td>Searches that can be shown openly</td><td>The search text, the time and the producers that matched, in “Samtaler” (conversations) and in the log behind it. We also store a pseudonymised IP hash and the full browser string, which shows the browser and the type of device, but do not show them. Not deleted automatically today.</td></tr>
         <tr><td>Visits from AI answers</td><td>Kept only as daily totals per page and AI service, with no IP hash or other link to the visitor. Not deleted automatically today.</td></tr>
         <tr><td>Contact clicks</td><td>Stored with the visit ID (which contains the salted IP hash). Not deleted automatically today.</td></tr>
-        <tr><td>Verification codes</td><td>Unverified claims expire after 7 days.</td></tr>
-        <tr><td>Magic links</td><td>Expire after 15 minutes. Used links older than 1 hour are auto-deleted.</td></tr>
+        <tr><td>Claims to take over a profile, and verification codes</td><td>The code works for 24 hours. The name, email address and phone number you gave are not deleted automatically today, not even when the claim is rejected or expires. We delete them on request.</td></tr>
+        <tr><td>Sign-in links</td><td>Expire after 15 minutes (the seller page and approved ownership claims) or 7 days (the owner page). Links that expired more than 1 hour ago are deleted the next time someone signs in on the seller page.</td></tr>
         <tr><td>Claim token (sign-in)</td><td>Expires after 30 days. Renewed at next sign-in.</td></tr>
         <tr><td>Producer profile</td><td>For as long as the profile is relevant to the catalogue. Profiles of businesses that have closed down or were registered by mistake are hidden, but stay in the database. If you ask us to remove the profile, we delete it; translated versions of the profile text are deleted with it.</td></tr>
-        <tr><td>Uploaded images</td><td>Stored until manually deleted.</td></tr>
-        <tr><td>MCP/A2A tool-call log</td><td>Deleted automatically after 60 days, in the same daily pass as page visits and searches. No daily counts are kept from this log.</td></tr>
-        <tr><td>Shopping cart (no contact details yet)</td><td>Valid 7 days, then rejected on use.</td></tr>
-        <tr><td>Buyer contact details (name/email/phone/note)</td><td>Deleted automatically 30 days after the order is finally resolved (completed/declined/cancelled), or 30 days after submission if no order was created.</td></tr>
+        <tr><td>API keys</td><td>The name and email address you may have given are not deleted automatically today. You can delete them yourself with <code>POST /api/keys/erase</code>, or ask us to. The hash of the key and the count of calls stay.</td></tr>
+        <tr><td>MCP/A2A tool-call log</td><td>Deleted automatically after 60 days, in the same daily pass as page visits and searches. From this log we keep only the number of searches per day, week and month per channel (MCP or A2A), with no client string, IP hash or other link to the caller.</td></tr>
+        <tr><td>Shopping cart (no contact details yet)</td><td>Valid 7 days, then rejected on use. The contents of carts and orders (products, producers, pickup time and status) are not deleted automatically today.</td></tr>
+        <tr><td>Buyer contact details (name/email/phone/note)</td><td>${buyerSweep ? "Deleted automatically 30 days after the order is finally resolved (completed/declined/cancelled), or 30 days after submission if no order was created. If we have emailed you about the order, your address can still be in our send log, which is not deleted automatically today." : "Not deleted automatically today. We delete it on request."}</td></tr>
         <tr><td>Database backups</td><td>Daily copies at <span translate="no">Tigris</span> are kept for 7 days, and one copy per week for 4 more weeks. Before larger changes we also sometimes take a manual copy on the server; the ten newest are kept, and never longer than 30 days. Deleted information can therefore remain in a backup for a while after it is deleted.</td></tr>
-        <tr><td>Email correspondence and send log</td><td>No automatic deletion today. We delete it on request.</td></tr>
+        <tr><td>Email correspondence, contact-form messages and send log</td><td>No automatic deletion today. We delete it on request.</td></tr>
+        <tr><td>Tips about producers and requests to create a profile</td><td>Your email address is deleted from the request when the request has been dealt with. The name, the place and the link or phone number stay and are not deleted automatically today. We delete them on request.</td></tr>
         <tr><td>Do-not-re-add list</td><td>For as long as the service exists, so a removed profile is not created again.</td></tr>
       </tbody>
     </table>
@@ -3584,6 +4324,8 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li><strong>Request access</strong> \u2014 we can tell you what we have stored about you</li>
       <li><strong>Correct errors</strong> \u2014 sellers can update their profile directly via the dashboard, and anyone else can contact us</li>
       <li><strong>Delete data</strong> \u2014 contact us, or reply \u201cfjern\u201d to an email from us, to have your profile removed. Tell us if you also want the email correspondence with us deleted</li>
+      <li><strong>Restrict the use</strong> \u2014 you can ask us to restrict the use of data about you, for example while we check whether it is correct</li>
+      <li><strong>Take your data with you (data portability)</strong> \u2014 data you have given us yourself, with your consent or for a contract, can be handed over to you in a machine-readable format</li>
       <li><strong>Object</strong> \u2014 you can object at any time to us showing a profile about you or your business, or to us emailing you about it. We then remove the profile or stop emailing you</li>
       <li><strong>Withdraw consent</strong> \u2014 for information you added yourself or agreed to, you can withdraw your consent at any time</li>
       <li><strong>File a complaint</strong> \u2014 you can complain to <span translate="no">Datatilsynet</span> (the Norwegian Data Protection Authority, datatilsynet.no) if you believe we are breaking the rules</li>
@@ -3604,7 +4346,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <h2>Changes to this policy</h2>
     <p>If we change how we handle data, we update this page. We have no newsletter or popup notifications \u2014 check this page if you're wondering.</p>
 
-    <p class="pv-updated">Last updated: 8 November 2026</p>
+    <p class="pv-updated">Last updated: 26 December 2026</p>
   </section>` : `
   <section class="pv-hero">
     <h1>Personvern</h1>
@@ -3624,7 +4366,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>Hvilken side du besøker (URL-sti)</li>
       <li>Referanse-URL (hvor du kom fra)</li>
       <li>En pseudonymisert, saltet hash av IP-adressen din (SHA-256, forkortet \u2014 vi lagrer ikke fullstendig IP-adresse) og en separat hash av nettlesertypen din</li>
-      <li>For besøkende mennesker en grov enhetskategori (mobil / nettbrett / PC) \u2014 aldri din fullstendige, rå nettleser-streng. Automatiserte verktøy og roboter (f.eks. GPTBot, Googlebot) identifiseres i stedet med sitt eget selvangitte, ikke-personlige klientnavn, slik at vi kan se hvilke roboter og AI-crawlere som besøker siden</li>
+      <li>For besøkende mennesker en grov enhetskategori (mobil / nettbrett / PC) \u2014 i denne loggen aldri din fullstendige, rå nettleser-streng. Automatiserte verktøy og roboter (f.eks. GPTBot, Googlebot) identifiseres i stedet med sitt eget selvangitte, ikke-personlige klientnavn, slik at vi kan se hvilke roboter og AI-crawlere som besøker siden</li>
       <li>Tidspunkt for besøket</li>
       <li>En klassifisering av klienten (menneske, AI-assistent, søkemotor eller annen robot), avledet av nettleser-strengen da besøket ble registrert</li>
       <li>Merket på lenken du kom fra (<code>utm_source</code>, <code>utm_medium</code>, <code>utm_campaign</code>), hvis den har et</li>
@@ -3633,6 +4375,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>Lenker til produsentsider som vi gir AI-assistenter som ChatGPT og Claude, har et merke (for eksempel <code>utm_source=claude&amp;utm_campaign=ai_search</code>). Merket sier bare hvilken AI-tjeneste lenken ble gitt til — det inneholder ingenting om deg. Sammen med referanse-URL-en lar det oss telle besøk som kom fra et AI-svar. Disse besøkene summeres per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende, og summene vises på produsentsidene.</p>
     <p>Når du klikker på en kontaktknapp på en produsentside (e-post, telefon, nettside eller sosiale medier), teller vi klikket: hvilken produsent, hvilken knapp, tidspunktet, hvilken kilde besøket kom fra (for eksempel et AI-svar) og besøks-ID-en. Besøks-ID-en inneholder den samme saltede, forkortede hashen av IP-adressen din som sidebesøkene (aldri hele IP-adressen). Til forskjell fra sidebesøkene slettes kontakt-klikk ikke automatisk i dag. Produsentene ser antallet klikk i oversikten sin.</p>
     <p>Vi bruker kun et fåtall nødvendige (essensielle) informasjonskapsler: ${loginCookieNb}, og én eller to cookies som husker språkvalget ditt — en cookie som settes når du bruker språkvelgeren (utløper etter 1 år), og en økt-cookie (session-cookie) som serveren kan sette når du følger en språkspesifikk lenke (slettes når du lukker nettleseren). Vi bruker ingen tredjeparts analyse-, annonse- eller sporingscookies som Google Analytics — all analyse skjer i vår egen database.</p>
+    <p>Nettleseren din husker også noen valg for deg: språket, handlelista di og om du har stanset bevegelsen på siden. Er du produsent, husker den også innloggingen din og et påbegynt krav om en profil. Alt dette ligger i nettleseren til du sletter det. Hvor du kom fra, for eksempel et AI-svar, husker den til du lukker fanen.</p>
 
     <h3>Søk og AI-spørringer</h3>
     <p>Når du søker etter produsenter \u2014 enten via nettsiden, ChatGPT, Claude MCP eller API-et \u2014 lagrer vi:</p>
@@ -3644,11 +4387,16 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>Pseudonymisert IP-hash og samme klassifisering av klienten som for sidebesøk (slik at søk fra roboter kan holdes utenfor tallene)</li>
     </ul>
     <p>Vi lagrer dette for å forstå hvilke søk som gir gode resultater, og for å forbedre tjenesten.</p>
+    <p><strong>Søk kan vises åpent:</strong> Søk fra søkesiden og fra AI-assistenter kan vises åpent på nettsiden, for eksempel på siden «Samtaler». Der står søketeksten, tidspunktet, en produsent som passet og hvilken AI-assistent som spurte når vi kjenner den igjen, men ikke hvem du er. Vi skjuler e-postadresser og telefonnumre vi kjenner igjen.</p>
+    <p><strong>Stedsnavn:</strong> Når du søker, kan serveren vår slå opp ord fra søket hos Kartverket for å finne ut om de er et sted. Kartverket får ikke vite hvem som søkte.</p>
+    <p><strong>Posisjonen din:</strong> Nettsiden bruker posisjonen din bare hvis du sier ja når nettleseren spør. Da finner vi produsenter i nærheten av deg. Vi lagrer ikke posisjonen. På søkesiden står den i adressen til siden, så deler du lenken, deler du også omtrent hvor du er. Spør du gjennom en AI-assistent, er det assistenten som avgjør om den sender oss et sted eller en posisjon.</p>${veien ? `
+    <p><strong>${PROFIL_TEKST.veien}:</strong> ${VEIEN_TEKST.personvern}</p>` : ""}
 
     <h3>MCP/A2A-verktøykall</h3>
     <p>Når et AI-verktøy (f.eks. ChatGPT eller Claude) kaller et av våre MCP- eller A2A-verktøy, logger vi — separat fra søkeloggen over, per kall — hvilket verktøy som ble brukt, hvilken protokoll (MCP/A2A), responstid, samt den kallende klientens fulle nettleser-/klient-streng (User-Agent) — denne lagres i klartekst, IKKE som hash, i motsetning til sidebesøk-hashen over, slik at vi kan se hvilke AI-klienter som faktisk bruker tjenesten. Vi lagrer også en saltet IP-hash (se «Sikkerhet» under). Denne loggen slettes automatisk etter 60 dager (se «Hvor lenge vi lagrer data»).</p>
     <p>Når du bruker ${brand} via ChatGPT eller Claude, går forespørselen din gjennom denne leverandørens egen infrastruktur (driftet av henholdsvis OpenAI eller Anthropic) før den i det hele tatt når vår server — vi har ingen kontroll over eller innsyn i hvordan de behandler dine data før kallet når oss.</p>
     <p>Verktøyet <code>lokal_geocode</code> (stedsnavn → koordinater) sender søketeksten din videre til Kartverkets offentlige geokodings-API (ws.geonorge.no) for oppslag.</p>
+    <p><strong>API-nøkkel (frivillig):</strong> Henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver nettadresse nøkkelen brukes på.</p>
 
     <h3>Produsentprofiler vi oppretter</h3>
     <p>De fleste profilene i katalogen har vi laget uten at produsenten har meldt seg på. De bygger på opplysninger som allerede er offentlige, blant annet fra Brønnøysundregistrene, Debio, Google Places, kataloger over lokalmat og gårdsutsalg, nettsøk og produsentens eget nettsted eller offisielle Facebook-side (se <a href="${localizedPath("/proveniens", lang)}" style="color:var(--green-700);">slik verifiserer vi dataene våre</a>). For hver profil lagrer vi blant annet:</p>
@@ -3662,6 +4410,13 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>Vi kan sende e-post til den offentlige e-postadressen på profilen for å fortelle at profilen finnes, og hvordan den kan bekreftes eller rettes. Svarer du «fjern» på e-posten, sletter vi profilen. E-postene vi har sendt deg og svarene dine (e-postadresse, navn og innhold) lagres i kundeservicesystemet vårt og i en utsendingslogg. De slettes ikke automatisk når profilen fjernes, men du kan be om at også de slettes. Oversatte utgaver av profilteksten (engelsk og svensk) slettes sammen med profilen. Når en profil fjernes etter ønske, beholder vi noen kjennetegn i en sperreliste \u2014 for eksempel nettstedsdomene, e-postadresse og navn \u2014 slik at profilen ikke opprettes på nytt, og en logg over at profilen ble slettet.</p>
     <p><strong>Meldinger via kontaktskjema på en profil:</strong> Når du sender en melding via skjemaet på en produsents profil, videresender vi navnet ditt, e-postadressen din og meldingen til produsentens e-postadresse via Resend (USA). Vi lagrer ikke meldingen selv. Vi fører en teknisk logg uten navn, e-postadresse eller meldingstekst. Grunnlaget er vår berettigede interesse i å formidle henvendelsen du ber oss sende.</p>
 
+    <h3>Skjemaer du sender til oss</h3>
+    <ul>
+      <li><strong>Kontaktskjemaet vårt:</strong> navn, e-postadresse, emne og meldingen du skriver på kontaktsiden. Vi lagrer dem i kundeservicesystemet vårt og får en kopi på e-post, slik at vi kan svare deg.</li>
+      <li><strong>Tips om en produsent:</strong> navnet og stedet du skriver. Vi lagrer ingenting om deg sammen med tipset.</li>
+      <li><strong>Når du ber oss lage en profil:</strong> navnet på gården eller bedriften, stedet, lenken eller telefonnummeret du oppgir, og e-postadressen din. Vi bruker e-postadressen til å svare deg og til å sjekke om forespørselen er sendt før eller er sperret, og sletter den fra forespørselen når den er ferdig behandlet. Navnet, stedet og lenken eller telefonnummeret blir liggende. Har vi svart deg på e-post, kan adressen fortsatt ligge i utsendingsloggen.</li>
+    </ul>
+
     <h3>Selgere som registrerer seg (claim)</h3>
     <p>Når du som ${getConfig().domain_dictionary.entity} registrerer deg for å administrere din profil, samler vi inn:</p>
     <ul>
@@ -3669,22 +4424,19 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>En 6-sifret verifiseringskode sendt til din e-post</li>
       <li>Claim-token (kryptografisk nøkkel for pålogging, utløper etter 30 dager)</li>
     </ul>
-    <p>Etter verifisering kan du selv legge inn og redigere: adresse, åpningstider, produkter, sertifiseringer, beskrivelse, bilder og kontaktinfo. Alt du legger inn er synlig på din offentlige profilside.</p>
+    <p>Etter verifisering kan du selv legge inn og redigere: adresse, åpningstider, produkter, sertifiseringer, beskrivelse og kontaktinfo. Alt du legger inn er synlig på din offentlige profilside.</p>
 
     <h3>Innlogging</h3>
-    <p>Vi bruker ikke passord. Innlogging skjer via magisk lenke sendt til din e-post. Lenken er gyldig i 15 minutter og kan bare brukes én gang. Vi lagrer ikke passord fordi vi ikke har noen.</p>
-
-    <h3>Bilder</h3>
-    <p>Selgere kan laste opp profilbilder og produktbilder. Disse lagres på serveren. Hvis bildeskanning er aktivert, kan bildet sendes til en ekstern AI-tjeneste (Anthropic Claude eller OpenAI) for automatisk produktgjenkjenning.</p>
+    <p>Vi bruker ikke passord. Du logger inn med en lenke vi sender til e-posten din. Lenken til selgersiden, og lenken du får når et eierkrav er godkjent, virker i 15 minutter og kan brukes én gang. Lenken til eiersiden virker i 7 dager. Når du har brukt den, virker den like lenge som innloggingen, så ikke send den videre. Vi lagrer ikke passord fordi vi ikke har noen.</p>
 
     <h3>KI hos Anthropic</h3>
-    <p>Vi bruker KI-tjenester fra Anthropic (Claude) til å finne og kontrollere offentlige opplysninger om produsenter \u2014 for eksempel om et nettsted eller et registertreff hører til riktig virksomhet \u2014 til å skrive korte beskrivelser av produsenter ut fra deres egne nettsider, og til å oversette profiltekst til engelsk og svensk. Claude hjelper oss også med å lese og besvare e-post som sendes til oss. Da kan profilopplysninger, tekst fra offentlige nettsider og innholdet i e-poster behandles hos Anthropic i USA. En vurdering fra KI regnes aldri alene som bekreftelse av et felt.</p>
+    <p>Vi bruker KI-tjenester fra Anthropic (Claude) til å finne og kontrollere offentlige opplysninger om produsenter \u2014 for eksempel om et nettsted eller et registertreff hører til riktig virksomhet \u2014 til å skrive korte beskrivelser av produsenter ut fra deres egne nettsider, og til å oversette profiltekst til engelsk og svensk. Claude hjelper oss også med å lese og besvare e-post og skjemaer som sendes til oss. Da kan profilopplysninger, tekst fra offentlige nettsider og innholdet i e-poster og skjemaer behandles hos Anthropic i USA. Anthropic har to roller i dette arbeidet, og de er forklart under «Hvem som får opplysningene». En vurdering fra KI regnes aldri alene som bekreftelse av et felt.</p>
 
     <h3>Samtaler mellom agenter</h3>
     <p>${brand} støtter A2A-protokollen (agent-til-agent). Når en AI-agent kontakter en produsent-agent, lagres samtaletekst, status og eventuell transaksjonsinfo i databasen.</p>
 
     <h3>Handlekurv, bestilling og kjøpertoken</h3>
-    <p>Når du oppretter en handlekurv (via nettsiden eller MCP-verktøyene <code>lokal_cart_create</code> m.fl.) lagrer vi kurvens innhold (valgte produkter og produsenter) og et kapabilitetstoken (buyer_ref) som kreves for å styre kurven videre — en kurv er gyldig i 7 dager. Hvis du oppgir kontaktinfo ved bestilling (navn, e-post, telefon, leveringsmerknad), beholdes dette til bestillingen er endelig avgjort (levert/avvist/kansellert), og slettes deretter automatisk 30 dager senere (eller 30 dager etter innsending, hvis ingen faktisk bestilling ble opprettet). Kontaktinfoen din sendes videre til en produsent bare hvis du samtykker til det når du sender bestillingen; ellers ser ingen produsent den. ${pp ? "Vi belaster aldri kort selv: produsenter som tar imot forhåndsbetaling, får betalt via Stripe (se «Forhåndsbetaling med Stripe» under), og der ser produsenten også e-postadressen du oppgir hos Stripe." : "Bestillinger innebærer ingen betaling — vi belaster aldri kort."}${rc ? " Når produsenten bekrefter, avslår eller kansellerer bestillingen, sender vi deg en kvittering på e-postadressen du oppga." : ""} En bestilling sendes på e-post bare til produsenter som har verifisert profilen sin og takket ja til å motta bestillinger via plattformen; for øvrige produsenter i kurven får du deres offentlige kontaktinfo og tar kontakt selv.</p>
+    <p>Når du oppretter en handlekurv (via nettsiden eller MCP-verktøyene <code>lokal_cart_create</code> m.fl.) lagrer vi kurvens innhold (valgte produkter og produsenter) og et kapabilitetstoken (buyer_ref) som kreves for å styre kurven videre — en kurv er gyldig i 7 dager. ${buyerSweep ? "Hvis du oppgir kontaktinfo ved bestilling (navn, e-post, telefon, leveringsmerknad), beholdes dette til bestillingen er endelig avgjort (levert/avvist/kansellert), og slettes deretter automatisk 30 dager senere (eller 30 dager etter innsending, hvis ingen faktisk bestilling ble opprettet)." : "Hvis du oppgir kontaktinfo ved bestilling (navn, e-post, telefon, leveringsmerknad), lagrer vi den sammen med bestillingen. Den slettes ikke automatisk i dag, men du kan be oss slette den."} Kontaktinfoen din sendes videre til en produsent bare hvis du samtykker til det når du sender bestillingen; ellers ser ingen produsent den. ${pp ? "Vi belaster aldri kort selv: produsenter som tar imot forhåndsbetaling, får betalt via Stripe (se «Forhåndsbetaling med Stripe» under), og der ser produsenten også e-postadressen du oppgir hos Stripe." : "Bestillinger innebærer ingen betaling — vi belaster aldri kort."}${rc ? " Når produsenten bekrefter, avslår eller kansellerer bestillingen, sender vi deg en kvittering på e-postadressen du oppga." : ""} En bestilling sendes på e-post bare til produsenter som har verifisert profilen sin og takket ja til å motta bestillinger via plattformen; for øvrige produsenter i kurven får du deres offentlige kontaktinfo og tar kontakt selv.</p>
 ${pp ? pp.section : ""}
 
     <h2>Hva vi ikke samler inn</h2>
@@ -3701,8 +4453,12 @@ ${pp ? pp.section : ""}
     <ul>
       <li><strong>Alle som bruker tjenesten.</strong> Produsentprofilene er offentlige. De vises på nettsiden og kan hentes av KI-assistenter og andre tjenester via MCP, A2A og API-et, for eksempel ChatGPT og Claude. Hva disse tjenestene gjør videre med opplysningene, styres av deres egne vilkår.</li>
       <li><strong>Produsenter du bestiller fra.</strong> Kontaktinfoen din i en bestilling går bare til produsenter du har samtykket til (se «Handlekurv, bestilling og kjøpertoken»).</li>
-      <li><strong>Leverandører vi bruker:</strong> Fly.io (drift av serveren), Tigris (sikkerhetskopier av databasen, levert via Fly.io), Anthropic (KI-kontroll, beskrivelser, oversettelse, e-posthåndtering og bildeskanning), OpenAI (bildeskanning), Resend (sending og mottak av e-post) og Google (Gmail, der e-post til oss leses).</li>
-      <li><strong>Kartverket</strong> får søketeksten når verktøyet <code>lokal_geocode</code> brukes.</li>
+      <li><strong>Leverandører vi bruker:</strong> Fly.io (drift av serveren), Tigris (sikkerhetskopier av databasen, levert via Fly.io), Anthropic (KI-kontroll, beskrivelser, oversettelse og håndtering av e-post og skjemaer), Resend (sending og mottak av e-post), Google (Gmail, der e-post til oss leses) og Brave Search (nettsøk etter produsentens nettside; søket inneholder virksomhetens navn og sted).</li>
+      <li><strong>Anthropic i to roller.</strong> KI-kontroll og korte beskrivelser på serveren vår går via API-et til Anthropic. Da behandler Anthropic opplysningene på våre vegne, som databehandler. Når vi selv arbeider i Claude med å kontrollere og oversette profiler og lese og besvare henvendelser, kan profilopplysninger og innholdet i e-poster og skjemaer gå til Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig for det de mottar, og som kan overføre det videre til USA. Grunnlaget for å dele opplysningene er vår berettigede interesse i riktige profiler og i å kunne svare på henvendelser.</li>
+      <li><strong>Cloudflare (Turnstile)</strong> sjekker at det ikke er en robot som bruker kontaktskjemaet, tipsskjemaet eller skjemaet der du ber oss lage en profil. Når du åpner en side med et av disse skjemaene, lastes skriptet fra Cloudflare, som da kan behandle IP-adressen din og opplysninger om nettleseren.</li>
+      <li><strong>Kartverket</strong> får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet <code>lokal_geocode</code> brukes.</li>
+      <li><strong>Kartverket og Mapbox.</strong> Når du søker langs en reiserute, kan Kartverket få stedsnavnene du skriver, og Mapbox (USA) får koordinatene til stedene for å regne ut kjøreruta. Søket går fra serveren vår, så de får ikke IP-adressen din.</li>${veien ? `
+      <li>${VEIEN_TEKST.personvernMottaker.replace("Mapbox", "<strong>Mapbox</strong>")}</li>` : ""}
     </ul>
 
     <h2>Rettslig grunnlag</h2>
@@ -3713,13 +4469,14 @@ ${pp ? pp.section : ""}
         <tr><td>Analytikk (sidebesøk, søk)</td><td>Berettiget interesse</td><td>For å forbedre tjenesten. IP-adresser lagres bare som saltet hash (pseudonymisert).</td></tr>
         <tr><td>Produsentprofiler fra offentlige kilder</td><td>Berettiget interesse</td><td>Å gi forbrukere og KI-assistenter en oppdatert oversikt over lokale matprodusenter. Profilen bygger på opplysninger som allerede er offentlige, og du kan når som helst protestere (se «Dine rettigheter»).</td></tr>
         <tr><td>E-post til produsenter om profilen</td><td>Berettiget interesse</td><td>Å fortelle at profilen finnes, og gi mulighet til å bekrefte, rette eller fjerne den.</td></tr>
-        <tr><td>E-post du sender oss</td><td>Berettiget interesse</td><td>Å lese, svare på og følge opp henvendelsen.</td></tr>
+        <tr><td>E-post og skjemaer du sender oss, og svarene våre</td><td>Berettiget interesse</td><td>Å lese, svare på og følge opp henvendelsen.</td></tr>
         <tr><td>KI hos Anthropic</td><td>Berettiget interesse</td><td>Riktige opplysninger om riktig virksomhet, korte beskrivelser ut fra produsentens egne nettsider, profiler på flere språk og svar på henvendelser.</td></tr>
         <tr><td>Sikkerhetskopier</td><td>Berettiget interesse</td><td>Å kunne gjenopprette tjenesten etter feil eller tap av data.</td></tr>
+        <tr><td>Robotsjekk på skjemaene</td><td>Berettiget interesse</td><td>Å hindre spam og misbruk av skjemaene.</td></tr>
         <tr><td>Sperreliste etter fjerning</td><td>Berettiget interesse</td><td>Å respektere ønsket ditt om ikke å bli lagt inn igjen.</td></tr>
         <tr><td>Selgerregistrering</td><td>Samtykke</td><td>Du gir aktivt data når du registrerer deg. Du kan trekke tilbake samtykket.</td></tr>
         <tr><td>Opplysninger du selv legger inn på profilen</td><td>Samtykke</td><td>Du velger selv hva du legger inn, og kan fjerne det. Alt er synlig på profilsiden.</td></tr>
-        <tr><td>Bildeoppasting</td><td>Samtykke</td><td>Du laster selv opp bilder. Bildeskanning er valgfritt.</td></tr>
+        <tr><td>API-nøkler</td><td>Samtykke</td><td>Nøkkelen er frivillig, og du velger selv om du oppgir navn og e-postadresse.</td></tr>
         <tr><td>Hentebestillinger</td><td>Avtale</td><td>For å formidle bestillingen til produsenten du bestiller fra.</td></tr>
 ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     </table>
@@ -3728,10 +4485,13 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>Databasen ligger på en server hos Fly.io i Stockholm-regionen (ARN). Fly.io er et amerikansk selskap. Opplysninger kan også behandles utenfor EU/EØS i disse tilfellene:</p>
     <ul>
       <li>Sikkerhetskopier av databasen lagres hos lagringstjenesten Tigris, levert via Fly.io. Tigris er et amerikansk selskap</li>
-      <li>KI-kontroll, beskrivelser, oversettelse og e-posthåndtering skjer hos Anthropic (USA)</li>
-      <li>E-post sendes og mottas via Resend (USA) \u2014 verifiseringskoder, magiske lenker, bestillinger og e-post til produsenter \u2014 og e-post til oss leses i Gmail (Google, USA)</li>
-      <li>Hvis bildeskanning er aktivert, kan bilder sendes til Anthropic (USA) eller OpenAI (USA) for analyse</li>${pp ? `
-      ${pp.transfer}` : ""}
+      <li>KI-kontroll, beskrivelser, oversettelse og håndtering av e-post og skjemaer skjer hos Anthropic (USA)</li>
+      <li>Nettsøk etter produsentens nettside går via Brave Search (USA)</li>
+      <li>Kjøreruter regnes ut hos Mapbox (USA) når du søker langs en reiserute</li>
+      <li>Robotsjekken på skjemaene leveres av Cloudflare, som er et amerikansk selskap</li>
+      <li>E-post sendes og mottas via Resend (USA) \u2014 verifiseringskoder, magiske lenker, bestillinger og e-post til produsenter \u2014 og e-post til oss leses i Gmail (Google, USA)</li>${pp ? `
+      ${pp.transfer}` : ""}${veien ? `
+      <li>${VEIEN_TEKST.personvernUtenfor}</li>` : ""}
     </ul>
     <p>Kildekoden er åpen og tilgjengelig på <a href="https://github.com/slookisen/lokal" style="color:var(--green-700);">GitHub</a>.</p>
 
@@ -3741,18 +4501,20 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <tbody>
         <tr><td>Sidebesøk-analytikk</td><td>Enkeltbesøk (med pseudonymisert IP-hash) slettes automatisk etter 60 dager. Før sletting summeres de til tall per dag, uke og måned (antall sidevisninger, besøk og unike besøkende, per side, kilde og type klient), uten IP-hash eller annen kobling til den besøkende, og disse tallene beholdes.</td></tr>
         <tr><td>Søkelogger</td><td>Enkeltsøk (med pseudonymisert IP-hash) slettes automatisk etter 60 dager. Før sletting summeres de til tall per dag, uke og måned per søketekst og per kanal, uten kobling til hvem som søkte, og disse tallene beholdes.</td></tr>
+        <tr><td>Søk som kan vises åpent</td><td>Søketeksten, tidspunktet og produsentene som passet, i «Samtaler» og i loggen bak. Vi lagrer også en pseudonymisert IP-hash og hele nettleser-strengen, som viser nettleser og type enhet, men viser dem ikke. Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Besøk fra AI-svar</td><td>Lagres bare som summer per dag, side og AI-tjeneste, uten IP-hash eller annen kobling til den besøkende. Slettes ikke automatisk i dag.</td></tr>
         <tr><td>Kontakt-klikk</td><td>Lagres med besøks-ID-en (som inneholder den saltede IP-hashen). Slettes ikke automatisk i dag.</td></tr>
-        <tr><td>Verifiseringskoder</td><td>Uverifiserte claims utløper etter 7 dager.</td></tr>
-        <tr><td>Magiske lenker</td><td>Utløper etter 15 minutter. Brukte lenker eldre enn 1 time slettes automatisk.</td></tr>
+        <tr><td>Krav om å overta en profil, og verifiseringskoder</td><td>Koden virker i 24 timer. Navnet, e-postadressen og telefonnummeret du oppga, slettes ikke automatisk i dag, heller ikke når kravet avslås eller utløper. Vi sletter på forespørsel.</td></tr>
+        <tr><td>Innloggingslenker</td><td>Utløper etter 15 minutter (selgersiden og godkjente eierkrav) eller 7 dager (eiersiden). Lenker som utløp for mer enn 1 time siden, slettes neste gang noen logger inn på selgersiden.</td></tr>
         <tr><td>Claim-token (innlogging)</td><td>Utløper etter 30 dager. Fornyes ved ny innlogging.</td></tr>
         <tr><td>Produsentprofil</td><td>Så lenge profilen er relevant for katalogen. Profiler for nedlagte eller feilregistrerte virksomheter skjules, men blir liggende i databasen. Ber du oss fjerne profilen, sletter vi den; oversatte utgaver av profilteksten slettes sammen med den.</td></tr>
-        <tr><td>Opplastede bilder</td><td>Lagres til de slettes manuelt.</td></tr>
+        <tr><td>API-nøkler</td><td>Navnet og e-postadressen du eventuelt oppga, slettes ikke automatisk i dag. Du kan slette dem selv med <code>POST /api/keys/erase</code>, eller be oss om det. Hashen av nøkkelen og tellingen av kall blir liggende.</td></tr>
         <tr><td>MCP/A2A-verktøykall-logg</td><td>Slettes automatisk etter 60 dager, i samme daglige kjøring som sidebesøk og søk. Fra denne loggen beholdes bare antall søk per dag, uke og måned per kanal (MCP eller A2A), uten klient-streng, IP-hash eller annen kobling til den som kalte.</td></tr>
-        <tr><td>Handlekurv (uten kontaktinfo ennå)</td><td>Gyldig i 7 dager, deretter avvist ved bruk.</td></tr>
-        <tr><td>Kjøperkontaktinfo (navn/e-post/telefon/merknad)</td><td>Slettes automatisk 30 dager etter bestillingen er endelig avgjort (levert/avvist/kansellert), eller 30 dager etter innsending hvis ingen bestilling ble opprettet.</td></tr>
+        <tr><td>Handlekurv (uten kontaktinfo ennå)</td><td>Gyldig i 7 dager, deretter avvist ved bruk. Innholdet i kurver og bestillinger (produkter, produsenter, hentetid og status) slettes ikke automatisk i dag.</td></tr>
+        <tr><td>Kjøperkontaktinfo (navn/e-post/telefon/merknad)</td><td>${buyerSweep ? "Slettes automatisk 30 dager etter bestillingen er endelig avgjort (levert/avvist/kansellert), eller 30 dager etter innsending hvis ingen bestilling ble opprettet. Har vi sendt deg e-post om bestillingen, kan adressen din fortsatt ligge i utsendingsloggen vår, som ikke slettes automatisk i dag." : "Slettes ikke automatisk i dag. Vi sletter på forespørsel."}</td></tr>
         <tr><td>Sikkerhetskopier av databasen</td><td>Daglige kopier hos Tigris beholdes i 7 dager, og én kopi per uke i 4 uker til. Før større endringer tar vi i tillegg av og til en manuell kopi på serveren; de ti nyeste beholdes, og ingen kopi lever lenger enn 30 dager. En slettet opplysning kan derfor ligge i en sikkerhetskopi en stund etter at den er slettet.</td></tr>
-        <tr><td>E-postkorrespondanse og utsendingslogg</td><td>Ingen automatisk sletting i dag. Vi sletter på forespørsel.</td></tr>
+        <tr><td>E-postkorrespondanse, meldinger i kontaktskjemaet og utsendingslogg</td><td>Ingen automatisk sletting i dag. Vi sletter på forespørsel.</td></tr>
+        <tr><td>Tips om produsenter og forespørsler om å lage en profil</td><td>E-postadressen din slettes fra forespørselen når den er ferdig behandlet. Navnet, stedet og lenken eller telefonnummeret blir liggende og slettes ikke automatisk i dag. Vi sletter på forespørsel.</td></tr>
         <tr><td>Sperreliste</td><td>Så lenge tjenesten finnes, slik at en fjernet profil ikke opprettes på nytt.</td></tr>
       </tbody>
     </table>
@@ -3763,6 +4525,8 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li><strong>Be om innsyn</strong> \u2014 vi kan fortelle deg hva vi har lagret om deg</li>
       <li><strong>Rette feil</strong> \u2014 selgere kan oppdatere profilen sin direkte via dashboardet, og alle andre kan kontakte oss</li>
       <li><strong>Slette data</strong> \u2014 kontakt oss, eller svar «fjern» på en e-post fra oss, for å få fjernet profilen. Si fra hvis du også vil ha slettet e-postkorrespondansen med oss</li>
+      <li><strong>Begrense bruken</strong> \u2014 du kan be oss om å begrense bruken av opplysninger om deg, for eksempel mens vi sjekker om de er riktige</li>
+      <li><strong>Få med deg opplysningene (dataportabilitet)</strong> \u2014 opplysninger du selv har gitt oss med samtykke eller for en avtale, kan du få utlevert i et maskinlesbart format</li>
       <li><strong>Protestere</strong> \u2014 du kan når som helst protestere mot at vi viser en profil om deg eller virksomheten din, eller mot at vi sender deg e-post om den. Da fjerner vi profilen eller slutter å sende e-post</li>
       <li><strong>Trekke tilbake samtykke</strong> \u2014 for opplysninger du selv har lagt inn eller samtykket til, kan du når som helst trekke samtykket tilbake</li>
       <li><strong>Klage</strong> \u2014 du kan klage til Datatilsynet (datatilsynet.no) hvis du mener vi bryter reglene</li>
@@ -3783,7 +4547,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <h2>Endringer i denne policyen</h2>
     <p>Hvis vi endrer hvordan vi behandler data, oppdaterer vi denne siden. Vi har ingen nyhetsbrev eller popup-varsler \u2014 sjekk denne siden hvis du lurer.</p>
 
-    <p class="pv-updated">Sist oppdatert: 8. november 2026</p>
+    <p class="pv-updated">Sist oppdatert: 26. desember 2026</p>
   </section>`;
 
   res.send(shell(
@@ -3835,27 +4599,79 @@ router.get(BETALING_PATH, (req: Request, res: Response, next: any) => {
 // below; not in the sitemap; the header «For produsenter» keeps pointing at
 // /selger). Content and the facts it must
 // stay true to live in rfb-for-produsenter.ts.
-router.get(FOR_PRODUSENTER_PATH, (req: Request, res: Response) => {
-  const lang = req.lang;
-  // Flag off: the site's own 404 page (noindex, self-canonical), not
-  // Express's raw «Cannot GET» (dev-request 2026-11-06-faq-fra-forsiden-
-  // begge-plattformer, AC3). Nothing about the page is revealed.
-  if (!isForProdusenterPageEnabled()) {
-    const en = lang === "en";
-    return res.status(404).send(shell(
-      en ? "Page not found" : "Fant ikke siden",
-      en ? "The page does not exist." : "Siden finnes ikke.",
-      `<div class="sec" style="text-align:center;padding:80px 24px;">
+/**
+ * The site's own 404 page (noindex, self-canonical) for a page whose flag is
+ * off, not Express's raw «Cannot GET» (dev-request 2026-11-06-faq-fra-
+ * forsiden-begge-plattformer, AC3). Nothing about the page is revealed.
+ */
+function sendFlagOffNotFound(res: Response, lang: Lang, path: string): void {
+  const en = lang === "en";
+  res.status(404).send(shell(
+    en ? "Page not found" : "Fant ikke siden",
+    en ? "The page does not exist." : "Siden finnes ikke.",
+    `<div class="sec" style="text-align:center;padding:80px 24px;">
           <h1 style="font-size:1.8rem;margin-bottom:12px;">${en ? "Page not found" : "Fant ikke siden"}</h1>
           <p style="color:var(--g500);"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.back_home"))}</a></p>
         </div>`,
-      { robots: "noindex, follow", lang, canonical: `${BASE_URL}${localizedPath(FOR_PRODUSENTER_PATH, lang)}` },
-    ));
-  }
+    { robots: "noindex, follow", lang, canonical: `${BASE_URL}${localizedPath(path, lang)}`, side: { kind: "tomt" } },
+  ));
+}
+
+/** Addresses that programs ask for: they keep the short answer they have always had. */
+const NOT_A_PAGE = /^\/(?:(?:api|a2a|mcp|admin|auth|platform|kart3d|health)(?:\/|$)|\.)|\.(?!html?$)[a-z0-9]{1,8}$/i;
+
+/**
+ * After every route: an address that is nothing at all, like /mat/ost/voss, gets the site's own 404 page when somebody
+ * reads it in a browser. index.ts mounts it last. Programs, and everything but a GET, go on to Express's own answer.
+ */
+export function siteNotFound(req: Request, res: Response, next: any): void {
+  if (req.method !== "GET" || !String(req.headers.accept ?? "").includes("text/html") || NOT_A_PAGE.test(req.path)) return next();
+  // The address is the visitor's own text, and shell() writes it into <link href>: URL() encodes quotes and brackets.
+  let path = "/";
+  try { path = new URL(BASE_URL + req.path).pathname; } catch { return next(); }
+  sendFlagOffNotFound(res, req.lang ?? "no", path);
+}
+
+router.get(FOR_PRODUSENTER_PATH, async (req: Request, res: Response) => {
+  const lang = req.lang;
+  // Flag off: the site's own 404 page, see sendFlagOffNotFound().
+  if (!isForProdusenterPageEnabled()) return sendFlagOffNotFound(res, lang, FOR_PRODUSENTER_PATH);
   const canonical = `${BASE_URL}${localizedPath(FOR_PRODUSENTER_PATH, lang)}`;
-  const page = renderForProdusenterPage(lang, canonical);
-  res.send(shell(page.title, page.description, page.content,
-    { canonical, jsonLd: page.jsonLd, extraCss: forProdusenterPageCss(), lang, pathForAlternate: FOR_PRODUSENTER_PATH }));
+  // «Produsentløftet» T6: the count under the buttons is the front page's own
+  // «Med i AI-søk» number (same snapshot, same period label). Read only while
+  // the flag is on; a failed read leaves the line out.
+  let loftetStats: { count: number; countText: string; period: string } | undefined;
+  if (isProdusentloftetEnabled()) {
+    try {
+      const year = getTrafficStats("rfb").year;
+      if (year) {
+        const cell = trafficYearCell(year, "aiDeliveries", trafficYearLangOf(lang), lang === "en" ? "en-US" : "nb-NO");
+        loftetStats = { count: year.aiDeliveries.value, countText: cell.value, period: cell.period };
+      }
+    } catch { /* the line is left out */ }
+  }
+  // The new top (dev-request 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S3), Norwegian only. It says what
+  // «Produsentløftet» promises, so it goes away together with it.
+  // While it is open to a share of the visitors, services/rfb-andel.ts says who gets it.
+  if (lang === "no" && isPartlyOpen(RFB_FOR_PRODUSENTER_V2_FLAG)) res.set("Cache-Control", "private");
+  const send = (v2?: NonNullable<Parameters<typeof renderForProdusenterPage>[3]>["v2"]): void => {
+    const page = renderForProdusenterPage(lang, canonical, undefined, { loftetStats, v2 });
+    res.send(shell(page.title, page.description, page.content, {
+      canonical, jsonLd: page.jsonLd, extraCss: forProdusenterPageCss() + (v2 ? forProdusenterV2Css() : ""), lang, pathForAlternate: FOR_PRODUSENTER_PATH,
+      ...(v2 ? { preloads: nyeForsiderPreloads(), navLoginHref: SELGER_LOGIN_HREF } : {}),
+    }));
+  };
+  if (lang === "no" && isProdusentloftetEnabled() && getsNewPage(req, RFB_FOR_PRODUSENTER_V2_FLAG)) {
+    try {
+      send({ aiSjekk: isRfbAiSjekkEnabled(), profileRequests: isRfbProfileRequestsEnabled(), conversation: await conversationOfTheDay(), contactHref: localizedPath("/kontakt", lang) });
+      return;
+    } catch (err) {
+      // As on the front page: the page as it was is shown instead.
+      if (res.headersSent) throw err;
+      console.error("[for-produsenter] the new top failed, showing the page without it:", err);
+    }
+  }
+  send();
 });
 
 router.get(KJOPSVILKAR_PATH, (req: Request, res: Response) => {
@@ -3865,6 +4681,23 @@ router.get(KJOPSVILKAR_PATH, (req: Request, res: Response) => {
     t(lang, "terms_of_purchase.description"),
     renderKjopsvilkarContent(lang),
     { canonical: `${BASE_URL}${localizedPath(KJOPSVILKAR_PATH, lang)}`, extraCss: PERSONVERN_CSS, lang, pathForAlternate: KJOPSVILKAR_PATH }
+  ));
+});
+
+// GET /slik-rangerer-vi (+ /en/slik-rangerer-vi) — «Slik rangerer vi» (A2A
+// dev-request 2026-12-15-produsentloftet-p1-loftet-og-tekstene, P1-2). Behind
+// PRODUSENTLOFTET_ENABLED (default off => the site's 404 page; not in the
+// sitemap or the footer). Content and the facts it must stay true to live in
+// slik-rangerer-vi.ts. Registered above router.get("/:city").
+router.get(SLIK_RANGERER_VI_PATH, (req: Request, res: Response) => {
+  const lang = req.lang;
+  if (!isProdusentloftetEnabled()) return sendFlagOffNotFound(res, lang, SLIK_RANGERER_VI_PATH);
+  const meta = slikRangererViMeta("rfb", lang);
+  res.send(shell(
+    meta.title,
+    meta.description,
+    renderSlikRangererViRfb(lang),
+    { canonical: `${BASE_URL}${localizedPath(SLIK_RANGERER_VI_PATH, lang)}`, extraCss: PERSONVERN_CSS, lang, pathForAlternate: SLIK_RANGERER_VI_PATH }
   ));
 });
 
@@ -4049,10 +4882,11 @@ const CITY_CSS = `
 // lokale produsenter registrert i Vestland-området" as fact.
 //
 // A slug that names a current fylke now renders a fylke page: the producers
-// whose own place lies in that fylke. A place resolves through the SSB kommune
-// table (resolveFylke2024) and the curated town table (cityToFylke). When the
-// two disagree (Bø, Os: the same name in two fylker) or neither knows the
-// name, the producer is not placed; it is never guessed. A city value that is
+// whose own place lies in that fylke. The rule is producerPlaceFylke()
+// (services/producer-fylke.ts): the SSB kommune table, the curated town table
+// and Posten's register. When they disagree (Bø, Os: the same name in two
+// fylker) or none knows the name, the producer is not placed; it is never
+// guessed. A city value that is
 // itself a fylke name says nothing about where in the fylke the producer is
 // (and was wrong for Aarvik), so it places no one. Oslo is both a fylke and a
 // city and keeps its city page.
@@ -4072,64 +4906,14 @@ const CITY_CSS = `
 // placeSlugsForCity() is the one predicate for the route and the sitemap, so
 // the sitemap lists exactly the place pages that have producers.
 
+export { producerPlaceFylke };
+
 // The 2020-2023 merged names (Viken, Vestfold og Telemark, Troms og Finnmark)
 // are no longer fylker. EQUIVALENCE_CLASSES lists each merged name first.
 const LEGACY_MERGED_FYLKER: ReadonlySet<string> = new Set(EQUIVALENCE_CLASSES.map((cls) => cls[0]));
 
-interface PlaceByName {
-  fylke: string | null;
-  kommuneBounds: Bounds | undefined;
-}
-
-/** A producer's coordinate as the registry carries it (`agent.location`). */
-type PlaceCoord = { lat?: number | null; lng?: number | null } | null | undefined;
-
-// The caches are keyed by `agents.city` values or fylke names, bounded sets,
-// and the lookup tables behind them are static. The coordinate check is not
-// cached; it is a few comparisons.
-const placeByNameCache = new Map<string, PlaceByName>();
 const ownPlaceSlugCache = new Map<string, string | null>();
 const fylkePageSlugCache = new Map<string, string | null>();
-
-/**
- * What a `city` value says by itself: the fylke the two lookup tables give
- * it (null when they disagree or neither knows it), and the kommune's box
- * when the name is also a place in another fylke (fylke-bounds.ts). A
- * trailing " kommune" is not part of the name ("Lier kommune" -> "Lier").
- */
-function placeByName(city: string): PlaceByName {
-  const cached = placeByNameCache.get(city);
-  if (cached) return cached;
-  const name = city.trim().replace(/\s+kommune$/i, "");
-  let fylke: string | null = null;
-  if (name) {
-    const kommune = resolveFylke2024({ kommune: name });
-    const fromKommune = "fylke" in kommune ? kommune.fylke : null;
-    const fromTown = cityToFylke(name);
-    fylke = fromKommune && fromTown && fromKommune !== fromTown ? null : (fromKommune ?? fromTown);
-  }
-  const place = { fylke, kommuneBounds: name ? sharedKommuneNameBounds(name) : undefined };
-  placeByNameCache.set(city, place);
-  return place;
-}
-
-/**
- * The fylke a producer lies in, from its `city` value and its own coordinate,
- * or null when it cannot be placed without guessing: an unknown name, a name
- * the two tables put in different fylker, a fylke name rather than a place, a
- * coordinate outside the fylke's box, or a name that is also a place in
- * another fylke (fylke-bounds.ts) without a coordinate in that kommune's box.
- * Without a plausible coordinate the name decides.
- */
-export function producerPlaceFylke(city: string | null | undefined, coord?: PlaceCoord): string | null {
-  const { fylke, kommuneBounds } = placeByName(typeof city === "string" ? city : "");
-  if (!fylke) return null;
-  const lat = coord?.lat;
-  const lng = coord?.lng;
-  const located = isPlausibleNorwayCoord(lat, lng);
-  if (kommuneBounds) return located && inBounds(kommuneBounds, lat as number, lng as number) ? fylke : null;
-  return !located || inBounds(FYLKE_BOUNDS[fylke], lat as number, lng as number) ? fylke : null;
-}
 
 /**
  * The current fylke a place slug names ("vestland" -> "Vestland",
@@ -4274,22 +5058,39 @@ router.get("/kategori", (req: Request, res: Response) => {
       })),
     };
 
-    const content = `
+    const links = lang === "no"
+      ? pageLinks((i) => linkBlock("Varer", nationalLinks(i)) + linkBlock("Fylker", fylkePlaces(i.places).map(placeLink)))
+      : "";
+    const newLook = isRfbListerV2Enabled() && lang === "no";
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome()],
+      here: "Salgskanaler",
+      headingHtml: escapeHtml(h1),
+      lines: [escapeHtml(lede)],
+      rows: [],
+      beforeHtml: `<ul class="li2-kanaler">${ordered.map((slug) => {
+        const n = counts[slug] || 0;
+        return `<li><a href="${localizedPath("/kategori/" + slug, lang)}"><b>${escapeHtml(SALGSKANAL_CATEGORY_NAMES[slug])}</b> <span>${escapeHtml(SALGSKANAL_DISPLAY[slug].introNo)}</span> <small>${n} produsent${n === 1 ? "" : "er"}</small></a></li>`;
+      }).join("")}</ul>`,
+      afterHtml: links,
+    }) : `
     <section class="sk-hero">
       <div class="container">
         <h1>${escapeHtml(h1)}</h1>
         <p>${escapeHtml(lede)}</p>
       </div>
     </section>
-    <div class="sk-index-grid">${cards}</div>`;
+    <div class="sk-index-grid">${cards}</div>${links}`;
 
     void byCategory; // members not needed on the index page
     res.send(shell(title, desc, content, {
       canonical: BASE_URL + localizedPath("/kategori", lang),
       jsonLd,
-      extraCss: SALGSKANAL_CSS,
+      extraCss: (newLook ? rfbListerV2Css() : SALGSKANAL_CSS) + (links ? pageLinksCss(newLook) : ""),
       lang,
       pathForAlternate: "/kategori",
+      ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
     }));
   } catch (err) {
     console.error("SEO /kategori error:", err);
@@ -4320,6 +5121,7 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
         // escaping (seo.ts's own `canonicalUrl` usage) — round-1 independent review
         // (fresh context) caught a reflected-XSS sink here before this shipped.
         canonical: BASE_URL + localizedPath("/kategori/" + encodeURIComponent(slug), lang),
+        side: { kind: "tomt" },
       },
     ));
   }
@@ -4337,14 +5139,17 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
       : `${n} produsent${n === 1 ? "" : "er"}`;
 
     applyPublishedTranslations(members, lang);
-    const cards = members.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const newLook = isRfbListerV2Enabled() && lang === "no";
+    const cards = newLook ? "" : members.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const emptyText = lang === "en"
+      ? "No producers listed here yet — this page fills in automatically as producers mention this channel in their profile."
+      : "Ingen produsenter her ennå — siden fylles automatisk etter hvert som produsenter nevner denne kanalen i profilen sin.";
     const body = members.length > 0
       ? `<div class="sk-grid">${cards}</div>`
-      : `<div class="sk-empty"><p>${lang === "en"
-          ? "No producers listed here yet — this page fills in automatically as producers mention this channel in their profile."
-          : "Ingen produsenter her ennå — siden fylles automatisk etter hvert som produsenter nevner denne kanalen i profilen sin."}</p></div>`;
+      : `<div class="sk-empty"><p>${emptyText}</p></div>`;
 
-    const title = `${name} — ${countLabel} | ${getConfig().display_name}`;
+    // «gårdsutsalg» is searched for as often as «gårdsbutikk», and is the same page.
+    const title = lang === "no" && slug === "gardsbutikk" ? `Gårdsutsalg og gårdsbutikker i Norge — ${countLabel}` : `${name} — ${countLabel} | ${getConfig().display_name}`;
     const metaDesc = `${intro} ${countLabel}.`;
 
     const jsonLd = {
@@ -4366,7 +5171,16 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
     };
 
     const crumbLabel = lang === "en" ? "Sales channels" : "Salgskanaler";
-    const content = `
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome(), { name: crumbLabel, href: localizedPath("/kategori", lang) }],
+      here: name,
+      headingHtml: escapeHtml(name),
+      lines: [escapeHtml(intro), escapeHtml(countLabel)],
+      rows: members.map(listRow),
+      emptyHtml: `<p>${emptyText}</p>`,
+      wholeArea: true,
+    }) : `
     <div class="sk-crumbs"><a href="${localizedPath("/kategori", lang)}">${escapeHtml(crumbLabel)}</a> › ${escapeHtml(name)}</div>
     <section class="sk-hero">
       <div class="container">
@@ -4393,9 +5207,10 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
     res.send(shell(title, metaDesc, content, {
       canonical: BASE_URL + localizedPath("/kategori/" + slug, lang),
       jsonLd: [jsonLd, breadcrumbJsonLd],
-      extraCss: SALGSKANAL_CSS,
+      extraCss: newLook ? rfbListerV2Css() : SALGSKANAL_CSS,
       lang,
       pathForAlternate: "/kategori/" + slug,
+      ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
     }));
   } catch (err) {
     console.error("SEO /kategori/:slug error:", err);
@@ -4459,16 +5274,156 @@ function matLandingGatedCombos(opts: {
     placeSlugsOf: (a: any) => placeSlugsForCity(a.city || a.location?.city || "", a.location),
     only: opts.only,
   });
-  const candidateIds = new Set<string>();
-  for (const c of combos.values()) for (const a of c.producers) candidateIds.add(a.id);
-  const known = (opts.knowledgeIds ?? matLandingKnowledgeIds)([...candidateIds]);
+  const candidates = new Set<any>();
+  for (const c of combos.values()) for (const a of c.producers) candidates.add(a);
+  const listable = matLandingListable([...candidates], opts.knowledgeIds);
   const out: MatLandingCombo<any>[] = [];
   for (const c of combos.values()) {
-    const producers = c.producers.filter((a: any) => known.has(a.id) || !!(a.claimed_by_user_id ?? a.claimed_by));
+    const producers = c.producers.filter((a: any) => listable.has(a.id));
     if (isMatLandingComboIndexable(producers.length)) out.push({ ...c, producers });
   }
   return out.sort((x, y) => matLandingPath(x.category.slug, x.placeSlug).localeCompare(matLandingPath(y.category.slug, y.placeSlug)));
 }
+
+/** The ids among `agents` with a producer page in the sitemap: a knowledge row or a claim (WO-17). */
+function matLandingListable(agents: readonly any[], knowledgeIds = matLandingKnowledgeIds): Set<string> {
+  const known = knowledgeIds(agents.map((a) => a.id));
+  return new Set(agents.filter((a) => known.has(a.id) || !!(a.claimed_by_user_id ?? a.claimed_by)).map((a) => a.id));
+}
+
+/**
+ * The gate for /mat/<kategori>, the same goods in the whole country: the same producers and the
+ * same threshold as the place pages, in the order of every list without a search
+ * (getActiveAgents(), described on «Slik rangerer vi»).
+ */
+function matNationalGated(opts: {
+  only?: string;
+  knowledgeIds?: (ids: readonly string[]) => Set<string>;
+} = {}): Array<{ category: MatCategory; producers: any[] }> {
+  const byCategory = new Map<MatCategory, any[]>();
+  for (const a of matLandingBaseAgents()) {
+    for (const cat of matCategoriesOf(a.categories)) {
+      if (opts.only && cat.slug !== opts.only) continue;
+      if (!byCategory.has(cat)) byCategory.set(cat, []);
+      byCategory.get(cat)!.push(a);
+    }
+  }
+  const listable = matLandingListable([...new Set([...byCategory.values()].flat())], opts.knowledgeIds);
+  return MAT_CATEGORIES.map((category) => ({
+    category,
+    producers: (byCategory.get(category) ?? []).filter((a) => listable.has(a.id)),
+  })).filter((c) => isMatLandingComboIndexable(c.producers.length));
+}
+
+// ─── Links between the place pages and the /mat pages ───────────────────────
+// A2A dev-request 2026-12-24-rfb-internlenker-og-landssider-per-vare. Which
+// pages to link to is decided in services/rfb-place-links.ts; here are the
+// producers behind it, and the blocks. Norwegian pages only, as the /mat pages.
+
+interface PlaceLinkIndex {
+  places: Map<string, PlaceEntry>;
+  goods: GoodsAtPlace[];
+  national: Array<{ category: MatCategory; producers: number }>;
+}
+
+/** One index for all pages, rebuilt at most this often: a new page is linked to within that time. */
+const PLACE_LINK_INDEX_TTL_MS = 10 * 60 * 1000;
+let placeLinkIndexCache: { db: unknown; at: number; index: PlaceLinkIndex } | null = null;
+
+export function __resetPlaceLinkIndexForTesting(): void {
+  placeLinkIndexCache = null;
+}
+
+function placeLinkIndex(): PlaceLinkIndex {
+  const db = getDb();
+  if (placeLinkIndexCache && placeLinkIndexCache.db === db && Date.now() - placeLinkIndexCache.at < PLACE_LINK_INDEX_TTL_MS) {
+    return placeLinkIndexCache.index;
+  }
+  const city = (a: any): string => a.city || a.location?.city || "";
+  const mat = isRfbMatLandingEnabled();
+  const index: PlaceLinkIndex = {
+    places: buildPlaceEntries(marketplaceRegistry.getActiveAgents() as any[], {
+      city,
+      coord: (a) => a.location,
+      slugsOf: (a) => placeSlugsForCity(city(a), a.location),
+      fylkeOf: fylkeForPlaceSlug,
+    }),
+    goods: mat ? matLandingGatedCombos().map((c) => ({ category: c.category, placeSlug: c.placeSlug, producers: c.producers.length })) : [],
+    national: mat ? matNationalGated().map((c) => ({ category: c.category, producers: c.producers.length })) : [],
+  };
+  placeLinkIndexCache = { db, at: Date.now(), index };
+  return index;
+}
+
+interface PageLink { href: string; text: string; producers: number }
+
+const placeLink = (p: PlaceEntry): PageLink => ({ href: `/${p.slug}`, text: p.name, producers: p.producers });
+
+function linkBlock(headingHtml: string, links: readonly PageLink[]): string {
+  if (links.length === 0) return "";
+  return `<section class="rl"><h2>${headingHtml}</h2><ul>${links
+    .map((l) => `<li><a href="${escapeHtml(l.href)}">${escapeHtml(l.text)} <small>${l.producers}</small></a></li>`)
+    .join("")}</ul></section>`;
+}
+
+/** A page without its links is better than no page: a failed index prints nothing. */
+function pageLinks(build: (i: PlaceLinkIndex) => string): string {
+  if (!isRfbPlaceLinksEnabled()) return "";
+  try {
+    return build(placeLinkIndex());
+  } catch (e) {
+    console.error("[seo links] failed:", e);
+    return "";
+  }
+}
+
+const goodsAt = (i: PlaceLinkIndex, placeSlug: string, notCategory?: string): PageLink[] =>
+  i.goods
+    .filter((g) => g.placeSlug === placeSlug && g.category.slug !== notCategory)
+    .map((g) => ({ href: matLandingPath(g.category.slug, placeSlug), text: g.category.label, producers: g.producers }));
+
+/** /<sted>: the goods found there, and the places in the fylke or around the place. */
+function placePageLinks(placeSlug: string, placeName: string): string {
+  return pageLinks((i) => {
+    const here = `<span translate="no">${escapeHtml(placeName)}</span>`;
+    const place = i.places.get(placeSlug);
+    const parent = place?.parent ? i.places.get(place.parent) : undefined;
+    const around = place?.fylke
+      ? linkBlock(`Steder i ${here}`, placesInFylke(i.places, placeSlug).map(placeLink))
+      : linkBlock("Steder i nærheten", [...(parent ? [parent] : []), ...nearbyPlaces(i.places, placeSlug)].map(placeLink));
+    return linkBlock(`Varer i ${here}`, goodsAt(i, placeSlug)) + around;
+  });
+}
+
+/** /mat/<vare>/<sted>: other goods there, and the same goods elsewhere. */
+function goodsPageLinks(category: MatCategory, placeSlug: string, placeName: string): string {
+  return pageLinks((i) => {
+    const at = (p: PlaceEntry): PageLink => ({
+      href: matLandingPath(category.slug, p.slug),
+      text: p.name,
+      producers: i.goods.find((g) => g.category.slug === category.slug && g.placeSlug === p.slug)!.producers,
+    });
+    const national = i.national.find((c) => c.category.slug === category.slug);
+    return linkBlock(`Andre varer i <span translate="no">${escapeHtml(placeName)}</span>`, goodsAt(i, placeSlug, category.slug)) +
+      linkBlock(`${escapeHtml(category.label)} andre steder`, [
+        ...(national ? [{ href: matNationalPath(category.slug), text: "Hele Norge", producers: national.producers }] : []),
+        ...sameGoodsElsewhere(i.places, i.goods, category.slug, placeSlug).map(at),
+      ]);
+  });
+}
+
+const nationalLinks = (i: PlaceLinkIndex, notCategory?: string): PageLink[] =>
+  i.national
+    .filter((c) => c.category.slug !== notCategory)
+    .map((c) => ({ href: matNationalPath(c.category.slug), text: c.category.label, producers: c.producers }));
+
+/** The new list pages have a column for the text; on the older ones the block sets its own width. */
+const pageLinksCss = (inColumn: boolean): string => `${inColumn ? "" : `
+  .rl { max-width: 1100px; margin: 0 auto; padding: 0 24px 24px; }`}
+  .rl h2 { margin: 0 0 12px; } .rl ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr)); gap: 0 20px; margin: 0; padding: 0; list-style: none; }
+  .rl a { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 46px; border-top: 1px solid #d9d8c6; color: #2D5016; font-weight: 600; text-decoration: none; } .rl a:hover { text-decoration: underline; text-underline-offset: 4px; }
+  .rl small { font-size: 15px; font-weight: 500; color: #46553e; }
+`;
 
 /** Pickup/delivery channel counts for the listed producers (agent_salgskanal), one query; zeros on a failed read. */
 function matLandingChannels(ids: readonly string[]): MatLandingChannels {
@@ -4495,6 +5450,109 @@ const MAT_LANDING_CSS = `
   .mat-more { max-width: 1100px; margin: 0 auto; padding: 0 24px 24px; font-size: 0.95rem; }
   .mat-more a { color: var(--green-700); }
 `;
+
+// GET /mat/:kategori — the same goods in the whole country (A2A dev-request
+// 2026-12-24-rfb-internlenker-og-landssider-per-vare): the page over the place
+// pages, built from the same texts, with a link to each fylke that has them.
+router.get("/mat/:kategori", (req: Request, res: Response, next: any) => {
+  if (!isRfbMatLandingEnabled() || (req.lang || "no") !== "no") return next();
+  const lang: Lang = "no";
+  const rawCat = String(req.params.kategori || "");
+  const catSlug = rawCat.toLowerCase();
+  const category = matCategoryBySlug(catSlug);
+  if (!category) return next();
+  try {
+    const producers = matNationalGated({ only: catSlug })[0]?.producers;
+    if (!producers) return next();
+    const path = matNationalPath(catSlug);
+    if (rawCat !== catSlug) return res.redirect(301, path);
+
+    const n = producers.length;
+    const shown = producers.slice(0, MAT_NATIONAL_MAX_ROWS);
+    const producerNames = producers.map((a: any) => String(a.name || ""));
+    const channels = matLandingChannels(producers.map((a: any) => a.id));
+    const placeName = "Norge";
+    const url = BASE_URL + path;
+    const answerFirst = buildMatLandingAnswerFirst({ category, placeName, producerNames, channels }) ?? "";
+    const faqJsonLd = buildMatLandingFaqJsonLd({ category, placeName, url, producerNames, verifiedCount: producers.filter((a: any) => a.isVerified).length, channels });
+    const faqSectionHtml = rfbFaqSectionHtml(faqJsonLd, lang);
+    const heading = `${category.label} fra lokale produsenter i ${placeName}`;
+    let hasFylker = false;
+    const links = pageLinks((i) => {
+      const at = new Map(i.goods.filter((g) => g.category.slug === catSlug).map((g) => [g.placeSlug, g.producers]));
+      const fylker = fylkePlaces(i.places).filter((p) => at.has(p.slug));
+      hasFylker = fylker.length > 0;
+      return linkBlock(`${escapeHtml(category.label)} etter fylke`, fylker.map((p) => ({ href: matLandingPath(catSlug, p.slug), text: p.name, producers: at.get(p.slug)! }))) +
+        linkBlock("Andre varer", nationalLinks(i, catSlug));
+    });
+    const partLine = shown.length < n ? `Listen viser ${shown.length} av ${n}.${hasFylker ? " Velg fylke for å se flere." : ""}` : "";
+
+    const jsonLd: object[] = [
+      {
+        "@context": "https://schema.org",
+        "@type": "CollectionPage",
+        name: heading,
+        description: answerFirst,
+        url,
+        mainEntity: {
+          "@type": "ItemList",
+          numberOfItems: n,
+          itemListElement: shown.map((a: any, i: number) => ({
+            "@type": "ListItem",
+            position: i + 1,
+            url: BASE_URL + "/produsent/" + slugify(a.name),
+            name: a.name,
+          })),
+        },
+      },
+      buildBreadcrumbJsonLd([
+        { name: t(lang, "nav.home"), url: `${BASE_URL}/` },
+        { name: category.label, url },
+      ]),
+    ];
+    if (faqJsonLd) jsonLd.push(faqJsonLd);
+
+    const newLook = isRfbListerV2Enabled();
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome()],
+      here: category.label,
+      headingHtml: escapeHtml(heading),
+      lines: [escapeHtml(answerFirst), escapeHtml(partLine)],
+      rows: shown.map(listRow),
+      afterHtml: links,
+      faqHtml: faqSectionHtml,
+      food: category.key,
+    }) : `
+    <section class="city-hero">
+      <div class="container">
+        <div class="bc" style="padding:0 0 12px;"><a href="/">${escapeHtml(t(lang, "nav.home"))}</a><span>/</span>${escapeHtml(category.label)}</div>
+        <h1>${escapeHtml(heading)}</h1>
+        <p class="mat-answer">${escapeHtml(answerFirst)}</p>
+        ${partLine ? `<p>${escapeHtml(partLine)}</p>` : ""}
+      </div>
+    </section>
+    <section class="sec">
+      <div class="city-grid">${shown.map((a: any) => producerCard(a, undefined, lang)).join("")}</div>
+    </section>
+    ${links}${faqSectionHtml}`;
+
+    const metaDesc = `${n} lokale produsenter av ${category.noun} i ${placeName}: ${producerNames.slice(0, 3).join(", ")}${n > 3 ? " m.fl." : ""}. Kontakt produsentene direkte.`;
+    recordAiPageDelivery(req, res, "ai_page_list", shown.map((a: any) => a.id));
+    res.send(shell(`${category.label} i ${placeName} — ${n} lokale produsenter | ${getConfig().display_name}`, metaDesc, content, {
+      canonical: url,
+      jsonLd,
+      extraCss: (newLook ? rfbListerV2Css() : CITY_CSS + MAT_LANDING_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : "")) + (links ? pageLinksCss(newLook) : ""),
+      lang,
+      pathForAlternate: path,
+      noEnglish: true,
+      ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
+    }));
+  } catch (err) {
+    console.error(`SEO /mat/${catSlug} error:`, err);
+    res.status(500).send("Intern feil");
+  }
+});
 
 router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
   if (!isRfbMatLandingEnabled()) return next();
@@ -4563,8 +5621,21 @@ router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
     if (faqJsonLd) jsonLd.push(faqJsonLd);
 
     const placeHtml = `<span translate="no">${escapeHtml(placeName)}</span>`;
-    const cards = producers.map((a: any) => producerCard(a, undefined, lang)).join("");
-    const content = `
+    const links = goodsPageLinks(category, placeSlug, placeName);
+    const newLook = isRfbListerV2Enabled();
+    const cards = newLook ? "" : producers.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome(), { name: placeName, href: `/${placeSlug}` }],
+      here: category.label,
+      headingHtml: `${escapeHtml(category.label)} fra lokale produsenter i <em translate="no">${escapeHtml(placeName)}</em>`,
+      lines: [escapeHtml(answerFirst)],
+      rows: producers.map(listRow),
+      afterHtml: `<p class="li2-videre"><a href="/${placeSlug}">Alle lokale produsenter i ${placeHtml}</a></p>` + links,
+      faqHtml: faqSectionHtml,
+      wholeArea: true,
+      food: category.key,
+    }) : `
     <section class="city-hero">
       <div class="container">
         <div class="bc" style="padding:0 0 12px;"><a href="/">${escapeHtml(t(lang, "nav.home"))}</a><span>/</span><a href="/${placeSlug}">${escapeHtml(placeName)}</a><span>/</span>${escapeHtml(category.label)}</div>
@@ -4575,7 +5646,7 @@ router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
     <section class="sec">
       <div class="city-grid">${cards}</div>
     </section>
-    <div class="mat-more"><a href="/${placeSlug}">Alle lokale produsenter i ${placeHtml} →</a></div>${faqSectionHtml ? `\n    ${faqSectionHtml}` : ""}`;
+    <div class="mat-more"><a href="/${placeSlug}">Alle lokale produsenter i ${placeHtml} →</a></div>${links}${faqSectionHtml ? `\n    ${faqSectionHtml}` : ""}`;
 
     const shownNames = producerNames.slice(0, 3);
     const metaDesc = `${n} lokale produsenter av ${category.noun} i ${placeName}: ${shownNames.join(", ")}${n > shownNames.length ? " m.fl." : ""}. Kontakt produsentene direkte.`;
@@ -4585,10 +5656,11 @@ router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
     res.send(shell(title, metaDesc, content, {
       canonical: url,
       jsonLd,
-      extraCss: CITY_CSS + MAT_LANDING_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""),
+      extraCss: (newLook ? rfbListerV2Css() : CITY_CSS + MAT_LANDING_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : "")) + (links ? pageLinksCss(newLook) : ""),
       lang,
       pathForAlternate: path,
       noEnglish: true,
+      ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
     }));
   } catch (err) {
     console.error(`SEO /mat/${catSlug}/${placeSlug} error:`, err);
@@ -4625,12 +5697,14 @@ router.get("/verifisert-av-eier", (req: Request, res: Response) => {
       : "Produsenter der eieren selv har krevd og bekreftet profilen.";
 
     applyPublishedTranslations(members, lang);
-    const cards = members.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const newLook = isRfbListerV2Enabled() && lang === "no";
+    const cards = newLook ? "" : members.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const emptyText = lang === "en"
+      ? "No verified-by-owner producers yet — this page fills in automatically as producers claim and confirm their profile."
+      : "Ingen verifisert-av-eier-produsenter ennå — siden fylles automatisk etter hvert som produsenter krever og bekrefter profilen sin.";
     const body = members.length > 0
       ? `<div class="sk-grid">${cards}</div>`
-      : `<div class="sk-empty"><p>${lang === "en"
-          ? "No verified-by-owner producers yet — this page fills in automatically as producers claim and confirm their profile."
-          : "Ingen verifisert-av-eier-produsenter ennå — siden fylles automatisk etter hvert som produsenter krever og bekrefter profilen sin."}</p></div>`;
+      : `<div class="sk-empty"><p>${emptyText}</p></div>`;
 
     const title = `${h1} — ${countLabel} | ${getConfig().display_name}`;
     const metaDesc = `${lede} ${countLabel}.`;
@@ -4654,7 +5728,16 @@ router.get("/verifisert-av-eier", (req: Request, res: Response) => {
     };
 
     const crumbLabel = lang === "en" ? "Home" : "Forsiden";
-    const content = `
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome()],
+      here: h1,
+      headingHtml: escapeHtml(h1),
+      lines: [escapeHtml(lede), escapeHtml(countLabel)],
+      rows: members.map(listRow),
+      emptyHtml: `<p>${emptyText}</p>`,
+      wholeArea: true,
+    }) : `
     <div class="sk-crumbs"><a href="${localizedPath("/", lang)}">${escapeHtml(crumbLabel)}</a> › ${escapeHtml(h1)}</div>
     <section class="sk-hero">
       <div class="container">
@@ -4668,9 +5751,10 @@ router.get("/verifisert-av-eier", (req: Request, res: Response) => {
     res.send(shell(title, metaDesc, content, {
       canonical: BASE_URL + localizedPath("/verifisert-av-eier", lang),
       jsonLd,
-      extraCss: SALGSKANAL_CSS,
+      extraCss: newLook ? rfbListerV2Css() : SALGSKANAL_CSS,
       lang,
       pathForAlternate: "/verifisert-av-eier",
+      ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
     }));
   } catch (err) {
     console.error("SEO /verifisert-av-eier error:", err);
@@ -4738,6 +5822,8 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
       // /for-produsenter: registered above behind FOR_PRODUSENTER_PAGE_ENABLED;
       // reserved regardless of the flag so a city slug never shadows it.
       || citySlug === "for-produsenter"
+      // /slik-rangerer-vi: registered above behind PRODUSENTLOFTET_ENABLED.
+      || citySlug === "slik-rangerer-vi"
       || citySlug === "produsentvilkar"
       || citySlug === "betaling"
       || citySlug === "proveniens"
@@ -4780,7 +5866,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
         lang === "en" ? "No producers found" : "Fant ingen produsenter",
         lang === "en" ? "No producers found." : "Ingen produsenter funnet.",
         `<div class="sec" style="text-align:center;padding:80px 24px;">
-          <h1 style="font-size:1.8rem;margin-bottom:12px;">Fant ingen produsenter for \u201c${escapeHtml(citySlug)}\u201d</h1>
+          <h1 style="font-size:1.8rem;margin-bottom:12px;">${lang === "en" ? "No producers found for" : "Fant ingen produsenter for"} \u201c${escapeHtml(citySlug)}\u201d</h1>
           <p style="color:var(--g500);"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.back_home"))}</a></p>
         </div>`,
         {
@@ -4793,6 +5879,7 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
           // HTML-attribute escaping — round-1 independent review (fresh context) caught a
           // reflected-XSS sink here before this shipped.
           canonical: BASE_URL + localizedPath("/" + encodeURIComponent(citySlug), lang),
+          side: { kind: "tomt" },
         }
       ));
     }
@@ -4806,35 +5893,39 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
     // a page view by the analytics middleware.
 
     applyPublishedTranslations(cityAgents, lang);
-    const producerCards = cityAgents.map((a: any) => producerCard(a, undefined, lang)).join("");
+    const newLook = isRfbListerV2Enabled() && lang === "no";
+    const producerCards = newLook ? "" : cityAgents.map((a: any) => producerCard(a, undefined, lang)).join("");
 
     // City-specific context paragraph (SEO: gives Google unique content per city
     // instead of a template-only page). All values are computed from the live
     // registry so each city page gets a factually grounded, distinct lede.
-    const categoryCounts = new Map<string, number>();
-    let verifiedCount = 0;
-    for (const a of cityAgents) {
-      if ((a as any).isVerified) verifiedCount++;
-      const cats = (a as any).categories || [];
-      for (const c of cats) {
-        if (!c) continue;
-        const key = String(c).toLowerCase();
-        categoryCounts.set(key, (categoryCounts.get(key) || 0) + 1);
-      }
-    }
     const CATEGORY_LABELS_NO: Record<string, string> = {
       vegetables: "gr\u00f8nnsaker", fruit: "frukt", berries: "b\u00e6r",
       meat: "kj\u00f8tt", dairy: "meieri", cheese: "ost", eggs: "egg",
       honey: "honning", bakery: "bakeri", fish: "fisk", seafood: "sj\u00f8mat",
-      herbs: "urter", grains: "korn", flour: "mel", juice: "saft",
+      herbs: "urter", grain: "korn", grains: "korn", flour: "mel", juice: "saft",
       beer: "\u00f8l", wine: "vin", cider: "sider", coffee: "kaffe",
       preserves: "syltet\u00f8y", pickles: "syltede", beverages: "drikke",
       oil: "olje", mushrooms: "sopp", nuts: "n\u00f8tter",
     };
+    const goodsWords = new Set(Object.values(CATEGORY_LABELS_NO));
+    // Kinds of goods only: «market», «reko» and «farm-pickup» are ways to sell, and a word we have no label for says nothing here.
+    const goodsWord = (category: string): string => {
+      const k = matCategoryWord(category);
+      return own(CATEGORY_LABELS_NO, k) ?? (goodsWords.has(k) ? k : "");
+    };
+    const categoryCounts = new Map<string, number>();
+    let verifiedCount = 0;
+    for (const a of cityAgents) {
+      if ((a as any).isVerified) verifiedCount++;
+      // «meat» and «kjøtt» are the same kind, and one producer counts once for it.
+      const kinds = new Set<string>(((a as any).categories || []).filter(Boolean).map((c: unknown) => goodsWord(String(c))));
+      for (const word of kinds) if (word) categoryCounts.set(word, (categoryCounts.get(word) || 0) + 1);
+    }
     const topCategories = Array.from(categoryCounts.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 3)
-      .map(([k]) => CATEGORY_LABELS_NO[k] || k);
+      .map(([word]) => word);
     // Natural Norwegian list — "A, B og C" / "A og B" / "A" / ""
     let categoriesText = "";
     if (topCategories.length === 3) categoriesText = `${topCategories[0]}, ${topCategories[1]} og ${topCategories[2]}`;
@@ -4909,7 +6000,18 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
         ? `${cityAgents.length} lokale ${getConfig().domain_dictionary.entity_plural_long} i kommunene i ${placeHtml}.`
         : `${cityAgents.length} lokale ${getConfig().domain_dictionary.entity_plural_long} i ${placeHtml}-omr\u00e5det.`);
 
-    const content = `
+    const links = lang === "no" ? placePageLinks(citySlug, String(cityName)) : "";
+    const content = newLook ? renderRfbListeV2({
+      ...listPageWords(),
+      crumbs: [listHome()],
+      here: String(cityName),
+      headingHtml: `Lokal mat i <em translate="no">${escapeHtml(cityName)}</em>`,
+      lines: [countLine, escapeHtml(contextPara)],
+      rows: cityAgents.map(listRow),
+      afterHtml: links,
+      faqHtml: faqSectionHtml,
+      wholeArea: true,
+    }) : `
     <section class="city-hero">
       <div class="container">
         <div class="bc" style="padding:0 0 12px;"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.home"))}</a><span>/</span>${escapeHtml(cityName)}</div>
@@ -4920,14 +6022,14 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
     </section>
     <section class="sec">
       <div class="city-grid">${producerCards}</div>
-    </section>${faqSectionHtml ? `\n    ${faqSectionHtml}` : ""}`;
+    </section>${links}${faqSectionHtml ? `\n    ${faqSectionHtml}` : ""}`;
 
     recordAiPageDelivery(req, res, "ai_page_list", cityAgents.map((a: any) => a.id));
     res.send(shell(
-      t(lang, "city.title", { city: cityName }),
+      cityPageTitle(lang, cityName, cityAgents),
       t(lang, "city.description", { count: cityAgents.length, city: cityName }),
       content,
-      { canonical: cityCanonicalUrl, jsonLd: jsonLdItems, extraCss: CITY_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/" + citySlug }
+      { canonical: cityCanonicalUrl, jsonLd: jsonLdItems, extraCss: (newLook ? rfbListerV2Css() : CITY_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : "")) + (links ? pageLinksCss(newLook) : ""), lang, pathForAlternate: "/" + citySlug, ...(newLook ? { preloads: nyeForsiderPreloads() } : {}) }
     ));
   } catch (err) {
     console.error(`SEO /${citySlug} error:`, err);
@@ -5301,7 +6403,9 @@ export function renderRelatedSection(
     const slug = slugify(r.name);
     // Økologi S3c-2: the about preview (only when there is no description)
     // gets the owner-text read step (gate off = r.about unchanged).
-    let previewSource = r.description || publicOwnerAboutText(r.id, r.about) || "";
+    // readableProse: these rows are read straight from the tables, so HTML
+    // codes in the stored text are decoded here (escaped again below).
+    let previewSource = readableProse(publicOwnerAboutText(r.id, r.description) || publicOwnerAboutText(r.id, r.about)) || "";
     if (previewSource && isJunkDescription(previewSource)) {
       console.log(`[description-guard] suppressed junk description (related-producer preview) for ${r.id} (${r.name})`);
       previewSource = "";
@@ -5655,6 +6759,13 @@ export function buildBreadcrumbJsonLd(items: Array<{ name: string; url: string }
   };
 }
 
+/** Title of a place page: the words people search for. «gårdsutsalg» only where the name or text the page shows for a producer says it. */
+function cityPageTitle(lang: Lang, city: string, producers: readonly any[]): string {
+  if (lang !== "no") return t(lang, "city.title", { city });
+  const shop = producers.some((a) => saysOwnFarmShop(String(a.name || "")) || saysOwnFarmShop(cardDescription(a, "no")));
+  return `${shop ? "Lokalmat og gårdsutsalg" : "Lokalmat"} i ${city}${producers.length >= 3 ? ` — ${producers.length} produsenter` : ""}`;
+}
+
 // ─── dev-request 2026-07-19-en-produsentsider-engelsk-innhold ──────────────
 // /en/produsent/<slug> pages were reusing the NB <title> and meta-description
 // almost verbatim (Google flags them as thin duplicates of /produsent/<slug>).
@@ -5667,6 +6778,29 @@ export function buildBreadcrumbJsonLd(items: Array<{ name: string; url: string }
 // the dev-request spec.
 
 /**
+ * What a producer page shows that people search for next to the name, in the
+ * title's words: «åpningstider, adresse og varer». "" with fewer than two.
+ */
+export function titleFacts(has: { hours: boolean; address: boolean; products: boolean; phone: boolean }): string {
+  const words = [has.hours && "åpningstider", has.address && "adresse", has.products && "varer", has.phone && "telefon"].filter(Boolean).slice(0, 3) as string[];
+  return words.length < 2 ? "" : `${words.slice(0, -1).join(", ")} og ${words[words.length - 1]}`;
+}
+
+/** True when an address says where to go: a house number, not only the town and postcode or a PO box. */
+export function hasStreetAddress(address: unknown): boolean {
+  return typeof address === "string" && /\d/.test(address.replace(/\b(postboks|p\.?\s?b\.?)\s*\d+/gi, "").replace(/\b\d{4}(?=\s+\p{L}|\s*$)/gu, ""));
+}
+
+/**
+ * Half of the producer pages carry titleFacts() in the title, by their slug
+ * (A2A dev-request 2026-12-25-rfb-titler-etter-sok): the other half is what the
+ * clicks are compared with. A2A scripts/title-test-report.py splits the same way.
+ */
+export function inTitleTest(slug: string): boolean {
+  return createHash("sha256").update(slug).digest()[0] % 2 === 1;
+}
+
+/**
  * Producer-page <title>. NB output is unchanged. EN output gets a distinct
  * fallback suffix when cityName is empty, so an English page for a cityless
  * agent no longer renders a title byte-identical to the NB page's title.
@@ -5676,8 +6810,15 @@ export function buildProducerPageTitle(
   cityName: string,
   lang: Lang,
   updatedAtDate: Date | null,
-  now: Date = new Date()
+  now: Date = new Date(),
+  facts: string = ""
 ): string {
+  if (facts && lang === "no") {
+    const name = cityName ? nameForPlaceSentence(agentName, cityName) : agentName;
+    // «Bakeriet i Lom», not «Bakeriet i Lom i Lom».
+    const saysTown = !cityName || ` ${name.toLowerCase()}`.endsWith(` ${cityName.toLowerCase()}`);
+    return `${name}${saysTown ? "" : ` i ${cityName}`}: ${facts}`;
+  }
   let suffix: string;
   if (cityName) {
     suffix = t(lang, "producer.title_suffix", { city: cityName });
@@ -5694,8 +6835,21 @@ export function buildProducerPageTitle(
 }
 
 /**
- * Producer-page <meta name="description">. NB output is unchanged (still
- * built from the raw NB `safeDescription` via safeMetaDescription()). EN
+ * A producer's longer text as a page description: whole sentences up to about
+ * 200 characters, or the first sentence cut at a word when it alone is longer.
+ */
+export function aboutAsMetaDescription(about: string): string {
+  const text = about.replace(/\s+/g, " ").trim();
+  if (text.length <= 200) return text;
+  const head = text.slice(0, 200);
+  const end = Math.max(...[". ", "! ", "? "].map((m) => head.lastIndexOf(m)));
+  return end >= 60 ? head.slice(0, end + 1) : `${head.slice(0, head.lastIndexOf(" ")).replace(/[\s,;:–-]+$/, "")}…`;
+}
+
+/**
+ * Producer-page <meta name="description">. NB output is built from the raw NB
+ * `safeDescription` via safeMetaDescription(); the page passes the start of the
+ * longer text (aboutAsMetaDescription) for a profile without one. EN
  * output is built ENTIRELY from structured/templated fields — agentName,
  * cityName, primaryCategory, productCount — and never touches
  * safeDescription/rawDescription, so untranslated NB prose can never leak
@@ -6040,7 +7194,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             <p style="color:var(--g500);max-width:640px;margin:0 auto 28px;">${en ? "The producer has paused this profile for now." : "Produsenten har satt profilen på pause en periode."}</p>
             <a href="${localizedPath("/sok", lang)}" class="city-pill">${en ? "Find other producers →" : "Finn andre produsenter →"}</a>
           </div>`,
-          { lang, robots: "noindex", canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, pathForAlternate: `/produsent/${encodeURIComponent(slug)}` },
+          { lang, robots: "noindex", canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, pathForAlternate: `/produsent/${encodeURIComponent(slug)}`, side: { kind: "tomt", own: true } },
         ));
       }
     }
@@ -6148,6 +7302,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           // canonical URL. encodeURIComponent: same reflected-XSS sink as pathForAlternate
           // above.
           canonical: BASE_URL + localizedPath("/produsent/" + encodeURIComponent(slug), lang),
+          side: { kind: "tomt", perhaps: match.suggestions.map((a: any) => ({ id: String(a.id), href: localizedPath("/produsent/" + slugify(a.name), "no"), name: String(a.name || ""), place: String(a.city || a.location?.city || "") })) },
         }
       ));
     }
@@ -6233,16 +7388,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // lede, umbrella "about", LocalBusiness JSON-LD, <meta name="description">)
     // so a junk value never reaches any public output for this page.
     const rawDescription = agent.description || "";
-    // Økologi S3c (RFB_ORGANIC_CLAIM_GATE + RFB_ORGANIC_OWNER_GATE, both
-    // default off): an OWNER-written about (curated_fields.about.by "owner")
-    // of a producer without a valid Debio status (the badge's signal) loses
-    // every sentence with an organic claim before any about-derived output
-    // (body, JSON-LD, umbrella text) — and so does a published EN/SV
-    // translation of it. Nothing left = empty, so the existing fallbacks
-    // apply. Read-side only; the stored text is unchanged.
-    const ownerOrganicFilter = organicOwnerGateActive() && info?.agent.debioVerified !== true &&
-      ownerWroteAbout(agent.id);
-    const rawAbout = ownerOrganicFilter ? dropOrganicSentences(k.about || "") : (k.about || "");
+    // Økologi: agent.description (registry), k.about (getAgentInfo) and the
+    // published translations below already come without organic claims for a
+    // producer without a valid Debio status.
+    const rawAbout = k.about || "";
     // stripInternalNotes: an enrichment routine's own working note appended to
     // real producer prose ("… NB: nettside midlertidig utilgjengelig — kontakt
     // bør bekreftes av verifier.") must not reach a customer, but the prose in
@@ -6262,9 +7411,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       ? getPublishedProfileTranslations(getDb(), "rfb", "agent", agent.id, lang)
       : {};
     const displayDescription = (safeDescription && freeText(profileTranslations.description)) || safeDescription;
-    const aboutTranslation = freeText(ownerOrganicFilter && profileTranslations.about
-      ? dropOrganicSentences(profileTranslations.about)
-      : profileTranslations.about);
+    const aboutTranslation = freeText(profileTranslations.about);
     const displayAbout = (safeAbout && aboutTranslation) || safeAbout;
     const descriptionIsNb = lang !== "no" && !!safeDescription && !profileTranslations.description;
     const aboutIsNb = lang !== "no" && !!safeAbout && !aboutTranslation;
@@ -6427,7 +7574,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // optional venues list, member-producer grid. JSON-LD uses Organization
     // type with `member` (reverse direction of producer's `memberOf`).
     if (isUmbrella) {
-      const umbType = umbrellaRow.umbrella_type as string;
+      const umbType = shownUmbrellaType(umbrellaRow.umbrella_type);
       const umbTypeNo: Record<string, string> = {
         "market_network": "Marked-nettverk",
         "venue": "Salgsvenue",
@@ -6532,7 +7679,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       let bmEventsJsonLd: any[] = [];
       try {
         // Decide whether this umbrella participates in the BM tree.
-        const isVenue = umbrellaRow.umbrella_type === "venue";
+        const isVenue = umbType === "venue";
         const isLokallag = umbrellaRow.umbrella_type === "market_network" && !!umbrellaRow.parent_umbrella_id;
         const isNational = agent.name.toLowerCase() === "bondens marked norge";
 
@@ -6569,11 +7716,14 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             `).all(nowIso) as any[];
             const weekIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
             const monthIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+            // The same market days as the list above: none at a place that is not confirmed.
+            const countSql = `SELECT COUNT(*) AS c FROM bm_market_events e INNER JOIN agents a ON a.id = e.venue_agent_id
+              WHERE e.start_at >= ? AND e.start_at <= ? AND (a.umbrella_type != 'bm_venue' OR a.agent_review_status = 'confirmed')`;
             const countWeek = umbDb.prepare(
-              "SELECT COUNT(*) AS c FROM bm_market_events WHERE start_at >= ? AND start_at <= ?"
+              countSql
             ).get(nowIso, weekIso) as { c: number } | undefined;
             const countMonth = umbDb.prepare(
-              "SELECT COUNT(*) AS c FROM bm_market_events WHERE start_at >= ? AND start_at <= ?"
+              countSql
             ).get(nowIso, monthIso) as { c: number } | undefined;
             if ((countWeek?.c || 0) > 0 || (countMonth?.c || 0) > 0) {
               bmEventsCountHeader = `<div class="bm-events-counts">
@@ -6652,6 +7802,14 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
         }));
       }
 
+      const umbNoMembersHtml = `<div class="umb-empty">Ingen produsenter er ennå koblet til ${escapeHtml(agent.name)}. Hvis du er produsent og selger gjennom denne paraplyen, kan du opprette en tilknytning fra din profilside.</div>`;
+      const umbVenuesHtml = venuesList.length ? `
+        <div class="card">
+          <div class="card-head"><span>&#128205;</span><h3>Markedsplasser</h3></div>
+          <div class="card-body"><ul>${venuesList.slice(0, 50).map((v: any) =>
+            `<li>${escapeHtml(typeof v === "string" ? v : (v.name || ""))}${typeof v === "object" && v.city ? ` — ${escapeHtml(v.city)}` : ""}</li>`
+          ).join("")}</ul></div>
+        </div>` : "";
       const umbContent = `
     <div class="bc"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.home"))}</a><span>/</span>${escapeHtml(agent.name)}</div>
 
@@ -6674,17 +7832,11 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
         <div class="card">
           <div class="card-head"><span>&#128101;</span><h3>${escapeHtml(sectionLabel)}${umbrellaChildren.length ? ` (${umbrellaChildren.length})` : ""}</h3></div>
           <div class="card-body">
-            ${memberGridHtml ? `<div class="umb-member-grid">${memberGridHtml}</div>` : `<div class="umb-empty">Ingen produsenter er ennå koblet til ${escapeHtml(agent.name)}. Hvis du er produsent og selger gjennom denne paraplyen, kan du opprette en tilknytning fra din profilside.</div>`}
+            ${memberGridHtml ? `<div class="umb-member-grid">${memberGridHtml}</div>` : umbNoMembersHtml}
           </div>
         </div>` : ""}
 
-        ${venuesList.length ? `
-        <div class="card">
-          <div class="card-head"><span>&#128205;</span><h3>Markedsplasser</h3></div>
-          <div class="card-body"><ul>${venuesList.slice(0, 50).map((v: any) =>
-            `<li>${escapeHtml(typeof v === "string" ? v : (v.name || ""))}${typeof v === "object" && v.city ? ` — ${escapeHtml(v.city)}` : ""}</li>`
-          ).join("")}</ul></div>
-        </div>` : ""}
+        ${umbVenuesHtml}
       </div>
     </div>`;
 
@@ -6696,13 +7848,27 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       // so a noindex umbrella is never listed there. null (query failed) =
       // fail-open, indexable as before.
       const umbIsEmpty = umbrellaHasContent(umbDb, agent.id) === false;
+      const newLook = isRfbSiderV2Enabled() && lang === "no";
+      const umbPage = newLook ? renderNettverkV2({
+        words: sideWords(), kind: umbTypeBadge, heading: String(agent.name || ""), lede: aboutText || "Beskrivelse av denne paraplyen blir lagt til snart.",
+        ...(umbParentJsonLd ? { parent: { name: umbParentJsonLd.name, href: localizedPath("/produsent/" + umbParentJsonLd.slug, lang) } } : {}),
+        beforeHtml: umbContactHtml + bmEventsHtml,
+        listHeading: sectionLabel ? `${sectionLabel}${umbrellaChildren.length ? ` (${umbrellaChildren.length})` : ""}` : undefined,
+        rows: umbrellaChildren.map((m) => ({
+          id: String(m.producer_id), href: localizedPath("/produsent/" + m.producer_slug, lang), name: m.producer_name, about: "", kinds: [], verified: false,
+          placeHtml: [escapeHtml(m.city || ""), m.umbrella_type && m.member_count ? `${m.member_count} ${m.umbrella_type === "venue" ? "produsenter" : "markedsplasser"}` : ""].filter(Boolean).join(" · "),
+        })),
+        emptyHtml: sectionLabel ? umbNoMembersHtml : undefined,
+        afterHtml: umbVenuesHtml,
+      }) : umbContent;
       return res.send(shell(
         `${agent.name} — ${getConfig().display_name}`,
-        aboutText || `${umbTypeBadge} på rettfrabonden.com med ${umbrellaChildren.length} medlemsprodusenter`,
+        aboutText || `${umbTypeBadge} på rettfrabonden.com${umbrellaChildren.length ? ` med ${umbrellaChildren.length} medlemsprodusenter` : ""}`,
         // S-A4: the hidden trap link, only while the switch is on.
-        umbContent + (emailView === null ? "" : emailTrapLinkFor("rfb")),
+        umbPage + (emailView === null ? "" : emailTrapLinkFor("rfb")),
         {
-          extraCss: PROFILE_CSS,
+          extraCss: newLook ? nettverkV2Css() : PROFILE_CSS,
+          ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
           lang,
           canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`,
           ...(umbIsEmpty ? { robots: "noindex" } : {}),
@@ -6759,7 +7925,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // is fire-and-forget and never blocks navigation, so these links keep
     // working identically with JS disabled or if the beacon call fails.
     if (isDisplayablePhone(k.phone)) contactItems.push(`<div class="ct-item"><div class="ct-icon">&#128222;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.phone"))}</div><div class="ct-val"><a href="tel:${k.phone.replace(/\s+/g, "")}" data-track-kind="phone">${escapeHtml(k.phone)}</a></div></div></div>`);
-    if (shownEmail) contactItems.push(`<div class="ct-item"><div class="ct-icon">&#9993;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.email"))}</div><div class="ct-val"><a href="mailto:${shownEmail}" data-track-kind="email">${escapeHtml(shownEmail)}</a></div></div></div>`);
+    if (shownEmail) contactItems.push(`<div class="ct-item"><div class="ct-icon">&#9993;</div><div><div class="ct-label">${escapeHtml(t(lang, "producer.email"))}</div><div class="ct-val"><a href="mailto:${escapeHtml(shownEmail)}" data-track-kind="email">${escapeHtml(shownEmail)}</a></div></div></div>`);
     else if (emailView === "reveal") contactItems.push(rfbEmailRevealItem(slug, lang));
     else if (contactFormShown) contactItems.push(rfbContactFormItem(slug, lang));
     // Website now routes through the counting redirect (GET /ut/:agentId/website,
@@ -6857,7 +8023,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       : typeof k.openingHours === "string" ? parseOpeningHoursText(k.openingHours) ?? [] : [];
     const hoursText = !Array.isArray(k.openingHours) && typeof k.openingHours === "string" && k.openingHours ? k.openingHours : "";
     const hoursHtml = hoursList.length
-      ? openingHoursCardHtml(hoursList, lang, osloWeekdayAndMinutes(new Date()).day)
+      ? openingHoursCardHtml(hoursList, lang, weekdayOfTodaysHours(new Date()))
       : hoursText ? `<div class="hrs-day">${escapeHtml(hoursText)}</div>` : "";
 
     // Certifications
@@ -7342,7 +8508,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // Phase 5.4a M2 — Variant A hero claim banner for unclaimed agents.
     // Renders above the fold, server-rendered so AI bots see it (A3).
     const heroClaimHtml = !isClaimed
-      ? `<div class="claim-hero">
+      ? isProdusentloftetEnabled() ? rfbClaimBannerLoftetHtml(agent.id, String(agent.name || ""), lang, publicCountsOn) : `<div class="claim-hero">
            <div>
              <h2>${lang === "en" ? "Do you own this shop?" : "Eier denne butikken?"}</h2>
              <p>${lang === "en" ? "Take ownership of " + escapeHtml(agent.name) + " and manage your own profile." : "Ta eierskap over " + escapeHtml(agent.name) + " og styr din egen profil."}</p>${claimHeroHowItWorksLink(lang)}
@@ -7399,6 +8565,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       mcp: { en: "MCP", no: "MCP", icon: "&#128268;" },
     };
     let activityHtml = "";
+    let activityBodyHtml = "";
     try {
       const activity = getProfileActivity(getDb(), agent.id, `/produsent/${slug}`);
       const showCounts = publicCountsOn;
@@ -7430,9 +8597,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
              }).join("")}</div>`
           : "";
 
+        activityBodyHtml = `${statsHtml}${termsHtml}${badgesHtml}`;
         activityHtml = `<div class="card">
           <div class="card-head"><span>&#128200;</span><h3>${lang === "en" ? "Activity" : "Aktivitet"}</h3></div>
-          <div class="card-body">${statsHtml}${termsHtml}${badgesHtml}</div>
+          <div class="card-body">${activityBodyHtml}</div>
         </div>`;
       }
     } catch (e) {
@@ -7462,7 +8630,233 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       }
     }
 
-    const content = `
+    // The pieces both looks of the page are put together of (the new one: rfb-profil-v2.ts, behind
+    // RFB_PROFIL_V2_ENABLED, Norwegian only). Each fact and each choice of the owner's is worked out once, above.
+    const description = (() => {
+      const desc = displayDescription;
+      const about = displayAbout;
+      const only = (text: string, nb: boolean) => ({ primary: text, primaryNb: nb, secondary: null as string | null, secondaryNb: false });
+      if (!desc && !about) return null;
+      // If only one exists, use it
+      if (!desc) return only(about, aboutIsNb);
+      if (!about) return only(desc, descriptionIsNb);
+      // If they're the same text, just show one
+      if (desc === about || about.length < 20) return only(desc, descriptionIsNb);
+      // Both exist and differ — pick the most informative as primary,
+      // show the other as supplementary if it adds unique context
+      const descIsPrimary = desc.length >= about.length;
+      const primary = descIsPrimary ? desc : about;
+      const secondary = descIsPrimary ? about : desc;
+      const secondaryAddsInfo = !primary.toLowerCase().includes(secondary.substring(0, Math.min(30, secondary.length)).toLowerCase());
+      return {
+        primary, primaryNb: descIsPrimary ? descriptionIsNb : aboutIsNb,
+        secondary: secondaryAddsInfo && secondary.length > 30 ? secondary : null, secondaryNb: descIsPrimary ? aboutIsNb : descriptionIsNb,
+      };
+    })();
+    const nbAttr = (nb: boolean) => (nb ? ' lang="nb"' : "");
+    const descriptionHtml = !description ? "" : `<p class="pf-desc"${nbAttr(description.primaryNb)}>${escapeHtml(description.primary)}</p>`
+      + (description.secondary ? `<p class="pf-desc-extra"${nbAttr(description.secondaryNb)}>${escapeHtml(description.secondary)}</p>` : "");
+    const statTilesHtml = `${profileRating ? `<div class="pf-stat"><div class="pf-stat-icon r">&#11088;</div><div><strong>${escapeHtml(profileRating.score)} / 5</strong><small>${escapeHtml(profileRating.attribution)}</small></div></div>` : ""}
+          ${!publicCountsOn ? "" : `<div class="pf-stat" data-stat="human" title="${lang === "en" ? "Page views from humans" : "Sidevisninger fra mennesker"}"><div class="pf-stat-icon h">&#127760;</div><div><strong data-fill="human">0</strong><small>${lang === "en" ? "Page views" : "Sidevisninger"}<br><span class="pf-stat-meta">${lang === "en" ? "humans" : "mennesker"}</span></small></div></div>
+          <div class="pf-stat" data-stat="ai" title="${lang === "en" ? `Every profile has this statistic. It shows that your information is being found by people searching via ChatGPT, Claude and similar AI services` : `Alle profiler har denne statistikken. Den viser at informasjonen din blir funnet av mennesker som søker via ChatGPT, Claude og lignende AI-tjenester`}"><div class="pf-stat-icon a">&#129302;</div><div><strong data-fill="ai">0</strong><small>${lang === "en" ? "Page views" : "Sidevisninger"}<br><span class="pf-stat-meta">${lang === "en" ? "AI agents" : "AI-agenter"}</span></small></div></div>
+          <div class="pf-stat" data-stat="aiDeliveries" title="${lang === "en" ? `Number of times this profile was among the results an AI assistant such as ChatGPT or Claude fetched for someone who asked (a search, a place, a category, the profile page, MCP or A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "en"))}. It does not show how many people saw it.` : `Antall ganger profilen var blant treffene en AI-assistent som ChatGPT eller Claude hentet for noen som spurte (søk, sted, kategori, profilsiden, MCP eller A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "nb"))}. Tallet viser ikke hvor mange som så den.`}"><div class="pf-stat-icon a">&#128228;</div><div><strong data-fill="aiDeliveries">0</strong><small>${lang === "en" ? AI_DELIVERIES_LABEL.en : AI_DELIVERIES_LABEL.nb}<br><span class="pf-stat-meta">${lang === "en" ? AI_DELIVERIES_SUBTITLE.en : AI_DELIVERIES_SUBTITLE.nb} &middot; ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), lang === "en" ? "en" : "nb"))}</span></small></div></div>
+          ${aiClicksPfStatFor(agent.id, lang === "en" ? "en" : "nb")}`}`;
+    const claimBarHtml = isClaimed ? `<div class="claim-bar" style="padding:16px 20px;font-size:0.95rem;">
+          <div>
+            <h3 style="font-size:0.95rem;">${lang === "en" ? "Are you also an owner?" : "Er du ogs\u00e5 eier?"}</h3>
+            <p style="font-size:0.8rem;">${lang === "en" ? "Request access to manage this profile." : "Be om tilgang til \u00e5 administrere denne profilen."}</p>
+          </div>
+          <a href="/selger?agent=${encodeURIComponent(agent.id)}" class="claim-btn" style="font-size:0.8rem;padding:8px 16px;">${lang === "en" ? "Request access here" : "Be om tilgang her"}</a>
+        </div>` : "";
+    const dataSourceText = `${lang === "en"
+            ? ((!meta.dataSource || meta.dataSource === "auto") ? "Auto-collected data" : meta.dataSource === "hybrid" ? "Verified by owner" : "Owner-managed")
+            : ((!meta.dataSource || meta.dataSource === "auto") ? "Automatisk innhentet data" : meta.dataSource === "hybrid" ? "Verifisert av eier" : "Eierstyrt")
+          }${footerDate ? ` \u2014 ${footerDate.byOwner ? t(lang, "producer.updated_by_owner") : lang === "en" ? "Last updated" : "Sist oppdatert"} ${new Date(footerDate.iso).toLocaleDateString(lang === "en" ? "en-US" : "nb-NO")}` : ""}`;
+    const disclaimerText = meta.disclaimer ? t(lang, meta.dataSource === "owner" ? "producer.disclaimer_owner" : "producer.disclaimer_public") : null;
+    const profileScriptHtml = `<script>
+      // Per-agent stats hydration. Server keeps the page cacheable; this
+      // small fetch personalises the visibility tiles client-side.
+      // Fail-quiet: if the API errors or returns 0, the placeholders stay
+      // hidden (display:none in PROFILE_CSS).
+      //
+      // dev-request 2026-07-03-agent-profile-conversations-stats slice 2
+      // (work item 3): also attaches a single delegated click listener that
+      // fires the contact-click beacon (POST /api/track/contact-click,
+      // src/routes/contact-tracking.ts, already merged in PR-128) for
+      // mailto:/tel: links. Delegated + addEventListener only — this
+      // platform's CSP/SES setup forbids inline onclick= handlers. Never
+      // calls preventDefault(), so the mailto:/tel: navigation always
+      // proceeds identically whether the beacon succeeds, fails, or
+      // (JS-disabled) never runs at all.
+      (function () {
+        var agentId = ${serializeJsonForScript(agent.id)};
+        var url = "/api/agents/" + encodeURIComponent(agentId) + "/stats";
+        fetch(url, { credentials: "same-origin" })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (s) {
+            if (!s) return;
+            var fmt = function (n) { return (n || 0).toLocaleString(${serializeJsonForScript(lang === "en" ? "en-GB" : "nb-NO")}); };
+            // The tiles show the last 12 months, or «siden <dato>» while a number
+            // has data for less than that (dev-request 2026-10-22-statistikk-samme-
+            // tall-12-mnd, S2c): s.year, read from the stored daily sums plus the raw
+            // days (profile-year-compute.ts). The period labels are the site strip's
+            // own (trafficYearPeriodLabel), formatted on the server.
+            var y = s.year;
+            if (!y || !y.labels) return;
+            var lb = y.labels[${serializeJsonForScript(lang === "en" ? "en" : "nb")}] || {};
+            // The approved tooltip text stays word for word; the period follows it
+            // («…, siste 12 måneder.»), as the window did before.
+            var setMeta = function (el, prefix, key, end) {
+              var meta = el.querySelector(".pf-stat-meta");
+              if (meta && lb[key]) meta.textContent = prefix + " · " + lb[key];
+              if (lb[key]) el.setAttribute("title", (el.getAttribute("title") || "") + ", " + lb[key] + end);
+            };
+            // A count at 0 stays hidden, never a 0 that reads as a measured year.
+            if (y.humanViews && y.humanViews.value > 0) {
+              var h = document.querySelector('[data-stat="human"]');
+              if (h) {
+                h.querySelector('[data-fill="human"]').textContent = fmt(y.humanViews.value);
+                setMeta(h, ${serializeJsonForScript(lang === "en" ? "humans" : "mennesker")}, "humanViews", "");
+                h.style.display = "flex";
+              }
+            }
+            if (y.aiViews && y.aiViews.value > 0) {
+              var a = document.querySelector('[data-stat="ai"]');
+              if (a) {
+                a.querySelector('[data-fill="ai"]').textContent = fmt(y.aiViews.value);
+                setMeta(a, ${serializeJsonForScript(lang === "en" ? "AI agents" : "AI-agenter")}, "aiViews", ".");
+                a.style.display = "flex";
+                // The split per AI exists for the raw days only; it says so.
+                var b = s.aiBreakdown || {};
+                var parts = [];
+                if (b.chatgpt) parts.push("ChatGPT " + b.chatgpt);
+                if (b.claude) parts.push("Claude " + b.claude);
+                if (b.other) parts.push(${serializeJsonForScript(lang === "en" ? "Other" : "Annet")} + " " + b.other);
+                // The approved tooltip text stays; the split is added under it (Daniel 2026-10-13: «behold teksten»).
+                if (parts.length && s.windowDays) a.setAttribute("title", (a.getAttribute("title") || "") + "\\n" + ${serializeJsonForScript(lang === "en" ? "Of which in the last " : "Av dem de siste ")} + s.windowDays + ${serializeJsonForScript(lang === "en" ? " days: " : " dagene: ")} + parts.join(" · "));
+              }
+            }
+            // «Med i AI-søk» (dev-request 2026-10-14-med-i-ai-svar-per-profil, renamed in S1 2026-10-25): times the
+            // profile was sent to an AI, split per AI in the tooltip. While the counting is
+            // younger than the window the subtitle says «siden <dato>», and at 0 the tile
+            // shows «Fra <dato>» instead of 0 (Daniel 2026-10-15; «Fra», as «Klikk fra
+            // AI-svar» at 0). lb.aiDeliveriesFrom comes from the server (profile-year-compute.ts).
+            var d = y.aiDeliveries;
+            var partial = !!(d && d.since && lb.aiDeliveries && lb.aiDeliveriesFrom);${rfbClaimBannerCountJs(lang)}
+            // Shown with deliveries, or at 0 while the counting is younger than the window;
+            // a 0 over a full window stays hidden, as before.
+            if (d && (d.value > 0 || partial)) {
+              var tile = document.querySelector('[data-stat="aiDeliveries"]');
+              if (tile) {
+                var meta = tile.querySelector(".pf-stat-meta");
+                if (d.value > 0) {
+                  tile.querySelector('[data-fill="aiDeliveries"]').textContent = fmt(d.value);
+                  if (meta && lb.aiDeliveries) meta.textContent = ${serializeJsonForScript(lang === "en" ? AI_DELIVERIES_SUBTITLE.en + " · " : AI_DELIVERIES_SUBTITLE.nb + " · ")} + lb.aiDeliveries;
+                } else {
+                  tile.querySelector('[data-fill="aiDeliveries"]').textContent = lb.aiDeliveriesFrom;
+                  if (meta) meta.textContent = ${serializeJsonForScript(lang === "en" ? AI_DELIVERIES_SUBTITLE.en : AI_DELIVERIES_SUBTITLE.nb)};
+                }
+                tile.style.display = "flex";
+                var v = d.byVendor || {};
+                var vp = [];
+                if (v.chatgpt) vp.push("ChatGPT " + v.chatgpt);
+                if (v.claude) vp.push("Claude " + v.claude);
+                if (v.perplexity) vp.push("Perplexity " + v.perplexity);
+                if (v.other) vp.push(${serializeJsonForScript(lang === "en" ? "Other" : "Annet")} + " " + v.other);
+                if (v.unknown) vp.push(${serializeJsonForScript(lang === "en" ? "Unknown" : "Ukjent")} + " " + v.unknown);
+                if (vp.length) tile.setAttribute("title", (tile.getAttribute("title") || "") + "\\n" + vp.join(" · "));
+              }
+            }
+          })
+          .catch(function () { /* fail-quiet — no UI on error */ });
+
+        // «Klikk fra AI-svar» slice 4: remember this tab's landing (utm_* and
+        // the AI referrer host) and send it with the beacon and the /ut/ links,
+        // since Referrer-Policy: no-referrer hides it from both.
+        ${aiAttributionClientJs()}
+
+        document.addEventListener("click", function (e) {
+          var link = e.target && e.target.closest ? e.target.closest("a[data-track-kind]") : null;
+          if (!link) return;
+          var kind = link.getAttribute("data-track-kind");
+          if (!kind) return;
+          try {
+            var payload = JSON.stringify(aiAttrInto({ agentId: agentId, kind: kind }));
+            if (navigator.sendBeacon) {
+              navigator.sendBeacon("/api/track/contact-click", new Blob([payload], { type: "application/json" }));
+            } else {
+              fetch("/api/track/contact-click", { method: "POST", headers: { "Content-Type": "application/json" }, body: payload, keepalive: true }).catch(function () {});
+            }
+          } catch (_) { /* never block mailto:/tel: navigation on a tracking failure */ }
+        });
+      })();
+    </script>`;
+
+    const newLook = isRfbProfilV2Enabled() && lang === "no";
+    // «Veien dit» (rfb-veien-felt.ts). An owner who shows the place only gets the link as before: the server would
+    // answer nothing (veien-dit-service.ts), so nobody is asked where they are for it.
+    const veien = newLook && isVeienDitEnabled("rfb") && !hidesAddress(ownerChoices);
+    const veienScript = veien ? kart3dEntryUrl("veien") : null;
+    const veienRoute = veien && hasStreetAddress(k.address);
+    const veienUrl = veienRoute ? googleRouteUrl(mapsSearchParts.join(", ")) : mapsUrl;
+    let profileOnMap: ReturnType<typeof mapNeighbours> = null;
+    try {
+      if (newLook) profileOnMap = mapNeighbours(agent.id, 9);
+    } catch (e) {
+      console.error(`[seo] /produsent/${slug} map neighbours failed:`, e);
+    }
+    const content = newLook ? renderRfbProfilV2({
+      id: agent.id,
+      name: String(agent.name || ""),
+      city: cityName,
+      crumbs: [{ name: t(lang, "nav.home"), href: "/" }, ...(cityName ? [{ name: cityName, href: "/" + slugify(cityName) }] : [])],
+      addressLine: cityName ? formatAddressLine(k.address || cityName, k.postalCode, k.address ? cityName : undefined) : "",
+      answer: answerFirstOpening,
+      description,
+      badges: badges.filter((b) => !b.includes("badge-c")),
+      kinds: ((agent.categories || []) as unknown[]).filter((c): c is string => typeof c === "string" && !!c).map((c) => ({ label: catLabel(c, lang), href: `/sok?q=${encodeURIComponent([catLabel(c, lang).toLowerCase(), cityName].filter(Boolean).join(" "))}` })),
+      debioApprovalHtml,
+      updated: updatedAtDate ? { iso: updatedAtDate.toISOString(), text: `${t(lang, "producer.updated_prefix")} ${formatUpdatedPretty(updatedAtDate, lang)}` } : null,
+      actions: [
+        ...(isDisplayablePhone(k.phone) ? [{ href: `tel:${k.phone.replace(/\s+/g, "")}`, text: PROFIL_TEKST.ring, detail: String(k.phone), track: "phone" as const }] : []),
+        ...(shownEmail ? [{ href: `mailto:${shownEmail}`, text: PROFIL_TEKST.skriv, track: "email" as const }]
+          : emailView === "reveal" ? [{ href: rfbEmailRevealPath(slug, lang), text: RFB_EMAIL_REVEAL_LABEL[lang], nofollow: true }]
+          : contactFormShown ? [{ href: "#kontaktskjema", text: rfbContactFormCopy(lang).label }] : []),
+        ...(k.website ? [{ href: `/ut/${encodeURIComponent(agent.id)}/website`, text: PROFIL_TEKST.nettside, out: true }] : []),
+        { href: veienUrl, text: PROFIL_TEKST.veien, out: true, ...(veienScript ? { id: VEIEN_LINK_ID } : {}) },
+      ],
+      veienHtml: veienScript ? veienPanel({ id: agent.id, mapsUrl: veienUrl, mapsText: veienRoute ? VEIEN_TEKST.aapne : t(lang, "producer.show_on_google_maps"), script: veienScript }) : "",
+      orderButtonHtml,
+      contactHeading: "Kontaktinformasjon",
+      contactItems: contactItems.slice(0, -1), // the last is the link to the map, which is a button here
+      noContact: "Ingen kontaktinfo tilgjengelig enn\u00e5.",
+      vcardHref: `${BASE_URL}/api/marketplace/agents/${agent.id}/vcard`,
+      source: dataSourceText,
+      disclaimer: disclaimerText,
+      products: productsHtml ? { count: productsList.length, dateLineHtml: productDateLineHtml(productsList, lang), html: productsHtml } : null,
+      hours: hoursHtml ? { heading: t(lang, "producer.hours"), list: hoursList, html: hoursHtml, today: weekdayOfTodaysHours(new Date()), todayText: t(lang, "producer.today") } : null,
+      activity: activityBodyHtml || publicCountsOn || profileRating
+        ? { heading: "Aktivitet", html: activityBodyHtml, tilesHtml: statTilesHtml.trim(), alone: !activityBodyHtml } : null,
+      parts: [
+        { heading: "Bilder", html: imagesHtml && `<div class="img-grid">${imagesHtml.replace(/ onerror="[^"]*"/g, "")}</div>` },
+        { heading: t(lang, "producer.season"), html: seasonHtml && `<div class="season-grid">${seasonHtml}</div>` },
+        { heading: t(lang, "producer.delivery_payment"), html: deliveryHtml && `<div class="del-grid">${deliveryHtml}</div>` },
+        { heading: "Sertifiseringer", html: certsHtml && `<div class="certs-row">${certsHtml}</div>` },
+        { heading: t(lang, "producer.affiliations"), html: affiliationsHtml && `<div class="aff-grid">${affiliationsHtml}</div>` },
+        { heading: "Finn oss", html: linksHtml && `<div class="ext-links">${linksHtml}</div>` },
+        { heading: "Spr\u00e5k", html: langsHtml },
+        { heading: "Kundeanmeldelser", html: reviewsHtml && `<div class="reviews-grid">${reviewsHtml}</div>` },
+      ].filter((p) => p.html),
+      ownerHtml: heroClaimHtml || claimBarHtml,
+      faqHtml: faqSectionHtml,
+      // «Naboene» are the others nearby; a producer that is not on the map gets the list by place instead.
+      othersHtml: [profileOnMap ? "" : relCitySection, relCategorySection].filter(Boolean),
+      map: profileOnMap,
+      allKinds: Object.keys(CATEGORY_MAP).map((key) => ({ key, label: catLabel(key, lang) })),
+      searchButton: t(lang, "home.search_btn"),
+      groundUrl: groundUrl(),
+      scriptHtml: profileScriptHtml,
+    }) : `
     <div class="bc"><a href="${localizedPath("/", lang)}">${escapeHtml(t(lang, "nav.home"))}</a>${cityName ? `<span>/</span><a href="${localizedPath("/" + slugify(cityName), lang)}">${escapeHtml(cityName)}</a>` : ""}<span>/</span>${escapeHtml(agent.name)}</div>
 
     ${heroClaimHtml}
@@ -7475,38 +8869,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
         <h1 class="pf-name" translate="no">${escapeHtml(agent.name)}</h1>
         ${cityName ? `<div class="pf-loc">&#128205; ${escapeHtml(formatAddressLine(k.address || cityName, k.postalCode, k.address ? cityName : undefined))}</div>` : ""}
         ${answerFirstOpening ? `<p class="pf-answer">${escapeHtml(answerFirstOpening)}</p>` : ""}
-        ${(() => {
-          const desc = displayDescription;
-          const about = displayAbout;
-          const descNb = descriptionIsNb ? ' lang="nb"' : "";
-          const aboutNb = aboutIsNb ? ' lang="nb"' : "";
-          if (!desc && !about) return "";
-          // If only one exists, use it
-          if (!desc) return `<p class="pf-desc"${aboutNb}>${escapeHtml(about)}</p>`;
-          if (!about) return `<p class="pf-desc"${descNb}>${escapeHtml(desc)}</p>`;
-          // If they're the same text, just show one
-          if (desc === about || about.length < 20) return `<p class="pf-desc"${descNb}>${escapeHtml(desc)}</p>`;
-          // Both exist and differ — pick the most informative as primary,
-          // show the other as supplementary if it adds unique context
-          const descIsPrimary = desc.length >= about.length;
-          const primary = descIsPrimary ? desc : about;
-          const secondary = descIsPrimary ? about : desc;
-          const primaryNb = descIsPrimary ? descNb : aboutNb;
-          const secondaryNb = descIsPrimary ? aboutNb : descNb;
-          const primaryLower = primary.toLowerCase();
-          const secondaryAddsInfo = !primaryLower.includes(secondary.substring(0, Math.min(30, secondary.length)).toLowerCase());
-          if (secondaryAddsInfo && secondary.length > 30) {
-            return `<p class="pf-desc"${primaryNb}>${escapeHtml(primary)}</p><p class="pf-desc-extra"${secondaryNb}>${escapeHtml(secondary)}</p>`;
-          }
-          return `<p class="pf-desc"${primaryNb}>${escapeHtml(primary)}</p>`;
-        })()}
+        ${descriptionHtml}
         ${lang !== "no" && (descriptionIsNb || aboutIsNb) ? `<div style="display:inline-block;margin-top:10px;padding:4px 10px;background:#f8f8f4;border:1px solid #e8e8e0;border-radius:6px;font-size:11px;color:#666;" title="${escapeHtml(t(lang, "common.translate_note"))}">\u{1F1F3}\u{1F1F4} ${escapeHtml(t(lang, "common.from_norwegian"))}</div>` : ""}
         <div class="pf-stats">
-          ${profileRating ? `<div class="pf-stat"><div class="pf-stat-icon r">&#11088;</div><div><strong>${escapeHtml(profileRating.score)} / 5</strong><small>${escapeHtml(profileRating.attribution)}</small></div></div>` : ""}
-          ${!publicCountsOn ? "" : `<div class="pf-stat" data-stat="human" title="${lang === "en" ? "Page views from humans" : "Sidevisninger fra mennesker"}"><div class="pf-stat-icon h">&#127760;</div><div><strong data-fill="human">0</strong><small>${lang === "en" ? "Page views" : "Sidevisninger"}<br><span class="pf-stat-meta">${lang === "en" ? "humans" : "mennesker"}</span></small></div></div>
-          <div class="pf-stat" data-stat="ai" title="${lang === "en" ? `Every profile has this statistic. It shows that your information is being found by people searching via ChatGPT, Claude and similar AI services` : `Alle profiler har denne statistikken. Den viser at informasjonen din blir funnet av mennesker som søker via ChatGPT, Claude og lignende AI-tjenester`}"><div class="pf-stat-icon a">&#129302;</div><div><strong data-fill="ai">0</strong><small>${lang === "en" ? "Page views" : "Sidevisninger"}<br><span class="pf-stat-meta">${lang === "en" ? "AI agents" : "AI-agenter"}</span></small></div></div>
-          <div class="pf-stat" data-stat="aiDeliveries" title="${lang === "en" ? `Number of times this profile was among the results an AI assistant such as ChatGPT or Claude fetched for someone who asked (a search, a place, a category, the profile page, MCP or A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "en"))}. It does not show how many people saw it.` : `Antall ganger profilen var blant treffene en AI-assistent som ChatGPT eller Claude hentet for noen som spurte (søk, sted, kategori, profilsiden, MCP eller A2A), ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), "nb"))}. Tallet viser ikke hvor mange som så den.`}"><div class="pf-stat-icon a">&#128228;</div><div><strong data-fill="aiDeliveries">0</strong><small>${lang === "en" ? AI_DELIVERIES_LABEL.en : AI_DELIVERIES_LABEL.nb}<br><span class="pf-stat-meta">${lang === "en" ? AI_DELIVERIES_SUBTITLE.en : AI_DELIVERIES_SUBTITLE.nb} &middot; ${escapeHtml(aiDeliveriesYearPeriodLabel(aiDeliveriesCountingSince(), Date.now(), lang === "en" ? "en" : "nb"))}</span></small></div></div>
-          ${aiClicksPfStatFor(agent.id, lang === "en" ? "en" : "nb")}`}
+          ${statTilesHtml}
         </div>
       </div>
 
@@ -7590,23 +8956,14 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           <div class="card-body"><div class="reviews-grid">${reviewsHtml}</div></div>
         </div>` : ""}
 
-        ${isClaimed ? `<div class="claim-bar" style="padding:16px 20px;font-size:0.95rem;">
-          <div>
-            <h3 style="font-size:0.95rem;">${lang === "en" ? "Are you also an owner?" : "Er du ogs\u00e5 eier?"}</h3>
-            <p style="font-size:0.8rem;">${lang === "en" ? "Request access to manage this profile." : "Be om tilgang til \u00e5 administrere denne profilen."}</p>
-          </div>
-          <a href="/selger?agent=${encodeURIComponent(agent.id)}" class="claim-btn" style="font-size:0.8rem;padding:8px 16px;">${lang === "en" ? "Request access here" : "Be om tilgang her"}</a>
-        </div>` : ""}
+        ${claimBarHtml}
 
         <div class="data-src">
           <span class="data-dot ${(!meta.dataSource || meta.dataSource === "auto") ? "auto" : "owner"}"></span>
-          ${lang === "en"
-            ? ((!meta.dataSource || meta.dataSource === "auto") ? "Auto-collected data" : meta.dataSource === "hybrid" ? "Verified by owner" : "Owner-managed")
-            : ((!meta.dataSource || meta.dataSource === "auto") ? "Automatisk innhentet data" : meta.dataSource === "hybrid" ? "Verifisert av eier" : "Eierstyrt")
-          }${footerDate ? ` \u2014 ${footerDate.byOwner ? t(lang, "producer.updated_by_owner") : lang === "en" ? "Last updated" : "Sist oppdatert"} ${new Date(footerDate.iso).toLocaleDateString(lang === "en" ? "en-US" : "nb-NO")}` : ""}
+          ${dataSourceText}
         </div>
 
-        ${meta.disclaimer ? `<p style="margin-top:8px;font-size:0.75rem;color:var(--g500);">${escapeHtml(t(lang, meta.dataSource === "owner" ? "producer.disclaimer_owner" : "producer.disclaimer_public"))}</p>` : ""}
+        ${disclaimerText ? `<p style="margin-top:8px;font-size:0.75rem;color:var(--g500);">${escapeHtml(disclaimerText)}</p>` : ""}
       </div>
 
       <div>
@@ -7624,124 +8981,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     ${relCategorySection}
     ${faqSectionHtml}
 
-    <script>
-      // Per-agent stats hydration. Server keeps the page cacheable; this
-      // small fetch personalises the visibility tiles client-side.
-      // Fail-quiet: if the API errors or returns 0, the placeholders stay
-      // hidden (display:none in PROFILE_CSS).
-      //
-      // dev-request 2026-07-03-agent-profile-conversations-stats slice 2
-      // (work item 3): also attaches a single delegated click listener that
-      // fires the contact-click beacon (POST /api/track/contact-click,
-      // src/routes/contact-tracking.ts, already merged in PR-128) for
-      // mailto:/tel: links. Delegated + addEventListener only — this
-      // platform's CSP/SES setup forbids inline onclick= handlers. Never
-      // calls preventDefault(), so the mailto:/tel: navigation always
-      // proceeds identically whether the beacon succeeds, fails, or
-      // (JS-disabled) never runs at all.
-      (function () {
-        var agentId = ${serializeJsonForScript(agent.id)};
-        var url = "/api/agents/" + encodeURIComponent(agentId) + "/stats";
-        fetch(url, { credentials: "same-origin" })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (s) {
-            if (!s) return;
-            var fmt = function (n) { return (n || 0).toLocaleString(${serializeJsonForScript(lang === "en" ? "en-GB" : "nb-NO")}); };
-            // The tiles show the last 12 months, or «siden <dato>» while a number
-            // has data for less than that (dev-request 2026-10-22-statistikk-samme-
-            // tall-12-mnd, S2c): s.year, read from the stored daily sums plus the raw
-            // days (profile-year-compute.ts). The period labels are the site strip's
-            // own (trafficYearPeriodLabel), formatted on the server.
-            var y = s.year;
-            if (!y || !y.labels) return;
-            var lb = y.labels[${serializeJsonForScript(lang === "en" ? "en" : "nb")}] || {};
-            // The approved tooltip text stays word for word; the period follows it
-            // («…, siste 12 måneder.»), as the window did before.
-            var setMeta = function (el, prefix, key, end) {
-              var meta = el.querySelector(".pf-stat-meta");
-              if (meta && lb[key]) meta.textContent = prefix + " · " + lb[key];
-              if (lb[key]) el.setAttribute("title", (el.getAttribute("title") || "") + ", " + lb[key] + end);
-            };
-            // A count at 0 stays hidden, never a 0 that reads as a measured year.
-            if (y.humanViews && y.humanViews.value > 0) {
-              var h = document.querySelector('[data-stat="human"]');
-              if (h) {
-                h.querySelector('[data-fill="human"]').textContent = fmt(y.humanViews.value);
-                setMeta(h, ${serializeJsonForScript(lang === "en" ? "humans" : "mennesker")}, "humanViews", "");
-                h.style.display = "flex";
-              }
-            }
-            if (y.aiViews && y.aiViews.value > 0) {
-              var a = document.querySelector('[data-stat="ai"]');
-              if (a) {
-                a.querySelector('[data-fill="ai"]').textContent = fmt(y.aiViews.value);
-                setMeta(a, ${serializeJsonForScript(lang === "en" ? "AI agents" : "AI-agenter")}, "aiViews", ".");
-                a.style.display = "flex";
-                // The split per AI exists for the raw days only; it says so.
-                var b = s.aiBreakdown || {};
-                var parts = [];
-                if (b.chatgpt) parts.push("ChatGPT " + b.chatgpt);
-                if (b.claude) parts.push("Claude " + b.claude);
-                if (b.other) parts.push(${serializeJsonForScript(lang === "en" ? "Other" : "Annet")} + " " + b.other);
-                // The approved tooltip text stays; the split is added under it (Daniel 2026-10-13: «behold teksten»).
-                if (parts.length && s.windowDays) a.setAttribute("title", (a.getAttribute("title") || "") + "\\n" + ${serializeJsonForScript(lang === "en" ? "Of which in the last " : "Av dem de siste ")} + s.windowDays + ${serializeJsonForScript(lang === "en" ? " days: " : " dagene: ")} + parts.join(" · "));
-              }
-            }
-            // «Med i AI-søk» (dev-request 2026-10-14-med-i-ai-svar-per-profil, renamed in S1 2026-10-25): times the
-            // profile was sent to an AI, split per AI in the tooltip. While the counting is
-            // younger than the window the subtitle says «siden <dato>», and at 0 the tile
-            // shows «Fra <dato>» instead of 0 (Daniel 2026-10-15; «Fra», as «Klikk fra
-            // AI-svar» at 0). lb.aiDeliveriesFrom comes from the server (profile-year-compute.ts).
-            var d = y.aiDeliveries;
-            var partial = !!(d && d.since && lb.aiDeliveries && lb.aiDeliveriesFrom);
-            // Shown with deliveries, or at 0 while the counting is younger than the window;
-            // a 0 over a full window stays hidden, as before.
-            if (d && (d.value > 0 || partial)) {
-              var tile = document.querySelector('[data-stat="aiDeliveries"]');
-              if (tile) {
-                var meta = tile.querySelector(".pf-stat-meta");
-                if (d.value > 0) {
-                  tile.querySelector('[data-fill="aiDeliveries"]').textContent = fmt(d.value);
-                  if (meta && lb.aiDeliveries) meta.textContent = ${serializeJsonForScript(lang === "en" ? AI_DELIVERIES_SUBTITLE.en + " · " : AI_DELIVERIES_SUBTITLE.nb + " · ")} + lb.aiDeliveries;
-                } else {
-                  tile.querySelector('[data-fill="aiDeliveries"]').textContent = lb.aiDeliveriesFrom;
-                  if (meta) meta.textContent = ${serializeJsonForScript(lang === "en" ? AI_DELIVERIES_SUBTITLE.en : AI_DELIVERIES_SUBTITLE.nb)};
-                }
-                tile.style.display = "flex";
-                var v = d.byVendor || {};
-                var vp = [];
-                if (v.chatgpt) vp.push("ChatGPT " + v.chatgpt);
-                if (v.claude) vp.push("Claude " + v.claude);
-                if (v.perplexity) vp.push("Perplexity " + v.perplexity);
-                if (v.other) vp.push(${serializeJsonForScript(lang === "en" ? "Other" : "Annet")} + " " + v.other);
-                if (v.unknown) vp.push(${serializeJsonForScript(lang === "en" ? "Unknown" : "Ukjent")} + " " + v.unknown);
-                if (vp.length) tile.setAttribute("title", (tile.getAttribute("title") || "") + "\\n" + vp.join(" · "));
-              }
-            }
-          })
-          .catch(function () { /* fail-quiet — no UI on error */ });
-
-        // «Klikk fra AI-svar» slice 4: remember this tab's landing (utm_* and
-        // the AI referrer host) and send it with the beacon and the /ut/ links,
-        // since Referrer-Policy: no-referrer hides it from both.
-        ${aiAttributionClientJs()}
-
-        document.addEventListener("click", function (e) {
-          var link = e.target && e.target.closest ? e.target.closest("a[data-track-kind]") : null;
-          if (!link) return;
-          var kind = link.getAttribute("data-track-kind");
-          if (!kind) return;
-          try {
-            var payload = JSON.stringify(aiAttrInto({ agentId: agentId, kind: kind }));
-            if (navigator.sendBeacon) {
-              navigator.sendBeacon("/api/track/contact-click", new Blob([payload], { type: "application/json" }));
-            } else {
-              fetch("/api/track/contact-click", { method: "POST", headers: { "Content-Type": "application/json" }, body: payload, keepalive: true }).catch(function () {});
-            }
-          } catch (_) { /* never block mailto:/tel: navigation on a tracking failure */ }
-        });
-      })();
-    </script>`;
+    ${profileScriptHtml}`;
 
     // dev-request 2026-07-19-en-produsentsider-engelsk-innhold: same
     // primaryCategory expression as the related-producers block above
@@ -7749,8 +8989,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     // try-block's scope — keeps this slice's diff isolated from the
     // unrelated related-producers try/catch.
     const primaryCategory = ((agent.categories as string[] | undefined) || [])[0] || "";
-    const pageTitle = buildProducerPageTitle(agent.name, cityName, lang, updatedAtDate);
-    const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription, primaryCategory, productsList.length);
+    const pageTitle = buildProducerPageTitle(agent.name, cityName, lang, updatedAtDate, new Date(), !inTitleTest(slugify(agent.name)) ? "" : titleFacts({
+      hours: hoursList.length > 0 || hoursText !== "", address: hasStreetAddress(k.address), products: productsList.length >= 3, phone: isDisplayablePhone(k.phone),
+    }));
+    const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription || aboutAsMetaDescription(safeAbout), primaryCategory, productsList.length);
 
     recordAiPageDelivery(req, res, "ai_page_profile", [agent.id]);
     recordAiProfileClick(req, res, agent.id);
@@ -7759,7 +9001,8 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       pageMetaDescription,
       // S-A4: the hidden trap link, only while the switch is on.
       content + (emailView === null ? "" : emailTrapLinkFor("rfb")),
-      { canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, jsonLd: faqJsonLd ? [jsonLd, faqJsonLd, breadcrumbJsonLd] : [jsonLd, breadcrumbJsonLd], extraCss: PROFILE_CSS + RELATED_PRODUCERS_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/produsent/" + slug,
+      { canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, jsonLd: faqJsonLd ? [jsonLd, faqJsonLd, breadcrumbJsonLd] : [jsonLd, breadcrumbJsonLd], extraCss: newLook ? rfbProfilV2Css() : PROFILE_CSS + RELATED_PRODUCERS_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/produsent/" + slug,
+        ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
         // S2c-2: only set when the owner chose so (byte-identical otherwise).
         ...(ownerNoIndex ? { robots: "noindex" } : {}),
         ...(ownerHidden?.has("english") ? { noEnglish: true } : {}) }
@@ -7805,7 +9048,7 @@ router.get("/produsent/:slug/epost", (req: Request, res: Response, next) => {
       title,
       title,
       `<div class="sec" style="padding:48px 24px 48px;max-width:720px;margin:0 auto;"><h1 style="font-size:1.6rem;margin-bottom:16px;">${escapeHtml(title)}</h1>${body}</div>`,
-      { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/epost` },
+      { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/epost`, side: { kind: "skjema" } },
     );
     if (!agent || !email) {
       const title = en ? "Not found" : sv ? "Hittades inte" : "Ikke funnet";
@@ -7879,7 +9122,7 @@ router.post("/produsent/:slug/kontakt", (_req: Request, _res: Response, next) =>
     title,
     title,
     `<div class="sec" style="padding:48px 24px 48px;max-width:720px;margin:0 auto;"><h1 style="font-size:1.6rem;margin-bottom:16px;">${escapeHtml(title)}</h1>${body}</div>`,
-    { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/kontakt` },
+    { lang, robots: "noindex, nofollow", canonical: BASE_URL + profilePath, pathForAlternate: `/produsent/${encodeURIComponent(slug)}/kontakt`, side: { kind: "skjema" } },
   );
   try {
     let agent = marketplaceRegistry.getAgentBySlugIncludingUmbrellas(slug);
@@ -8055,6 +9298,10 @@ export function buildSitemapXml(): string {
     for (const p of corePaths) addEntry(p, coreFreq[p] || "monthly", corePriorities[p]!, today);
     // /for-produsenter (NO + EN), only while FOR_PRODUSENTER_PAGE_ENABLED is on.
     for (const p of forProdusenterSitemapPaths()) addEntry(p, "monthly", "0.7", today);
+    // /slik-rangerer-vi (NO + EN), only while PRODUSENTLOFTET_ENABLED is on.
+    if (isProdusentloftetEnabled()) addEntry(SLIK_RANGERER_VI_PATH, "monthly", "0.5", today);
+    // The guides for producers (Norwegian only), while PRODUSENTGUIDER_ENABLED is on.
+    for (const p of guideSitemapPaths("rfb")) addEntry(p, "monthly", "0.6", today, true);
 
     // dev-request 2026-07-06-rfb-salgskanal-kategorier (public slice): the
     // sales-channel index + one page per category that currently has live
@@ -8094,19 +9341,19 @@ export function buildSitemapXml(): string {
     // here with RFB_MAT_LANDING_ENABLED off.
     if (isRfbMatLandingEnabled()) {
       try {
-        const combos = matLandingGatedCombos({
-          knowledgeIds: (ids) => new Set(ids.filter((id) => knowledgeByAgent.has(id))),
-        });
-        for (const c of combos) {
+        const knowledgeIds = (ids: readonly string[]) => new Set(ids.filter((id) => knowledgeByAgent.has(id)));
+        const newest = (producers: readonly any[]): string => {
           let lm = "";
-          for (const a of c.producers) {
+          for (const a of producers) {
             const updatedAt = parseIsoOrSqlite(knowledgeByAgent.get(a.id)?.updatedAt);
             if (!updatedAt) continue;
             const l = lastmodForDate(updatedAt);
             if (l > lm) lm = l;
           }
-          addEntry(matLandingPath(c.category.slug, c.placeSlug), "weekly", "0.6", lm || today, true);
-        }
+          return lm || today;
+        };
+        for (const c of matNationalGated({ knowledgeIds })) addEntry(matNationalPath(c.category.slug), "weekly", "0.7", newest(c.producers), true);
+        for (const c of matLandingGatedCombos({ knowledgeIds })) addEntry(matLandingPath(c.category.slug, c.placeSlug), "weekly", "0.6", newest(c.producers), true);
       } catch (e) {
         console.error("[sitemap] /mat entries failed:", e);
       }
@@ -8447,6 +9694,12 @@ router.get("/kontakt", (req: Request, res: Response) => {
   if(!form) return;
   form.addEventListener('submit', async function(e){
     e.preventDefault();
+    var gap = form.querySelector(':invalid');
+    if(gap){ // the browser says what is missing, in the reader's own language, and the top bar does not cover it
+      gap.scrollIntoView({ block: 'center', behavior: 'instant' });
+      form.reportValidity();
+      return;
+    }
     var btn = form.querySelector('button[type=submit]');
     btn.disabled = true;
     btn.textContent = '${en ? "Sending…" : "Sender…"}';
@@ -8461,9 +9714,16 @@ router.get("/kontakt", (req: Request, res: Response) => {
       var json = await res.json();
       if(json.success){
         form.innerHTML = '<p style="color:var(--green-700,#15803d);font-size:1.1rem;font-weight:600;padding:24px 0">&#10003; ${en ? "Thank you! We&apos;ll reply as soon as possible." : "Takk! Vi svarer så snart vi kan."}</p>';
+        // The form is taller than its answer: on a phone the answer would be above what one sees.
+        var said = form.firstElementChild;
+        said.tabIndex = -1;
+        said.style.outline = 'none';
+        said.focus({ preventScroll: true });
+        form.scrollIntoView({ block: 'center' });
       } else {
         btn.disabled = false;
         btn.textContent = '${en ? "Send message" : "Send melding"}';
+        if(window.turnstile) try { window.turnstile.reset(); } catch(x) { /* its answer counts once only */ }
         alert('${en ? "Something went wrong. Please try again." : "Noe gikk galt. Prøv igjen."}');
       }
     } catch(err) {

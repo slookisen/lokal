@@ -135,7 +135,7 @@ export function runInitOutreachPoolListingSourceTests(opts: { log?: boolean } = 
     o: {
       email: string;
       listing: string;
-      kind?: "bondensmarked" | "hanen";
+      kind?: "bondensmarked" | "hanen" | "smakfravest" | "osteloypa";
       seenDaysAgo?: number | null;
       status?: string;
       passes?: boolean;
@@ -206,6 +206,9 @@ export function runInitOutreachPoolListingSourceTests(opts: { log?: boolean } = 
     insertListing(db, "ls-pending", { email: "pending@gmail.com", listing: BM("pending"), verification: "pending_verify", seenDaysAgo: 1 });
     // Non-canonical tag (a listing URL parseListingUrl would not accept).
     insertListing(db, "ls-bad-tag", { email: "badtag@gmail.com", listing: "https://evil.example/produsenter/x", seenDaysAgo: 1 });
+    // Smak fra Vest and Osteløypa are sources for the profile, not for outreach.
+    insertListing(db, "ls-matarena", { email: "smak@gmail.com", listing: "https://matarena.no/portfolio/x/", kind: "smakfravest", seenDaysAgo: 1 });
+    insertListing(db, "ls-osteloypa", { email: "ost@gmail.com", listing: "https://www.osteloypa.no/produsenter/#x", kind: "osteloypa", seenDaysAgo: 1 });
     // A listing row that is already in outreach_sent_log: out (existing gate).
     insertListing(db, "ls-sent", { email: "sent@gmail.com", listing: BM("sent"), seenDaysAgo: 1 });
     db.prepare(
@@ -268,6 +271,7 @@ export function runInitOutreachPoolListingSourceTests(opts: { log?: boolean } = 
     assertEq(on, [...expectedListingIn, "web-fresh"].sort(), "ls-30: flag on -> fresh, verified listing rows join; website row unchanged");
     assertTrue(on.includes("ls-bm-fresh"), "ls-31: AK5 listing row (bondensmarked) in the pool with the flag on");
     assertTrue(on.includes("ls-hanen-fresh"), "ls-32: AK5 listing row (hanen) in the pool with the flag on");
+    assertTrue(!on.includes("ls-matarena") && !on.includes("ls-osteloypa"), "ls-32b: Smak fra Vest and Osteløypa never enter the pool");
     assertTrue(!on.includes("ls-stale") && !on.includes("ls-legacy-stale"), "ls-33: listing seen > 30 d ago -> out even with the flag on");
     for (const id of ["ls-umb-hanen", "ls-umb-bm", "ls-umb-minhanen", "ls-umb-bmtroms", "ls-umb-reko-sub", "ls-umb-reko"]) {
       assertTrue(!on.includes(id), `ls-34: umbrella-domain e-mail never in the pool (${id})`);

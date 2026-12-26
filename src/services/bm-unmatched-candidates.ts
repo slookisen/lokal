@@ -26,6 +26,7 @@
 import { getDb } from "../database/init";
 import { normaliseNamePruned } from "./brreg-client";
 import { diceCoefficient } from "./debio-cross-check";
+import { nameWithPlace, sameNameAndPlace } from "./rfb-name-with-place";
 import type { BmProducerRecord } from "./bm-producer-harvest";
 
 type Db = ReturnType<typeof getDb>;
@@ -70,19 +71,21 @@ export interface BmKnownVariant {
  * READ-ONLY. The producer profile (any `is_active`) whose name is the same
  * producer under another spelling: equal compact name, or a pruned-name Dice
  * score ≥ BM_KNOWN_VARIANT_NAME_THRESHOLD. No city check. Best score wins;
- * null when none.
+ * null when none. With the `city` of the page: also the profile that has the
+ * same name with its place behind it («Lefsebua — Verdal»), in the same place.
  */
-export function findKnownBmProducerVariant(db: Db, name: string): BmKnownVariant | null {
+export function findKnownBmProducerVariant(db: Db, name: string, city?: string | null): BmKnownVariant | null {
   const compact = bmCompactName(name);
   if (!compact) return null;
   const pruned = normaliseNamePruned(name);
+  const wanted = nameWithPlace(name, city);
   const rows = db
-    .prepare(`SELECT id, name FROM agents WHERE role = 'producer'`)
-    .all() as Array<{ id: string; name: string | null }>;
+    .prepare(`SELECT id, name, city FROM agents WHERE role = 'producer'`)
+    .all() as Array<{ id: string; name: string | null; city: string | null }>;
   let best: BmKnownVariant | null = null;
   for (const r of rows) {
     if (!r.name) continue;
-    const score = bmCompactName(r.name) === compact ? 1 : diceCoefficient(pruned, normaliseNamePruned(r.name));
+    const score = bmCompactName(r.name) === compact || sameNameAndPlace(wanted, nameWithPlace(r.name, r.city)) ? 1 : diceCoefficient(pruned, normaliseNamePruned(r.name));
     if (score >= BM_KNOWN_VARIANT_NAME_THRESHOLD && (!best || score > best.nameScore)) {
       best = { agentId: r.id, agentName: r.name, nameScore: score };
     }
@@ -109,7 +112,7 @@ export interface BmCandidateResult {
  */
 export function recordBmUnmatchedCandidate(db: Db, record: BmProducerRecord, nowIso: string): BmCandidateResult {
   try {
-    const variant = findKnownBmProducerVariant(db, record.name);
+    const variant = findKnownBmProducerVariant(db, record.name, record.city);
     ensureBmUnmatchedCandidatesTable(db);
     if (variant) {
       db.prepare(

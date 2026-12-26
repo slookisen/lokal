@@ -12,6 +12,7 @@ import {
   SessionVelocity,
 } from "./traffic-classifier";
 import { shouldRecordPageView } from "./page-view-definition";
+import { isPreviewPath } from "./rfb-nye-forsider-flags";
 import { apiSearchQueryText, clampQueryText, isApiSearchRequest, type SearchChannel } from "./search-tracking";
 import { readSessionVelocity } from "./agent-stats-compute";
 import { buildRequestMeta, isInternalTraffic } from "./internal-traffic";
@@ -31,6 +32,9 @@ import {
   type HumanReferralRow,
   type HumanReferralPattern,
 } from "./human-referrals";
+import { deleteOldReports } from "./rfb-sidemaaling";
+import { deleteOldVeienTall } from "./rfb-veien-tall";
+import { assertDbNotBeingRead, truncateWal } from "./db-read-lock";
 
 // Moved to human-referrals.ts (pure, worker-safe); re-exported so every
 // existing import from analytics-service keeps working.
@@ -405,7 +409,7 @@ export class AnalyticsService {
       const startTime = Date.now();
 
       // Skip health checks and internal endpoints
-      if (self.options.skipPaths?.some(p => req.path.startsWith(p))) {
+      if (self.options.skipPaths?.some(p => req.path.startsWith(p)) || isPreviewPath(req.path)) {
         return next();
       }
 
@@ -576,6 +580,38 @@ export class AnalyticsService {
       this.trackSearchQuery(req, responseTimeMs, result, isOwnerRequest(req), { protocol: "web" });
     } catch (err) {
       console.error("[analytics] Failed to log web search:", err);
+    }
+  }
+
+  /**
+   * A call from a site's WebMCP search tool (protocol 'webmcp'; A2A
+   * dev-request 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene,
+   * S4): its own channel, so the calls are counted apart from the search page
+   * ('web'), the API and the MCP plugins; vertical_id from the host, as for
+   * every row. GET only, like logWebSearch. Never throws.
+   */
+  logWebMcpSearch(req: Request, responseTimeMs: number, result: { query: string; resultCount?: number }): void {
+    if (req.method !== "GET") return;
+    try {
+      this.trackSearchQuery(req, responseTimeMs, result, isOwnerRequest(req), { protocol: "webmcp" });
+    } catch (err) {
+      console.error("[analytics] Failed to log WebMCP search:", err);
+    }
+  }
+
+  /**
+   * A search on the map of the new front page or the page for producers
+   * (protocol 'kart'; A2A dev-request
+   * 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter): a person searching on
+   * the site, like logWebSearch, with a channel of its own so the two can be
+   * told apart. GET only. Never throws.
+   */
+  logMapSearch(req: Request, responseTimeMs: number, result: { query: string; resultCount?: number }): void {
+    if (req.method !== "GET") return;
+    try {
+      this.trackSearchQuery(req, responseTimeMs, result, isOwnerRequest(req), { protocol: "kart" });
+    } catch (err) {
+      console.error("[analytics] Failed to log map search:", err);
     }
   }
 
@@ -930,9 +966,11 @@ export class AnalyticsService {
     // as page views — delete-only (no rollup table for this one, see
     // pruneAnalyticsMcpCalls's own doc comment).
     const mcpCallsResult = pruneAnalyticsMcpCalls(ctx.daysKept, false);
+    try { deleteOldReports(getDb()); } catch (err) { console.error("[analytics] old page reports not deleted:", err); }
+    try { deleteOldVeienTall(getDb()); } catch (err) { console.error("[analytics] old «Veien dit» numbers not deleted:", err); }
 
     // Reclaim WAL space — mirrors the /ops/prune route.
-    try { getDb().pragma("wal_checkpoint(TRUNCATE)"); } catch { /* non-fatal */ }
+    try { truncateWal(getDb()); } catch { /* non-fatal */ }
 
     return this.autoPruneResult(ctx, pvResult, qResult, avResult, mcpCallsResult);
   }
@@ -965,6 +1003,8 @@ export class AnalyticsService {
     const avResult = await rollupAndPruneAgentViewsAsync(ctx.daysKept, 7, false);
     await new Promise<void>((resolve) => setImmediate(resolve));
     const mcpCallsResult = pruneAnalyticsMcpCalls(ctx.daysKept, false);
+    try { deleteOldReports(getDb()); } catch (err) { console.error("[analytics] old page reports not deleted:", err); }
+    try { deleteOldVeienTall(getDb()); } catch (err) { console.error("[analytics] old «Veien dit» numbers not deleted:", err); }
 
     try { getDb().pragma("wal_checkpoint(PASSIVE)"); } catch { /* non-fatal */ }
 
@@ -1043,6 +1083,7 @@ export class AnalyticsService {
     let sizeBefore = 0;
     try { sizeBefore = fs.statSync(dbPath).size; } catch { /* ok */ }
 
+    assertDbNotBeingRead(db);
     try { db.pragma("wal_checkpoint(TRUNCATE)"); } catch { /* non-fatal */ }
     db.exec("VACUUM");
 

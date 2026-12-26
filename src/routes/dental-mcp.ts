@@ -52,6 +52,7 @@ import { DENTAL_EMERGENCY_NOTICE } from "../config/dental-landing";
 import { createMcpRateLimiters, MCP_RATE_LIMIT_PROFILES } from "../middleware/mcp-rate-limit";
 import { isMcpInitializeRequestBody, sendMcpSessionNotFound } from "../services/mcp-session-protocol";
 import { serveMcpRequestWithoutSession, shouldServeUnknownMcpIdStateless, TerminatedMcpIds } from "../services/mcp-stale-id-recovery";
+import { serveModernMcpRequest } from "../services/mcp-modern-era";
 import { companyFooterLineHtml } from "../services/company-legal";
 import { setMcpSessionAssistant } from "../services/mcp-usage-logger";
 import { aiClientFromHeaders } from "../utils/url-utm";
@@ -692,6 +693,8 @@ async function getOrCreateDentalSession(
 // rfb's /mcp router.
 router.post(["/", "/mcp"], async (req: Request, res: Response) => {
   try {
+    // MCP 2026-07-28 (no session), when it is on; every other request goes on below as before.
+    if (await dentalMcpRequestStore.run(req, () => serveModernMcpRequest(req, res, buildDentalMcpServer))) return;
     const sessionId = req.headers["mcp-session-id"] as string | undefined;
     // F1-3: an id this process does not know (e.g. from before a deploy) on a
     // stateless request is answered without a session instead of a 404.

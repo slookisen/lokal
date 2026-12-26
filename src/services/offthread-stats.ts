@@ -43,6 +43,11 @@
 // traffic-stats refresh in the background lane. Its tasks are breakable like
 // the background lane's (three failures in a row → synchronous fallback).
 // Every worker lowers its own thread priority (thread-priority.ts).
+//
+// The fourth lane, "diagnostics", runs the whole-file `dbstat` scan behind
+// GET /admin/db/table-sizes (kind "tableSizes"). It takes tens of seconds or
+// more, so it must not hold up any other lane. Like the admin lane it has no
+// synchronous fallback and is never marked broken.
 
 import { Worker } from "worker_threads";
 import * as path from "path";
@@ -60,12 +65,12 @@ export const OFFTHREAD_TASK_TIMEOUT_MS = 300_000;
 /** V8 old-space cap for the worker, so a runaway query cannot eat the 1 GB machine. */
 const WORKER_MAX_OLD_GEN_MB = 256;
 
-export type StatsLane = "background" | "admin" | "public";
-const LANES: StatsLane[] = ["background", "admin", "public"];
+export type StatsLane = "background" | "admin" | "public" | "diagnostics";
+const LANES: StatsLane[] = ["background", "admin", "public", "diagnostics"];
 
 type Pending = {
   key: string;
-  /** False for admin-lane tasks: failures are counted but never trip the fallback. */
+  /** False for admin- and diagnostics-lane tasks: failures are counted but never trip the fallback. */
   breakable: boolean;
   postedAt: number;
   resolve: (v: unknown) => void;
@@ -83,12 +88,18 @@ const lanes: Record<StatsLane, LaneState> = {
   background: { worker: null, workerDbPath: null, pending: new Map() },
   admin: { worker: null, workerDbPath: null, pending: new Map() },
   public: { worker: null, workerDbPath: null, pending: new Map() },
+  diagnostics: { worker: null, workerDbPath: null, pending: new Map() },
 };
 let nextId = 1;
 const failuresByTask = new Map<string, number>();
 const lastRuns = new Map<string, { at: string; durationMs: number; ok: boolean; error?: string }>();
 const brokenKeys = new Map<string, string>(); // task key -> reason
-const workerScriptOverride: Record<StatsLane, string | null> = { background: null, admin: null, public: null };
+const workerScriptOverride: Record<StatsLane, string | null> = {
+  background: null,
+  admin: null,
+  public: null,
+  diagnostics: null,
+};
 const walModeByDb = new WeakMap<object, boolean>();
 let lastWalMode: boolean | null = null;
 let walErrorLogged = false;
@@ -104,6 +115,7 @@ export function statsTaskKey(task: StatsTask): string {
 export function statsTaskLane(task: StatsTask): StatsLane {
   if (task.kind === "adminStats") return "admin";
   if (task.kind === "agentStats") return "public";
+  if (task.kind === "tableSizes") return "diagnostics";
   return "background";
 }
 
@@ -284,7 +296,7 @@ export function runStatsTaskOffThread<T>(
 ): Promise<T> {
   const key = statsTaskKey(task);
   const lane = statsTaskLane(task);
-  const breakable = lane !== "admin";
+  const breakable = lane !== "admin" && lane !== "diagnostics";
   const pending = lanes[lane].pending;
   let w: Worker;
   try {
@@ -323,7 +335,7 @@ export interface OffThreadStatsState {
   workerRunning: boolean;
   /** Tasks pending across all lanes. */
   pendingTasks: number;
-  /** Per-lane worker state (background = periodic refreshes, admin = admin dashboard, public = per-producer stats). */
+  /** Per-lane worker state (background = periodic refreshes, admin = admin dashboard, public = per-producer stats, diagnostics = table sizes). */
   lanes: Record<StatsLane, { workerRunning: boolean; pendingTasks: number }>;
   /** Highest current run of consecutive failures across tasks. */
   consecutiveFailures: number;

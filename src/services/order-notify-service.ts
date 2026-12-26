@@ -49,6 +49,7 @@ import { emailService, EmailOptions } from "./email-service";
 import { isOrderAutocompleteEnabled } from "./order-lifecycle";
 import { PRICE_BY_AGREEMENT, PARTIAL_SUM_LABEL } from "./order-pricing";
 import { formatOsloDayLabel, formatOsloDayMonthLabel } from "./order-cap-notice";
+import { OWNER_DAILY_CAP_DRAFT_TEXTS } from "../owner-features/order-texts";
 import type { StockCheckEmailInput } from "./stock-check-reminder";
 import { stockSoftExpiryActiveFor } from "./stock-soft-expiry";
 import { getSupplyGraphHardStaleDays } from "./supply-graph";
@@ -142,6 +143,10 @@ export interface OrderNotificationInput {
   // plattformen» line, which would be false for a prepaid order (also in v1).
   /** F4: the single reminder for an order the producer has not answered (same link). */
   reminder?: boolean;
+  /** T18a: the platform has confirmed the order for the producer (orders.confirm_source 'auto'): own subject, nothing to answer. */
+  auto_confirmed?: true;
+  /** T18a: why the order was not confirmed automatically, for a producer who has that on (the {grunn} of notAutoConfirmedLine). */
+  not_auto_confirmed_reason?: string;
   payment?:
     | { status: "authorized"; amount_nok: number; confirm_by: string | null }
     | { status: "not_prepaid" }
@@ -230,6 +235,22 @@ function formatNok(n: number): string {
 export const ORDER_MAIL_FONT_OPEN = '<div style="font-family:sans-serif">';
 export const ORDER_MAIL_FONT_CLOSE = "</div>";
 
+/** T18a: the line of an ordinary order e-mail when the producer has automatic confirmation on. */
+export function notAutoConfirmedLine(reason: string): string {
+  return `Denne bestillingen ble ikke bekreftet automatisk fordi ${reason}. Bekreft eller avslå den.`;
+}
+/** T18a: the texts of the «bekreftet automatisk» e-mail. */
+export const AUTO_CONFIRMED_MAIL_TEXTS = {
+  subject: (ref: string): string => `Ny bestilling, bekreftet automatisk — ${ref}`,
+  intro: "Du har fått en ny bestilling via Rett fra Bonden. Den er bekreftet automatisk, og kjøpet er bindende",
+  link: "Se bestillingen",
+  noAnswer: "Du trenger ikke svare.",
+  autoClose: "Bestillingen avsluttes av seg selv etter henting.",
+  cannotDeliverLead: "Har du ikke varen likevel?",
+  cannotDeliver: "Kan ikke levere",
+  cannotDeliverHelp: "Lenken åpner bestillingen. Når du kansellerer den der, får kunden beskjed med en gang.",
+} as const;
+
 /** The payment line + subject for a notification (unchanged when `payment` is absent). */
 interface PaymentCopy { html: string; text: string; subject: string; intro?: string; link?: string }
 const DEFAULT_INTRO = "Du har fått en ny henteordre via Rett fra Bonden";
@@ -275,7 +296,35 @@ function paymentCopyInner(order: OrderNotificationInput, orderRef: string): Paym
       subject: `Ny henteordre — ${orderRef}`,
     };
   }
+  if (order.auto_confirmed) {
+    const t = AUTO_CONFIRMED_MAIL_TEXTS;
+    return { html: NO_PAYMENT_HTML, text: NO_PAYMENT_TEXT, subject: t.subject(orderRef), intro: t.intro, link: t.link };
+  }
   return { html: NO_PAYMENT_HTML, text: NO_PAYMENT_TEXT, subject: `Ny henteordre — ${orderRef}` };
+}
+
+/**
+ * T18a: what an order e-mail says about automatic confirmation: `before` the
+ * button (the reason line of an ordinary order) and `after` it («Kan ikke
+ * levere», which opens the order page: a GET changes nothing). Both empty for
+ * every order the producer has no automatic confirmation on for.
+ */
+function autoConfirmCopy(order: OrderNotificationInput, orderUrl: string): { on: boolean; beforeHtml: string; beforeText: string; afterHtml: string; afterText: string } {
+  const none = { on: false, beforeHtml: "", beforeText: "", afterHtml: "", afterText: "" };
+  if (order.reminder || order.payment) return none;
+  if (order.auto_confirmed) {
+    const t = AUTO_CONFIRMED_MAIL_TEXTS;
+    const status = isOrderAutocompleteEnabled() ? `${t.noAnswer} ${t.autoClose}` : t.noAnswer;
+    return {
+      ...none,
+      on: true,
+      afterHtml: `<p>${escHtml(status)}</p>\n<p>${escHtml(t.cannotDeliverLead)} <a href="${orderUrl}">${escHtml(t.cannotDeliver)}</a><br>\n${escHtml(t.cannotDeliverHelp)}</p>\n`,
+      afterText: `${status}\n\n${t.cannotDeliverLead} ${t.cannotDeliver}: ${orderUrl}\n${t.cannotDeliverHelp}\n\n`,
+    };
+  }
+  if (!order.not_auto_confirmed_reason) return none;
+  const line = notAutoConfirmedLine(order.not_auto_confirmed_reason);
+  return { ...none, beforeHtml: `<p>${escHtml(line)}</p>\n`, beforeText: `${line}\n\n` };
 }
 
 /**
@@ -289,6 +338,7 @@ export function renderOrderNotificationEmailV1(order: OrderNotificationInput): R
   const itemRows = renderItemRowsHtml(order.items);
   const itemLines = renderItemLinesText(order.items);
   const pay = paymentCopy(order, orderRef);
+  const auto = autoConfirmCopy(order, confirmUrl);
 
   const htmlContent = `
 <p>Hei,</p>
@@ -303,13 +353,13 @@ export function renderOrderNotificationEmailV1(order: OrderNotificationInput): R
 <table style="border-collapse:collapse;font-family:sans-serif">
   ${itemRows}
 </table>
-<p><a href="${confirmUrl}">${escHtml(pay.link)}</a> — her bekrefter eller avslår du ordren.<br>
+${auto.beforeHtml}<p><a href="${confirmUrl}">${escHtml(pay.link)}</a>${auto.on ? "" : " — her bekrefter eller avslår du ordren."}<br>
 Lenken er personlig for denne ordren — ikke del den videre.</p>
-${pay.html}
+${auto.afterHtml}${pay.html}
 <p>Hilsen<br>Rett fra Bonden</p>
     `.trim();
 
-  const textContent = `Hei,\n\n${pay.intro}.\nOrdre-ref: ${orderRef}\nKjøper-ref: ${maskBuyerRef(order.buyer_ref)}${order.pickup_time ? `\nHentetid: ${order.pickup_time}` : ""}${order.total_nok != null ? `\n${sumLabelOf(order)}: ${order.total_nok} kr` : ""}\n\nVarer:\n${itemLines}\n\n${pay.link} (personlig lenke, ikke del videre):\n${confirmUrl}\n\n${pay.text}\n\nHilsen\nRett fra Bonden`;
+  const textContent = `Hei,\n\n${pay.intro}.\nOrdre-ref: ${orderRef}\nKjøper-ref: ${maskBuyerRef(order.buyer_ref)}${order.pickup_time ? `\nHentetid: ${order.pickup_time}` : ""}${order.total_nok != null ? `\n${sumLabelOf(order)}: ${order.total_nok} kr` : ""}\n\nVarer:\n${itemLines}\n\n${auto.beforeText}${pay.link} (personlig lenke, ikke del videre):\n${confirmUrl}\n\n${auto.afterText}${pay.text}\n\nHilsen\nRett fra Bonden`;
 
   return { subject: pay.subject, htmlContent, textContent, replyTo: DEFAULT_ORDER_NOTIFY_REPLY_TO };
 }
@@ -335,8 +385,9 @@ export function renderOrderNotificationEmailV2(order: OrderNotificationInput): R
     ? { ...pay0, html: `<p>${escHtml(OWNER_PAY_AT_PICKUP_TEXT)}</p>`, text: OWNER_PAY_AT_PICKUP_TEXT }
     : pay0;
   const linkLabel = pay.link === DEFAULT_LINK ? "Se og bekreft bestillingen" : pay.link;
+  const auto = autoConfirmCopy(order, confirmUrl);
   // Only the new-order mail promises the automatic close, and only while it is switched on (never a promise the platform does not keep).
-  const autoCloseLine = !order.reminder && !order.payment?.status?.startsWith("payment_") && isOrderAutocompleteEnabled()
+  const autoCloseLine = !auto.on && !order.reminder && !order.payment?.status?.startsWith("payment_") && isOrderAutocompleteEnabled()
     ? "Du trenger bare å bekrefte eller avslå. Bestillingen avsluttes av seg selv etter henting." : "";
 
   const buyerName = (order.buyer_name || "").trim() || null;
@@ -379,14 +430,14 @@ ${buyerBlockHtml}<p style="font-weight:bold;margin-bottom:4px">Varer:</p>
 <table style="border-collapse:collapse;font-family:sans-serif">
   ${itemRows}
 </table>
-<p><a href="${confirmUrl}" style="display:inline-block;background:#2c5b3f;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:bold">${escHtml(linkLabel)}</a><br>
+${auto.beforeHtml}<p><a href="${confirmUrl}" style="display:inline-block;background:#2c5b3f;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:bold">${escHtml(linkLabel)}</a><br>
 Lenken er personlig for denne bestillingen. Ikke del den videre.</p>
-${autoCloseLine ? `<p>${escHtml(autoCloseLine)}</p>\n` : ""}<p><a href="${allOrdersUrl}">Se alle bestillingene dine</a> (krever innlogging)</p>
+${autoCloseLine ? `<p>${escHtml(autoCloseLine)}</p>\n` : ""}${auto.afterHtml}<p><a href="${allOrdersUrl}">Se alle bestillingene dine</a> (krever innlogging)</p>
 ${pay.html}
 <p>Hilsen<br>Rett fra Bonden</p>
 ${ORDER_MAIL_FONT_CLOSE}`.trim();
 
-  const textContent = `Hei,\n\n${pay.intro}.\nBestilling: ${orderRef}${order.pickup_time ? `\nHentetid: ${order.pickup_time}` : ""}${order.total_nok != null ? `\n${sumLabelOf(order)}: ${order.total_nok} kr` : ""}\n${buyerBlockText}\nVarer:\n${itemLines}\n\n${linkLabel} (personlig lenke, ikke del videre):\n${confirmUrl}\n\n${autoCloseLine ? autoCloseLine + "\n\n" : ""}Se alle bestillingene dine (krever innlogging): ${allOrdersUrl}\n\n${pay.text}\n\nHilsen\nRett fra Bonden`;
+  const textContent = `Hei,\n\n${pay.intro}.\nBestilling: ${orderRef}${order.pickup_time ? `\nHentetid: ${order.pickup_time}` : ""}${order.total_nok != null ? `\n${sumLabelOf(order)}: ${order.total_nok} kr` : ""}\n${buyerBlockText}\nVarer:\n${itemLines}\n\n${auto.beforeText}${linkLabel} (personlig lenke, ikke del videre):\n${confirmUrl}\n\n${autoCloseLine ? autoCloseLine + "\n\n" : ""}${auto.afterText}Se alle bestillingene dine (krever innlogging): ${allOrdersUrl}\n\n${pay.text}\n\nHilsen\nRett fra Bonden`;
 
   return {
     subject: pay.subject,
@@ -487,8 +538,9 @@ export async function sendOrderNotificationForOrder(order: OrderNotificationInpu
       // (they turned orders off, or the address was blocklisted, between the
       // submit and this send) gets no notify_sent_at, so the follow-ups never
       // call it «not answered». The admin is told once, here, instead. The
-      // reminder reports its own outcome (order-followups), and a retry only
-      // follows a failure, so neither alerts again.
+      // reminder reports its own outcome (order-followups), and so does a
+      // skipped retry of an automatically confirmed order (T18b-1), so neither
+      // alerts here.
       if (!opts.retry && !opts.reminder) {
         // Review round 2 (S4): an order that already reached the producer
         // once (e.g. a prepay order notified at authorization whose later
@@ -503,6 +555,8 @@ export async function sendOrderNotificationForOrder(order: OrderNotificationInpu
           `Ordre ${order.order_id} (produsent ${order.producer_name}, ${order.agent_id}) ble ikke sendt til produsenten (${recipient.reason}).\n` +
           (sentBefore
             ? `Produsenten fikk ordren tidligere (${sentBefore} UTC), så den følges opp som vanlig.`
+            : order.auto_confirmed
+            ? "Ordren er bekreftet automatisk til kjøperen, men produsenten har ikke fått beskjed om den. Kontakt produsenten direkte."
             : "Ordren står som «venter på bekreftelse», men får verken påminnelse eller automatisk kansellering. Kontakt produsenten eller kjøperen direkte."),
         );
       }
@@ -552,10 +606,10 @@ export async function sendProducerBuyerCancelNotice(orderId: string, kind: "with
   try {
     const db = _notifyTestDb ?? getDb();
     const o = db.prepare(`
-      SELECT o.id, o.agent_id, o.notify_sent_at, a.name AS producer_name
+      SELECT o.id, o.agent_id, o.notify_sent_at, o.confirm_source, a.name AS producer_name
       FROM orders o INNER JOIN agents a ON a.id = o.agent_id
       WHERE o.id = ?
-    `).get(orderId) as { id: string; agent_id: string; notify_sent_at: string | null; producer_name: string } | undefined;
+    `).get(orderId) as { id: string; agent_id: string; notify_sent_at: string | null; confirm_source: string | null; producer_name: string } | undefined;
     if (!o) return "skipped";
     if (!o.notify_sent_at) {
       console.log(`[order-notify] buyer-cancel notice skipped order=${orderId} reason=order_not_sent`);
@@ -572,7 +626,7 @@ export async function sendProducerBuyerCancelNotice(orderId: string, kind: "with
     const allOrdersUrl = `${APP_URL}/eier/${encodeURIComponent(o.agent_id)}/ordrer`;
     const what = kind === "withdraw"
       ? `Kunden har trukket bestillingen ${orderRef} før du bekreftet den. Bestillingen er kansellert. Du trenger ikke gjøre noe.`
-      : `Kunden har avbestilt bestillingen ${orderRef} etter at du bekreftet den. Bestillingen er kansellert, så du trenger ikke holde av varene.`;
+      : `Kunden har avbestilt bestillingen ${orderRef} etter at ${o.confirm_source === "auto" ? "den ble bekreftet automatisk" : "du bekreftet den"}. Bestillingen er kansellert, så du trenger ikke holde av varene.`;
     const itemLines = items.map((i) => `- ${i.qty ?? "?"} × ${i.name_snapshot || "Vare"}`).join("\n");
     const textContent = `Hei,\n\n${what}\n\nVarer:\n${itemLines}\n\nSe alle bestillingene dine (krever innlogging): ${allOrdersUrl}\n\nHilsen\nRett fra Bonden`;
     const subject = kind === "withdraw" ? `Kunden har trukket bestillingen (${orderRef})` : `Kunden har avbestilt (${orderRef})`;
@@ -676,22 +730,27 @@ export async function sendProducerOrderMessageNotice(orderId: string, messageTex
  * Tekstpakke C punkt 4: with `v2` (set by processOrderCapNotices when
  * ORDER_CAP_V2_ENABLED is on) the digest is the platform-ceiling text;
  * without it, byte-identical to before.
+ *
+ * T17: `owner_count` = how many of `count` were stopped by the owner's own
+ * cap (orders.daily_cap). Those are never described as the platform ceiling:
+ * only the owner's cap → its own text; both → the ceiling text for the
+ * ceiling hits plus one sentence for the owner's (OWNER_DAILY_CAP_DRAFT_TEXTS).
  */
-export type OrderCapNoticeInput = { agent_id: string; count: number; cap: number; oslo_day: string; v2?: boolean };
+export type OrderCapNoticeInput = { agent_id: string; count: number; cap: number; oslo_day: string; v2?: boolean; owner_count?: number };
 export function renderOrderCapNoticeEmail(input: OrderCapNoticeInput): {
   subject: string; textContent: string; htmlContent: string;
 } {
   const n = Math.max(0, Math.floor(input.count));
   const mineUrl = `${APP_URL}/eier/${encodeURIComponent(input.agent_id)}/ordrer`;
+  const ownerN = input.v2 ? Math.min(n, Math.max(0, Math.floor(input.owner_count ?? 0))) : 0;
+  if (ownerN > 0) return renderOwnerDailyCapNoticeEmail(input, n, ownerN, mineUrl);
   if (input.v2) {
     // Tekstpakke C punkt 4 (approved 2026-11-09), ORDER_CAP_V2_ENABLED only:
     // the digest covers the platform ceiling alone; `cap` is the ceiling
     // in force when the hits were recorded. No «døgn», no old cap.
     const dayV2 = formatOsloDayMonthLabel(input.oslo_day);
-    const leadV2 = `I går (${dayV2}) fikk du mer enn ${input.cap} bestillinger gjennom Rett fra Bonden. ` +
-      (n === 1 ? "Den neste kunden fikk" : `De neste ${n} kundene fikk`) +
-      " kontaktinformasjonen din i stedet, så de kan ta kontakt med deg direkte.";
-    const subjectV2 = `${n === 1 ? "1 kunde" : `${n} kunder`} fikk kontaktinformasjonen din i går`;
+    const leadV2 = ceilingDigestLead(dayV2, input.cap, n);
+    const subjectV2 = capDigestSubject(n);
     return {
       subject: subjectV2,
       textContent:
@@ -718,6 +777,44 @@ export function renderOrderCapNoticeEmail(input: OrderCapNoticeInput): {
     `<p><a href="${escHtml(mineUrl)}">Se bestillingene i Mine ordrer</a> (krever innlogging)</p>\n` +
     `<p>Du får høyst én slik e-post per dag.</p>\n<p>Hilsen<br>Rett fra Bonden</p>`;
   return { subject, textContent, htmlContent };
+}
+
+/** Tekstpakke C punkt 4 (approved 2026-11-09): the platform-ceiling sentence for `n` customers. */
+function ceilingDigestLead(day: string, cap: number, n: number): string {
+  return `I går (${day}) fikk du mer enn ${cap} bestillinger gjennom Rett fra Bonden. ` +
+    (n === 1 ? "Den neste kunden fikk" : `De neste ${n} kundene fikk`) +
+    " kontaktinformasjonen din i stedet, så de kan ta kontakt med deg direkte.";
+}
+
+/** Tekstpakke C punkt 4 (approved 2026-11-09): the subject; true for either limit. */
+function capDigestSubject(n: number): string {
+  return `${n === 1 ? "1 kunde" : `${n} kunder`} fikk kontaktinformasjonen din i går`;
+}
+
+/** T17: the digest of a day where the owner's own cap stopped `ownerN` of the `n` customers. */
+function renderOwnerDailyCapNoticeEmail(input: OrderCapNoticeInput, n: number, ownerN: number, mineUrl: string): {
+  subject: string; textContent: string; htmlContent: string;
+} {
+  const T = OWNER_DAILY_CAP_DRAFT_TEXTS;
+  const day = formatOsloDayMonthLabel(input.oslo_day);
+  const ceilingN = n - ownerN;
+  const paragraphs = ceilingN > 0
+    ? [ceilingDigestLead(day, input.cap, ceilingN), T.digestAlso(ownerN)]
+    : [T.digestLead(day, ownerN)];
+  const choicesUrl = `${APP_URL}/eier/${encodeURIComponent(input.agent_id)}/valg`;
+  return {
+    subject: capDigestSubject(n),
+    textContent:
+      `Hei,\n\n${paragraphs.join("\n\n")}\n\n` +
+      `${T.digestChange}: ${choicesUrl}\n\n` +
+      `Se bestillingene du har fått i Mine ordrer (krever innlogging): ${mineUrl}\n\n` +
+      `Du får høyst én slik e-post per dag.\n\nHilsen\nRett fra Bonden`,
+    htmlContent:
+      `<p>Hei,</p>\n${paragraphs.map((p) => `<p>${escHtml(p)}</p>\n`).join("")}` +
+      `<p><a href="${escHtml(choicesUrl)}">${escHtml(T.digestChange)}</a></p>\n` +
+      `<p><a href="${escHtml(mineUrl)}">Se bestillingene i Mine ordrer</a> (krever innlogging)</p>\n` +
+      `<p>Du får høyst én slik e-post per dag.</p>\n<p>Hilsen<br>Rett fra Bonden</p>`,
+  };
 }
 
 /** B4: sends the daily digest (same gated recipient as the order e-mail). Never throws. */

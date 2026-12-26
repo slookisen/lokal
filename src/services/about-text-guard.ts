@@ -24,6 +24,11 @@
  *     "Stein", "Mai", "August" …) when it is the first word of a sentence (start
  *     of text, or after `.` `!` `?` `:` or a newline, skipping whitespace,
  *     quotes and an opening parenthesis).
+ * A Title-case word right after "familie(n)" / "familiene" / "familia" is a
+ * surname and counts as a person's name too, on the list or not ("familien
+ * Rettedal", "barnefamilien Berg", every name in "familiene Berg og Dahl"; S4),
+ * except a word of the producer's own name, also in the genitive ("familien
+ * Skårens gård" for the profile "Skåren Gård").
  * First person is checked first and wins when both apply.
  *
  * Known limitations (in doubt the text is stopped; fewer texts is safe):
@@ -31,7 +36,8 @@
  *     1820") are NOT told apart from today's owners; they are stopped too;
  *   - given names that are also product/variety names (apple "Ingrid Marie",
  *     "Torstein"; potato "Saga") stop the text mid-sentence;
- *   - names not on the list, surnames alone and all-caps names pass.
+ *   - names not on the list, surnames without "familien" in front of them
+ *     ("ekteparet Berg", "Berg-familien") and all-caps names pass.
  */
 
 import { AMBIGUOUS_GIVEN_NAMES, NORWEGIAN_GIVEN_NAMES } from "./norwegian-given-names";
@@ -67,6 +73,24 @@ const WORD_RE = /[\p{L}\p{N}]+/gu;
 // Skipped when looking back for the start of a sentence.
 const SENTENCE_GAP_RE = /[\s"'«»“”„‘’(\[–—-]/u;
 
+// The text right before a family's surname: "familien ", "familien van ", or, in
+// the plural only, "familiene Berg, Dahl og ". Never across a line break, and not
+// after the genitive "familiens" ("familiens Angus-kyr").
+const FAMILY_GAP = "[^\\S\\r\\n]+";
+const FAMILY_PARTICLE = `(?:(?:van|von|de|der|den|af|av)${FAMILY_GAP})*`;
+const FAMILY_BEFORE_RE = new RegExp(
+  `[Ff]amili(?:e|en|a|ene)${FAMILY_GAP}${FAMILY_PARTICLE}$` +
+    `|[Ff]amiliene${FAMILY_GAP}(?:\\p{Lu}[\\p{L}-]+(?:,${FAMILY_GAP}|${FAMILY_GAP}(?:og|&)${FAMILY_GAP}))+$`,
+  "u",
+);
+// Bounded look-back, so a long text costs a constant amount per word.
+const FAMILY_LOOKBACK_CHARS = 120;
+
+/** Is the word at `index` the surname in "familien <surname>"? */
+function isFamilySurname(text: string, index: number): boolean {
+  return FAMILY_BEFORE_RE.test(text.slice(Math.max(0, index - FAMILY_LOOKBACK_CHARS), index));
+}
+
 /** Is the word at `index` the first word of a sentence? */
 function isSentenceStart(text: string, index: number): boolean {
   let i = index - 1;
@@ -80,16 +104,16 @@ function isSentenceStart(text: string, index: number): boolean {
 }
 
 /**
- * Pure: the first common Norwegian given name in the text that is not part of
- * the producer's own name (and not an ambiguous word at a sentence start), or
- * null.
+ * Pure: the first person's name in the text (a common Norwegian given name, or
+ * the surname in "familien <surname>") that is not part of the producer's own
+ * name (and not an ambiguous word at a sentence start), or null.
  */
 export function findPersonName(text: string, producerName?: string | null): string | null {
   return findPersonNames(text, producerName, 1)[0] ?? null;
 }
 
 /**
- * Pure: every distinct common Norwegian given name in the text, by the same
+ * Pure: every distinct person's name in the text, by the same
  * rule as findPersonName (whose answer is the first of these), in order of
  * appearance. `max` stops early.
  */
@@ -99,8 +123,14 @@ export function findPersonNames(text: string, producerName?: string | null, max 
   for (const m of text.matchAll(TITLE_WORD_RE)) {
     if (found.length >= max) break;
     const word = m[0];
+    const lower = word.toLowerCase();
+    if (own.has(lower)) continue;
+    if (isFamilySurname(text, m.index ?? 0)) {
+      if (lower.endsWith("s") && own.has(lower.slice(0, -1))) continue;
+      if (!found.includes(word)) found.push(word);
+      continue;
+    }
     if (!NORWEGIAN_GIVEN_NAMES.has(word)) continue;
-    if (own.has(word.toLowerCase())) continue;
     if (AMBIGUOUS_GIVEN_NAMES.has(word) && isSentenceStart(text, m.index ?? 0)) continue;
     if (!found.includes(word)) found.push(word);
   }

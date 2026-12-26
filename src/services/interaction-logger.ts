@@ -2,6 +2,7 @@ import { v4 as uuid } from "uuid";
 import { getDb } from "../database/init";
 import { EventEmitter } from "events";
 import { hashIP } from "./analytics-service";
+import { publicInteraction, publicText, withoutAskersPlace } from "../utils/public-record";
 
 // ─── Interaction Logger ─────────────────────────────────────
 // Logs every agent touch-point. This is the data layer that
@@ -21,6 +22,10 @@ import { hashIP } from "./analytics-service";
 //     the codebase, consistently salted.
 //   - EventEmitter for SSE — no polling, instant updates
 //   - Non-blocking: log failures don't break the request
+//   - A search's position («Nær meg», an assistant's lat/lng) finds the
+//     producers and is then forgotten: log() writes none, and what is read
+//     from here is for everyone (/api/interactions, /api/live), so rows
+//     stored before are shown without it too (utils/public-record.ts).
 
 export type InteractionType =
   | "search" | "discover" | "register" | "view" | "message" | "transaction"
@@ -61,6 +66,7 @@ class InteractionLogger extends EventEmitter {
     const id = uuid();
     const now = new Date().toISOString();
     const ipHash = opts.ipAddress ? hashIP(opts.ipAddress) : null;
+    const { query, metadata, matchedAgentIds } = withoutAskersPlace({ query: opts.query, metadata: opts.metadata || {}, matchedAgentIds: opts.matchedAgentIds || [] });
 
     try {
       db.prepare(`
@@ -70,10 +76,10 @@ class InteractionLogger extends EventEmitter {
         id,
         type,
         opts.agentId || null,
-        opts.query || null,
+        query || null,
         opts.resultCount || 0,
-        JSON.stringify(opts.matchedAgentIds || []),
-        JSON.stringify(opts.metadata || {}),
+        JSON.stringify(matchedAgentIds),
+        JSON.stringify(metadata),
         ipHash,
         opts.durationMs || null,
         now,
@@ -88,10 +94,10 @@ class InteractionLogger extends EventEmitter {
       id,
       type,
       agentId: opts.agentId,
-      query: opts.query,
+      query,
       resultCount: opts.resultCount || 0,
-      matchedAgentIds: opts.matchedAgentIds || [],
-      metadata: opts.metadata || {},
+      matchedAgentIds,
+      metadata,
       durationMs: opts.durationMs,
       createdAt: now,
     };
@@ -105,7 +111,7 @@ class InteractionLogger extends EventEmitter {
     }
 
     // Emit for SSE listeners
-    this.emit("interaction", event);
+    this.emit("interaction", publicInteraction(event));
     return event;
   }
 
@@ -120,7 +126,7 @@ class InteractionLogger extends EventEmitter {
       LIMIT ?
     `).all(limit) as any[];
 
-    return rows.map(r => ({
+    return rows.map(r => publicInteraction({
       id: r.id,
       type: r.type,
       agentId: r.agent_id,
@@ -168,7 +174,7 @@ class InteractionLogger extends EventEmitter {
       todayInteractions: today,
       searchesToday: searchesToday,
       uniqueAgentsToday: uniqueToday,
-      topSearches: topSearches.map(r => ({ query: r.query, count: r.count })),
+      topSearches: topSearches.map(r => ({ query: publicText(r.query), count: r.count })),
     };
   }
 }

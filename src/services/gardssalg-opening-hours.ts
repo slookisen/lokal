@@ -271,7 +271,10 @@ export function slotBoundsError(
 // choke point over copy-pasting the check three times.
 
 export interface BookingSlotProviderLike {
+  /** The stored text: the check reads this one. */
   opening_hours_text?: string | null;
+  /** What the guest may see of it (experience-store.ts bookingHoursOf()). Absent: the stored text. */
+  public_opening_hours_text?: string | null;
 }
 
 export interface BookingSlotCheckInput {
@@ -309,16 +312,17 @@ export function checkBookingSlotAllowed(
   const rawHours = provider?.opening_hours_text ?? null;
   const parsed = parseOpeningHoursText(rawHours);
   if (parsed && input.confirm_outside_hours !== true && !isSlotWithinOpeningHours(input.slot_at, parsed)) {
+    const shownHours = provider?.public_opening_hours_text === undefined ? rawHours : provider.public_opening_hours_text;
     return {
       ok: false,
       status: 200,
       body: {
         success: false,
         outside_hours: true,
-        opening_hours_text: rawHours,
+        opening_hours_text: shownHours,
         message:
-          `Det valgte tidspunktet ser ut til å ligge utenfor produsentens oppgitte åpningstider ` +
-          `(${rawHours}). Send forespørselen på nytt med confirm_outside_hours: true dersom du ` +
+          `Det valgte tidspunktet ser ut til å ligge utenfor produsentens oppgitte åpningstider` +
+          `${shownHours ? ` (${shownHours})` : ""}. Send forespørselen på nytt med confirm_outside_hours: true dersom du ` +
           `likevel ønsker dette tidspunktet.`,
       },
     };

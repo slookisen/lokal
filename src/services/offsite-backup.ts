@@ -7,16 +7,18 @@
 //
 // Nightly, in the 04–05 UTC window (after the 03 UTC prune + WAL checkpoint, never 07–09 UTC),
 // for each DB file — rfb (lokal.db), dental.db, experiences.db — one after the other:
-//   SQLite online backup in a worker thread (own connection, offsite-backup-worker.ts)
-//   -> temp file on the volume -> gzip level 1 (zlib runs on the libuv threadpool)
+//   child process reads the DB file under a proved read lock (offsite-backup-stream.ts)
+//   -> gzip level 1 -> gzip file on the volume (never a raw copy of the DB)
 //   -> streamed sha256 -> PUT to the private Tigris bucket (up to 3 attempts)
 //   -> temp files removed (async) -> bucket retention: the newest object of each of the
 //      7 most recent UTC days + the newest of each of the 4 most recent older ISO weeks.
 //      Retention runs only after a successful upload.
 // Weekly (Sunday, same window): restore test — download the newest object per DB, check its
 // sha256, gunzip to a temp file, PRAGMA integrity_check in a worker thread, delete the file.
-// Nothing heavy runs on the main thread: the copy, its fsync and integrity_check are in a
-// worker, gzip/gunzip on the threadpool, file deletes via fs.promises.
+// The temp files go to the machine's own disk when it has room, else to the volume.
+// Nothing heavy runs on the main thread: reading and compressing the DB is in the child
+// process, checkpoints and integrity_check in a worker, gunzip on the threadpool, file
+// deletes via fs.promises.
 //
 // Credentials come only from the five secrets `fly storage create` defines
 // (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_ENDPOINT_URL_S3, AWS_REGION, BUCKET_NAME).
@@ -28,16 +30,22 @@
 // virtual-hosted URLs for buckets created after 2025-02-19, so every request goes to
 // https://<bucket>.<endpoint-host>/<key>.
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import * as crypto from "crypto";
 import * as http from "http";
 import * as https from "https";
 import * as zlib from "zlib";
 import { pipeline } from "stream/promises";
-import { Transform } from "stream";
+import { fork } from "child_process";
 import { Worker } from "worker_threads";
 import { ensureThreadPoolStartedOnMainThread, lowerPriorityBootstrapSource } from "./thread-priority";
 import { getJobLastCompletedAt, markJobCompleted } from "./boot-job-gate";
+import { markDbBeingRead } from "./db-read-lock";
+import { RateLimitTransform } from "./offsite-streams";
+import type { ChildMessage, ParentMessage, StreamJob } from "./offsite-backup-stream";
+
+export { ByteCapTransform, RateLimitTransform } from "./offsite-streams";
 
 // ── Config ────────────────────────────────────────────────────────────
 
@@ -177,40 +185,16 @@ export function parseOffsiteIoRate(raw: string | undefined): number {
   return n > 0 ? n : 0;
 }
 
-/**
- * Passes chunks through unchanged but delays (timers, never a busy loop) so throughput stays
- * <= bytesPerSec. The nightly backup reads ~1.5 GB; unpaced it starves the main thread's
- * synchronous SQLite reads of disk (2026-12-06 freeze log).
- */
-export class RateLimitTransform extends Transform {
-  private total = 0;
-  private startMs: number | null = null;
-  constructor(
-    private readonly bytesPerSec: number,
-    private readonly clockMs: () => number = () => Number(process.hrtime.bigint() / 1_000_000n),
-    private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
-  ) {
-    super();
-  }
-  _transform(chunk: Buffer, _enc: BufferEncoding, cb: (err?: Error | null, data?: Buffer) => void): void {
-    const now = this.clockMs();
-    if (this.startMs === null) this.startMs = now;
-    this.total += chunk.length;
-    let wait = this.startMs + (this.total / this.bytesPerSec) * 1000 - now;
-    // Token-bucket style: after a downstream stall allow at most ~1 s of catch-up burst, not unlimited credit.
-    if (wait < -1000) {
-      this.startMs += -wait - 1000;
-      wait = -1000;
-    }
-    if (wait > 0) this.sleep(Math.ceil(wait)).then(() => cb(null, chunk), (e) => cb(e));
-    else cb(null, chunk);
-  }
+/** The configured pacing rate in bytes/s; 0 = off. */
+function ioRate(deps: S3Deps): number {
+  const rate = deps.ioMaxBytesPerSec ?? parseOffsiteIoRate(process.env.OFFSITE_IO_MAX_BYTES_PER_SEC);
+  return rate > 0 ? rate : 0;
 }
 
 /** A pacing transform for these deps, or null when pacing is off. */
 export function makeIoLimiter(deps: S3Deps = {}): RateLimitTransform | null {
-  const rate = deps.ioMaxBytesPerSec ?? parseOffsiteIoRate(process.env.OFFSITE_IO_MAX_BYTES_PER_SEC);
-  if (!(rate > 0)) return null;
+  const rate = ioRate(deps);
+  if (rate === 0) return null;
   return new RateLimitTransform(rate, deps.ioClockMs, deps.ioSleep);
 }
 
@@ -553,7 +537,7 @@ export function shouldRunRestoreTest(now: Date, lastRunAt: Date | null): boolean
 
 export interface BackupTarget {
   vertical: OffsiteVertical;
-  /** Only the file path is used: the copy is made by a worker over its own connection. */
+  /** Only the file path is used: the child process has its own connection. */
   db: { name: string };
 }
 
@@ -562,9 +546,34 @@ export interface OffsiteDeps extends S3Deps {
   tmpDir?: string;
   /** Free bytes at a directory; null = unknown (check skipped). */
   freeBytes?: (dir: string) => number | null;
+  /** Test seams for the child process that reads the DB file. */
+  walGrowthMaxBytes?: number;
+  lockTimeoutMs?: number;
+  /** Called when the snapshot is locked and reading starts. */
+  onLocked?: () => void;
+  /** Directory off the volume for the restore test; default <os tmp dir>/offsite-restore. */
+  scratchDir?: string;
 }
 
+/** Never used by the backup's temp files: the live DBs write to the same volume. */
 export const OFFSITE_FREE_SPACE_MARGIN_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Space set aside for the gzip file, as a share of the live DB. Level 1 gave 22 % for rfb
+ * (1.03 GB -> 223 MB, 2026-10-10). No raw copy is written, so nothing else is needed.
+ */
+export const OFFSITE_GZ_RESERVE_SHARE = 0.35;
+
+/**
+ * How much the -wal file may grow while the DB is read (checkpoints wait for the reader). At the
+ * limit the backup stops and lets go of the lock. Half the free-space margin.
+ */
+export const OFFSITE_WAL_GROWTH_MAX_BYTES = 128 * 1024 * 1024;
+
+/** Free bytes needed before a backup starts: the gzip reserve and the margin. */
+export function offsiteBackupNeededBytes(liveBytes: number): number {
+  return Math.floor(OFFSITE_GZ_RESERVE_SHARE * liveBytes) + OFFSITE_FREE_SPACE_MARGIN_BYTES;
+}
 
 function freeBytesAt(dir: string): number | null {
   try {
@@ -601,25 +610,33 @@ function errMsg(err: unknown): string {
  * left there is from a run that died (OOM, restart, deploy) and is removed before a new run.
  */
 async function prepareTmpDir(dbFile: string, deps: OffsiteDeps): Promise<string> {
-  const dir = deps.tmpDir ?? path.join(path.dirname(dbFile), "backups", "offsite-tmp");
-  await fs.promises.mkdir(dir, { recursive: true });
+  return emptyDir(deps.tmpDir ?? path.join(path.dirname(dbFile), "backups", "offsite-tmp"));
+}
+
+async function emptyDir(dir: string): Promise<string> {
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
   for (const name of await fs.promises.readdir(dir)) await rmQuiet(path.join(dir, name));
   return dir;
 }
 
-/** Runs one op of offsite-backup-worker.ts in a fresh worker thread. */
-function runInWorker(data: { op: "backup" | "integrity"; dbPath: string; destPath?: string }, timeoutMs: number): Promise<string[]> {
+/** Starts offsite-backup-worker.ts in a fresh worker thread. */
+function startWorker(data: { op: "checkpoint" | "integrity"; dbPath: string }): Worker {
   const script = path.join(__dirname, "offsite-backup-worker" + path.extname(__filename));
   const options = { workerData: data, resourceLimits: { maxOldGenerationSizeMb: 128 } };
   // Same bootstrap as offthread-stats.ts: tsx's hooks do not reach worker threads, so a .ts
   // entry registers tsx's require hook inside the worker first.
   ensureThreadPoolStartedOnMainThread();
-  const w = script.endsWith(".ts")
+  return script.endsWith(".ts")
     ? new Worker(`${lowerPriorityBootstrapSource()}require(${JSON.stringify(require.resolve("tsx/cjs"))});\nrequire(${JSON.stringify(script)});`, {
         ...options,
         eval: true,
       })
     : new Worker(script, options);
+}
+
+/** PRAGMA integrity_check on a DB file, in a worker thread. */
+export function integrityCheckInWorker(dbPath: string, timeoutMs = 30 * 60_000): Promise<string[]> {
+  const w = startWorker({ op: "integrity", dbPath });
   return new Promise<string[]>((resolve, reject) => {
     let settled = false;
     const finish = (fn: () => void, waitForExit: boolean) => {
@@ -633,23 +650,106 @@ function runInWorker(data: { op: "backup" | "integrity"; dbPath: string; destPat
       if (waitForExit) void stopped.then(fn);
       else fn();
     };
-    const timer = setTimeout(() => finish(() => reject(new Error(`${data.op} worker timed out`)), false), timeoutMs);
+    const timer = setTimeout(() => finish(() => reject(new Error("integrity worker timed out")), false), timeoutMs);
     w.on("message", (m: { ok: boolean; result?: string[]; error?: string }) =>
-      finish(() => (m.ok ? resolve(m.result ?? []) : reject(new Error(m.error || `${data.op} failed`))), true),
+      finish(() => (m.ok ? resolve(m.result ?? []) : reject(new Error(m.error || "integrity failed"))), true),
     );
     w.on("error", (e: Error) => finish(() => reject(e), false));
-    w.on("exit", (code) => finish(() => reject(new Error(`${data.op} worker exited (code ${code})`)), false));
+    w.on("exit", (code) => finish(() => reject(new Error(`integrity worker exited (code ${code})`)), false));
   });
 }
 
-/** SQLite online backup of a live DB file to destPath, in a worker thread. */
-export async function backupFileInWorker(dbPath: string, destPath: string, timeoutMs = 30 * 60_000): Promise<void> {
-  await runInWorker({ op: "backup", dbPath, destPath }, timeoutMs);
+/** Runs wal_checkpoint(PASSIVE), which never waits for readers or writers, in one worker thread. */
+function startCheckpointer(dbPath: string): { checkpoint: () => Promise<void>; stop: () => Promise<void> } {
+  const w = startWorker({ op: "checkpoint", dbPath });
+  let dead: Error | null = null;
+  let waiting: { resolve: () => void; reject: (err: Error) => void } | null = null;
+  const settle = (err: Error | null) => {
+    const p = waiting;
+    waiting = null;
+    if (err) p?.reject(err);
+    else p?.resolve();
+  };
+  w.on("message", (m: { ok: boolean; error?: string }) => settle(m.ok ? null : new Error(m.error || "checkpoint failed")));
+  w.on("error", (err: Error) => settle((dead = err)));
+  const exited = new Promise<void>((r) => w.on("exit", () => { settle((dead ??= new Error("checkpoint worker exited"))); r(); }));
+  return {
+    checkpoint: () =>
+      new Promise<void>((resolve, reject) => {
+        if (dead) return reject(dead);
+        waiting = { resolve, reject };
+        w.postMessage("checkpoint");
+      }),
+    stop: async () => {
+      w.postMessage("stop");
+      await exited;
+    },
+  };
 }
 
-/** PRAGMA integrity_check on a DB file, in a worker thread. */
-export function integrityCheckInWorker(dbPath: string, timeoutMs = 30 * 60_000): Promise<string[]> {
-  return runInWorker({ op: "integrity", dbPath }, timeoutMs);
+/**
+ * Gzips a consistent snapshot of a live DB file to job.gzPath in a child process
+ * (offsite-backup-stream.ts). The checkpoints it asks for run in this process, in a worker.
+ */
+export function streamDbInChild(
+  job: StreamJob,
+  opts: { timeoutMs?: number; onLocked?: () => void } = {},
+): Promise<{ dbBytes: number; lockMs: number }> {
+  const script = path.join(__dirname, "offsite-backup-stream" + path.extname(__filename));
+  const wal = startCheckpointer(job.dbPath);
+  const release = markDbBeingRead(job.dbPath);
+  return new Promise<{ dbBytes: number; lockMs: number }>((resolve, reject) => {
+    const child = fork(script, [], {
+      // The child needs no secrets, so it gets none.
+      env: {
+        PATH: process.env.PATH,
+        OFFSITE_BACKUP_STREAM_CHILD: "1",
+        ...(process.env.WORKER_THREAD_NICE_DISABLED ? { WORKER_THREAD_NICE_DISABLED: process.env.WORKER_THREAD_NICE_DISABLED } : {}),
+      },
+      execArgv: ["--max-old-space-size=128", ...(script.endsWith(".ts") ? ["--require", require.resolve("tsx/cjs")] : [])],
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    });
+    let lockMs = 0;
+    let outcome: { dbBytes: number } | Error | null = null;
+    const timer = setTimeout(() => {
+      outcome = new Error("backup process timed out");
+      child.kill("SIGKILL");
+    }, opts.timeoutMs ?? 30 * 60_000);
+    const fail = (err: unknown) => {
+      outcome ??= err instanceof Error ? err : new Error(String(err));
+      child.kill("SIGKILL");
+    };
+    const tell = (m: ParentMessage) => {
+      if (child.connected) child.send(m, () => { /* a dead child is reported by "exit" */ });
+    };
+    child.on("message", (m: ChildMessage) => {
+      if (m.type === "checkpoint") wal.checkpoint().then(() => tell({ type: "checkpointed" }), fail);
+      else if (m.type === "locked") {
+        lockMs = m.lockMs;
+        opts.onLocked?.();
+      } else if (m.type === "done") outcome ??= { dbBytes: m.dbBytes };
+      else outcome ??= new Error(m.error);
+    });
+    child.on("error", (err) => {
+      outcome ??= err;
+      if (child.pid === undefined) settle(null, null); // never started: no "exit" follows
+    });
+    // Settle on exit, not on the answer: only then are the child's locks certainly gone.
+    child.on("exit", (code, signal) => settle(code, signal));
+    function settle(code: number | null, signal: NodeJS.Signals | null): void {
+      clearTimeout(timer);
+      if (outcome instanceof Error) reject(outcome);
+      else if (outcome) resolve({ dbBytes: outcome.dbBytes, lockMs });
+      else reject(new Error(`backup process exited early (${signal ?? `code ${code}`})`));
+    }
+    tell({ type: "start", job });
+  }).finally(async () => {
+    // What was written meanwhile is still in the WAL. Copy it here, off the main thread, so the
+    // next commit on the main thread does not have to.
+    await wal.checkpoint().catch(() => { /* the next automatic checkpoint does it */ });
+    await wal.stop();
+    release();
+  });
 }
 
 export interface DbBackupResult {
@@ -669,7 +769,8 @@ export interface DbBackupResult {
   phasesMs?: Partial<PhasesMs>;
 }
 
-export interface PhasesMs { copy: number; gzip: number; upload: number; retention: number }
+/** lock = until the snapshot was proved; gzip = the rest of the child process. */
+export interface PhasesMs { lock: number; gzip: number; upload: number; retention: number }
 
 export async function backupOneDb(t: BackupTarget, cfg: S3Config, deps: OffsiteDeps = {}): Promise<DbBackupResult> {
   const started = Date.now();
@@ -687,29 +788,33 @@ export async function backupOneDb(t: BackupTarget, cfg: S3Config, deps: OffsiteD
     phasesMs[phase] = Date.now() - t0;
     return out;
   };
-  let rawPath = "";
   let gzPath = "";
   try {
     const dbFile = t.db.name;
     const dir = await prepareTmpDir(dbFile, deps);
     const liveBytes = fileSize(dbFile) + fileSize(dbFile + "-wal");
-    const needed = 2 * liveBytes + OFFSITE_FREE_SPACE_MARGIN_BYTES;
+    const needed = offsiteBackupNeededBytes(liveBytes);
     const free = (deps.freeBytes ?? freeBytesAt)(dir);
     if (free !== null && free < needed) {
       return done({ ok: false, skipped: "low_disk", error: `free ${free} B < needed ${needed} B` });
     }
     const key = backupObjectKey(t.vertical, now);
-    rawPath = path.join(dir, path.basename(key, ".gz"));
-    gzPath = rawPath + ".gz";
-    await timed("copy", () => backupFileInWorker(dbFile, rawPath));
-    const dbBytes = fileSize(rawPath);
-    await timed("gzip", async () => {
-      const lim = makeIoLimiter(deps);
-      const gz = zlib.createGzip({ level: 1 });
-      if (lim) await pipeline(fs.createReadStream(rawPath), lim, gz, fs.createWriteStream(gzPath));
-      else await pipeline(fs.createReadStream(rawPath), gz, fs.createWriteStream(gzPath));
-    });
-    await rmQuiet(rawPath);
+    gzPath = path.join(dir, path.basename(key));
+    const t0 = Date.now();
+    const freeNow = (deps.freeBytes ?? freeBytesAt)(dir);
+    const { dbBytes, lockMs } = await streamDbInChild(
+      {
+        dbPath: path.resolve(dbFile),
+        gzPath: path.resolve(gzPath),
+        maxGzBytes: freeNow === null ? null : Math.max(0, freeNow - OFFSITE_FREE_SPACE_MARGIN_BYTES),
+        ioBytesPerSec: ioRate(deps),
+        walGrowthMaxBytes: deps.walGrowthMaxBytes ?? OFFSITE_WAL_GROWTH_MAX_BYTES,
+        lockTimeoutMs: deps.lockTimeoutMs ?? 120_000,
+      },
+      { onLocked: deps.onLocked },
+    );
+    phasesMs.lock = lockMs;
+    phasesMs.gzip = Date.now() - t0 - lockMs;
     const { size: gzBytes, sha256, attempts } = await timed("upload", () => putObjectFromFile(cfg, key, gzPath, deps));
     await rmQuiet(gzPath);
 
@@ -732,7 +837,6 @@ export async function backupOneDb(t: BackupTarget, cfg: S3Config, deps: OffsiteD
   } catch (err) {
     return done({ ok: false, error: errMsg(err) });
   } finally {
-    if (rawPath) await rmQuiet(rawPath);
     if (gzPath) await rmQuiet(gzPath);
   }
 }
@@ -744,9 +848,39 @@ export interface RestoreTestResult {
   ok: boolean;
   key?: string;
   integrity?: string;
+  /** Where the copy was unpacked: the machine's own disk or the DB volume. */
+  scratch?: "machine" | "volume";
   skipped?: "no_backup" | "low_disk";
   error?: string;
   durationMs: number;
+}
+
+const TMPFS_MAGIC = 0x01021994;
+
+/** Refused: the DB's own file system, tmpfs (it would be the server's memory), too little or unknown room. */
+export function isScratchUsable(s: { dirDev: number; dbDev: number; fsType: number; free: number | null; needed: number }): boolean {
+  return s.dirDev !== s.dbDev && s.fsType !== TMPFS_MAGIC && s.free !== null && s.free >= s.needed;
+}
+
+/**
+ * An empty directory on the machine's own disk with room for the unpacked copy, or null. The
+ * volume can only grow (fly.toml extends it at 80 % use), so a test copy should not be on it.
+ */
+export async function machineScratchDir(liveDbFile: string, needed: number, deps: OffsiteDeps = {}): Promise<string | null> {
+  const dir = deps.scratchDir ?? path.join(os.tmpdir(), "offsite-restore");
+  try {
+    await emptyDir(dir);
+    const usable = isScratchUsable({
+      dirDev: fs.statSync(dir).dev,
+      dbDev: fs.statSync(liveDbFile).dev,
+      fsType: fs.statfsSync(dir).type,
+      free: (deps.freeBytes ?? freeBytesAt)(dir),
+      needed,
+    });
+    return usable ? dir : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function restoreTestOne(
@@ -756,9 +890,11 @@ export async function restoreTestOne(
   deps: OffsiteDeps = {},
 ): Promise<RestoreTestResult> {
   const started = Date.now();
-  const done = (r: Omit<RestoreTestResult, "vertical" | "durationMs">): RestoreTestResult => ({
+  let scratch: RestoreTestResult["scratch"];
+  const done = (r: Omit<RestoreTestResult, "vertical" | "durationMs" | "scratch">): RestoreTestResult => ({
     vertical,
     ...r,
+    ...(scratch ? { scratch } : {}),
     durationMs: Date.now() - started,
   });
   let gzPath = "";
@@ -768,9 +904,12 @@ export async function restoreTestOne(
     if (objs.length === 0) return done({ ok: false, skipped: "no_backup" });
     objs.sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime() || (a.key < b.key ? 1 : -1));
     const newest = objs[0];
-    const dir = await prepareTmpDir(liveDbFile, deps);
+    const volumeDir = await prepareTmpDir(liveDbFile, deps);
     const needed = newest.size + Math.ceil(1.2 * fileSize(liveDbFile)) + OFFSITE_FREE_SPACE_MARGIN_BYTES;
-    const free = (deps.freeBytes ?? freeBytesAt)(dir);
+    const machineDir = await machineScratchDir(liveDbFile, needed, deps);
+    const dir = machineDir ?? volumeDir;
+    scratch = machineDir ? "machine" : "volume";
+    const free = machineDir ? null : (deps.freeBytes ?? freeBytesAt)(dir);
     if (free !== null && free < needed) {
       return done({ ok: false, key: newest.key, skipped: "low_disk", error: `free ${free} B < needed ${needed} B` });
     }
@@ -928,6 +1067,29 @@ export function getOffsiteBackupHealth(opts: { env?: NodeJS.ProcessEnv; stateDb?
   };
 }
 
+/** Hours without a successful backup before /health warns. Two good nights are at most
+ * about 26 h apart (04–05 UTC window), so 30 h means a night was missed. */
+export const OFFSITE_BACKUP_STALE_HOURS = 30;
+
+/** /health warning naming each DB with no successful backup for OFFSITE_BACKUP_STALE_HOURS, else null.
+ * Quiet when the job is not configured or its state cannot be read. No keys, sizes or error text. */
+export function offsiteBackupStaleWarning(
+  health: Pick<ReturnType<typeof getOffsiteBackupHealth>, "configured" | "lastSuccessAt">,
+  now: Date = new Date(),
+): string | null {
+  if (!health.configured || !health.lastSuccessAt) return null;
+  const stale: string[] = [];
+  for (const v of OFFSITE_VERTICALS) {
+    const at = health.lastSuccessAt[v];
+    if (!at) stale.push(`${v} (never)`);
+    else {
+      const hours = (now.getTime() - Date.parse(at)) / 3600_000;
+      if (hours > OFFSITE_BACKUP_STALE_HOURS) stale.push(`${v} (${Math.floor(hours)} h ago)`);
+    }
+  }
+  return stale.length > 0 ? `Offsite backup overdue: last success ${stale.join(", ")}` : null;
+}
+
 /** Full status for the admin route (no network; boot_job_state read once). */
 export function getOffsiteBackupStatus(opts: { env?: NodeJS.ProcessEnv; stateDb?: StateDb } = {}) {
   const configured = readS3Config(opts.env) !== null;
@@ -955,6 +1117,7 @@ export function getOffsiteBackupStatus(opts: { env?: NodeJS.ProcessEnv; stateDb?
       ok: r.ok,
       ...(r.key ? { key: r.key } : {}),
       ...(r.integrity ? { integrity: r.integrity.slice(0, 200) } : {}),
+      ...(r.scratch ? { scratch: r.scratch } : {}),
       ...(r.skipped ? { skipped: r.skipped } : {}),
       ...(r.error ? { error: r.error.slice(0, 200) } : {}),
     })),
@@ -974,7 +1137,7 @@ function logBackup(r: DbBackupResult): void {
 
 function logRestore(r: RestoreTestResult): void {
   console.log(
-    `[offsite-restore-test] ${r.vertical} ok=${r.ok} key=${r.key ?? "-"} integrity=${r.integrity ?? "-"} ms=${r.durationMs}` +
+    `[offsite-restore-test] ${r.vertical} ok=${r.ok} key=${r.key ?? "-"} integrity=${r.integrity ?? "-"} scratch=${r.scratch ?? "-"} ms=${r.durationMs}` +
       (r.skipped ? ` skipped=${r.skipped}` : "") +
       (r.error ? ` error=${r.error}` : ""),
   );

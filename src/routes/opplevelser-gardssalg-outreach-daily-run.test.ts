@@ -339,6 +339,8 @@ export function runOpplevelserGardssalgOutreachDailyRunTests(
         "a4: Thursday 08:10Z, ran 47h20m ago -> run",
       );
       assertEq(shouldRunGardssalgOutreachDaily({ now: new Date("2026-09-08T09:00:00Z"), lastRunAt: null }), false, "a5: 09:00Z -> not in window");
+      assertEq(shouldRunGardssalgOutreachDaily({ now: new Date("2026-12-24T08:00:00Z"), lastRunAt: null }), false, "a6: Thursday 24.12 -> christmas blackout");
+      assertEq(shouldRunGardssalgOutreachDaily({ now: new Date("2026-12-29T08:00:00Z"), lastRunAt: null }), true, "a7: Tuesday 29.12 -> sends again");
 
       // ── (b) lane switch ────────────────────────────────────────────────
       const laneDefault = await callRoute(opplevelserRouter, { headers: auth });

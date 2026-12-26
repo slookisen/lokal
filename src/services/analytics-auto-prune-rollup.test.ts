@@ -47,6 +47,7 @@
  */
 
 import Database from "better-sqlite3";
+import { runBotViewPruneTests } from "./bot-view-prune.test";
 
 export interface TestSummary {
   passed: number;
@@ -230,7 +231,9 @@ export async function runAutoPruneRollupTests(opts: { log?: boolean } = {}): Pro
     if (prevDb) __setDbForTesting(prevDb);
   }
 
-  return { passed, failed, failures };
+  // The same nightly deletes: crawler and bot rows after 30 days.
+  const bot = await runBotViewPruneTests({ log });
+  return { passed: passed + bot.passed, failed: failed + bot.failed, failures: [...failures, ...bot.failures] };
 }
 
 if (require.main === module) {

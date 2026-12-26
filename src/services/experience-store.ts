@@ -21,6 +21,10 @@ import { fylkeEquivalents, normaliseFylke } from "./norway-fylke";
 import { drinkWordProducerTypes } from "./drink-taxonomy";
 import { fillFylkeFromKommune } from "./gardssalg-fylke-from-kommune";
 import { gardssalgVisibleSql, type GardssalgSurface } from "./gardssalg-visibility";
+import {
+  publicExperienceRow, publicProviderRow, storedSlugsForPublicSlug, withheldExperienceIds, withheldProviderIds,
+} from "./experience-organic-public";
+import { gardssalgEnkAddressHiddenSql, gardssalgPublicAddressColumnSql, maskGardssalgEnkAddress } from "./gardssalg-enk-address";
 // dev-request 2026-08-18-gardssalg-set-contact-phone: reuse the SAME write-time
 // phone guard the rfb `agent_knowledge` write path already uses (dev-request
 // 2026-07-28-rfb-kontaktekstraksjon-orgnr-som-telefon) instead of inventing a
@@ -359,7 +363,9 @@ function slugify(s: string): string {
 // No schema change; computed at read time and attached to every hydrated
 // experience so discoverExperiences()/getExperienceById()/
 // getPublishedExperienceBySlug() callers get it for free.
-function hydrateExperience(row: Record<string, unknown>): Experience & { id: string; tags: ExperienceTag[] } {
+// Only public reads hydrate, so an unverified organic claim is withheld here.
+function hydrateExperience(stored: Record<string, unknown>): Experience & { id: string; tags: ExperienceTag[] } {
+  const row = publicExperienceRow(stored, getDb(VERTICAL));
   const base = {
     id: row.id as string,
     provider_id: (row.provider_id as string | null) ?? null,
@@ -826,13 +832,15 @@ export function getPublishedExperienceBySlug(
 ): (Experience & { id: string; tags: ExperienceTag[]; phone: string | null; updated_at: string | null }) | null {
   if (!slug) return null;
   const db = getDb(VERTICAL);
-  const row = db
-    .prepare(
-      `SELECT e.* FROM experiences e
+  const bySlug = db.prepare(
+    `SELECT e.* FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
        WHERE e.slug = @slug AND ${PUBLISH_GATE_SQL}`
-    )
-    .get({ slug }) as Record<string, unknown> | undefined;
+  );
+  let row = bySlug.get({ slug }) as Record<string, unknown> | undefined;
+  // A slug without its organic word is not stored (experience-organic-public.ts).
+  // `slug` on the returned row is the one the page lives under.
+  if (!row) for (const stored of storedSlugsForPublicSlug(slug, db)) row ??= bySlug.get({ slug: stored }) as Record<string, unknown> | undefined;
   if (!row) return null;
   const hydrated = hydrateExperience(row);
   // updated_at: the detail page's «Sist oppdatert» (dev-request 2026-10-16-
@@ -852,6 +860,21 @@ export function getProviderById(id: string): Record<string, unknown> | null {
   );
 }
 
+/**
+ * A provider's opening hours for checkBookingSlotAllowed(): the stored text for
+ * the check itself, and the public one (no unverified organic claim) for the
+ * answer to the guest. Checking the public text would lose the warning when a
+ * sentence with the hours in it is withheld.
+ */
+export function bookingHoursOf(providerId: string): { opening_hours_text: string | null; public_opening_hours_text: string | null } {
+  const stored = getProviderById(providerId);
+  if (!stored) return { opening_hours_text: null, public_opening_hours_text: null };
+  return {
+    opening_hours_text: (stored.opening_hours_text as string | null) ?? null,
+    public_opening_hours_text: (publicProviderRow(stored, getDb(VERTICAL)).opening_hours_text as string | null) ?? null,
+  };
+}
+
 // `description` (dev-request 2026-10-16-opplevagent-indekserbarhet-og-
 // strukturdata, lokal#1092 review S3): the sitemap needs it for
 // shouldNoindexExperience() and reads it here, behind the publish gate, instead
@@ -859,15 +882,19 @@ export function getProviderById(id: string): Record<string, unknown> | null {
 export type PublishedSlugRow = { id: string; slug: string; updated_at: string | null; description: string | null };
 export function listPublishedExperienceSlugs(): PublishedSlugRow[] {
   const db = getDb(VERTICAL);
-  return db
+  const rows = db
     .prepare(
-      `SELECT e.id AS id, e.slug AS slug, e.updated_at AS updated_at, e.description AS description
+      `SELECT e.id AS id, e.provider_id AS provider_id, e.slug AS slug, e.updated_at AS updated_at, e.description AS description
        FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
        WHERE e.slug IS NOT NULL AND ${PUBLISH_GATE_SQL}
        ORDER BY e.updated_at DESC, e.title ASC`
     )
-    .all() as PublishedSlugRow[];
+    .all() as Array<PublishedSlugRow & { provider_id: string | null }>;
+  return rows.map((r) => {
+    const { id, slug, updated_at, description } = publicExperienceRow(r, db);
+    return { id, slug, updated_at, description };
+  });
 }
 
 export type RelatedExperienceRow = {
@@ -884,9 +911,9 @@ export function getRelatedPublishedExperiences(
 ): RelatedExperienceRow[] {
   if (!category) return [];
   const db = getDb(VERTICAL);
-  return db
+  const rows = db
     .prepare(
-      `SELECT e.slug AS slug, e.title AS title, e.category AS category,
+      `SELECT e.provider_id AS provider_id, e.slug AS slug, e.title AS title, e.category AS category,
               e.fylke AS fylke, e.kommune AS kommune
        FROM experiences e
        LEFT JOIN experience_providers p ON p.id = e.provider_id
@@ -899,7 +926,11 @@ export function getRelatedPublishedExperiences(
       category,
       excludeId,
       limit: Math.max(1, Math.min(24, limit)),
-    }) as RelatedExperienceRow[];
+    }) as Array<RelatedExperienceRow & { provider_id: string | null }>;
+  return rows.map((r) => {
+    const { slug, title, fylke, kommune, category: cat } = publicExperienceRow(r, db);
+    return { slug, title, category: cat, fylke, kommune };
+  });
 }
 
 // ─── Phase 2: human-browse listing reads (opplevagent.no) ───────────────────
@@ -944,7 +975,7 @@ export type ExperienceCardRow = {
 };
 
 const CARD_COLS =
-  "e.id AS id, e.slug AS slug, e.title AS title, e.title_no AS title_no, e.description AS description, " +
+  "e.id AS id, e.provider_id AS provider_id, e.slug AS slug, e.title AS title, e.title_no AS title_no, e.description AS description, " +
   "e.content_field_evidence AS content_field_evidence, " +
   "e.category AS category, e.fylke AS fylke, e.kommune AS kommune, " +
   "e.indoor_outdoor AS indoor_outdoor, e.duration_min AS duration_min, " +
@@ -959,7 +990,8 @@ const CARD_COLS =
 
 /** Maps one raw CARD_COLS row (incl. the tag-derivation-only columns) to the
  *  public ExperienceCardRow shape, attaching the derived `tags`. */
-function hydrateCardRow(row: Record<string, unknown>): ExperienceCardRow {
+function hydrateCardRow(stored: Record<string, unknown>): ExperienceCardRow {
+  const row = publicExperienceRow(stored, getDb(VERTICAL));
   return {
     id: row.id as string,
     slug: row.slug as string,
@@ -1103,7 +1135,7 @@ export function listPublishedExperienceMapPoints(
   const { sql, params } = browseWhere(filter);
   const rows = db
     .prepare(
-      `SELECT e.slug AS slug, e.title AS title, e.title_no AS title_no,
+      `SELECT e.provider_id AS provider_id, e.slug AS slug, e.title AS title, e.title_no AS title_no,
               e.category AS category, e.kommune AS kommune,
               e.loc_lat AS loc_lat, e.loc_lon AS loc_lon,
               e.geo_precision AS geo_precision
@@ -1123,8 +1155,12 @@ export function listPublishedExperienceMapPoints(
       loc_lat: number;
       loc_lon: number;
       geo_precision: "address" | "kommune";
+      provider_id: string | null;
     }>;
-  return rows;
+  return rows.map((r) => {
+    const { provider_id: _provider, ...point } = publicExperienceRow(r, db);
+    return point;
+  });
 }
 
 /** Distinct categories that have ≥1 PUBLISHED experience (with counts). Drives
@@ -1542,7 +1578,8 @@ export function getPublishedProviderById(id: string): Record<string, unknown> | 
        )`
     )
     .get({ id }) as Record<string, unknown> | undefined;
-  return row ?? null;
+  // Skive 5: the /tilbyder/ page reads this row; see gardssalg-enk-address.ts.
+  return maskGardssalgEnkAddress(row ? publicProviderRow(row, db) : null);
 }
 
 /** Look up a provider by its generated slug — for the /tilbyder/<slug> URL. */
@@ -1558,7 +1595,8 @@ export function getPublishedProviderBySlug(slug: string): Record<string, unknown
        )`
     )
     .get({ slug }) as Record<string, unknown> | undefined;
-  return row ?? null;
+  // Skive 5: the /tilbyder/ page reads this row; see gardssalg-enk-address.ts.
+  return maskGardssalgEnkAddress(row ? publicProviderRow(row, db) : null);
 }
 
 /**
@@ -1679,7 +1717,7 @@ export function searchPublishedExperiences(query: string, limit = 30): Experienc
   const terms = q.split(/\s+/).filter((t) => t.length > 0).slice(0, 8);
   if (terms.length === 0) return [];
   const db = getDb(VERTICAL);
-  const params: Record<string, unknown> = { limit: Math.max(1, Math.min(100, limit)) };
+  const params: Record<string, unknown> = { limit: Math.max(1, Math.min(100, limit)), withheld: JSON.stringify(withheldExperienceIds(terms, db)) };
   const termClauses = terms.map((t, i) => {
     // Expand Norwegian term into [original, ...english_synonyms]
     const expanded = expandSearchTerm(t);
@@ -1702,11 +1740,35 @@ export function searchPublishedExperiences(query: string, limit = 30): Experienc
        LEFT JOIN experience_providers p ON p.id = e.provider_id
        WHERE e.slug IS NOT NULL AND ${PUBLISH_GATE_SQL}
          AND ${termClauses.join(" AND ")}
+         AND e.id NOT IN (SELECT value FROM json_each(@withheld))
        ${CARD_ORDER}
        LIMIT @limit`
     )
     .all(params) as Record<string, unknown>[];
   return rows.map(hydrateCardRow);
+}
+
+/** How many experiences Opplevagent's GET /sok reads for a free-text query (the page shows them all). */
+export const OPPLEVAGENT_SOK_TEXT_LIMIT = 60;
+
+/**
+ * The experience search of Opplevagent's GET /sok for a free-text query
+ * (routes/experiences-seo.ts), in one place so the WebMCP search tool's
+ * endpoint (routes/opplevagent-webmcp.ts, A2A dev-request
+ * 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene, S3) gives the
+ * same experiences in the same order as the page for the same words: one door
+ * to the same search, not a ranking of its own («Slik rangerer vi» applies
+ * unchanged). Moved out of the /sok handler unchanged (it called
+ * searchPublishedExperiences(q, 60)). The page's other steps (tag filters,
+ * «Nær meg», the category/county grouping, the distance sort and the separate
+ * «Produsenter» part of gårdssalg producers) only run with parameters the
+ * tool never sends, or are not part of the experience list, and stay in the
+ * handler. Lives in this module (not a module of its own) so a test that
+ * swaps the store out of require.cache gets the page and the endpoint bound
+ * to the same database.
+ */
+export function runOpplevagentSokTextSearch(q: string): ExperienceCardRow[] {
+  return searchPublishedExperiences(q, OPPLEVAGENT_SOK_TEXT_LIMIT);
 }
 
 
@@ -1831,8 +1893,9 @@ export function seasonFilterSpellings(season: string): string[] {
  * discoverExperiences() and countDiscoverExperiences() — factored out so the
  * two can NEVER drift apart (see countDiscoverExperiences()'s doc comment for
  * why that guarantee matters). `f` must already be DiscoverFilterSchema-parsed.
- * Pure — no DB access, no LIMIT/params.limit (that's caller-specific: a page
- * query needs it, a COUNT(*) doesn't).
+ * No LIMIT/params.limit (that's caller-specific: a page query needs it, a
+ * COUNT(*) doesn't). Reads the DB only for a text term that is an organic word
+ * (withheldExperienceIds).
  *
  * `textTermsAny` (discoverExperiencesRelaxed only): a row needs at least one
  * of several f.text_terms instead of all of them; textMatchedSql then counts
@@ -1958,6 +2021,11 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
       termHits.push(`(${like(["e.title", "e.title_no", "e.description", "e.subcategory"])})`);
       titleHits.push(`(CASE WHEN ${like(["e.title", "e.title_no"])} THEN 1 ELSE 0 END)`);
     });
+    const withheld = withheldExperienceIds(f.text_terms, getDb(VERTICAL));
+    if (withheld.length > 0) {
+      where.push("e.id NOT IN (SELECT value FROM json_each(@withheld))");
+      params.withheld = JSON.stringify(withheld);
+    }
     const titleRank = `(${titleHits.join(" + ")}) DESC, `;
     if (textTermsAny && termHits.length > 1) {
       textMatchedSql = `(${termHits.map((h) => `(CASE WHEN ${h} THEN 1 ELSE 0 END)`).join(" + ")})`;
@@ -4169,8 +4237,16 @@ export type GardssalgProviderRow = {
   field_provenance: string | null;
 };
 
+// Skive 5 of the self-registration dev-request: adresse, lat, lon and
+// geocode_confidence are read through gardssalgPublicAddressColumnSql, so a
+// self-registered sole proprietorship whose owner has not confirmed the
+// visiting address comes back with them NULL on every public read that uses
+// this list (services/gardssalg-enk-address.ts).
 const GARDSSALG_PROVIDER_COLUMNS =
-  "id, navn, hjemmeside, fylke, kommune, poststed, producer_type, enrichment_state, slug, adresse, lat, lon, geocode_confidence, epost, telefon, about_text, visit_text, opening_hours_text, products, booking_live, catalog_hidden, is_test_provider, updated_at, claimed_at, owner_email_confirmed_at, field_provenance";
+  "id, navn, hjemmeside, fylke, kommune, poststed, producer_type, enrichment_state, slug, " +
+  `${gardssalgPublicAddressColumnSql("adresse")}, ${gardssalgPublicAddressColumnSql("lat")}, ` +
+  `${gardssalgPublicAddressColumnSql("lon")}, ${gardssalgPublicAddressColumnSql("geocode_confidence")}, ` +
+  "epost, telefon, about_text, visit_text, opening_hours_text, products, booking_live, catalog_hidden, is_test_provider, updated_at, claimed_at, owner_email_confirmed_at, field_provenance";
 
 /** The public "Bekreftet av eier" badge shows when the profile has been taken
  *  over (claimed_at) OR the owner confirmed it by e-mail
@@ -4194,7 +4270,7 @@ export function listGardssalgProviders(
   // Optional S3 type filter — see countGardssalgProviders()'s doc comment;
   // omitted/empty filter builds the exact pre-S3 SQL string.
   const typeFilter = gardssalgTypeFilterSql(filter);
-  return db
+  const rows = db
     .prepare(
       // catalog_hidden=1 rows (the hidden booking-flyt-v1 test provider) are
       // filtered out of the public grid; they stay bookable only via
@@ -4207,6 +4283,7 @@ export function listGardssalgProviders(
         LIMIT ? OFFSET ?`
     )
     .all(...typeFilter.params, limit, offset) as GardssalgProviderRow[];
+  return rows.map((r) => publicProviderRow(r, db));
 }
 
 export type GardssalgProviderMapPoint = {
@@ -4266,6 +4343,7 @@ export function listGardssalgProviderMapPoints(filter?: GardssalgProviderTypeFil
          FROM experience_providers
         WHERE ${gardssalgVisibleSql("map")}
           AND lat IS NOT NULL AND lon IS NOT NULL
+          AND NOT ${gardssalgEnkAddressHiddenSql()}
           ${NORWAY_BBOX_SQL("lat", "lon")}
           AND slug IS NOT NULL AND slug != ''${typeFilter.sql}
         ORDER BY navn`
@@ -4316,7 +4394,7 @@ export function getGardssalgProviderBySlug(slug: string): GardssalgProviderRow |
           AND ${gardssalgVisibleSql("web")}`
     )
     .get({ slug }) as GardssalgProviderRow | undefined;
-  return row ?? null;
+  return row ? publicProviderRow(row, db) : null;
 }
 
 // ─── Gårdssalg search (MCP discoverability, dev-request 2026-07-20-
@@ -4534,6 +4612,10 @@ export function searchGardssalgProviders(
     // Never fabricate a distance: a row with no lat/lon at all is excluded
     // outright rather than surfaced without a distance_km.
     where.push("lat IS NOT NULL AND lon IS NOT NULL");
+    // Skive 5: a self-registered ENK row whose visiting address is not
+    // confirmed has no public position, so it is never in a near-me result
+    // (a distance from a known origin would give the position away).
+    where.push(`NOT ${gardssalgEnkAddressHiddenSql()}`);
     if (typeof filter.radius_km === "number") {
       // Bounding-box pre-filter (cheap, SQL-level) — mirrors
       // discoverExperiences()'s own pattern: a coarse degrees-based box
@@ -4571,6 +4653,7 @@ export function searchGardssalgProviders(
         LIMIT @limit`
     )
     .all(params) as GardssalgProviderRow[];
+  rows = rows.map((r) => publicProviderRow(r, db));
 
   if (qTerms.length > 0) {
     // Precision pass + rank (stable: ties keep the SQL navn order).
@@ -4657,7 +4740,7 @@ export function searchGardssalgProvidersByQuery(query: string, limit = 30): Gard
   const terms = q.split(/\s+/).filter((t) => t.length > 0).slice(0, 8);
   if (terms.length === 0) return [];
   const db = getDb(VERTICAL);
-  const params: Record<string, unknown> = { limit: Math.max(1, Math.min(100, limit)) };
+  const params: Record<string, unknown> = { limit: Math.max(1, Math.min(100, limit)), withheld: JSON.stringify(withheldProviderIds(terms, db)) };
   const termClauses = terms.map((t, i) => {
     // Expand Norwegian term into [original, ...english_synonyms] — same
     // helper searchPublishedExperiences() uses, kept consistent rather than
@@ -4685,6 +4768,7 @@ export function searchGardssalgProvidersByQuery(query: string, limit = 30): Gard
         WHERE ${gardssalgVisibleSql("search")}
           AND slug IS NOT NULL AND slug != ''
           AND ${termClauses.join(" AND ")}
+          AND id NOT IN (SELECT value FROM json_each(@withheld))
         ORDER BY navn
         LIMIT @limit`
     )
@@ -7564,18 +7648,23 @@ export function applyGardssalgSetAddressUnit(
   // Gate 1 — owner lock (or the verified owner's own request / own save).
   let changedBy: "admin" | "owner" = "admin";
   let batchId: string | null = null;
+  // Skive 5 (self-registration): a verified owner's own address write also
+  // confirms it is the visiting address (visit_address_confirmed_at).
+  let ownerConfirmsVisitAddress = false;
   if (opts.ownerRequest && opts.ownerPortal) {
     return { ok: false, reason: "owner_portal_invalid", detail: "two_owner_contexts" };
   } else if (opts.ownerRequest) {
     const check = verifyOwnerRequest(opts.ownerRequest, providerId, { field: "address", unit: { street, postnummer, poststed } });
     if (!check.ok) return { ok: false, reason: "owner_request_invalid", detail: check.reason };
     source = check.source;
+    ownerConfirmsVisitAddress = true;
   } else if (opts.ownerPortal) {
     const check = verifyOwnerPortalWrite(opts.ownerPortal, providerId);
     if (!check.ok) return { ok: false, reason: "owner_portal_invalid", detail: check.reason };
     source = check.source;
     changedBy = "owner";
     batchId = "owner-portal";
+    ownerConfirmsVisitAddress = true;
   } else {
     for (const col of ["adresse", "postnummer", "poststed"]) {
       if (isGardssalgFieldOwnerLocked(row, col)) return { ok: false, reason: "owner_locked", field: col };
@@ -7624,6 +7713,9 @@ export function applyGardssalgSetAddressUnit(
       confidence: unit.confidence ?? "high",
       field_provenance: JSON.stringify(provenance),
     });
+    if (ownerConfirmsVisitAddress) {
+      db.prepare(`UPDATE experience_providers SET visit_address_confirmed_at = ? WHERE id = ?`).run(at, providerId);
+    }
     for (const [col, oldV, newV] of [
       ["adresse", row.adresse, street],
       ["postnummer", row.postnummer, postnummer],

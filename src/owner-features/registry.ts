@@ -31,8 +31,10 @@ import { readOwnerProfileVisible, writeOwnerProfileVisible } from "../services/o
 import { GARDSSALG_BOOKING_ENABLED_ADAPTER, GARDSSALG_NOTIFY_ADDRESS_ADAPTER, GARDSSALG_PROFILE_VISIBLE_ADAPTER } from "./gardssalg-adapters";
 import { PRODUCT_WEEKLY_SYNC_ADAPTER, PRODUCT_WEEKLY_SYNC_FLAG } from "./product-weekly-sync";
 import { WEBSHOP_LINK_ADAPTER, WEBSHOP_LINK_FLAG } from "../services/webshop-link";
+import { OWNER_DAILY_CAP_DRAFT_TEXTS } from "./order-texts";
 import type { ForProdusenterAnchor } from "../routes/rfb-for-produsenter-anchors";
 import type { ForProdusenterFacts } from "./today-facts";
+import { isOwnerMonthlyReportSendEnabled, reportTodayOn } from "../services/owner-report-flag";
 
 export const OWNER_FEATURE_KEYS = [
   // Hvem kan finne deg
@@ -296,7 +298,25 @@ export interface OwnerFeatureEntry {
    * options, since), used while the flag is off so the resolver and the
    * owner API answer exactly as before (ownerFeatureEntryForEnv).
    */
-  whileFlagOff?: Partial<Pick<OwnerFeatureEntry, "default" | "options" | "since" | "description" | "requires">>;
+  whileFlagOff?: Partial<Pick<OwnerFeatureEntry,
+    "default" | "options" | "since" | "description" | "requires" | "min" | "max" | "nullable" | "today" | "nullLabel" | "suggestions">>;
+  /**
+   * T17: a second env flag a `live` entry needs. liveFlag alone is not
+   * enough: with either flag off the entry is coming_soon (whileFlagOff).
+   */
+  liveFlagAlso?: string;
+  /**
+   * T17: a stored row counts only when it was written on this date (UTC,
+   * YYYY-MM-DD) or later AND its value is valid for the entry; otherwise the
+   * default applies, also under an admin lock. For an entry that had another
+   * range or default before it went live: an old value can never take effect
+   * without the owner seeing it.
+   */
+  storedFrom?: string;
+  /** `number` only: the text for null («Ingen egen grense»); unset = «Ingen». */
+  nullLabel?: LocalizedText;
+  /** `number` only: values offered with the field (any value in min–max is allowed). */
+  suggestions?: readonly number[];
   /**
    * The flag whileFlagOff follows, for an entry that is live either way but
    * whose text depends on another entry's flag (auto.guarantee follows
@@ -837,16 +857,33 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   entry({
     key: "orders.daily_cap", group: "orders", type: "number",
     label: t("Maks nye bestillinger per dag", "Max new orders per day"),
-    description: t("Flere bestillinger enn dette samme dag blir ikke tatt imot.", "More orders than this on the same day are not accepted."),
-    min: 1, max: 1000,
-    default: { owner: 10, unclaimed: null },
+    description: OWNER_DAILY_CAP_DRAFT_TEXTS.description,
+    // T17 (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 5): the
+    // owner's own cap, enforced in cart-service decideOrderCapV2 through
+    // owner-features/daily-cap.ts. Live only with ORDER_OWNER_DAILY_CAP_ENABLED
+    // AND ORDER_CAP_V2_ENABLED on; otherwise the planned entry from before.
+    min: 1, max: 100, nullable: true,
+    default: { owner: null, unclaimed: null },
+    nullLabel: OWNER_DAILY_CAP_DRAFT_TEXTS.noLimit,
+    suggestions: [5, 10, 20, 30],
     requires: ["orders.enabled"],
     advanced: true,
     surfaces: ["order_gate"],
-    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
-    today: (f) =>
-      f.orderCapV2On ? t(`Får du flere enn ${f.orderLimits.producerCeilingPerDay} bestillinger på én dag, tar vi ikke imot flere til deg resten av dagen. Kundene får da kontaktinformasjonen din i stedet. Grensen kan du ikke endre.`, `If you get more than ${f.orderLimits.producerCeilingPerDay} orders in one day, we do not accept more for you for the rest of the day. The customers then get your contact details instead. You cannot change the limit.`)
-      : t(`Du kan få inntil ${f.dailyCap} bestillinger de siste 24 timene. Kommer det flere, får kunden kontaktinformasjonen din i stedet. Grensen kan du ikke endre.`, `You can get up to ${f.dailyCap} orders in the last 24 hours. If more come, the customer gets your contact details instead. You cannot change the limit.`),
+    status: "live",
+    since: "2026-12-22",
+    storedFrom: "2026-12-22",
+    liveFlag: "ORDER_OWNER_DAILY_CAP_ENABLED",
+    liveFlagAlso: "ORDER_CAP_V2_ENABLED",
+    whileFlagOff: {
+      since: SINCE,
+      description: t("Flere bestillinger enn dette samme dag blir ikke tatt imot.", "More orders than this on the same day are not accepted."),
+      max: 1000, nullable: undefined, nullLabel: undefined, suggestions: undefined,
+      default: { owner: 10, unclaimed: null },
+      // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+      today: (f) =>
+        f.orderCapV2On ? t(`Får du flere enn ${f.orderLimits.producerCeilingPerDay} bestillinger på én dag, tar vi ikke imot flere til deg resten av dagen. Kundene får da kontaktinformasjonen din i stedet. Grensen kan du ikke endre.`, `If you get more than ${f.orderLimits.producerCeilingPerDay} orders in one day, we do not accept more for you for the rest of the day. The customers then get your contact details instead. You cannot change the limit.`)
+        : t(`Du kan få inntil ${f.dailyCap} bestillinger de siste 24 timene. Kommer det flere, får kunden kontaktinformasjonen din i stedet. Grensen kan du ikke endre.`, `You can get up to ${f.dailyCap} orders in the last 24 hours. If more come, the customer gets your contact details instead. You cannot change the limit.`),
+    },
   }),
   entry({
     key: "orders.min_value", group: "orders", type: "number",
@@ -967,7 +1004,12 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     // S5-4: the report's one-click unsubscribe (/rapport-avmeld/:token).
     recipientOptOut: "off",
     // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
-    today: () => t("Vi sender ingen rapport på e-post. Tallene ser du i eierportalen.", "We do not send a report by e-mail. You can see the numbers in the owner portal."),
+    // Produsentløftet P3: while the send job is on (OWNER_MONTHLY_REPORT_SEND_ENABLED),
+    // the text says what happens; flag off = the approved T14c text, unchanged.
+    // An owner who has unsubscribed reads REPORT_TODAY_UNSUBSCRIBED instead (page.ts plannedHtml).
+    today: () => isOwnerMonthlyReportSendEnabled()
+      ? reportTodayOn()
+      : t("Vi sender ingen rapport på e-post. Tallene ser du i eierportalen.", "We do not send a report by e-mail. You can see the numbers in the owner portal."),
   }),
   entry({
     key: "notify.milestones", group: "notify", type: "switch",
@@ -1363,13 +1405,16 @@ export const GARDSSALG_OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
   // coming_soon: it flips to live only after the probe is 100 % PASS in
   // prod (protocols/owner-feature-registry.md rule 5). While coming_soon the
   // resolver gives the owner default (on) and an owner write is refused.
-  // No outward send. Unclaimed: «Gjelder ikke».
+  // No outward send. Unclaimed: «Gjelder ikke». Skive 5 of the self-
+  // registration dev-request: a self-registered sole proprietorship (ENK)
+  // shows its address only after the owner confirmed it is the visiting
+  // address (services/gardssalg-enk-address.ts); a save here confirms it too.
   gsEntry({
     key: "contact.address_edit", group: "contact", type: "switch",
     label: t("Endre adressen selv", "Change the address yourself"),
     description: t(
-      "Du kan rette gateadresse, postnummer og poststed på eiersiden. Kartpunktet flyttes samtidig.",
-      "You can correct the street address, postcode and town on the owner page. The map point moves with it.",
+      "Du kan rette gateadresse, postnummer og poststed på eiersiden. Kartpunktet flyttes samtidig. Har du registrert et enkeltpersonforetak selv, vises adressen først når du har bekreftet at den er besøksadressen.",
+      "You can correct the street address, postcode and town on the owner page. The map point moves with it. If you registered a sole proprietorship yourself, the address is shown only after you have confirmed it is the visiting address.",
     ),
     default: { owner: true, unclaimed: null },
     since: "2026-11-26",
@@ -1725,6 +1770,7 @@ export function getOwnerFeature(key: string, registry: OwnerFeatureEntry[] = OWN
  */
 export function ownerFeatureStatus(e: OwnerFeatureEntry, env: NodeJS.ProcessEnv = process.env): OwnerFeatureStatus {
   if (e.liveFlag && !envFlagOn(env, e.liveFlag)) return "coming_soon";
+  if (e.liveFlagAlso && !envFlagOn(env, e.liveFlagAlso)) return "coming_soon";
   return e.status;
 }
 
@@ -1748,7 +1794,8 @@ export const STOCK_CHECK_SOFT_EXPIRY_DESCRIPTION: LocalizedText = t(
 
 export function ownerFeatureEntryForEnv(e: OwnerFeatureEntry, env: NodeJS.ProcessEnv = process.env): OwnerFeatureEntry {
   const flag = e.whileFlagOffFlag ?? e.liveFlag;
-  return flag && e.whileFlagOff && !envFlagOn(env, flag) ? { ...e, ...e.whileFlagOff } : e;
+  const off = (!!flag && !envFlagOn(env, flag)) || (!e.whileFlagOffFlag && !!e.liveFlagAlso && !envFlagOn(env, e.liveFlagAlso));
+  return e.whileFlagOff && off ? { ...e, ...e.whileFlagOff } : e;
 }
 
 /** A `choice` entry's options an owner may pick (hidden ones left out), in registry order. */

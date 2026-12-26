@@ -9,6 +9,9 @@
  *      folds its pass/fail counts into the `npm test` summary.
  */
 
+import * as fs from "fs";
+import * as path from "path";
+
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const drift = require("../scripts/deploy-drift.js") as {
   GRACE_MINUTES: number;
@@ -17,6 +20,14 @@ const drift = require("../scripts/deploy-drift.js") as {
   AUTO_MERGE_WAIT_MINUTES: number;
   POLL_SECONDS: number;
   decideDeployDrift: (input: Record<string, unknown>) => { action: string; reason: string; level: string; code: string };
+  CATCHUP_TITLE: string;
+  DEPLOY_JOB: string;
+  DEPLOY_STEP: string;
+  WINDOW_HOURS: number[];
+  catchupWindow: (nowMs: number) => { open: boolean; startMs: number; opensInMinutes: number };
+  deriveDeployState: (payload: unknown) => string;
+  runsCompleteSince: (page: unknown) => number;
+  runsNeedingDeployState: (runs: unknown, mainSha: string, now: Date) => Array<Record<string, unknown>>;
   countPendingAutoMerge: (pulls: unknown) => number;
   shouldKeepWaiting: (
     decision: { action: string; code?: string } | null,
@@ -250,6 +261,146 @@ export function runDeployDriftTests(opts: { log?: boolean } = {}): TestSummary {
     !drift.shouldKeepWaiting({ action: "noop", code: "within_grace" }, { startedAt: "x", now: at(0) }).wait,
     "unknown clock → stop",
   );
+
+  // ── Waiting vs deployed (dev-request 2026-12-22-deploy-drift-sweep-venter-leses-som-utfort) ──
+
+  // deriveDeployState
+  const step = (conclusion: string | null) => ({ name: "Deploy", conclusion });
+  const job = (steps: unknown[], conclusion = "success", name = "Deploy to Fly.io") => ({ name, conclusion, steps });
+  const state = (jobs: unknown[], total = jobs.length) => drift.deriveDeployState({ total_count: total, jobs });
+  const buildJob = job([{ name: "Run tests", conclusion: "success" }], "success", "Type-check + tests");
+  assertTrue(state([buildJob, job([step("skipped")])]) === "skipped", "state: Deploy skipped → skipped");
+  for (const c of ["success", "failure", "cancelled"]) {
+    assertTrue(state([buildJob, job([step(c)], c)]) === "ran", `state: Deploy ${c} → ran`);
+  }
+  assertTrue(state([job([step("success")]), job([step("skipped")])]) === "ran", "state: any attempt that deployed → ran");
+  assertTrue(state([job([], "skipped"), job([step("skipped")])]) === "skipped", "state: attempt 1 failed build-check, attempt 2 waited → skipped");
+  assertTrue(state([job([], "skipped")]) === "unknown", "state: deploy job never started → unknown");
+  assertTrue(state([buildJob]) === "unknown", "state: no deploy job → unknown");
+  assertTrue(state([job([{ name: "Smoke test", conclusion: "skipped" }])]) === "unknown", "state: no Deploy step → unknown");
+  assertTrue(state([job([step(null)])]) === "unknown", "state: Deploy without conclusion → unknown");
+  assertTrue(state([job([step("skipped")])], 2) === "unknown", "state: truncated job list → unknown");
+  assertTrue(drift.deriveDeployState(null) === "unknown" && drift.deriveDeployState({ jobs: "x" }) === "unknown", "state: other shape → unknown");
+
+  // catchupWindow boundaries (UTC)
+  const utc = (hhmm: string, day = "2026-12-22") => new Date(`${day}T${hhmm}:00Z`);
+  const isOpen = (hhmm: string) => drift.catchupWindow(utc(hhmm).getTime()).open;
+  const boundaries: Array<[string, boolean]> = [
+    ["00:00", false], ["00:19", false], ["00:20", true], ["02:59", true], ["03:00", false],
+    ["06:19", false], ["06:20", true], ["06:29", true], ["06:30", false], ["09:00", false], ["09:20", false],
+    ["09:30", false], ["11:59", false], ["12:00", false], ["12:19", false], ["12:20", true], ["14:59", true],
+    ["15:00", false], ["21:20", true], ["23:59", true],
+  ];
+  for (const [t, want] of boundaries) assertTrue(isOpen(t) === want, `window ${t}Z → ${want ? "open" : "closed"}`);
+  assertTrue(drift.catchupWindow(utc("00:20", "2026-12-23").getTime()).startMs === utc("00:00", "2026-12-23").getTime(), "after midnight the window starts at 00:00 of the new day");
+  assertTrue(drift.catchupWindow(utc("06:30").getTime()).opensInMinutes === 350, "06:30 → opens in 350 min (12:20)");
+  assertTrue(!drift.catchupWindow(NaN).open, "unusable clock → closed");
+
+  // runsCompleteSince
+  const page = (total: number | undefined, ...created: string[]) => ({ total_count: total, workflow_runs: created.map((c) => ({ created_at: c })) });
+  assertTrue(drift.runsCompleteSince(page(1, minsAgo(5))) === 0, "page holds every run → complete");
+  assertTrue(drift.runsCompleteSince(page(9, minsAgo(5), minsAgo(50))) === Date.parse(minsAgo(50)), "full page → complete back to its oldest run");
+  assertTrue(drift.runsCompleteSince(page(9)) === Infinity && drift.runsCompleteSince(null) === Infinity, "nothing provable → Infinity");
+  assertTrue(drift.runsCompleteSince(page(undefined, minsAgo(5))) === Date.parse(minsAgo(5)), "missing total_count → only as far as the page goes");
+
+  // Decisions for a head that has only waited. Times are UTC on 2026-12-22.
+  const run = (event: string, hhmm: string, over: Record<string, unknown> = {}) => ({
+    id: `${event}-${hhmm}`, event, status: "completed", conclusion: "success", head_sha: MAIN, display_title: "Fly Deploy",
+    created_at: utc(hhmm).toISOString(), run_started_at: utc(hhmm).toISOString(),
+    updated_at: new Date(utc(hhmm).getTime() + 6 * 60000).toISOString(), deploy_state: "skipped", ...over,
+  });
+  const OTHER = "c".repeat(40);
+  const waitedRun = run("workflow_dispatch", "10:00");
+  const waiting = (hhmm: string, extra: unknown[] = [], over: Record<string, unknown> = {}) =>
+    drift.decideDeployDrift(base({
+      now: utc(hhmm), mainCommittedAt: utc("09:58").toISOString(), runs: [waitedRun, ...extra],
+      headRunsComplete: true, runsCompleteSince: 0, ...over,
+    }));
+  const expectCode = (d: { action: string; code: string; reason: string }, want: string, label: string) =>
+    assertTrue(d.code === want && (d.action === "dispatch") === want.startsWith("dispatch"), `${label} → ${want} (got ${d.action}/${d.code}: ${d.reason})`);
+
+  // AC1 + AC2
+  expectCode(waiting("11:00"), "awaiting_window", "AC1: head only waited, window closed");
+  expectCode(waiting("12:19"), "awaiting_window", "AC2: 12:19");
+  expectCode(waiting("12:20"), "dispatch_catchup", "AC2: 12:20, no scheduled run");
+  expectCode(waiting("14:59"), "dispatch_catchup", "AC2: 14:59, no scheduled run");
+  expectCode(waiting("15:00"), "awaiting_window", "AC2: 15:00");
+  {
+    const early = { runs: [run("workflow_dispatch", "05:00")], mainCommittedAt: utc("04:58").toISOString() };
+    expectCode(waiting("06:20", [], early), "dispatch_catchup", "AC2: 06:20");
+    for (const t of ["06:30", "08:00", "09:30", "11:59"]) expectCode(waiting(t, [], early), "awaiting_window", `AC2: ${t}`);
+  }
+  // Midnight: a 21:00-window merge, evaluated in the 00:00 window of the next day.
+  const midnight = (extra: unknown[]) => waiting("00:00", extra, { now: utc("00:20", "2026-12-23") });
+  expectCode(midnight([run("schedule", "21:05"), run("workflow_dispatch", "21:30", { display_title: drift.CATCHUP_TITLE })]), "dispatch_catchup", "midnight: runs in the 21:00 window do not block the 00:00 one");
+  expectCode(midnight([run("schedule", "21:05", { created_at: "2026-12-23T00:10:00Z" })]), "window_used", "midnight: a scheduled run at 00:10 blocks");
+
+  // A scheduled run since the window hour, in any state and for any sha, blocks.
+  expectCode(waiting("13:30", [run("schedule", "13:10", { status: "queued", conclusion: null, head_sha: OTHER })]), "deploy_underway", "schedule queued");
+  expectCode(waiting("13:30", [run("schedule", "13:10", { head_sha: OTHER })]), "window_used", "schedule completed on another sha");
+  expectCode(waiting("13:30", [run("schedule", "13:10")]), "window_used", "schedule skipped on head");
+  expectCode(waiting("13:30", [run("schedule", "07:40", { head_sha: OTHER })]), "dispatch_catchup", "schedule before the window hour does not block");
+  // A deploy since the window hour blocks; a wait does not.
+  expectCode(waiting("13:30", [run("push", "12:40", { head_sha: OTHER, deploy_state: "ran" })]), "window_used", "other sha deployed in this window");
+  expectCode(waiting("13:30", [run("push", "11:58", { head_sha: OTHER, deploy_state: "ran" })]), "window_used", "deploy that ended after the window hour");
+  expectCode(waiting("13:30", [run("push", "12:40", { head_sha: OTHER, deploy_state: "unknown" })]), "window_used", "AC4: unknown state in this window");
+  expectCode(waiting("13:30", [run("workflow_dispatch", "12:40", { head_sha: OTHER })]), "dispatch_catchup", "another sha that only waited");
+  expectCode(waiting("13:30", [run("push", "12:40", { head_sha: OTHER, created_at: undefined, deploy_state: "ran" })]), "window_used", "missing created_at counts as this window");
+  expectCode(waiting("13:30", [run("pull_request", "12:40", { head_sha: OTHER, deploy_state: undefined })]), "dispatch_catchup", "pull_request run is ignored");
+
+  // AC3: one catch-up per window
+  const tried = run("workflow_dispatch", "12:25", { display_title: drift.CATCHUP_TITLE });
+  expectCode(waiting("12:40", [tried]), "window_used", "AC3: catch-up skipped its deploy, same window");
+  expectCode(waiting("15:20", [tried]), "dispatch_catchup", "AC3: next window may try again");
+  expectCode(waiting("12:40", [{ ...tried, head_sha: OTHER }]), "window_used", "AC3: catch-up for an older head, same window");
+  expectCode(waiting("15:20", [{ ...tried, deploy_state: "ran" }]), "head_already_deployed", "catch-up that deployed head counts as its deploy");
+
+  // AC4: rollback and unknown state
+  expectCode(waiting("15:20", [run("schedule", "12:10", { deploy_state: "ran" })]), "head_already_deployed", "AC4: schedule deployed head, then rollback");
+  expectCode(waiting("15:20", [], { runs: [run("schedule", "12:10", { deploy_state: "ran" })] }), "head_already_deployed", "AC4: schedule is head's only run");
+  expectCode(waiting("15:20", [run("push", "10:30", { deploy_state: "ran" })]), "head_already_deployed", "AC4: push deployed head, then rollback");
+  expectCode(waiting("12:20", [], { runs: [{ ...waitedRun, deploy_state: "unknown" }] }), "head_already_deployed", "AC4: unknown state of head's run");
+  expectCode(waiting("12:20", [], { runs: [{ ...waitedRun, deploy_state: "unknown", conclusion: "failure" }] }), "head_deploy_failed", "build-check failed for head");
+  expectCode(waiting("12:20", [], { runs: [{ ...waitedRun, conclusion: "failure" }] }), "head_deploy_failed", "deploy job failed before the Deploy step");
+
+  // Fail closed on an incomplete run list; other guards still win.
+  expectCode(waiting("12:20", [], { headRunsComplete: false }), "runs_incomplete", "head's runs not all fetched");
+  expectCode(waiting("12:20", [], { headRunsComplete: undefined, runsCompleteSince: undefined }), "runs_incomplete", "completeness not stated");
+  expectCode(waiting("12:20", [], { runsCompleteSince: utc("12:00").getTime() }), "runs_incomplete", "list only reaches the window hour");
+  expectCode(waiting("12:20", [], { runsCompleteSince: utc("11:59").getTime() }), "dispatch_catchup", "list reaches past the window hour");
+  expectCode(waiting("12:25", [], { mainCommittedAt: utc("12:18").toISOString() }), "within_grace", "grace period applies to a catch-up");
+  expectCode(waiting("12:20", [], { compareStatus: "diverged" }), "not_ahead", "diverged");
+  expectCode(waiting("12:20", [], { now: NaN }), "awaiting_window", "unusable clock");
+  expectCode(waiting("08:00", [], { runs: [] , mainCommittedAt: utc("07:00").toISOString() }), "dispatch", "no run at all for head: plain dispatch as before");
+  expectCode(waiting("13:30", [], { runs: [run("schedule", "12:10")] }), "dispatch", "a skipped scheduled run alone is not a deploy: plain dispatch");
+
+  // runsNeedingDeployState
+  const need = (runs: unknown[], hhmm: string) => drift.runsNeedingDeployState(runs, MAIN, utc(hhmm)).map((r) => r.id).join();
+  const mixed = [waitedRun, run("push", "12:40", { head_sha: OTHER }), run("push", "08:00", { head_sha: OTHER }), run("pull_request", "12:45")];
+  assertTrue(need(mixed, "13:00") === "workflow_dispatch-10:00,push-12:40", "jobs needed: head's runs + this window's, no pull_request");
+  assertTrue(need(mixed, "15:05") === "workflow_dispatch-10:00", "jobs needed outside a window: head's runs only");
+  assertTrue(need([...mixed, run("push", "12:50", { status: "in_progress" })], "13:00") === "", "jobs not needed while a run is active");
+
+  // shouldKeepWaiting for the new codes
+  const keep = (d: { action: string; code?: string }, elapsed = 0) =>
+    drift.shouldKeepWaiting(d, { startedAt: at(0), now: at(elapsed), pendingAutoMerge: 1 }).wait;
+  assertTrue(!keep(waiting("11:00")), "awaiting_window, opens in 80 min → stop");
+  assertTrue(keep(waiting("12:10")), "awaiting_window, opens in 10 min → wait");
+  assertTrue(!keep(waiting("12:10"), 10), "awaiting_window, opens after the remaining budget → stop");
+  assertTrue(!keep(waiting("12:20")), "dispatch_catchup → stop (dispatch once)");
+  assertTrue(!keep(waiting("12:40", [tried])), "window_used → stop");
+  assertTrue(!keep(waiting("12:20", [], { headRunsComplete: false })), "runs_incomplete → stop");
+
+  // Names shared with the workflows
+  const wf = (f: string) => fs.readFileSync(path.join(__dirname, "..", ".github", "workflows", f), "utf8");
+  const deployYml = wf("fly-deploy.yml");
+  assertTrue(deployYml.includes(`- cron: "0 ${drift.WINDOW_HOURS.join(",")} * * *"`), "WINDOW_HOURS matches fly-deploy.yml's cron");
+  assertTrue(new RegExp(`^run-name: .*inputs\\.window_catchup && '${drift.CATCHUP_TITLE.replace(/[()]/g, "\\$&")}'`, "m").test(deployYml), "CATCHUP_TITLE matches fly-deploy.yml's run-name");
+  assertTrue(
+    deployYml.includes(`\n    name: ${drift.DEPLOY_JOB}\n`) && deployYml.includes(`\n      - name: ${drift.DEPLOY_STEP}\n        id: deploy\n`),
+    "DEPLOY_JOB / DEPLOY_STEP match fly-deploy.yml",
+  );
+  assertTrue(/^      window_catchup:$/m.test(deployYml) && wf("deploy-drift-sweep.yml").includes("window_catchup: 'true'"), "the sweep sends an input fly-deploy.yml declares");
 
   return { passed, failed, failures };
 }

@@ -21,6 +21,7 @@ import { normaliseCategoryList } from "./cross-source-validator";
 import { persistenceOf, visibleTextOf, type FetchFailureReason } from "./fetch-page";
 import {
   getListingFetch,
+  LISTING_FORMAT_UNKNOWN,
   LISTING_SOURCE_TYPE,
   listingShowsProducer,
   parseListingUrl,
@@ -93,6 +94,8 @@ export function scrubUmbrellaContacts(text: string): string {
 const LISTING_SITE_LABEL: Record<ListingKind, string> = {
   bondensmarked: "Bondens marked",
   hanen: "HANEN",
+  smakfravest: "Smak fra Vest (matarena.no)",
+  osteloypa: "Osteløypa",
 };
 
 export type ListingEvidenceStatus = "ok" | "fetch_failed" | "producer_not_shown" | "empty";
@@ -107,7 +110,7 @@ export interface ListingEvidenceResult {
   detail?: string;
   /** fetch_failed only: the failure is transient (timeout, 5xx, 429, …). */
   transient: boolean;
-  /** fetch_failed only: the site refused deliberately (401/403, …: "blocked"). */
+  /** fetch_failed only: the site refused deliberately (401/403, …: "blocked"), or answered with something else than its listings. */
   blocked?: boolean;
 }
 
@@ -140,10 +143,10 @@ export async function buildListingEvidence(
       return none("fetch_failed", {
         detail: page.detail,
         transient: persistence === "transient",
-        ...(persistence === "blocked" ? { blocked: true } : {}),
+        ...(persistence === "blocked" || page.detail === LISTING_FORMAT_UNKNOWN ? { blocked: true } : {}),
       });
     }
-    if (!input.producer_name || !listingShowsProducer(page.html, input.producer_name)) return none("producer_not_shown");
+    if (!input.producer_name || !listingShowsProducer(page.html, input.producer_name, input.listing.kind)) return none("producer_not_shown");
     const text = listingMainText(page.html);
     if (!text) return none("empty");
     const site = LISTING_SITE_LABEL[input.listing.kind];

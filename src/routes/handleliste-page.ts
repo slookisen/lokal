@@ -37,7 +37,7 @@ import { KJOPSVILKAR_PATH } from "./rfb-kjopsvilkar";
 import { BETALING_PATH } from "./rfb-betaling";
 import { isPaymentsEnabled } from "../services/payment-service";
 import { serializeJsonForScript } from "../services/safe-script-json";
-import { isOrderCapNoticeEnabled, isOrderCapV2Enabled, orderCapBuyerNotice } from "../services/order-cap-notice";
+import { isOrderCapNoticeEnabled, isOrderCapV2Enabled, isOwnerDailyCapEnabled, orderCapBuyerNotice } from "../services/order-cap-notice";
 import { buyerOrderCapNotice } from "../owner-features/order-texts";
 import { stockSoftExpiryBuyerTemplate, stockSoftExpiryEnabled } from "../services/stock-soft-expiry";
 import type { Offer } from "../services/catalog-offers";
@@ -755,6 +755,8 @@ export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect 
         platform_ceiling: buyerOrderCapNotice("platform_ceiling", "{cap}", capLang),
         buyer_open_cap: buyerOrderCapNotice("buyer_open_cap", "{cap}", capLang),
         buyer_daily_cap: buyerOrderCapNotice("buyer_daily_cap", "{cap}", capLang),
+        // T17: the same approved «dagen full» text.
+        ...(isOwnerDailyCapEnabled() ? { owner_daily_cap: buyerOrderCapNotice("owner_daily_cap", "{cap}", capLang) } : {}),
       },
     }
     : isOrderCapNoticeEnabled()

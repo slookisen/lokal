@@ -11,8 +11,11 @@
 // Free, no API key, no rate limit issues at our scale.
 
 import { getDb } from "../database/init";
+import { publicPositionsOn, withPublicPositions } from "../owner-features/hidden-position";
 import { MAX_NAME_CHARS } from "../utils/free-text";
-import { isFillerNoPlaceAt } from "./search-intent/rfb-filler-words";
+import { COUNTRY_WORDS, isFillerNoPlaceAt } from "./search-intent/rfb-filler-words";
+import { isOnlyTownPart, officialPlacesIn, searchAreaIn } from "./rfb-search-area";
+import { RFB_TOWN_PARTS } from "../config/rfb-search-districts";
 
 export interface GeoResult {
   lat: number;
@@ -22,6 +25,8 @@ export interface GeoResult {
   source: "cache" | "hardcoded" | "database" | "kartverket" | "kommuneinfo";
   /** Kartverket navneobjekttype the point came from (kartverket source only). */
   placeType?: string;
+  /** extractAndGeocode() only: the text names these fylker, so a producer counts by its fylke, not by distance. */
+  fylker?: readonly string[];
 }
 
 // ── In-memory cache (survives request cycle, clears on restart) ──
@@ -46,6 +51,9 @@ const CACHE_MAX = 500;
  * has 15.
  */
 export const MAX_GEOCODE_WORDS = 20;
+
+/** A town this far from a part of a town is another place than the one it is a part of. */
+const OTHER_TOWN_KM = 40;
 
 /**
  * Separate cache for geocodePlaceForBackfill(). Deliberately NOT geoCache: the
@@ -234,85 +242,18 @@ const MAJOR_CITIES: Record<string, { lat: number; lng: number; radius: number }>
   "troms":        { lat: 69.5000, lng: 19.0000, radius: 100 },
   "finnmark":     { lat: 70.0000, lng: 25.0000, radius: 120 },
 
-  // ── PR-78: Storby-bydeler (neighborhoods) ──
-  // Fixes Kartverket Stedsnavn ambiguity where common neighborhood names
-  // (e.g. "Oppsal") collide with rural places elsewhere in Norway.
-  // The first Kartverket match for "Oppsal" is Lier (59.847, 10.267)
-  // rather than Oslo-east (59.886, 10.879). Hardcoding here bypasses the
-  // ambiguous Stedsnavn lookup. Radius is small (2-6 km, neighborhood-
-  // scale) so the geo-filter stays local to the bydel rather than the
-  // whole city. ASCII-aliaser for ø/å/æ follow the existing pattern.
-
-  // ── Oslo bydeler (fixes Oppsal/Bøler/Manglerud disambiguation) ──
-  "oppsal":            { lat: 59.886, lng: 10.879, radius: 4 },
-  "bøler":             { lat: 59.881, lng: 10.864, radius: 4 },
-  "boler":             { lat: 59.881, lng: 10.864, radius: 4 },
-  "manglerud":         { lat: 59.890, lng: 10.845, radius: 4 },
-  "grünerløkka":       { lat: 59.923, lng: 10.760, radius: 3 },
-  "grunerlokka":       { lat: 59.923, lng: 10.760, radius: 3 },
-  "vålerenga":         { lat: 59.910, lng: 10.778, radius: 3 },
-  "valerenga":         { lat: 59.910, lng: 10.778, radius: 3 },
-  "tøyen":             { lat: 59.917, lng: 10.769, radius: 3 },
-  "toyen":             { lat: 59.917, lng: 10.769, radius: 3 },
-  "sagene":            { lat: 59.937, lng: 10.760, radius: 3 },
-  "frogner":           { lat: 59.924, lng: 10.706, radius: 4 },
-  "majorstuen":        { lat: 59.928, lng: 10.715, radius: 3 },
-  "bjørvika":          { lat: 59.907, lng: 10.755, radius: 2 },
-  "bjorvika":          { lat: 59.907, lng: 10.755, radius: 2 },
-  "bislett":           { lat: 59.925, lng: 10.738, radius: 2 },
-  "st. hanshaugen":    { lat: 59.929, lng: 10.737, radius: 3 },
-  "st-hanshaugen":     { lat: 59.929, lng: 10.737, radius: 3 },
-  "torshov":           { lat: 59.940, lng: 10.760, radius: 3 },
-  "sinsen":            { lat: 59.943, lng: 10.785, radius: 3 },
-  "carl berner":       { lat: 59.927, lng: 10.789, radius: 3 },
-  "ekeberg":           { lat: 59.890, lng: 10.770, radius: 4 },
-  "holmlia":           { lat: 59.838, lng: 10.799, radius: 4 },
-  "mortensrud":        { lat: 59.842, lng: 10.836, radius: 4 },
-  "bjørndal":          { lat: 59.823, lng: 10.829, radius: 4 },
-  "bjorndal":          { lat: 59.823, lng: 10.829, radius: 4 },
-  "tveita":            { lat: 59.916, lng: 10.864, radius: 3 },
-  "furuset":           { lat: 59.940, lng: 10.901, radius: 4 },
-  "lambertseter":      { lat: 59.871, lng: 10.806, radius: 4 },
-  "linderud":          { lat: 59.951, lng: 10.840, radius: 4 },
-  "romsås":            { lat: 59.963, lng: 10.886, radius: 5 },
-  "romsas":            { lat: 59.963, lng: 10.886, radius: 5 },
-  "nydalen":           { lat: 59.948, lng: 10.762, radius: 4 },
-  "storo":             { lat: 59.946, lng: 10.776, radius: 3 },
-  "bryn":              { lat: 59.913, lng: 10.819, radius: 3 },
-  "skøyen":            { lat: 59.923, lng: 10.677, radius: 4 },
-  "skoyen":            { lat: 59.923, lng: 10.677, radius: 4 },
-  "smestad":           { lat: 59.939, lng: 10.667, radius: 4 },
-  "røa":               { lat: 59.948, lng: 10.642, radius: 4 },
-  "roa":               { lat: 59.948, lng: 10.642, radius: 4 },
-
-  // ── Bergen bydeler ──
-  "fyllingsdalen":     { lat: 60.358, lng: 5.265,  radius: 5 },
-  "sandviken":         { lat: 60.412, lng: 5.314,  radius: 4 },
-  "åsane":             { lat: 60.460, lng: 5.327,  radius: 6 },
-  "asane":             { lat: 60.460, lng: 5.327,  radius: 6 },
-  "laksevåg":          { lat: 60.382, lng: 5.270,  radius: 5 },
-  "laksevag":          { lat: 60.382, lng: 5.270,  radius: 5 },
-  "loddefjord":        { lat: 60.350, lng: 5.183,  radius: 5 },
-  "nesttun":           { lat: 60.317, lng: 5.358,  radius: 5 },
-  "arna":              { lat: 60.421, lng: 5.480,  radius: 6 },
-  "paradis (bergen)":  { lat: 60.357, lng: 5.336,  radius: 4 },
-
-  // ── Trondheim bydeler ──
-  "sluppen":           { lat: 63.398, lng: 10.391, radius: 4 },
-  "lade":              { lat: 63.452, lng: 10.444, radius: 5 },
-  "heimdal":           { lat: 63.355, lng: 10.341, radius: 5 },
-  "singsaker":         { lat: 63.428, lng: 10.412, radius: 3 },
-  "ila":               { lat: 63.434, lng: 10.366, radius: 3 },
-  "lerkendal":         { lat: 63.412, lng: 10.408, radius: 3 },
-
-  // ── Stavanger bydeler ──
-  "madla":             { lat: 58.953, lng: 5.671,  radius: 5 },
-  "storhaug":          { lat: 58.972, lng: 5.751,  radius: 3 },
-  "hillevåg":          { lat: 58.939, lng: 5.726,  radius: 4 },
-  "hillevag":          { lat: 58.939, lng: 5.726,  radius: 4 },
-  "hundvåg":           { lat: 58.998, lng: 5.751,  radius: 5 },
-  "hundvag":           { lat: 58.998, lng: 5.751,  radius: 5 },
+  // ── Parts of a town («Oppsal», «Grønland») ──
+  // Fixes Kartverket Stedsnavn ambiguity: the first match for "Oppsal" is Lier, not Oslo.
+  ...Object.fromEntries(RFB_TOWN_PARTS.flatMap((d) => [d.name, ...(d.aliases ?? [])].map((n) =>
+    [n.toLocaleLowerCase("nb-NO"), { lat: d.lat, lng: d.lng, radius: d.radiusKm }] as const))),
 };
+
+/** The middle of a town in the table above, without a lookup; null for any other place. */
+export function townPosition(name: string): { lat: number; lng: number } | null {
+  const key = name.trim().toLocaleLowerCase("nb-NO");
+  const hit = Object.hasOwn(MAJOR_CITIES, key) ? MAJOR_CITIES[key] : undefined;
+  return hit ? { lat: hit.lat, lng: hit.lng } : null;
+}
 
 // ── Shared distance helper (dev-request 2026-07-04-opplevagent-naer-meg-
 // geosok, item 2) ──────────────────────────────────────────────────
@@ -331,7 +272,8 @@ const MAJOR_CITIES: Record<string, { lat: number; lng: number; radius: number }>
 // RE-exported (not merely moved) so the existing OpplevAgent call sites —
 // experience-store.ts does `import { haversineDistanceKm } from
 // "./geocoding-service"` — keep resolving unchanged.
-export { haversineDistanceKm } from "./geo-distance";
+import { haversineDistanceKm } from "./geo-distance";
+export { haversineDistanceKm };
 
 // ── Kartverket navneobjekttype allowlist (dev-request 2026-07-25 fix 0c) ──
 //
@@ -401,6 +343,14 @@ const REGION_PLACE_TYPES = new Set([
 const MINOR_SETTLEMENT_TYPES = new Set([
   "grend", "bygdelag (bygd)", "poststed", "boligfelt", "tettsteddel",
 ]);
+
+/** The settlements people seldom search by: a producer named after one is meant before the place («brakstad kjøtt»). */
+const HAMLET_TYPES = new Set(["grend", "bygdelag (bygd)", "boligfelt"]);
+
+/** Is Kartverket's navneobjekttype a hamlet, a rural parish or a housing estate? */
+export function isHamletType(navneobjekttype: string | null | undefined): boolean {
+  return HAMLET_TYPES.has((navneobjekttype || "").toLowerCase().trim());
+}
 
 /** All settlement types, major and minor — the "a person lives here" test. */
 const POPULATED_PLACE_TYPES = new Set([...MAJOR_SETTLEMENT_TYPES, ...MINOR_SETTLEMENT_TYPES]);
@@ -532,6 +482,9 @@ class GeocodingService {
     // text is no lookup and no cache entry (a 1 MB `near` used to be both,
     // and extractAndGeocode() tries runs of up to three words of any length).
     if (!key || key.length < 2 || key.length > MAX_NAME_CHARS) return null;
+    // The country is no point on the map. Step 3 gave the position of the
+    // first producer with «Norge» stored as its town.
+    if (COUNTRY_WORDS.has(key)) return null;
 
     // 1. Cache hit
     if (geoCache.has(key)) return this.cacheGet(key);
@@ -553,7 +506,8 @@ class GeocodingService {
     // 3. Agent database lookup (any city where we have agents)
     const dbResult = this.lookupInDatabase(key);
     if (dbResult) {
-      this.cacheResult(key, dbResult);
+      // Not kept while owner choices apply: the producer may hide its address later, and the cache has no expiry.
+      if (!publicPositionsOn()) this.cacheResult(key, dbResult);
       return dbResult;
     }
 
@@ -824,6 +778,10 @@ class GeocodingService {
    * after a place preposition («i Finnes») or as the whole search.
    */
   async extractAndGeocode(query: string): Promise<GeoResult | null> {
+    // A fylke, a part of the country or a district is no point to look up.
+    const area = searchAreaIn(query);
+    if (area) return { ...area, source: "hardcoded" };
+
     const q = query.toLowerCase().replace(/[?!.,]/g, "").trim();
 
     // Common Norwegian prepositions and food terms to skip
@@ -867,6 +825,17 @@ class GeocodingService {
       words.push(tokens[i]);
     }
 
+    // A part of a town is where to search only when the text names no town far
+    // from it: «Bjørndal Oppdal» is Oppdal, «Solsiden Oslo» Oslo.
+    const unlessElsewhere = async (phrase: string, part: GeoResult): Promise<GeoResult> => {
+      if (!isOnlyTownPart(phrase)) return part;
+      for (const name of officialPlacesIn(tokens.slice(0, MAX_GEOCODE_WORDS).join(" ")).filter((n) => !n.split(" ").every((w) => skipWords.has(w))).slice(0, 3)) {
+        const town = await this.geocode(name);
+        if (town && haversineDistanceKm(part.lat, part.lng, town.lat, town.lng) > OTHER_TOWN_KM) return town;
+      }
+      return part;
+    };
+
     // Try 3-word combos first (e.g. "mo i rana")
     for (let i = 0; i < words.length - 2; i++) {
       const combo = words.slice(i, i + 3).join(" ");
@@ -881,7 +850,7 @@ class GeocodingService {
       const combo = words[i] + " " + words[i + 1];
       if (!skipWords.has(words[i]) || !skipWords.has(words[i + 1])) {
         const result = await this.geocode(combo);
-        if (result) return result;
+        if (result) return unlessElsewhere(combo, result);
       }
     }
 
@@ -891,7 +860,7 @@ class GeocodingService {
     for (let i = 0; i < words.length; i++) {
       if (skipWords.has(words[i]) || noPlace.has(i)) continue;
       const result = await this.geocode(words[i]);
-      if (result) return result;
+      if (result) return unlessElsewhere(words[i], result);
     }
 
     return null;
@@ -902,9 +871,10 @@ class GeocodingService {
   private lookupInDatabase(key: string): GeoResult | null {
     try {
       const db = getDb();
-      const row = db.prepare(
-        "SELECT lat, lng, city FROM agents WHERE LOWER(city) = ? AND lat IS NOT NULL AND lng IS NOT NULL LIMIT 1"
-      ).get(key) as { lat: number; lng: number; city: string } | undefined;
+      // The answer is one producer's position (GET /api/marketplace/geocode shows it): coarse when that producer hides its address.
+      const [row] = withPublicPositions(db.prepare(
+        "SELECT id, lat, lng, city FROM agents WHERE LOWER(city) = ? AND lat IS NOT NULL AND lng IS NOT NULL LIMIT 1"
+      ).all(key) as Array<{ id: string; lat: number; lng: number; city: string }>, (r) => r.id);
 
       if (row) {
         return {

@@ -25,6 +25,7 @@ import { computePageViewCounts } from "./health-counts-compute";
 import { runAdminStatsQuery, type AdminStatsQuery } from "./admin-stats-compute";
 import { computeAgentToolCalls } from "./agent-usage-compute";
 import { computeAgentStats } from "./agent-stats-compute";
+import { computeTableSizes } from "./table-sizes-compute";
 import { lowerCurrentThreadPriority } from "./thread-priority";
 import { computeHistorySummary, type HistoryItem } from "./traffic-history-compute";
 
@@ -39,7 +40,9 @@ export type StatsTask =
   // runs in the "public" lane's worker (serverheng skive 6).
   | { kind: "agentStats"; agentId: string; path: string; nowMs: number }
   // One stored traffic-history summary (traffic-history.ts); background lane.
-  | { kind: "trafficHistory"; item: HistoryItem; nowMs: number };
+  | { kind: "trafficHistory"; item: HistoryItem; nowMs: number }
+  // GET /admin/db/table-sizes (admin-db-table-sizes.ts); "diagnostics" lane.
+  | { kind: "tableSizes" };
 
 export interface StatsWorkerRequest {
   id: number;
@@ -64,6 +67,8 @@ export function runStatsTask(db: Database.Database, task: StatsTask): unknown {
       return computeAgentStats(db, task.agentId, task.path, task.nowMs);
     case "trafficHistory":
       return computeHistorySummary(db, task.item, task.nowMs);
+    case "tableSizes":
+      return computeTableSizes(db);
     default:
       throw new Error(`unknown stats task: ${JSON.stringify(task)}`);
   }

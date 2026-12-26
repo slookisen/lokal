@@ -13,9 +13,12 @@
  *   mb7-mb11   cap resolution from the environment, including the one failure
  *              mode that costs money — a malformed cap must never mean
  *              "unlimited"
- *   mb12-mb18  cappedProvider: degrade, do not fail; cache misses only; and
+ *   mb12-mb18  cappedProvider: degrade, do not fail; one charge per call; and
  *              the capped straight line is DISTINGUISHABLE from the
  *              never-configured one
+ *
+ *   mb37-mb46  Mapbox Product Terms: nothing is stored after the answer, and a
+ *              search no person made (meteredRouting: false) costs no call
  *
  * MUTATION-TESTED. An independent reviewer ran 27 mutants against the first
  * version and SEVEN survived — including three that delete the money guarantee
@@ -324,8 +327,10 @@ export function runMapboxBudgetTests(opts: { log?: boolean } = {}): Promise<Test
       // ═══════════════════════════════════════════════════════════════
       // mb28-mb30 — REVIEW B4: the capped fallback must NOT be cached.
       //
-      // cappedProvider keeps `id: primary.id`, so a cached capped result sits
-      // under the MAPBOX cache key with a 24 h TTL. A trip requested in the
+      // cappedProvider keeps `id: primary.id`, so a cached capped result would
+      // sit under the PRIMARY's cache key with a 24 h TTL. The primary here
+      // allows caching, so it is the capped-tag check that is under test
+      // (Mapbox itself is never cached: mb37-mb39). A trip requested in the
       // last hours of an exhausted month would keep serving a straight line —
       // under a note promising «ekte kjørerute er tilbake ved månedsskiftet» —
       // for up to 24 h INTO the new month, when real routing is available.
@@ -336,12 +341,13 @@ export function runMapboxBudgetTests(opts: { log?: boolean } = {}): Promise<Test
         const TO = { lat: 67.28, lng: 14.4 };
         let allowance = 1;
         const primary = {
-          id: "mapbox",
+          id: "metered-cacheable",
           kind: "road" as const,
+          mayCacheRoutes: true,
           async fetchRoute() {
             return {
               polyline: [FROM, TO], distanceKm: 1194.7, durationMinutes: 987,
-              provider: "mapbox", kind: "road" as const,
+              provider: "metered-cacheable", kind: "road" as const,
             };
           },
         };
@@ -349,10 +355,10 @@ export function runMapboxBudgetTests(opts: { log?: boolean } = {}): Promise<Test
         const NOW = Date.parse("2026-12-31T23:00:00Z");
 
         const r1 = await corridor.getPreparedRoute(capped as any, FROM, TO, undefined, NOW);
-        assertEq(r1.route.provider, "mapbox", "mb28: the first trip is a real route…");
+        assertEq(r1.route.provider, "metered-cacheable", "mb28: the first trip is a real route…");
         assertTrue(
           corridor.__peekRouteCacheForTesting().length === 1,
-          "mb28b: …and a real route IS cached");
+          "mb28b: …and is cached, because the wrapper carries the primary's permission through");
 
         corridor.__clearRouteCacheForTesting();
         const r2 = await corridor.getPreparedRoute(capped as any, FROM, TO, undefined, NOW);
@@ -372,8 +378,7 @@ export function runMapboxBudgetTests(opts: { log?: boolean } = {}): Promise<Test
       // parameter (reise-api.ts), and mapboxProvider builds its URL from
       // [from, ...via, to] — so the mutant silently returns the DIRECT
       // Oslo→Trondheim road for ?via=Lillehammer. Correct-looking JSON,
-      // wrong road, no note, no error. The cache key includes `via`, so the
-      // direct and the via-route occupy separate entries and BOTH lie.
+      // wrong road, no note, no error.
       //
       // This wrapper is new in this PR and sits on the only path production
       // builds a Mapbox provider — structurally the same gap as B1.
@@ -413,7 +418,7 @@ export function runMapboxBudgetTests(opts: { log?: boolean } = {}): Promise<Test
         // request carries exactly two separators. Dropping `via` leaves one.
         const coordPart = seenUrl.split("/directions/")[1]?.split("?")[0] ?? "";
         assertEq(coordPart.split(";").length, 3,
-          "mb31: `via` reaches Mapbox through the cap wrapper — dropping the third argument would send the DIRECT route under the via-route's cache key");
+          "mb31: `via` reaches Mapbox through the cap wrapper — dropping the third argument would answer with the DIRECT route");
       }
 
       // ═══════════════════════════════════════════════════════════════
@@ -480,6 +485,72 @@ export function runMapboxBudgetTests(opts: { log?: boolean } = {}): Promise<Test
           "mb35: an unconfigured install says exactly that…");
         assertTrue(!/kvote/.test(plainNotes) && !/månedsskiftet/.test(plainNotes),
           "mb36: …and must NOT promise a month rollover that will never fix anything — this is the assertion that makes inverting the note ternary fail CI");
+      }
+
+      // ═══════════════════════════════════════════════════════════════
+      // mb37-mb46 — Mapbox Product Terms, through the REAL factory and the
+      // real counter. 2.10.1: no Directions response is stored. 1.9: a search
+      // no person made does not query the service.
+      // ═══════════════════════════════════════════════════════════════
+      {
+        process.env.MAPBOX_MONTHLY_CALL_CAP = "50";
+        db.prepare(`DELETE FROM mapbox_monthly_usage`).run();
+        corridor.__clearRouteCacheForTesting();
+        let outbound = 0;
+        let broken = false;
+        const fakeFetch = (async () => {
+          outbound++;
+          if (broken) return { ok: false, status: 422, json: async () => ({}) } as unknown as Response;
+          return {
+            ok: true, status: 200,
+            json: async () => ({
+              routes: [{
+                geometry: { coordinates: [[10.75, 59.91], [14.4, 67.28]] },
+                distance: 1_194_700, duration: 59_220,
+              }],
+            }),
+          } as unknown as Response;
+        }) as unknown as typeof fetch;
+        const provider = corridor.resolveRouteProvider(
+          { ROUTING_PROVIDER: "mapbox", MAPBOX_ACCESS_TOKEN: "x" } as any, fakeFetch);
+        const used = () =>
+          ((db.prepare(`SELECT SUM(calls) AS c FROM mapbox_monthly_usage`).get() as any).c ?? 0) as number;
+        const search = (extra: object = {}) =>
+          corridor.corridorSearch({ from: "Oslo", to: "Bodø", provider, ...extra });
+
+        const s1 = await search();
+        assertEq(s1.route?.provider, "mapbox", "mb37: the search is answered with a Mapbox route…");
+        assertEq(corridor.__peekRouteCacheForTesting().length, 0, "mb37b: …and no route is left in memory after the answer");
+        const s2 = await search();
+        assertEq(s2.route?.cached, false, "mb38: the same search again is not served from a cache…");
+        assertEq(used(), 2, "mb38b: …so two identical searches are two increments in mapbox_monthly_usage");
+        assertEq(outbound, 2, "mb38c: …and two calls");
+        assertEq(corridor.__peekRouteCacheForTesting().length, 0, "mb39: still nothing in memory");
+        assertEq(s1.noStore, true, "mb40: the result says an HTTP response built from it must not be stored");
+
+        const robot = await search({ meteredRouting: false });
+        assertEq(used(), 2, "mb41: meteredRouting: false does not charge the budget…");
+        assertEq(outbound, 2, "mb42: …and does not call Mapbox");
+        assertEq(robot.route?.provider, corridor.CAPPED_STRAIGHT_LINE_PROVIDER,
+          "mb43: …it gets the answer a spent quota gives");
+        assertEq(robot.noStore, false, "mb44: …which holds nothing from Mapbox");
+
+        broken = true;
+        const failedRun = await search();
+        assertEq(failedRun.failure, "routing_failed", "mb45: a Mapbox error is reported as routing_failed…");
+        assertEq(failedRun.noStore, true, "mb45b: …and that answer is not stored either");
+
+        let osrmCalls = 0;
+        const osrm = corridor.osrmProvider("https://osrm.internal.example", (async () => {
+          osrmCalls++;
+          return { ok: true, status: 200, json: async () => ({
+            routes: [{ distance: 1000, duration: 60, geometry: { coordinates: [[10.75, 59.91], [14.4, 67.28]] } }],
+          }) } as unknown as Response;
+        }) as unknown as typeof fetch);
+        const own = await search({ provider: osrm, meteredRouting: false });
+        assertEq(`${own.route?.provider} ${osrmCalls} ${own.noStore}`, "osrm 1 false",
+          "mb46: our own OSRM is unmetered: still used, and the answer may be stored");
+        corridor.__clearRouteCacheForTesting();
       }
     } finally {
       if (prevCap === undefined) delete process.env.MAPBOX_MONTHLY_CALL_CAP;

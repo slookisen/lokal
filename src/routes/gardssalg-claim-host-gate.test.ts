@@ -220,6 +220,9 @@ export async function runGardssalgClaimHostGateTests(opts: { log?: boolean } = {
       // (flag GARDSSALG_OWNER_ADDRESS_EDIT_ENABLED).
       ["w20", "post", "/kategori/gardssalg/eier/:providerSlug/adresse"],
       ["w21", "post", "/api/opplevelser/gardssalg-claim/:providerId/update-address"],
+      // Self-registration skive 5: the owner confirms the visiting address
+      // (flag GARDSSALG_SELF_REGISTER_ENABLED).
+      ["w22", "post", "/kategori/gardssalg/eier/:providerSlug/besoksadresse"],
     ];
     for (const [id, method, routePath] of wired) {
       const label = `${method.toUpperCase()} ${routePath}`;
@@ -235,7 +238,7 @@ export async function runGardssalgClaimHostGateTests(opts: { log?: boolean } = {
 
     // ── g1-g3: scope ────────────────────────────────────────────────────
     const all = routeLabels(claimRouter);
-    assertEq(all.length, wired.length, `g1: the claim router has exactly the ${wired.length} routes above (a new one must be added to w1-w21)`);
+    assertEq(all.length, wired.length, `g1: the claim router has exactly the ${wired.length} routes above (a new one must be added to w1-w22)`);
     assertEq(routeLabels(claimRouter, generalLimiter), all, "g2: every claim route chains generalLimiter, and none is router-wide");
     assertTrue(!claimRouter.stack.some((l) => !l.route && l.handle === generalLimiter),
       "g2b: no router-wide generalLimiter (an unmatched /api/opplevelser/gardssalg-claim/* path is counted once, by the \"/api\" mount)");
@@ -259,8 +262,8 @@ export async function runGardssalgClaimHostGateTests(opts: { log?: boolean } = {
           if (!ac2LimitersFor(sample).includes("general")) uncounted.push(sample);
         }
       }
-      assertTrue(checked === 21 && uncounted.length === 0,
-        `a1: ac2LimitersFor counts all 21 route-level generalLimiter paths on the claim router as general (checked ${checked}, uncounted ${JSON.stringify(uncounted)})`);
+      assertTrue(checked === 22 && uncounted.length === 0,
+        `a1: ac2LimitersFor counts all 22 route-level generalLimiter paths on the claim router as general (checked ${checked}, uncounted ${JSON.stringify(uncounted)})`);
     }
 
     // ── i1-i5: index.ts order (source inspection) ───────────────────────

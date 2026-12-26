@@ -190,6 +190,7 @@ export interface McpDeliveryInput {
   clientName?: string | null;
   /** Headers of the tools/call request (RequestHandlerExtra.requestInfo). */
   headers?: Record<string, string | string[] | undefined>;
+  /** The MCP session, or the caller where the protocol has none (mcp-modern-era.ts). */
   sessionId?: string;
 }
 

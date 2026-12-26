@@ -40,6 +40,8 @@
  *   (tests/fixtures/dyre-oppslag-tak-i-y2-main.json, whose hashes main's
  *   lists here are checked against); dyre-oppslag-tak.test.ts leaves that
  *   one row to this test.
+ *   The searches with one or two near the place were captured again on 2026-12-25:
+ *   lokal_search now adds those further out (rfb-search-widening.ts).
  *
  * Data: the fixtures of I-W, I-W2 and I-W3 plus I_W4_SEEDS, in an in-memory
  * DB with the production schema (restored in finally); for the geocoder's
@@ -212,7 +214,8 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
   }
 
   // Slice I-W4's own module, required here so fyllordStedMainCapture runs on main too.
-  const { FILLER_WORDS, isFillerNoPlaceAt, NO_PRODUCT_WORDS } =
+  const { searchAreaIn } = require("../services/rfb-search-area") as typeof import("../services/rfb-search-area");
+  const { COUNTRY_WORDS, FILLER_WORDS, isFillerNoPlaceAt, NO_PRODUCT_WORDS } =
     require("../services/search-intent/rfb-filler-words") as typeof import("../services/search-intent/rfb-filler-words");
   const { PLACE_PREPOSITIONS, QUERY_STOPWORDS } =
     require("../services/search-intent/norwegian-query") as typeof import("../services/search-intent/norwegian-query");
@@ -241,13 +244,22 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
     const bad: string[] = [];
     let dropped = 0;
     let droppedFinnes = 0;
+    let areas = 0;
     try {
       for (const text of Object.keys(main.geocoder)) {
         const was = main.geocoder[text];
         const now = await geocoderUrls(text);
+        // A fylke or a part of the country is no point to look up (A2A dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok).
+        if (searchAreaIn(text)) {
+          if (now.length > 0) bad.push(`${JSON.stringify(text)}: ${now.length} requests for an area`);
+          areas++;
+          continue;
+        }
         const tokens = wordsOf(text);
         // A word may be a place where it stands: right after a place preposition, or as the whole search.
-        const mayBePlace = (w: string) => tokens.length === 1 || tokens.some((t, i) => t === w && i > 0 && PLACE_PREPOSITIONS.has(tokens[i - 1]));
+        // The country never is (COUNTRY_WORDS: the whole catalogue is there).
+        const mayBePlace = (w: string) => !COUNTRY_WORDS.has(w) && (tokens.length === 1 || tokens.some((t, i) => t === w && i > 0 && PLACE_PREPOSITIONS.has(tokens[i - 1])));
+        const noPlaceWord = (w: string) => FILLER_WORDS.has(w) || COUNTRY_WORDS.has(w);
         // now is was without some requests (an ordered subsequence) ...
         let j = 0;
         for (const url of was) {
@@ -256,13 +268,13 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
           dropped++;
           if (w === "finnes") droppedFinnes++;
           // ... and each request left out asks a filler word alone, where the search names no place with it
-          if (w.includes(" ") || !FILLER_WORDS.has(w) || mayBePlace(w)) bad.push(`${JSON.stringify(text)}: left out ${w}`);
+          if (w.includes(" ") || !noPlaceWord(w) || mayBePlace(w)) bad.push(`${JSON.stringify(text)}: left out ${w}`);
         }
         if (j !== now.length) bad.push(`${JSON.stringify(text)}: ${now.length - j} requests main did not make`);
         // ... and no request left asks a filler word alone, unless the search names a place with it
         for (const url of now) {
           const w = placeAsked(url);
-          if (!w.includes(" ") && FILLER_WORDS.has(w) && !mayBePlace(w)) bad.push(`${JSON.stringify(text)}: still asks ${w}`);
+          if (!w.includes(" ") && noPlaceWord(w) && !mayBePlace(w)) bad.push(`${JSON.stringify(text)}: still asks ${w}`);
         }
       }
       // The three searches that geocode free text, through their own handlers
@@ -287,7 +299,7 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
       __clearGeocodeCacheForTesting();
       console.log = prevLog;
     }
-    assertTrue(bad.length === 0 && dropped > 0 && droppedFinnes > 0,
+    assertTrue(bad.length === 0 && dropped > 0 && droppedFinnes > 0 && areas > 0,
       `the geocoder's requests are main's without the filler words alone (${dropped} left out of ${Object.values(main.geocoder).flat().length}, `
         + `«finnes» ${droppedFinnes} times), for I-Y2's texts and the searches of this slice${bad.length ? `: ${bad.slice(0, 8).join("; ")}` : ""}`);
     assertEq([main.geocoder["i Finnes"].map(placeAsked), main.geocoder["Finnes"].map(placeAsked)], [["finnes", "finnes"], ["finnes", "finnes"]],
@@ -432,8 +444,8 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
         [["kransekake"], null, KRANS_NAMES], "«kransekake til feiring»: «feiring» names no place, and the kransekake producers come first");
       assertEq([await geo("Hvem selger kransekake nå?"), namesIn(await search("Hvem selger kransekake nå?")).slice(0, 6)], [null, KRANS_NAMES],
         "«Hvem selger kransekake nå?»: «nå» is not the city of Sørfjordfrukt (geocode()'s DB tier), and the kransekake producers come first");
-      assertEq([await geo("What time does the farm shop in Bergen open?"), await geo("egg i Feiring"), namesIn(await search("egg i Feiring"))],
-        ["bergen", "feiring", ["Eidsvoll Egg Fixture"]], "«What time does …» is no search in Time, and «egg i Feiring» is one in Feiring");
+      assertEq([await geo("What time does the farm shop in Bergen open?"), await geo("egg i Feiring"), namesIn(await search("egg i Feiring"))[0]],
+        ["bergen", "feiring", "Eidsvoll Egg Fixture"], "«What time does …» is no search in Time, and «egg i Feiring» is one in Feiring");
       assertEq([GRINI, BAERUMNAVN, JAERHONNING, SORFJORDFRUKT, MO_BAKERI].length, 5, "setup: the fixtures named above");
     }
   } finally {
