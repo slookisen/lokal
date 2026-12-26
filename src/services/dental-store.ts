@@ -1797,6 +1797,13 @@ export function countHonestDentalClinics(): number {
   return (db.prepare(`SELECT COUNT(*) AS n ${dentalHonestBaseSql()}`).get() as { n: number }).n;
 }
 
+/** How many of those clinics can be contacted, and how (KPI «Profiler med kontaktvei», kpi-catalog.ts). */
+export function countHonestDentalContact(): import("./kpi-catalog").ContactCounts {
+  const { contactCountsSelect } = require("./kpi-catalog") as typeof import("./kpi-catalog");
+  const select = contactCountsSelect({ website: "hjemmeside", phone: "COALESCE(NULLIF(TRIM(telefon), ''), mobil)", email: "epost", booking: "online_booking_url" });
+  return getDb("dental").prepare(`${select} ${dentalHonestBaseSql()}`).get() as import("./kpi-catalog").ContactCounts;
+}
+
 /**
  * Where those clinics are, for the lights on agentplatform.no (services/paraply-kart.ts, which rounds them and drops
  * what is not in Norway). A clinic registered at its owner's home (isPrivateEnkAddress) is not among them.
