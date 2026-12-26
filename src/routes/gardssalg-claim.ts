@@ -1,4 +1,6 @@
 import express, { Router, Request, Response } from "express";
+import { createGardssalgOwnerMessagesRouter, ownerMessageBoxHtml } from "./owner-page-messages";
+import { OWNER_MESSAGE_BOX_ANCHOR } from "../owner-ui/message-box";
 import {
   getClaimProviderById,
   getClaimProviderBySlug,
@@ -973,6 +975,9 @@ router.get("/kategori/gardssalg/eier/:providerSlug/portal", generalLimiter, (req
     // goes under the name card. Off = "" and the page exactly as before.
     const dashboardOn = gardssalgOwnerDashboardOnForSession(provider.id, session);
     const overviewHtml = dashboardOn ? gardssalgOversiktHtml(provider.id, slug) : "";
+    // «Skriv til oss» (dev-request 2026-12-26-skriv-til-oss-paa-eiersidene, S2). Off = "".
+    const messageBoxHtml = ownerMessageBoxHtml("experiences", { id: provider.id, name: provider.navn, pageId: slug }, session, () => isGardssalgProviderClaimed(provider.id), req.query as Record<string, unknown>);
+    if (messageBoxHtml) res.setHeader("Cache-Control", "no-store");
     // Slice 4 (dev-request 2026-11-24-opplevagent-eierdashbord-lyst-tema-og-
     // testfunn): with the dashboard on, the numbers live in «Statistikk» only —
     // «Oversikt» drops the old stats box (and its fetch), which showed «Med i
@@ -990,7 +995,7 @@ router.get("/kategori/gardssalg/eier/:providerSlug/portal", generalLimiter, (req
         ${alert}
         ${locked ? `<div class="gc-alert gc-alert-error" role="alert">Teksten i denne profilen er låst av Opplevagent-support. Kontakt ${CLAIM_MANUAL_FALLBACK_EMAIL} for å endre den. Booking kan du fortsatt slå av og på selv.</div>` : ""}
       </div>
-      ${overviewHtml}${mineValgCardHtml(slug, provider.id)}<div class="gc-card">
+      ${overviewHtml}${mineValgCardHtml(slug, provider.id)}${messageBoxHtml}<div class="gc-card">
         <h2>Profilinformasjon</h2>
         <form id="gc-profile-form" method="post" action="/kategori/gardssalg/eier/${encodeURIComponent(slug)}/save" novalidate>
           <div class="gc-field">
@@ -1125,7 +1130,7 @@ router.get("/kategori/gardssalg/eier/:providerSlug/portal", generalLimiter, (req
     // inside the shell, sent no-store. Off = the response exactly as before.
     if (dashboardOn) {
       res.setHeader("Cache-Control", "no-store");
-      return res.send(shell(`Eierportal · ${provider.navn}`, wrapGardssalgDashboard(slug, "oversikt", body, CLAIM_MANUAL_FALLBACK_EMAIL)));
+      return res.send(shell(`Eierportal · ${provider.navn}`, wrapGardssalgDashboard(slug, "oversikt", body, CLAIM_MANUAL_FALLBACK_EMAIL, messageBoxHtml ? `#${OWNER_MESSAGE_BOX_ANCHOR}` : null)));
     }
     return res.send(shell(`Eierportal · ${provider.navn}`, body));
   } catch (err) {
@@ -1773,6 +1778,7 @@ router.get("/api/opplevelser/gardssalg-claim/:providerId/session-status", genera
 // «Mine valg» for gårdssalg owners (O1a): the tab and its JSON API, behind
 // OA_OWNER_FEATURES_ENABLED + the allowlist; the same shell and session.
 router.use(createGardssalgOwnerFeaturesRouter({ shell, sessionFromRequest }));
+router.use(createGardssalgOwnerMessagesRouter({ shell, sessionFromRequest }));
 
 export default router;
 export type { ClaimProviderRow };

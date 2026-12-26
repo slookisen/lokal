@@ -134,6 +134,9 @@ export const ERASURE_TABLES: readonly TableSpec[] = [
   // Gmail-thread aliases belong to the thread and go with it.
   { table: "crm_thread_flags", where: `thread_id IN (${THREADS})`, params: 1 },
   { table: "crm_thread_aliases", where: `thread_id IN (${THREADS})`, params: 1 },
+  // «Skriv til oss» on the owner pages: the row that proves who wrote a message
+  // goes with the message (matched through the thread, so before crm_threads).
+  { table: "owner_page_messages", where: `thread_id IN (${THREADS})`, params: 1 },
   // S4: change requests carry the requester's address and the request.
   { table: "cs_change_requests", where: `thread_id IN (${THREADS}) OR LOWER(TRIM(requester_email)) = ?`, params: 2 },
   // S2: reply proposals carry the recipient and the reply text.

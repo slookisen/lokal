@@ -1,4 +1,6 @@
 import express, { Router, Request, Response, NextFunction } from "express";
+import { createRfbOwnerMessagesRouter, ownerMessageBoxHtml } from "./owner-page-messages";
+import { OWNER_MESSAGE_BOX_ANCHOR } from "../owner-ui/message-box";
 import { getDb } from "../database/init";
 import { badgeWithheldClaimSql } from "../services/claim-domain-rule";
 import { emailService } from "../services/email-service";
@@ -2652,6 +2654,10 @@ function renderOwnerPortalPage(
     const actionCounts = dashboard ? ownerActionCounts(db, agentId) : null;
     let overviewHtml = "";
     let getStartedShown = false;
+    const messageBoxHtml = view === "portal"
+      ? ownerMessageBoxHtml("rfb", { id: agentId, name: agent.name, pageId: agentId }, session, () => isVerifiedOwner(agentId, session), req.query as Record<string, unknown>)
+      : "";
+    if (messageBoxHtml) res.setHeader("Cache-Control", "no-store");
     if (dashboard && actionCounts && view === "portal") {
       try {
         const model = buildOwnerOverviewModel({
@@ -2664,6 +2670,7 @@ function renderOwnerPortalPage(
             ? { simple: { step1: ownerGetStartedStep1(agentId, session, agent.is_verified, productImportReadyCard, productImportOfferCard, itemsPage), profileHref: ownerProfilePagePath(agentId) } }
             : {}),
         });
+        if (messageBoxHtml) model.messageBoxHref = `#${OWNER_MESSAGE_BOX_ANCHOR}`;
         overviewHtml = renderOwnerOverview(model);
         if (model.simple) {
           // Step 1 carries the «varer klare» / offer card only while step 1 is not done.
@@ -2772,6 +2779,11 @@ function renderOwnerPortalPage(
       })();
       </script>
     `;
+    // «Skriv til oss» (dev-request 2026-12-26-skriv-til-oss-paa-eiersidene, S2):
+    // already rendered above when the flag is on for this owner; off = "".
+    const messageBoxCardHtml = messageBoxHtml ? `${messageBoxHtml}
+
+      ` : "";
     const profileFormHtml = `        <form id="ep-profile-form" method="post" action="/eier/${encodeURIComponent(agent.id)}/save" novalidate>
           ${fieldHtml}
           <div class="ep-form-actions">
@@ -2787,7 +2799,7 @@ function renderOwnerPortalPage(
 ${profileFormHtml}
       </div>
 
-      ${autoUpdatesCardHtml}${ownerFeaturesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${orderabilityCardHtml}${ownerOrdersEntryCardHtml(agent.id, pendingOrderCount)}${ordersOrMovedCardHtml}${paymentCardHtml}${pauseCardHtml}
+      ${messageBoxCardHtml}${autoUpdatesCardHtml}${ownerFeaturesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${orderabilityCardHtml}${ownerOrdersEntryCardHtml(agent.id, pendingOrderCount)}${ordersOrMovedCardHtml}${paymentCardHtml}${pauseCardHtml}
 
       <div class="ep-card">
         <h2>Statistikk</h2>
@@ -2811,7 +2823,7 @@ ${auditAndSaveScriptHtml}`;
     if (simplePages && view === "portal") {
       pageContent = `${getStartedShown ? "" : `${productImportReadyCard}${productImportOfferCard}`}${topCardHtml}${overviewHtml}
 
-      ${autoUpdatesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${itemsPage ? "" : orderabilityCardHtml}${paymentCardHtml}${pauseCardHtml}
+      ${messageBoxCardHtml}${autoUpdatesCardHtml}${betaCardHtmlStr}${ownerSelgerCardHtml(agent.id)}${productImportCard}${itemsPage ? "" : orderabilityCardHtml}${paymentCardHtml}${pauseCardHtml}
     `;
     } else if (simplePages && view === "profil") {
       const links = ownerShellLinks(agentId, slug, itemsPage, true);
@@ -4677,5 +4689,8 @@ router.delete("/api/agents/:id/translations", (req: Request, res: Response) => {
     return res.status(500).json({ success: false, error: "server_error" });
   }
 });
+
+// «Skriv til oss»: POST /eier/:agentId/skriv-til-oss. Flag off → the route does not exist.
+router.use(createRfbOwnerMessagesRouter({ shell: portalShell, verifyOwnerSession, isVerifiedOwner }));
 
 export default router;

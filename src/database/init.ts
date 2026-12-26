@@ -3796,6 +3796,39 @@ function initSchema(db: Database.Database): void {
   } catch (err) {
     console.error("Migration cs_change_requests failed:", err);
   }
+  // ─── «Skriv til oss» on the owner pages (services/owner-page-messages.ts).
+  // owner_page_messages is the proof that a logged-in owner wrote a message:
+  // written only by the owner route, never by an admin route or /ingest. The
+  // text and the address stay in crm_messages; here only ids and hashes.
+  // owner_page_visits: one row per profile and day an owner page was opened.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS owner_page_messages (
+        id TEXT PRIMARY KEY,
+        vertical TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        crm_message_id TEXT NOT NULL UNIQUE,
+        owner_key TEXT NOT NULL,
+        text_hash TEXT NOT NULL,
+        idempotency_key TEXT,
+        receipt TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_owner_page_messages_target ON owner_page_messages(vertical, target_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_owner_page_messages_thread ON owner_page_messages(thread_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_page_messages_idem ON owner_page_messages(vertical, target_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS owner_page_visits (
+        day TEXT NOT NULL,
+        vertical TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        PRIMARY KEY (day, vertical, target_id)
+      );
+    `);
+  } catch (err) {
+    console.error("Migration owner_page_messages failed:", err);
+  }
+
   // A database built from an earlier S4 commit has no blocklist_plan yet.
   try {
     db.exec("ALTER TABLE cs_change_requests ADD COLUMN blocklist_plan TEXT");

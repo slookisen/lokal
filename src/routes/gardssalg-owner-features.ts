@@ -1,4 +1,6 @@
 import express, { Router, Request, Response } from "express";
+import { ownerMessageBoxHref } from "./owner-page-messages";
+import { ownerPageMessagesOnFor } from "../services/owner-page-messages";
 import crypto from "crypto";
 import { getDb as getRfbDb } from "../database/init";
 import { generalLimiter } from "../middleware/security";
@@ -392,6 +394,9 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
 
   const simplePage = (status: number, title: string, html: string) =>
     (res: Response) => res.status(status).send(shell(title, `<div class="gc-card">${html}</div>`));
+  /** «Skriv til oss» on «Oversikt», when it is on for this owner (else null: the address, as before). */
+  const messageBoxHref = (req: Request, providerId: string, slug: string) =>
+    !ownerPageMessagesOnFor("experiences", providerId) ? null : ownerMessageBoxHref("experiences", { id: providerId, pageId: slug }, deps.sessionFromRequest(req), () => isGardssalgProviderClaimed(providerId));
   const notFoundPage = simplePage(404, "Fant ikke siden", `<h1>Fant ikke siden</h1>`);
 
   type PageGate =
@@ -585,7 +590,7 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
           actionPath: BESOK_PATH(g.slug, "/handling"),
           notice: besokNotice(g.provider, req.query as Record<string, unknown>, now),
         });
-      return res.send(shell(`Mine besøk · ${g.provider.navn}`, wrapGardssalgDashboard(g.slug, "besok", body, CLAIM_MANUAL_FALLBACK_EMAIL)));
+      return res.send(shell(`Mine besøk · ${g.provider.navn}`, wrapGardssalgDashboard(g.slug, "besok", body, CLAIM_MANUAL_FALLBACK_EMAIL, messageBoxHref(req, g.provider.id, g.slug))));
     } catch (e) {
       return fail("GET besok")(res, e);
     }
@@ -680,7 +685,7 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
       const g = dashboardGate(req);
       if (!g.ok) return g.send(res);
       const body = gardssalgStatistikkHtml(g.provider.id) ?? renderGardssalgStatsEmpty();
-      return res.send(shell(`Statistikk · ${g.provider.navn}`, wrapGardssalgDashboard(g.slug, "statistikk", body, CLAIM_MANUAL_FALLBACK_EMAIL)));
+      return res.send(shell(`Statistikk · ${g.provider.navn}`, wrapGardssalgDashboard(g.slug, "statistikk", body, CLAIM_MANUAL_FALLBACK_EMAIL, messageBoxHref(req, g.provider.id, g.slug))));
     } catch (e) {
       return fail("GET statistikk")(res, e);
     }
@@ -794,7 +799,7 @@ export function createGardssalgOwnerFeaturesRouter(deps: GardssalgOwnerFeaturesD
       // the gårdssalg page gets the light-only copy, RFB's stays as it is.
       const body = renderOwnerFeaturesPageBody(model).replace(`<style>${OWNER_PAGE_CSS}</style>`, () => `<style>${OWNER_PAGE_CSS_LIGHT}</style>`);
       // Slice 7: in the shell, no text on the page is smaller than 13px.
-      const pageHtml = inDashboard ? wrapGardssalgDashboard(slug, "valg", body, CLAIM_MANUAL_FALLBACK_EMAIL) : body;
+      const pageHtml = inDashboard ? wrapGardssalgDashboard(slug, "valg", body, CLAIM_MANUAL_FALLBACK_EMAIL, messageBoxHref(req, provider.id, slug)) : body;
       return res.send(shell(`Mine valg · ${provider.navn}`, `${pageHtml}<style>${GARDSSALG_PAGE_CSS}</style>${inDashboard ? `<style>${GARDSSALG_DASHBOARD_MIN_TEXT_CSS}</style>` : ""}`));
     } catch (e) {
       return fail("GET valg")(res, e);

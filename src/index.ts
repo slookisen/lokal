@@ -149,6 +149,7 @@ import ownerProductOutreachRoutes from "./routes/owner-product-outreach";
 import ownerFeaturesRoutes from "./routes/owner-features";
 import ownerBetaRoutes from "./routes/owner-beta";
 import ownerOrdersRoutes from "./routes/owner-orders";
+import { ownerPageVisitCounter } from "./routes/owner-page-messages";
 import buyerOrderCardRoutes from "./routes/buyer-order-card";
 import avmeldRoutes from "./routes/avmeld";
 import rapportAvmeldRoutes from "./routes/rapport-avmeld";
@@ -590,6 +591,10 @@ if (process.env.ENABLE_DENTAL === "1") {
     return dentalSeoRouter(req, res, next);
   });
 }
+
+// «Skriv til oss», point 9: counts how many owners use the owner pages. Both
+// platforms, so it stands before both owner routers.
+app.use(ownerPageVisitCounter);
 
 // ─── Gårdssalg producer owner-claim (dev-request 2026-07-21-opplevagent-
 // claim-flyt-drikkeprodusenter) ───────────────────────────────────────────
