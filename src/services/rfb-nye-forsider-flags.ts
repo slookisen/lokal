@@ -18,7 +18,7 @@
  *  RFB_SIDER_V2_ENABLED            the other pages in the same look: the pages one reads, the forms, /reise, the networks,
  *                                  /samtaler, /selger and the pages for what is not there (the same dev-request, S5;
  *                                  routes/rfb-sider-v2.ts, rfb-samtaler-v2.ts and rfb-selger-v2.ts)
- *  RFB_SMASIDER_V2_ENABLED         the small pages reached from an e-mail, and /vilkar, in the same look (A2A dev-request
+ *  RFB_SMASIDER_V2_ENABLED         the small pages reached from an e-mail, /vilkar and «Under godkjenning» on a new profile, in the same look (A2A dev-request
  *                                  2026-12-26-rfb-gamle-sider-nytt-design, N2; routes/rfb-smasider-v2.ts)
  *  RFB_HANDEL_V2_ENABLED           the shopping list and the buyer's order page, in the same look (the same dev-request, N1;
  *                                  routes/rfb-handleliste-v2.ts, routes/rfb-ordreside-v2.ts)

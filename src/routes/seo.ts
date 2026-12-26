@@ -184,7 +184,7 @@ import { kart3dEntryUrl } from "../services/rfb-kart-filer";
 import { mapNeighbours } from "../services/rfb-kart";
 import { groundUrl } from "../services/rfb-terreng";
 import { conversationOfTheDay } from "../services/rfb-samtale";
-import { isNyeForsiderPreview, isRfbHandelV2Enabled, isRfbListerV2Enabled, isRfbProfilV2Enabled, isRfbSiderV2Enabled, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
+import { isNyeForsiderPreview, isRfbHandelV2Enabled, isRfbListerV2Enabled, isRfbProfilV2Enabled, isRfbSiderV2Enabled, isRfbSmasiderV2Enabled, RFB_FOR_PRODUSENTER_V2_FLAG, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
 import { getsNewPage, isPartlyOpen } from "../services/rfb-andel";
 import { RFB_PREVIEW_BADGE } from "../middleware/rfb-forhandsvisning";
 import { isRfbAiSjekkEnabled, isRfbProfileRequestsEnabled } from "../services/veier-inn-flags";
@@ -6981,7 +6981,7 @@ function renderOwnerPendingProfilePage(agent: { id: string; name: string }, slug
               : "Vi ser over profilen innen to virkedager. Til den er godkjent, er det bare du som ser denne siden. Har du spørsmål, svar på e-posten fra oss eller skriv til kundeservice.")}</p>
             <a href="${escapeHtml(portalHref)}" class="city-pill">${escapeHtml(en ? "Go to your owner page →" : "Gå til eiersiden din →")}</a>
           </div>`,
-    { lang, robots: "noindex", canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, pathForAlternate: `/produsent/${encodeURIComponent(slug)}` },
+    { lang, robots: "noindex", canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, pathForAlternate: `/produsent/${encodeURIComponent(slug)}`, ...(isRfbSmasiderV2Enabled() ? { side: { kind: "tomt", own: true } as SideV2 } : {}) },
   );
 }
 
