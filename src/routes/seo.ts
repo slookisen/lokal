@@ -4196,7 +4196,7 @@ router.get("/personvern", (req: Request, res: Response) => {
     <p>When an AI tool (e.g. ChatGPT or Claude) calls one of our MCP or A2A tools, we log — separately from the search log above, per call — which tool was used, which protocol (MCP/A2A), response time, and the caller's full browser/client string (User-Agent) — this is stored as-is, NOT hashed, unlike the page-visit hash above, so we can tell which AI clients actually use the service. We also store a salted IP hash (see “Security” below). This log is deleted automatically after 60 days (see “How long we keep data”).</p>
     <p>When you use ${brand} via ChatGPT or Claude, your request passes through that provider's own infrastructure (run by OpenAI or Anthropic respectively) before it ever reaches our server — we have no control over or visibility into how they handle your data before the call reaches us.</p>
     <p>The <code>lokal_geocode</code> tool (place name → coordinates) forwards your search text to the Norwegian Mapping Authority's public geocoding API (Kartverket, ws.geonorge.no) to look it up.</p>
-    <p><strong>API key (optional):</strong> If you get a free API key, we store a hash of the key and the name and email address you may give. We also count calls per day for each tool or address the key is used on.</p>
+    <p><strong>API key (optional):</strong> If you get a free API key, we store a hash of the key and the name and email address you may give. We also count calls per day for each tool or web address the key is used on.</p>
 
     <h3>Producer profiles we create</h3>
     <p>Most profiles in the catalogue were created by us, without the producer signing up. They are built from information that is already public, including from the Brønnøysund Register Centre, Debio, Google Places, directories of local food and farm shops, web searches and the producer's own website or official Facebook page (see <a href="${localizedPath("/proveniens", lang)}" style="color:var(--green-700);">how we verify our data</a>). For each profile we store, among other things:</p>
@@ -4230,9 +4230,6 @@ router.get("/personvern", (req: Request, res: Response) => {
     <h3>Sign-in</h3>
     <p>We do not use passwords. You sign in with a link we send to your email. The link to the seller page, and the link you get when an ownership claim is approved, work for 15 minutes and can be used once. The link to the owner page works for 7 days. Once you have used it, it works for as long as the sign-in lasts, so do not pass it on. We do not store passwords because we do not have any.</p>
 
-    <h3>Images</h3>
-    <p>The website has no image upload today. The API can accept images to recognise products. The images are placed in a temporary folder on the server and may be sent to an external AI service (Anthropic Claude or OpenAI).</p>
-
     <h3>AI at Anthropic</h3>
     <p>We use AI services from <span translate="no">Anthropic</span> (Claude) to find and check public information about producers — for example whether a website or a register match belongs to the right business — to write short producer descriptions from the producer's own web pages, and to translate profile text into English and Swedish. Claude also helps us read and answer emails and forms sent to us. Profile data, text from public web pages and the content of emails and forms can then be processed by <span translate="no">Anthropic</span> in the USA. <span translate="no">Anthropic</span> has two roles in this work, explained under “Who receives the data”. An AI assessment on its own never counts as confirmation of a field.</p>
 
@@ -4257,7 +4254,7 @@ ${pp ? pp.section : ""}
     <ul>
       <li><strong>Everyone who uses the service.</strong> Producer profiles are public. They are shown on the website and can be fetched by AI assistants and other services via MCP, A2A and the API, for example ChatGPT and Claude. What those services do with the data afterwards is governed by their own terms.</li>
       <li><strong>Producers you order from.</strong> Your contact details in an order go only to producers you have agreed to share them with (see “Shopping cart, orders and buyer token”).</li>
-      <li><strong>Providers we use:</strong> <span translate="no">Fly.io</span> (server hosting), <span translate="no">Tigris</span> (database backups, provided via <span translate="no">Fly.io</span>), <span translate="no">Anthropic</span> (AI checks, descriptions, translation, handling of emails and forms, and image scanning), <span translate="no">OpenAI</span> (image scanning), <span translate="no">Resend</span> (sending and receiving email), <span translate="no">Google</span> (Gmail, where emails to us are read) and <span translate="no">Brave Search</span> (web search for the producer's website; the query contains the name and place of the business).</li>
+      <li><strong>Providers we use:</strong> <span translate="no">Fly.io</span> (server hosting), <span translate="no">Tigris</span> (database backups, provided via <span translate="no">Fly.io</span>), <span translate="no">Anthropic</span> (AI checks, descriptions, translation, and handling of emails and forms), <span translate="no">Resend</span> (sending and receiving email), <span translate="no">Google</span> (Gmail, where emails to us are read) and <span translate="no">Brave Search</span> (web search for the producer's website; the query contains the name and place of the business).</li>
       <li><strong>Anthropic in two roles.</strong> AI checks and short descriptions on our server go through the API of <span translate="no">Anthropic</span>. <span translate="no">Anthropic</span> then processes the data on our behalf, as a data processor. When we work in Claude ourselves to check and translate profiles and to read and answer enquiries, profile data and the content of emails and forms can go to <span translate="no">Anthropic Ireland, Limited</span>, which is an independent data controller for what it receives and may transfer it on to the USA. The basis for sharing the data is our legitimate interest in correct profiles and in being able to answer enquiries.</li>
       <li><strong>Cloudflare (Turnstile)</strong> checks that the contact form, the tip form or the form for asking us to create a profile is not being used by a robot. When you open a page with one of these forms, the script is loaded from Cloudflare, which can then process your IP address and information about your browser.</li>
       <li><strong><span translate="no">Kartverket</span></strong> receives words from the search when we look for a place, and the search text when the <code>lokal_geocode</code> tool is used.</li>
@@ -4279,7 +4276,6 @@ ${pp ? pp.section : ""}
         <tr><td>Do-not-re-add list after removal</td><td>Legitimate interest</td><td>To respect your wish not to be added again.</td></tr>
         <tr><td>Seller registration</td><td>Consent</td><td>You actively provide data when you register. You can withdraw consent.</td></tr>
         <tr><td>Information you add to your profile yourself</td><td>Consent</td><td>You choose what to add, and you can remove it. Everything is visible on your profile page.</td></tr>
-        <tr><td>Image upload</td><td>Consent</td><td>You choose yourself whether to send images to the API.</td></tr>
         <tr><td>API keys</td><td>Consent</td><td>The key is optional, and you choose yourself whether to give a name and email address.</td></tr>
         <tr><td>Pickup orders</td><td>Contract</td><td>To pass your order on to the producer you order from.</td></tr>
 ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
@@ -4293,8 +4289,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>Web searches for the producer's website go through <span translate="no">Brave Search</span> (USA)</li>
       <li>Driving routes are worked out at <span translate="no">Mapbox</span> (USA) when you search along a route</li>
       <li>The robot check on the forms is provided by <span translate="no">Cloudflare</span>, which is a US company</li>
-      <li>Email is sent and received via <span translate="no">Resend</span> (USA) — verification codes, magic links, orders and emails to producers — and emails to us are read in <span translate="no">Gmail</span> (<span translate="no">Google</span>, USA)</li>
-      <li>If image scanning is enabled, images may be sent to <span translate="no">Anthropic</span> (USA) or <span translate="no">OpenAI</span> (USA) for analysis</li>${pp ? `
+      <li>Email is sent and received via <span translate="no">Resend</span> (USA) — verification codes, magic links, orders and emails to producers — and emails to us are read in <span translate="no">Gmail</span> (<span translate="no">Google</span>, USA)</li>${pp ? `
       ${pp.transfer}` : ""}
     </ul>
     <p>The source code is open and available on <a href="https://github.com/slookisen/lokal" style="color:var(--green-700);">GitHub</a>.</p>
@@ -4312,7 +4307,6 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
         <tr><td>Sign-in links</td><td>Expire after 15 minutes (the seller page and approved ownership claims) or 7 days (the owner page). Links that expired more than 1 hour ago are deleted the next time someone signs in on the seller page.</td></tr>
         <tr><td>Claim token (sign-in)</td><td>Expires after 30 days. Renewed at next sign-in.</td></tr>
         <tr><td>Producer profile</td><td>For as long as the profile is relevant to the catalogue. Profiles of businesses that have closed down or were registered by mistake are hidden, but stay in the database. If you ask us to remove the profile, we delete it; translated versions of the profile text are deleted with it.</td></tr>
-        <tr><td>Images sent to the API</td><td>Placed in a temporary folder on the server, with no fixed deletion date. We delete them on request.</td></tr>
         <tr><td>API keys</td><td>The name and email address you may have given are not deleted automatically today. You can delete them yourself with <code>POST /api/keys/erase</code>, or ask us to. The hash of the key and the count of calls stay.</td></tr>
         <tr><td>MCP/A2A tool-call log</td><td>Deleted automatically after 60 days, in the same daily pass as page visits and searches. From this log we keep only the number of searches per day, week and month per channel (MCP or A2A), with no client string, IP hash or other link to the caller.</td></tr>
         <tr><td>Shopping cart (no contact details yet)</td><td>Valid 7 days, then rejected on use. The contents of carts and orders (products, producers, pickup time and status) are not deleted automatically today.</td></tr>
@@ -4402,7 +4396,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <p>Når et AI-verktøy (f.eks. ChatGPT eller Claude) kaller et av våre MCP- eller A2A-verktøy, logger vi — separat fra søkeloggen over, per kall — hvilket verktøy som ble brukt, hvilken protokoll (MCP/A2A), responstid, samt den kallende klientens fulle nettleser-/klient-streng (User-Agent) — denne lagres i klartekst, IKKE som hash, i motsetning til sidebesøk-hashen over, slik at vi kan se hvilke AI-klienter som faktisk bruker tjenesten. Vi lagrer også en saltet IP-hash (se «Sikkerhet» under). Denne loggen slettes automatisk etter 60 dager (se «Hvor lenge vi lagrer data»).</p>
     <p>Når du bruker ${brand} via ChatGPT eller Claude, går forespørselen din gjennom denne leverandørens egen infrastruktur (driftet av henholdsvis OpenAI eller Anthropic) før den i det hele tatt når vår server — vi har ingen kontroll over eller innsyn i hvordan de behandler dine data før kallet når oss.</p>
     <p>Verktøyet <code>lokal_geocode</code> (stedsnavn → koordinater) sender søketeksten din videre til Kartverkets offentlige geokodings-API (ws.geonorge.no) for oppslag.</p>
-    <p><strong>API-nøkkel (frivillig):</strong> Henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver adresse nøkkelen brukes på.</p>
+    <p><strong>API-nøkkel (frivillig):</strong> Henter du en gratis API-nøkkel, lagrer vi en hash av nøkkelen og navnet og e-postadressen du eventuelt oppgir. Vi teller også kall per dag for hvert verktøy eller hver nettadresse nøkkelen brukes på.</p>
 
     <h3>Produsentprofiler vi oppretter</h3>
     <p>De fleste profilene i katalogen har vi laget uten at produsenten har meldt seg på. De bygger på opplysninger som allerede er offentlige, blant annet fra Brønnøysundregistrene, Debio, Google Places, kataloger over lokalmat og gårdsutsalg, nettsøk og produsentens eget nettsted eller offisielle Facebook-side (se <a href="${localizedPath("/proveniens", lang)}" style="color:var(--green-700);">slik verifiserer vi dataene våre</a>). For hver profil lagrer vi blant annet:</p>
@@ -4435,9 +4429,6 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <h3>Innlogging</h3>
     <p>Vi bruker ikke passord. Du logger inn med en lenke vi sender til e-posten din. Lenken til selgersiden, og lenken du får når et eierkrav er godkjent, virker i 15 minutter og kan brukes én gang. Lenken til eiersiden virker i 7 dager. Når du har brukt den, virker den like lenge som innloggingen, så ikke send den videre. Vi lagrer ikke passord fordi vi ikke har noen.</p>
 
-    <h3>Bilder</h3>
-    <p>Nettsiden har ingen opplasting av bilder i dag. API-et kan ta imot bilder for å kjenne igjen produkter. Bildene legges i en midlertidig mappe på serveren og kan sendes til en ekstern AI-tjeneste (Anthropic Claude eller OpenAI).</p>
-
     <h3>KI hos Anthropic</h3>
     <p>Vi bruker KI-tjenester fra Anthropic (Claude) til å finne og kontrollere offentlige opplysninger om produsenter \u2014 for eksempel om et nettsted eller et registertreff hører til riktig virksomhet \u2014 til å skrive korte beskrivelser av produsenter ut fra deres egne nettsider, og til å oversette profiltekst til engelsk og svensk. Claude hjelper oss også med å lese og besvare e-post og skjemaer som sendes til oss. Da kan profilopplysninger, tekst fra offentlige nettsider og innholdet i e-poster og skjemaer behandles hos Anthropic i USA. Anthropic har to roller i dette arbeidet, og de er forklart under «Hvem som får opplysningene». En vurdering fra KI regnes aldri alene som bekreftelse av et felt.</p>
 
@@ -4462,7 +4453,7 @@ ${pp ? pp.section : ""}
     <ul>
       <li><strong>Alle som bruker tjenesten.</strong> Produsentprofilene er offentlige. De vises på nettsiden og kan hentes av KI-assistenter og andre tjenester via MCP, A2A og API-et, for eksempel ChatGPT og Claude. Hva disse tjenestene gjør videre med opplysningene, styres av deres egne vilkår.</li>
       <li><strong>Produsenter du bestiller fra.</strong> Kontaktinfoen din i en bestilling går bare til produsenter du har samtykket til (se «Handlekurv, bestilling og kjøpertoken»).</li>
-      <li><strong>Leverandører vi bruker:</strong> Fly.io (drift av serveren), Tigris (sikkerhetskopier av databasen, levert via Fly.io), Anthropic (KI-kontroll, beskrivelser, oversettelse, håndtering av e-post og skjemaer, og bildeskanning), OpenAI (bildeskanning), Resend (sending og mottak av e-post), Google (Gmail, der e-post til oss leses) og Brave Search (nettsøk etter produsentens nettside; søket inneholder virksomhetens navn og sted).</li>
+      <li><strong>Leverandører vi bruker:</strong> Fly.io (drift av serveren), Tigris (sikkerhetskopier av databasen, levert via Fly.io), Anthropic (KI-kontroll, beskrivelser, oversettelse og håndtering av e-post og skjemaer), Resend (sending og mottak av e-post), Google (Gmail, der e-post til oss leses) og Brave Search (nettsøk etter produsentens nettside; søket inneholder virksomhetens navn og sted).</li>
       <li><strong>Anthropic i to roller.</strong> KI-kontroll og korte beskrivelser på serveren vår går via API-et til Anthropic. Da behandler Anthropic opplysningene på våre vegne, som databehandler. Når vi selv arbeider i Claude med å kontrollere og oversette profiler og lese og besvare henvendelser, kan profilopplysninger og innholdet i e-poster og skjemaer gå til Anthropic Ireland, Limited, som er selvstendig behandlingsansvarlig for det de mottar, og som kan overføre det videre til USA. Grunnlaget for å dele opplysningene er vår berettigede interesse i riktige profiler og i å kunne svare på henvendelser.</li>
       <li><strong>Cloudflare (Turnstile)</strong> sjekker at det ikke er en robot som bruker kontaktskjemaet, tipsskjemaet eller skjemaet der du ber oss lage en profil. Når du åpner en side med et av disse skjemaene, lastes skriptet fra Cloudflare, som da kan behandle IP-adressen din og opplysninger om nettleseren.</li>
       <li><strong>Kartverket</strong> får ord fra søket når vi leter etter et sted, og søketeksten når verktøyet <code>lokal_geocode</code> brukes.</li>
@@ -4485,7 +4476,6 @@ ${pp ? pp.section : ""}
         <tr><td>Sperreliste etter fjerning</td><td>Berettiget interesse</td><td>Å respektere ønsket ditt om ikke å bli lagt inn igjen.</td></tr>
         <tr><td>Selgerregistrering</td><td>Samtykke</td><td>Du gir aktivt data når du registrerer deg. Du kan trekke tilbake samtykket.</td></tr>
         <tr><td>Opplysninger du selv legger inn på profilen</td><td>Samtykke</td><td>Du velger selv hva du legger inn, og kan fjerne det. Alt er synlig på profilsiden.</td></tr>
-        <tr><td>Bildeopplasting</td><td>Samtykke</td><td>Du velger selv om du sender bilder til API-et.</td></tr>
         <tr><td>API-nøkler</td><td>Samtykke</td><td>Nøkkelen er frivillig, og du velger selv om du oppgir navn og e-postadresse.</td></tr>
         <tr><td>Hentebestillinger</td><td>Avtale</td><td>For å formidle bestillingen til produsenten du bestiller fra.</td></tr>
 ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
@@ -4499,8 +4489,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>Nettsøk etter produsentens nettside går via Brave Search (USA)</li>
       <li>Kjøreruter regnes ut hos Mapbox (USA) når du søker langs en reiserute</li>
       <li>Robotsjekken på skjemaene leveres av Cloudflare, som er et amerikansk selskap</li>
-      <li>E-post sendes og mottas via Resend (USA) \u2014 verifiseringskoder, magiske lenker, bestillinger og e-post til produsenter \u2014 og e-post til oss leses i Gmail (Google, USA)</li>
-      <li>Hvis bildeskanning er aktivert, kan bilder sendes til Anthropic (USA) eller OpenAI (USA) for analyse</li>${pp ? `
+      <li>E-post sendes og mottas via Resend (USA) \u2014 verifiseringskoder, magiske lenker, bestillinger og e-post til produsenter \u2014 og e-post til oss leses i Gmail (Google, USA)</li>${pp ? `
       ${pp.transfer}` : ""}${veien ? `
       <li>${VEIEN_TEKST.personvernUtenfor}</li>` : ""}
     </ul>
@@ -4519,7 +4508,6 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
         <tr><td>Innloggingslenker</td><td>Utløper etter 15 minutter (selgersiden og godkjente eierkrav) eller 7 dager (eiersiden). Lenker som utløp for mer enn 1 time siden, slettes neste gang noen logger inn på selgersiden.</td></tr>
         <tr><td>Claim-token (innlogging)</td><td>Utløper etter 30 dager. Fornyes ved ny innlogging.</td></tr>
         <tr><td>Produsentprofil</td><td>Så lenge profilen er relevant for katalogen. Profiler for nedlagte eller feilregistrerte virksomheter skjules, men blir liggende i databasen. Ber du oss fjerne profilen, sletter vi den; oversatte utgaver av profilteksten slettes sammen med den.</td></tr>
-        <tr><td>Bilder sendt til API-et</td><td>Ligger i en midlertidig mappe på serveren, uten fast slettefrist. Vi sletter på forespørsel.</td></tr>
         <tr><td>API-nøkler</td><td>Navnet og e-postadressen du eventuelt oppga, slettes ikke automatisk i dag. Du kan slette dem selv med <code>POST /api/keys/erase</code>, eller be oss om det. Hashen av nøkkelen og tellingen av kall blir liggende.</td></tr>
         <tr><td>MCP/A2A-verktøykall-logg</td><td>Slettes automatisk etter 60 dager, i samme daglige kjøring som sidebesøk og søk. Fra denne loggen beholdes bare antall søk per dag, uke og måned per kanal (MCP eller A2A), uten klient-streng, IP-hash eller annen kobling til den som kalte.</td></tr>
         <tr><td>Handlekurv (uten kontaktinfo ennå)</td><td>Gyldig i 7 dager, deretter avvist ved bruk. Innholdet i kurver og bestillinger (produkter, produsenter, hentetid og status) slettes ikke automatisk i dag.</td></tr>
