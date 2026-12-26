@@ -52,8 +52,11 @@ const STRUCTURED_KEYS: ReadonlySet<string> = new Set([
   "reko", "market", "farm-shop", "farm-pickup", "grain", "seafood", "cheese", "mushrooms", "coffee", "chocolate", "cakes", "beer",
   "organic", "seasonal", "budget", "local", "fresh",
 ]);
-/** Goods that are place names too: a place only after a preposition («fisk i Ål», not «røkt ål» or «juletre gran»). */
-const GOODS_AND_PLACE: ReadonlySet<string> = new Set(["ål", "gran"]);
+/** Goods and everyday words that are place names too: a place only after a preposition («fisk i Ål», not «røkt ål» or «hjemmelaget sylte»). */
+const WORD_AND_PLACE: ReadonlySet<string> = new Set([
+  "ål", "gran", "sylte", "torsken", "silda", "ask", "selje",
+  "sand", "fjell", "fjord", "seter", "dal", "vik", "runde", "marker", "fall",
+]);
 
 interface Point { lat: number; lng: number }
 interface Registry {
@@ -106,6 +109,22 @@ function kommunerOf(place: string): Set<string> {
   return new Set([...kommunerForPoststed(name), ...findKommune2024Matches(name).map((r) => r.kommunenummer)]);
 }
 
+/**
+ * What a stored city says when it is no town: the fylke («Vestland»), or
+ * nothing more for a region or a part of the country. null for a town. Such a
+ * name has a position in the town table, but only as one point in a wide area.
+ */
+function wideArea(city: string): { fylke: string | null } | null {
+  const g = rfbPlaceGazetteer();
+  const k = placeKey(city);
+  if (g.poststeder.has(k) || g.kommuner.has(k)) return null;
+  const fylke = g.fylker.get(k);
+  if (fylke !== undefined) return { fylke: mergedFylkeParts(fylke) ? null : fylke };
+  return g.regioner.has(k) || g.landsdeler.has(k) ? { fylke: null } : null;
+}
+
+const boxAt = (a: Point): Bounds => ({ minLat: a.lat, maxLat: a.lat, minLon: a.lng, maxLon: a.lng });
+
 /** Do `box` (a producer's position, or its fylke) and all of `fylke` lie more than NEAR_KM apart? */
 function farFromFylke(box: Bounds, fylke: string): boolean {
   const b = FYLKE_BOUNDS[fylke];
@@ -118,7 +137,7 @@ function farFromFylke(box: Bounds, fylke: string): boolean {
   return kmBetween({ lat: lat1, lng: lng1 }, { lat: lat2, lng: lng2 }) > NEAR_KM;
 }
 
-interface Producer { nameKeys: Set<string>; cityKey: string; at: Point | null; fylke: string | null; kommuner: Set<string> }
+interface Producer { nameKeys: Set<string>; cityKey: string; /** Its own position, else every one its town may have; empty when unknown. */ at: Point[]; fylke: string | null; kommuner: Set<string> }
 
 /**
  * The rule for one producer: true when `term` may be shown as something people
@@ -140,11 +159,15 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
       if (a && (city || exact)) {
         // A stored place can name two: «Mjøndalen/Drammen».
         const towns = [city, ...officialPlacesIn(city)];
-        // Without its own coordinate: a town's, else that of another producer there.
-        const at = exact ?? towns.map((c) => townPosition(c) ?? registry().points.get(placeKey(c))?.[0]).find((x) => x) ?? null;
+        const wide = city ? wideArea(city) : null;
+        // Without its own coordinate: every place the town's name can be («Herøy» is two).
+        const at = wide ? [] : exact ? [exact] : towns.flatMap((c) => {
+          const town = townPosition(c);
+          return [...(town ? [town] : []), ...(registry().points.get(placeKey(c)) ?? [])];
+        });
         own = {
           nameKeys: new Set(tokenize(a.name ?? "").map(placeKey)), cityKey: placeKey(city), at,
-          fylke: towns.map((c) => producerPlaceFylke(c, exact)).find((f) => f) ?? null,
+          fylke: wide ? wide.fylke : towns.map((c) => producerPlaceFylke(c, exact)).find((f) => f) ?? null,
           kommuner: new Set(towns.flatMap((c) => [...kommunerOf(c)])),
         };
       }
@@ -165,6 +188,10 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     return false;
   };
 
+  /** Is any of the producer's positions within `km` of any of `there`? True when it has none. */
+  const mayBeWithin = (p: Producer, there: readonly Point[], km: number): boolean =>
+    p.at.length === 0 || p.at.some((a) => there.some((b) => kmBetween(a, b) <= km));
+
   /** false only when the place is known to be another one than the producer's. */
   const mayBeOwnPlace = (m: PlaceMatch, p: Producer): boolean => {
     if (m.kind === "fylke" || m.kind === "landsdel") {
@@ -174,19 +201,20 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     const key = placeKey(m.phrase);
     if (p.cityKey === key || p.cityKey === placeKey(m.name)) return true;
     const area = [...RFB_SEARCH_DISTRICTS, ...RFB_TOWN_PARTS].find((d) => [d.name, ...(d.aliases ?? [])].some((n) => placeKey(n) === key));
-    if (area && (!p.at || kmBetween(p.at, area) <= Math.max(area.radiusKm, NEAR_KM))) return true;
+    if (area && mayBeWithin(p, [area], Math.max(area.radiusKm, NEAR_KM))) return true;
     const town = townPosition(m.name);
-    if (m.kind === "region") return !p.at || !town || kmBetween(p.at, town) <= NEAR_REGION_KM;
+    if (m.kind === "region") return !town || mayBeWithin(p, [town], NEAR_REGION_KM);
     if (area && m.kind === "byomrade") return false;
     if ([...kommunerOf(m.name)].some((k) => p.kommuner.has(k))) return true;
     // One name can be several places («Sande»): near one of them is enough.
     const known = [...(town ? [town] : []), ...(registry().points.get(key) ?? [])];
-    if (p.at && known.length > 0) return known.some((at) => kmBetween(p.at!, at) <= NEAR_KM);
+    if (p.at.length > 0 && known.length > 0) return mayBeWithin(p, known, NEAR_KM);
+    if (p.fylke && known.length > 0 && known.every((at) => farFromFylke(boxAt(at), p.fylke!))) return false;
     const fylke = placeByName(m.name).fylke;
     if (fylke === null || fylke === p.fylke) return true;
     // Somewhere in another fylke: is all of it far from the producer, or from the producer's fylke?
-    const from: Bounds | null = p.at ? { minLat: p.at.lat, maxLat: p.at.lat, minLon: p.at.lng, maxLon: p.at.lng } : p.fylke ? FYLKE_BOUNDS[p.fylke] : null;
-    return !from || !farFromFylke(from, fylke);
+    const from: Bounds[] = p.at.length > 0 ? p.at.map(boxAt) : p.fylke ? [FYLKE_BOUNDS[p.fylke]] : [];
+    return from.length === 0 || from.some((b) => !farFromFylke(b, fylke));
   };
   const judged = new Map<string, boolean>();
   const isOwnPlace = (m: PlaceMatch, p: Producer): boolean => {
@@ -203,7 +231,7 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     if (listed.length > 1 && listed.every((k) => STRUCTURED_KEYS.has(k))) return false;
     const tokens = tokenize(text);
     const places = detectPlaces(tokens, rfbPlaceGazetteer(), { notAlone: FILLER_WORDS })
-      .filter((m) => !(GOODS_AND_PLACE.has(m.phrase) && !PLACE_PREPOSITIONS.has(tokens[m.start - 1] ?? "")));
+      .filter((m) => !(WORD_AND_PLACE.has(m.phrase) && !PLACE_PREPOSITIONS.has(tokens[m.start - 1] ?? "")));
     const inPlace = new Set(places.flatMap((m) => Array.from({ length: m.length }, (_, i) => m.start + i)));
     const words = tokens.filter((_, i) => !inPlace.has(i));
     if (words.length > 0 && words.every((w) => OTHER_LABELS.has(w))) return false;

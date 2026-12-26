@@ -446,6 +446,32 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       // A region and a district far from the producer, and near it.
       at("f1-u6", "Lofotfisk", "Svolvær", 68.23, 14.57, ["fish"]);
       judge("f1-u6", ["fisk lofoten", "røkt ål"], ["fisk i ål", "potet hadeland", "egg toten"]);
+      // A stored city that is a fylke or a region is no point (second review): its towns stand, towns far from it go.
+      const wide = (id: string, city: string, stand: string[], go: string[]) => {
+        at(id, "Gården", city, null, null, []);
+        judge(id, stand, go);
+        at(`${id}-p`, "Gården", city, 60.5, 6.5, []); // the area's middle, stored as if it were the producer's
+        judge(`${id}-p`, stand, go);
+      };
+      wide("f1-w1", "Vestland", ["fisk bergen", "ost sogndal", "egg førde", "egg stryn"], ["fisk bodø", "egg hamar"]);
+      wide("f1-w2", "Innlandet", ["egg hamar", "egg lillehammer", "egg gjøvik"], ["fisk bodø"]);
+      wide("f1-w3", "Rogaland", ["egg egersund", "egg stavanger"], ["egg hamar"]);
+      wide("f1-w4", "Lofoten", ["fisk svolvær", "fisk bergen"], []);
+      wide("f1-w5", "Trøndelag", ["ost røros"], ["egg oslo"]);
+      // A name that is two towns, with a producer in the other one.
+      at("f1-h1", "Nordfisk", "Herøy", 65.97, 12.29, []);
+      at("f1-h2", "Sørfisk", "Herøy", 62.32, 5.75, []);
+      judge("f1-u3", ["fisk ulsteinvik", "fisk ålesund", "fisk sandnessjøen"], ["fisk oslo"]);
+      // …and as the place asked for: near one of the two is enough.
+      at("f1-h3", "Kystgården", "Ulsteinvik", 62.34, 5.85, []);
+      judge("f1-h3", ["fisk herøy"], []);
+      // The same kommune, however far apart.
+      at("f1-k2", "Annen", "Heimdal", 63.35, 10.35, []);
+      at("f1-k3", "Feilplassert", "Trondheim", 62.4, 10.9, []); // 100 km from Heimdal by its coordinate
+      judge("f1-k3", ["egg heimdal"], []);
+      // Goods and everyday words that are place names too.
+      judge("f1-fisk", ["sylte", "hjemmelaget sylte", "sylte til jul", "fersk torsken", "silda", "gård ved fjellet", "sand"], ["fisk i torsken", "ost i sylte"]);
+
       // The Swedish page's button, and a stored city with a space after it.
       at("f1-u7", "Ägg", "Skien ", 59.21, 9.61, ["eggs"]);
       judge("f1-u7", ["egg Skien nord"], ["ägg Skien", "eggs Skien", "egg Skien"]);
