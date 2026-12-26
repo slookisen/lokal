@@ -3317,13 +3317,16 @@ Tilgjengelige MCP-verktøy:
 ${registeredMcpTools("experiences").map((t) => `- ${t.name} — ${t.description}`).join("\n")}
 
 ${mcpModernEraText("Dette gjelder klienter på de eldre MCP-versjonene (med håndtrykk):\n")}MCP Streamable HTTP krever et initialize-håndtrykk før tools/call — et bart
-tools/call uten forutgående initialize svarer med JSON-RPC-feil -32000
-("Server not initialized"). Steg 1 svarer med en mcp-session-id-header som
+tools/call uten forutgående initialize svarer 404 med JSON-RPC-feil -32001
+("Session not found"). Steg 1 svarer med en mcp-session-id-header som
 MÅ sendes med i steg 2 (og alle senere kall i samme sesjon).
 ${mcpModernEraText(`
 En klient på MCP 2026-07-28 bruker verken initialize eller sesjon. Den kaller
 direkte, med protokollversjon, klientnavn og capabilities i params._meta, og
-starter med server/discover.
+starter med server/discover. Headerne MCP-Protocol-Version og Mcp-Method må
+også være med og si det samme som meldingen, og ved tools/call og
+resources/read også Mcp-Name (verktøyets navn eller ressursens uri). Mangler
+en av dem, svarer serveren 400 med JSON-RPC-feil -32020.
 `)}
 Eksempel (steg 1: initialize — fang opp mcp-session-id fra svar-headerne):
   SESSION_ID=$(curl -s -D - -o /dev/null -X POST ${url}/mcp \\
@@ -3486,7 +3489,7 @@ IKKE en pålogging eller et krav for å bruke tjenesten.
 - Bruk den: send nøkkelen som \`X-API-Key\`-header på ethvert MCP-/A2A-/REST-kall.
 - Fordel: ca. 3x høyere rate-grense (200→600 på \`/a2a\` og \`/mcp\`, 300→900 på
   \`/api/opplevelser/discover\` og andre REST-kall), pluss at kallene dine telles i en aggregert
-  forbrukslogg (kun endepunkt/verktøynavn og dato — aldri innhold eller argumenter).
+  forbrukslogg (kun endepunkt/verktøynavn og dato — aldri innhold eller argumenter).${mcpModernEraText("\n  Unntak: på `/mcp` med MCP 2026-07-28 er grensen 1000 per IP uten nøkkel og 600 per nøkkel.")}
 - Tilbakekall/slett: \`POST ${url}/api/keys/revoke\` (stanser nøkkelen, historikk beholdes)
   eller \`POST ${url}/api/keys/erase\` (GDPR-sletting av label/e-post). Begge tar
   \`{ "key": "..." }\` i body, eller nøkkelen som \`X-API-Key\`-header.
@@ -3500,7 +3503,7 @@ Voluntary — every search/read endpoint above already works with no key, and th
 login or a requirement to use the service. Get a free key via \`POST /api/keys\`
 (optional \`label\`/\`contact_email\`), send it back as the \`X-API-Key\` header on any call for a
 higher rate-limit tier, and revoke/erase it any time via \`POST /api/keys/revoke\` or
-\`POST /api/keys/erase\`.
+\`POST /api/keys/erase\`.${mcpModernEraText(" Exception: on `/mcp` with MCP 2026-07-28 the limit is 1000 per IP without\na key and 600 per key.")}
 
 ## Datakvalitet og verifisering
 

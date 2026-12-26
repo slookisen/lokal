@@ -29,6 +29,8 @@
 // Update 2026-12-25: support shipped under a new package name,
 // @modelcontextprotocol/server (version 2). services/mcp-modern-era.ts serves
 // that era with it, beside the handshake one, when MCP_2026_07_28_ENABLED=1.
+// Measured again on 2026-12-26: a request without a session now gets HTTP 404,
+// -32001 "Session not found" on all three domains (mcp-session-protocol.ts).
 //
 // ── THE ACTUAL DEFECT THIS CLOSES ───────────────────────────────────
 //
@@ -126,7 +128,7 @@ export interface McpProtocolDeclaration {
    * Whether we can serve a 2026-07-28-era client. DERIVED — the moment the SDK
    * supports it this flips on its own. Hardcoding it is the whole failure mode
    * this module exists to prevent, in the more dangerous direction: claiming an
-   * era we cannot serve sends a modern client into a -32000 we advertised.
+   * era we cannot serve sends a modern client into an error we advertised.
    */
   modernEraSupported: boolean;
   /** Plain-language, for a human or an agent reading the card. */
@@ -150,6 +152,6 @@ export function mcpProtocolDeclaration(): McpProtocolDeclaration {
         `as well as the older handshake transport.`
       : `Handshake transport only: send an \`initialize\` request first. This server does NOT yet ` +
         `support the ${MCP_MODERN_ERA_FIRST_VERSION} era (per-request _meta, server/discover) — a client ` +
-        `built for it will receive "Server not initialized". Newest negotiable version: ${protocolVersion}.`,
+        `built for it will receive HTTP 404, JSON-RPC error -32001 "Session not found". Newest negotiable version: ${protocolVersion}.`,
   };
 }
