@@ -2016,7 +2016,7 @@ export function buildOwnerMagicLinkHtml(agentName: string, verifyUrl: string): s
       <code>${safeUrl}</code>
     </p>
 
-    <p>Lenken virker én gang og er gyldig i 7 dager.</p>
+    <p>Lenken virker i 7 dager. Når du har brukt den, virker den like lenge som innloggingen, så ikke send den videre.</p>
 
     ${sliding ? `<p>${epEscape(sliding)}</p>
 
@@ -2038,7 +2038,7 @@ Trykk på lenken under for å logge inn på eierportalen for ${agentName}:
 
 ${verifyUrl}
 
-Lenken virker én gang og er gyldig i 7 dager.
+Lenken virker i 7 dager. Når du har brukt den, virker den like lenge som innloggingen, så ikke send den videre.
 ${sliding ? `\n${sliding}\n` : ""}
 Hvis du ikke ba om denne innloggingen, kan du trygt ignorere e-posten.
 
