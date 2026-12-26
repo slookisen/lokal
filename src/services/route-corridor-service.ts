@@ -72,6 +72,7 @@ import { getDb } from "../database/init";
 import { geocodingService } from "./geocoding-service";
 import { formatRfbDistanceLabel } from "./geo-precision";
 import { formatDistanceLabel } from "./experience-store";
+import { utenDobleSql } from "./opplevagent-gamle-sider";
 import { slugify } from "../utils/slug";
 import { publicListableSql } from "./agent-visibility";
 import { publicRowsInBox } from "../owner-features/hidden-position";
@@ -755,6 +756,8 @@ export function loadRfbCandidates(
  * like any other; it does not get to show rows the catalogue hides — which
  * includes a single experience hidden on its own (`experiences.catalog_hidden
  * = 1`, set by POST /admin/experiences-data-corrections field `visibility`).
+ * Nor one whose producer has a profile, while the catalogue leaves those out
+ * (utenDobleSql).
  */
 export function loadExperienceCandidates(
   box: { minLat: number; maxLat: number; minLng: number; maxLng: number },
@@ -773,7 +776,7 @@ export function loadExperienceCandidates(
           AND (e.catalog_hidden IS NULL OR e.catalog_hidden != 1)
           AND e.loc_lat IS NOT NULL AND e.loc_lon IS NOT NULL
           AND e.loc_lat BETWEEN ? AND ?
-          AND e.loc_lon BETWEEN ? AND ?`,
+          AND e.loc_lon BETWEEN ? AND ?${utenDobleSql()}`,
     )
     .all(box.minLat, box.maxLat, box.minLng, box.maxLng) as any[];
 
