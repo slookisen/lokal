@@ -15,13 +15,15 @@
 // than their experience, and 9 were sole traders, where it is a home address.
 // Nor is an address that only stands somewhere on the page: it can be an
 // office, a home or another company's. The page must call it the place to
-// meet, in the words right before it.
+// meet, in the words right before it, and that is read on the page itself: a
+// quote can be cut so that «ikke» is left out.
 //
 // Pure, no network. Off unless EXPERIENCE_FACTS_MEETING_POINT_ENABLED is "1"
 // or "true"; off, the write path has the same six fields as before.
 
 import { kommuneNames, parseAddressLike } from "./experiences-geocode-worker";
 import { poststedForPostnummer, resolveKommuneFromPostnummer } from "./norway-postnummer";
+import { extractVisibleText } from "./search-enrich";
 
 export function experienceMeetingPointFactEnabled(env: Record<string, string | undefined> = process.env): boolean {
   const v = (env.EXPERIENCE_FACTS_MEETING_POINT_ENABLED ?? "").trim().toLowerCase();
@@ -35,33 +37,55 @@ const WHOLE_ADDRESS = new RegExp(`^${L}[${L}\\d .'’/-]{1,60} \\d{1,4} ?[A-Za-z
 const ADDRESS_IN_TEXT = new RegExp(`\\p{Lu}[${L}.'’-]*(?: [${L}\\d.'’-]+){0,3} \\d{1,4} ?[A-Za-z]?,? \\d{4} \\p{Lu}[${L}-]+`, "gu");
 const POST_BOX = /\b(?:post)?boks\b|\bbox\b|\bp\W?b\b/iu;
 
-/** What the address is called when it is the place itself. */
-const THE_PLACE =
-  "oppmøte(?:t|sted(?:et)?|adressen?|punkt(?:et)?)?|møte(?:sted(?:et)?|plass(?:en)?|punkt(?:et)?)|besøksadressen?|besøks- og postadresse|meeting (?:point|place|address)|visit(?:ing|or) address";
-/** What a page says when it sends guests to an address. */
-const COME_HERE =
-  "møt (?:opp|oss)|vi møtes|besøk oss|finn oss|(?:du finner|her finner du|slik finner du) oss|slik kommer du (?:hit|til oss)|we meet|meet us|visit us|find us|getting here";
-/** All that may stand between those words and the address: «Oppmøte kl. 10.00 er i Havnegata 7». Another
- *  address, a name, a sentence or the next block of the page may not: then it is somebody else's address. */
-const BETWEEN = "(?:[\\s,:–—-]+(?:er|på|i|ved|hos|vår|is|at|in|our|adressen?|address|kl\\.? ?\\d{1,2}(?:[.:]\\d{2})?))*[\\s,:–—-]+";
-const NO_LONGER = "(?<!(?:ikke|tidligere|gamle?|gammelt|not|former|old|previous) )";
-/** «(kontor)», «er ikke møtestedet» right after it. */
-const TAKEN_BACK = /^\W{0,3}(?:(?:er|is) |\()[^.)]{0,40}?(?:ikke|kontor|post|faktura|lager|privat|not|office|invoice|private)/iu;
+/** The words that say guests meet there. A visiting address or «finn oss» is not enough: for a tour it is mostly the office. */
+const MEET_HERE =
+  "oppmøte(?:t|sted(?:et)?|adressen?|punkt(?:et)?)?|møte(?:sted(?:et)?|plass(?:en)?|punkt(?:et)?)|møt (?:opp|oss)|vi møtes|meeting (?:point|place)|we meet|meet us";
+/** All that may stand between those words and the address: «Oppmøte kl. 10.00 er i Havnegata 7», or a heading and
+ *  the paragraph under it. Another address, a name or a sentence may not: then it is somebody else's address. */
+const BETWEEN = "(?:[\\s,:–—¦-]+(?:er|på|i|ved|hos|vår|is|at|in|our|adressen?|address|kl\\.? ?\\d{1,2}(?:[.:]\\d{2})?))*[\\s,:–—¦-]+";
+/** In the same sentence, before the words… */
+const DENIED_BEFORE = /(?<!\p{L})(?:ikke|ikkje|ingen|aldri|tidligere|gamle?|gammelt|unntatt|not|no|never|don.t|former|old|previous|except)(?!\p{L})/iu;
+/** …or after the address: «er ikke lenger i bruk», «- kun kontor». */
+const DENIED_AFTER = /(?<!\p{L})(?:ikke|ikkje|tidligere|stengt|privat|not|no longer|former|closed|private)(?!\p{L})|kontor|office/iu;
+const SENTENCE_END = /[.!?](?=\s|$)|[¦‖]/u;
 
 const quote = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const written = (address: string): string => `${quote(address).replace(", ", ",?[ ¦]+")}(?![${L}\\d-])`;
 
-/** The row the address is for. */
-export interface MeetingPointRow {
-  kommune?: string | null;
-  fylke?: string | null;
-  /** A sole trader's address is often a home: only an address called the place itself counts. */
-  soleTrader?: boolean;
+/** True when the text sends guests to this address, in the words right before it, and takes nothing back around it. */
+export function sendsGuestsTo(address: string, text: string): boolean {
+  const flat = text.replace(/\s+/g, " ");
+  for (const m of flat.matchAll(new RegExp(`(?<![${L}])(?:${MEET_HERE})(${BETWEEN})${written(address)}`, "giu"))) {
+    // «Oppmøte: Ved Dammen 5» is not «Dammen 5»: a word with a capital belongs to the address.
+    if (/\p{Lu}/u.test(m[1])) continue;
+    const before = flat.slice(Math.max(0, m.index - 120), m.index).split(new RegExp(SENTENCE_END, "gu")).pop() ?? "";
+    const after = flat.slice(m.index + m[0].length, m.index + m[0].length + 120).split(SENTENCE_END)[0];
+    if (!DENIED_BEFORE.test(before) && !DENIED_AFTER.test(after)) return true;
+  }
+  return false;
+}
+
+/**
+ * A page's text with its blocks still visible: «¦» where one ends or begins,
+ * «‖» where what comes next is something else (a map, a menu, the footer, an
+ * empty box a script fills, or more than three blocks). A heading «Oppmøte»
+ * over a map must not take the address in the footer.
+ */
+export function textWithBlocks(html: string): string {
+  const other = "iframe|footer|header|nav|aside|section|article|main|form|button|input|select|map|object|embed|video|canvas|ul|ol|table";
+  const marked = (html || "")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<(div|figure)\b[^>]*>\s*<\/\1>/gi, " ‖ ")
+    .replace(new RegExp(`</?(?:${other})\\b[^>]*>|</a>`, "gi"), " ‖ ")
+    .replace(/<\/?(?:p|div|h[1-6]|li|dl|dt|dd|tr|td|th|br|hr|address|figure|figcaption|blockquote)\b[^>]*>/gi, " ¦ ");
+  return extractVisibleText(marked).replace(/¦(?: ¦){3,}/g, "‖");
 }
 
 export function validateMeetingPointAddress(
   value: unknown,
   excerpt: string,
-  row: MeetingPointRow,
+  row: { kommune?: string | null; fylke?: string | null },
 ): { ok: true; stored: string } | { ok: false; reason: string } {
   const no = (reason: string) => ({ ok: false as const, reason });
   if (typeof value !== "string") return no("invalid_value");
@@ -69,14 +93,8 @@ export function validateMeetingPointAddress(
   const parsed = parseAddressLike(address);
   const poststed = WHOLE_ADDRESS.exec(address)?.[1];
   if (!poststed || !parsed?.postnummer || POST_BOX.test(address)) return no("not_a_street_address");
-
-  const text = excerpt.replace(/\s+/g, " ");
-  const written = quote(address).replace(", ", ",? ") + `(?![${L}\\d-])`;
-  if (!new RegExp(`(?<![${L}\\d-])${written}`, "iu").test(text)) return no("address_not_in_excerpt");
-  const called = row.soleTrader ? THE_PLACE : `${THE_PLACE}|${COME_HERE}`;
-  const given = new RegExp(`(?<![${L}])${NO_LONGER}(?:${called})(${BETWEEN})${written}`, "iu").exec(text);
-  // «Oppmøte: Ved Dammen 5» is not «Dammen 5»: a word with a capital belongs to the address.
-  if (!given || /\p{Lu}/u.test(given[1]) || TAKEN_BACK.test(text.slice(given.index + given[0].length))) return no("not_given_as_the_place_to_meet");
+  if (!new RegExp(`(?<![${L}\\d-])${written(address)}`, "iu").test(excerpt.replace(/\s+/g, " "))) return no("address_not_in_excerpt");
+  if (!sendsGuestsTo(address, excerpt)) return no("not_given_as_the_place_to_meet");
 
   const place = resolveKommuneFromPostnummer(parsed.postnummer);
   if (!("kommune" in place)) return no("postnummer_unknown");

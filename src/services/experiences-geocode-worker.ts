@@ -1280,8 +1280,7 @@ export async function experiencesGeocodeTick(
   // with it the original defect.
   //
   // An address the provider gives guests, with its source (GUEST_ADDRESS_SQL),
-  // is taken whatever the provider's own address is, and once also from a row
-  // that already stands exactly at that other address. A self-registered sole
+  // is taken whatever the provider's own address is. A self-registered sole
   // trader's address stays private until the owner confirms it, as in B and E.
   const meetingPointRows = db
     .prepare(
@@ -1292,9 +1291,7 @@ export async function experiencesGeocodeTick(
           AND e.meeting_point <> ''
           AND NOT ${gardssalgEnkAddressHiddenSql("p")}
           AND ((e.geo_precision = 'kommune' AND (p.id IS NULL OR p.adresse IS NULL OR p.adresse = ''))
-            OR (${GUEST_ADDRESS_SQL}
-                AND (e.geo_precision IN ('kommune', 'sted')
-                  OR (e.geo_precision = 'address' AND e.meeting_point_geocode_attempted_at IS NULL))))
+            OR (e.geo_precision IN ('kommune', 'sted') AND ${GUEST_ADDRESS_SQL}))
         ORDER BY (e.meeting_point_geocode_attempted_at IS NOT NULL),
                  e.meeting_point_geocode_attempted_at ASC,
                  e.id ASC
@@ -1312,12 +1309,6 @@ export async function experiencesGeocodeTick(
         SET loc_lat = ?, loc_lon = ?, geo_precision = 'address',
             meeting_point_geocode_attempted_at = ?, updated_at = datetime('now')
       WHERE id = ? AND geo_precision = ?`
-  );
-  // Not found, and the row stands exactly at the provider's other address: that
-  // is not where guests meet. Step C gives it the kommune's point next tick.
-  const dropOtherAddress = db.prepare(
-    `UPDATE experiences SET loc_lat = NULL, loc_lon = NULL, geo_precision = NULL, updated_at = datetime('now')
-      WHERE id = ? AND geo_precision = 'address'`
   );
   const stampMeetingPointAttempt = db.prepare(
     `UPDATE experiences SET meeting_point_geocode_attempted_at = ? WHERE id = ?`
@@ -1347,7 +1338,6 @@ export async function experiencesGeocodeTick(
       if (result.status !== "hit") {
         stats.meeting_point_no_match++;
         stampAttempt(row.id);
-        dropOtherAddress.run(row.id);
         continue;
       }
       upgradeFromMeetingPoint.run(result.lat, result.lng, nextAttemptStamp(), row.id, row.geo_precision);

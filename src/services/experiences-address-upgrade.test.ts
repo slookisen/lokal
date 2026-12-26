@@ -418,15 +418,16 @@ export function runExperiencesAddressUpgradeTests(opts: { log?: boolean } = {}):
         };
         const byArea = row("Oppmøte i Bodø, kontor i Oslo", "Havnegata 7, 8006 Bodø", "kommune");
         const byPlace = row("Og en ved et stedsnavn", "Havnegata 7, 8006 Bodø", "sted");
-        const atOffice = row("Og en som alt står på kontoret", "Havnegata 7, 8006 Bodø", "address");
-        const notFound = row("Og en som ikke finnes", "Ukjentveien 7, 8006 Bodø", "address");
+        const noPosition = row("Og en uten posisjon", "Havnegata 7, 8006 Bodø", "address");
+        db.prepare("UPDATE experiences SET loc_lat = NULL, loc_lon = NULL, geo_precision = NULL WHERE id = ?").run(noPosition);
+        const notFound = row("Og en som ikke finnes", "Ukjentveien 7, 8006 Bodø", "kommune");
         const prose = row("Tekst med kilde", "ved brygga", "kommune");
         const unsourced = row("Adresse uten kilde", "Havnegata 7, 8006 Bodø", "kommune", null);
         const broken = row("Kilde som ikke er JSON", "Havnegata 7, 8006 Bodø", "kommune", "{");
         const priv = row("Hos en som ikke har sagt ja", "Havnegata 7, 8006 Bodø", "kommune", SOURCE, hidden);
         const otherStreet = row("Bare Nedre Strandgata har nummeret", "Strandgata 5, 8006 Bodø", "kommune");
         const otherKommune = row("Samme postnummer i nabokommunen", "Grenseveien 9, 8006 Bodø", "kommune");
-        const mine = [byArea, byPlace, atOffice, notFound, prose, unsourced, broken, priv, otherStreet, otherKommune];
+        const mine = [byArea, byPlace, noPosition, notFound, prose, unsourced, broken, priv, otherStreet, otherKommune];
         db.prepare(`UPDATE experiences SET geo_precision = 'address' WHERE geo_precision = 'kommune' AND id NOT IN (${mine.map(() => "?").join(",")})`).run(...mine);
         const queries: string[] = [];
         let pauses = 0;
@@ -442,15 +443,15 @@ export function runExperiencesAddressUpgradeTests(opts: { log?: boolean } = {}):
         };
         await worker.experiencesGeocodeTick(50, gDeps);
         const at = (id: string) => { const r = rowOf(id); return `${r.geo_precision} ${r.loc_lat}`; };
-        assertEq([byArea, byPlace, atOffice].map(at).join(), "address 67.31,address 67.31,address 67.31", "g1: the address guests are given, not the office: from the kommune, from a place name, and from the office itself");
-        assertEq(at(notFound), "null null", "g2: not found: the row leaves the office…");
+        assertEq([byArea, byPlace, noPosition].map(at).join(), "address 67.31,address 67.31,address 67.31", "g1: the address guests are given, not the office: from the kommune, from a place name, and from no position");
+        assertEq(at(notFound), "kommune 67.2804", "g2: not found: the kommune, never the office");
         assertEq([prose, unsourced, broken].map(at).join(), `address ${OFFICE.lat},address ${OFFICE.lat},address ${OFFICE.lat}`, "g3: a text, or an address without a source, changes nothing: the provider's position, as before");
         assertEq(at(priv), "kommune 67.2804", "g4: a sole trader's address that is not confirmed is not looked up");
         assertEq([otherStreet, otherKommune].map(at).join(), "kommune 67.2804,kommune 67.2804", "g5: another street with the same end, or the neighbour kommune, is not the place");
         assertTrue(queries.length === 6 && queries.every((q) => /nummer=\d+&postnummer=8006/.test(q)), `g6: one question a row, with the number and the postnummer (${queries.length})`);
         assertTrue(pauses >= 6, `g7: and a pause after each (${pauses})`);
         await worker.experiencesGeocodeTick(50, gDeps);
-        assertTrue(rowOf(notFound).geo_precision === "kommune" && rowOf(notFound).loc_lat > 66, `g8: …and has the kommune's point at the next tick, not the office's (${at(notFound)})`);
+        assertEq(at(notFound), "kommune 67.2804", "g8: …and not at the next tick either");
         assertTrue(queries.filter((q) => /havnegata/i.test(q)).length === 3, "g9: a row that is found is not asked for again");
       }
     } catch (err: any) {
