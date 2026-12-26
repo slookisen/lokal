@@ -217,7 +217,15 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
 }
 
 /** Added after the shell's own styles, on this page only. */
-export const rfbForsideV3Css = (): string => nyeForsiderCss() + V3_CSS + filmCss() + kartkortCss();
+export const rfbForsideV3Css = (lang: SideLang = "no"): string => nyeForsiderCss() + V3_CSS + filmCss() + kartkortCss() + (lang === "en" ? V3_CSS_EN : "");
+
+/** The question in the field is longer in English. On a phone the button stands under it, until a search has filled the field. */
+const V3_CSS_EN = `
+  @media (max-width: 439px) {
+    .v3:not(.v3-har-svar) #v3-form { flex-wrap: wrap; } .v3:not(.v3-har-svar) #v3-form input { flex-basis: 100%; } .v3:not(.v3-har-svar) #v3-form button { flex: 1; }
+  }
+  @media (max-width: 359px) { #v3-form input { font-size: 18px; } }
+`;
 
 const V3_CSS = `
   #v3-merker b { position: absolute; left: -14px; top: -44px; width: 28px; height: 28px; border-radius: 50% 50% 50% 4px; background: var(--glod); color: #2a1804; font-weight: 700; font-size: 15px; line-height: 28px; text-align: center; opacity: 0; transition: opacity .4s; }

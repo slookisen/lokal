@@ -257,6 +257,8 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
     ok(on["/en/hamar"].html.includes(LISTE_EN.visBare) || !/visBare/.test(on["/en/hamar"].html), "n5h: and on a list");
     const install = fs.readFileSync(path.join(__dirname, "../public/install-prompt.js"), "utf8");
     ok(install.includes(`"${DELER_EN.hjemskjerm}"`), "n5i: the button that adds the site to the home screen says what the list has for it");
+    const stacked = /#v3-form \{ flex-wrap: wrap; \}/;
+    ok(stacked.test(on["/en"].html) && !stacked.test((await get("/")).html), "n5j: on a phone the button stands under the longer question in the field, on the English front page only");
 
     // ── n6 ──
     const [way, unknown] = [on[WAY[1]].html, on[WAY[2]].html];

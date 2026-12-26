@@ -2425,7 +2425,7 @@ router.get("/", async (req: Request, res: Response) => {
           t(lang, "home.title"),
           t(lang, "home.description", { count: totalAgents }),
           v3Content,
-          { canonical: BASE_URL + (v3Lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: (v3FaqHtml ? RFB_FRONT_FAQ_CSS : "") + rfbForsideV3Css(), preloads: nyeForsiderPreloads(), lang, pathForAlternate: "/", webmcp: true }
+          { canonical: BASE_URL + (v3Lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: (v3FaqHtml ? RFB_FRONT_FAQ_CSS : "") + rfbForsideV3Css(v3Lang), preloads: nyeForsiderPreloads(), lang, pathForAlternate: "/", webmcp: true }
         ));
         return;
       } catch (err) {
