@@ -58690,6 +58690,26 @@ runSerial(async () => {
   }
 });
 
+// Which venue is which place at bondensmarked.no, and where a market day goes (A2A
+// dev-request 2026-12-25-rfb-markedsdager-fra-nye-bondens-marked) — own in-memory DB,
+// the scraper's fetch seam and a loopback server for the admin routes.
+runSerial(async () => {
+  console.log("\n── bm-market-places: places, duplicates and addresses from Bondens marked ──");
+  try {
+    // The older scraper blocks use the same fetch seam and database.
+    await Promise.all([_pr56Promise, _pr94Promise, _orchPr20BmEventsPromise]);
+    const { runBmMarketPlacesTests } = require("../src/services/bm-market-places.test") as typeof import("../src/services/bm-market-places.test");
+    const r = await runBmMarketPlacesTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("bm-market-places: " + f);
+    console.log(`  bm-market-places: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("bm-market-places: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // agentplatform.no's front page as a way into the three services (A2A dev-request
 // 2026-12-25-agentplatform-no-renovering): the lights on its map, the veil the
 // services' front pages start under for a visit from there, and the files it
@@ -58726,22 +58746,22 @@ runSerial(async () => {
   }
 });
 
-// Which venue is which place at bondensmarked.no, and where a market day goes (A2A
-// dev-request 2026-12-25-rfb-markedsdager-fra-nye-bondens-marked) — own in-memory DB,
-// the scraper's fetch seam and a loopback server for the admin routes.
+// KPIs per site on /admin/dashboard (A2A dev-request
+// 2026-12-26-kpi-dashbord-per-nettsted): how a day is counted, the job, the
+// comparison rules, the number control, the improvement list, the API and the
+// page. Swaps getDb(), the dental / experiences handles and ADMIN_KEY
+// (restored in finally), so serial.
 runSerial(async () => {
-  console.log("\n── bm-market-places: places, duplicates and addresses from Bondens marked ──");
+  console.log("\n── KPI per site: counting, control, improvements and API ──");
   try {
-    // The older scraper blocks use the same fetch seam and database.
-    await Promise.all([_pr56Promise, _pr94Promise, _orchPr20BmEventsPromise]);
-    const { runBmMarketPlacesTests } = require("../src/services/bm-market-places.test") as typeof import("../src/services/bm-market-places.test");
-    const r = await runBmMarketPlacesTests({ log: false });
+    const { runKpiTests } = require("../src/services/kpi.test") as typeof import("../src/services/kpi.test");
+    const r = await runKpiTests({ log: false });
     passed += r.passed;
     failed += r.failed;
-    for (const f of r.failures) failures.push("bm-market-places: " + f);
-    console.log(`  bm-market-places: ${r.passed} passed, ${r.failed} failed`);
+    for (const f of r.failures) failures.push("kpi: " + f);
+    console.log(`  kpi: ${r.passed} passed, ${r.failed} failed`);
   } catch (err: any) {
     failed++;
-    failures.push("bm-market-places: unexpected error: " + String(err?.message || err));
+    failures.push("kpi: unexpected error: " + String(err?.message || err));
   }
 });

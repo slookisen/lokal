@@ -10,6 +10,8 @@ import cors from "cors";
 import path from "path";
 import { getDb, closeDb } from "./database/init";
 import { runTrafficHistoryJob, startTrafficHistoryScheduler } from "./services/traffic-history";
+import { startKpiScheduler } from "./services/kpi-store";
+import { refreshSnapshotsAndFindings } from "./services/kpi-findings";
 import { flushAiDeliveries, startAiDeliveriesFlusher } from "./services/profile-ai-deliveries";
 import { aiProfileLinksForAiSearch } from "./middleware/ai-profile-links";
 import { flushAiClicks, startAiClicksFlusher } from "./services/profile-ai-clicks";
@@ -100,6 +102,7 @@ import adminDbTableSizesRoutes from "./routes/admin-db-table-sizes";
 import adminDbBackupRoutes, { diskUsage, createBackupAgeSweepTick, BACKUP_AGE_SWEEP_TICK_MS } from "./routes/admin-db-backup";
 import adminSearchConsolesRoutes from "./routes/admin-search-consoles";
 import adminSearchInsightsRoutes from "./routes/admin-search-insights";
+import adminKpiRoutes from "./routes/admin-kpi";
 import adminAiCitationsRoutes from "./routes/admin-ai-citations";
 import adminConversationsTrafficClassRoutes from "./routes/admin-conversations-traffic-class";
 import adminCrossVerticalContactLookupRoutes from "./routes/admin-cross-vertical-contact-lookup";
@@ -1115,6 +1118,9 @@ app.use("/admin/analytics/search-insights", adminLimiter, adminSearchInsightsRou
 // GET /admin/analytics/ai-citations[/status] — the weekly AI citation panel
 // (A2A 2026-10-16-siteringspanel, S5a/S5b). Own router, before the analytics router.
 app.use("/admin/analytics/ai-citations", adminLimiter, adminAiCitationsRoutes);
+// /admin/analytics/kpi — KPIs per site, number control and the improvement list
+// (A2A 2026-12-26-kpi-dashbord-per-nettsted). Own router, before the analytics router.
+app.use("/admin/analytics/kpi", adminLimiter, adminKpiRoutes);
 // Analytics admin endpoints
 app.use("/admin/analytics", analyticsRoutes);
 app.use("/admin/runs", adminLimiter, adminRunsRoutes);
@@ -1970,6 +1976,13 @@ app.listen(Number(PORT), HOST, async (listenErr?: Error) => {
   // boot prewarm and trust recalc), then hourly; the nightly prune below also
   // awaits one run before deleting. Disable with TRAFFIC_HISTORY_DISABLED=1.
   startTrafficHistoryScheduler({ getDb: () => getDb(), bootDelayMs: 6 * 60_000 });
+
+  // ─── KPI per site (A2A dev-request 2026-12-26-kpi-dashbord-per-nettsted)
+  // Yesterday's activity, confirmed clicks and searches per site, computed in
+  // the stats worker while the raw rows exist; then today's catalogue numbers
+  // and the improvement list. 20 min after boot (after the traffic history it
+  // is checked against), then hourly. Disable with KPI_DASHBOARD_JOB_DISABLED=1.
+  startKpiScheduler({ getDb: () => getDb(), after: refreshSnapshotsAndFindings, bootDelayMs: 20 * 60_000 });
 
   // ─── GSC and Bing Webmaster (A2A dev-request 2026-10-16-gsc-bing-ai-rapporter, S6c)
   // Read-only connectivity check 2 min after boot (after the boot-job gate),

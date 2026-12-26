@@ -28,6 +28,7 @@ import { computeAgentStats } from "./agent-stats-compute";
 import { computeTableSizes } from "./table-sizes-compute";
 import { lowerCurrentThreadPriority } from "./thread-priority";
 import { computeHistorySummary, type HistoryItem } from "./traffic-history-compute";
+import { computeKpiDay, type KpiDayItem } from "./kpi-daily-compute";
 
 export type StatsTask =
   | { kind: "trafficStats"; vertical?: VerticalId; windowDays: number }
@@ -41,6 +42,8 @@ export type StatsTask =
   | { kind: "agentStats"; agentId: string; path: string; nowMs: number }
   // One stored traffic-history summary (traffic-history.ts); background lane.
   | { kind: "trafficHistory"; item: HistoryItem; nowMs: number }
+  // One day's KPI counts for one site (kpi-store.ts); background lane.
+  | { kind: "kpiDay"; item: KpiDayItem; nowMs: number }
   // GET /admin/db/table-sizes (admin-db-table-sizes.ts); "diagnostics" lane.
   | { kind: "tableSizes" };
 
@@ -67,6 +70,8 @@ export function runStatsTask(db: Database.Database, task: StatsTask): unknown {
       return computeAgentStats(db, task.agentId, task.path, task.nowMs);
     case "trafficHistory":
       return computeHistorySummary(db, task.item, task.nowMs);
+    case "kpiDay":
+      return computeKpiDay(db, task.item, task.nowMs);
     case "tableSizes":
       return computeTableSizes(db);
     default:
