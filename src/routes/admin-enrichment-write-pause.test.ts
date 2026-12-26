@@ -845,6 +845,11 @@ export async function runAdminEnrichmentWritePauseTests(
         // paused-body type only.
         "services/dental-verifier-scheduler.ts",
         "services/dental-verifier.test.ts",
+        // dev-request 2026-12-25-rfb-markedsdager-fra-nye-bondens-marked: the
+        // market scraper leaves its address corrections unwritten while the
+        // rfb pause is on; its test file sets the pause via the service.
+        "services/bm-events-scraper.ts",
+        "services/bm-market-places.test.ts",
       ].sort(),
       "ewp-125: the guard is imported by exactly the gated surfaces, the shared write primitives, its own admin route, and the test files",
     );

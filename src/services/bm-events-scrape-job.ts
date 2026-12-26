@@ -46,6 +46,13 @@ export interface BmEventsScrapeCounts {
   upserted: number;
   event_times_checked: number;
   event_times_corrected: number;
+  /** Messages that are not errors, e.g. a season without market days. */
+  notices: string[];
+  /** Links, duplicates and address corrections of the run. */
+  places: ScrapeResult["places"];
+  /** Dry run only: where market days would go, and which venues would be made. */
+  planned_events?: ScrapeResult["planned_events"];
+  planned_new_venues?: ScrapeResult["planned_new_venues"];
   /** matched/parsed as a 0..1 ratio (0 when nothing parsed yet). */
   match_rate: number;
   errors: string[];
@@ -55,7 +62,7 @@ export interface BmEventsScrapeJob {
   run_id: string | null;
   status: BmEventsScrapeStatus;
   /** Echo of the opts the run was started with (for observability). */
-  opts: { maxEvents?: number; useRenderWorker: boolean; correctTimes: boolean };
+  opts: { maxEvents?: number; useRenderWorker: boolean; correctTimes: boolean; dryRun: boolean };
   counts: BmEventsScrapeCounts;
   started_at: string | null;
   finished_at: string | null;
@@ -73,6 +80,8 @@ function emptyCounts(): BmEventsScrapeCounts {
     upserted: 0,
     event_times_checked: 0,
     event_times_corrected: 0,
+    notices: [],
+    places: null,
     match_rate: 0,
     errors: [],
   };
@@ -100,6 +109,9 @@ function countsFromResult(r: ScrapeResult): BmEventsScrapeCounts {
     upserted: r.upserted,
     event_times_checked: r.event_times_checked,
     event_times_corrected: r.event_times_corrected,
+    notices: r.notices,
+    places: r.places,
+    ...(r.dry_run ? { planned_events: r.planned_events, planned_new_venues: r.planned_new_venues } : {}),
     match_rate: r.parsed > 0 ? matched / r.parsed : 0,
     errors: r.errors,
   };
@@ -108,7 +120,7 @@ function countsFromResult(r: ScrapeResult): BmEventsScrapeCounts {
 let _job: BmEventsScrapeJob = {
   run_id: null,
   status: "idle",
-  opts: { maxEvents: undefined, useRenderWorker: false, correctTimes: true },
+  opts: { maxEvents: undefined, useRenderWorker: false, correctTimes: true, dryRun: false },
   counts: emptyCounts(),
   started_at: null,
   finished_at: null,
@@ -120,7 +132,7 @@ export function getBmEventsScrapeJob(): Readonly<BmEventsScrapeJob> {
   return {
     ..._job,
     opts: { ..._job.opts },
-    counts: { ..._job.counts, errors: [..._job.counts.errors] },
+    counts: { ..._job.counts, errors: [..._job.counts.errors], notices: [..._job.counts.notices] },
   };
 }
 
@@ -137,6 +149,8 @@ export interface StartBmEventsScrapeOpts {
   useRenderWorker?: boolean;
   /** PR-125 lokallag-fasit time correction. Default true (same as the route). */
   correctTimes?: boolean;
+  /** Plan only, no database writes. Default false. */
+  dryRun?: boolean;
   /**
    * Injectable scrape runner — defaults to the real runBmEventsScraper. Tests
    * pass a stub (or stub globalThis.fetch + a test DB) so the suite never hits
@@ -147,6 +161,7 @@ export interface StartBmEventsScrapeOpts {
     maxEvents?: number;
     useRenderWorker?: boolean;
     correctTimes?: boolean;
+    dryRun?: boolean;
   }) => Promise<ScrapeResult>;
 }
 
@@ -175,6 +190,7 @@ export function startBmEventsScrapeJob(
   const runner = opts.runner ?? runBmEventsScraper;
   const useRenderWorker = opts.useRenderWorker === true;
   const correctTimes = opts.correctTimes !== false; // default on (mirrors route)
+  const dryRun = opts.dryRun === true;
   const maxEvents =
     typeof opts.maxEvents === "number" && opts.maxEvents > 0
       ? opts.maxEvents
@@ -186,7 +202,7 @@ export function startBmEventsScrapeJob(
   _job = {
     run_id: runId,
     status: "running",
-    opts: { maxEvents, useRenderWorker, correctTimes },
+    opts: { maxEvents, useRenderWorker, correctTimes, dryRun },
     counts: emptyCounts(),
     started_at: startedAt,
     finished_at: null,
@@ -196,7 +212,7 @@ export function startBmEventsScrapeJob(
   // ── Background run (fire-and-forget; NOT awaited) ───────────────────────────
   (async () => {
     try {
-      const result = await runner({ maxEvents, useRenderWorker, correctTimes });
+      const result = await runner({ maxEvents, useRenderWorker, correctTimes, dryRun });
       _job.counts = countsFromResult(result);
       // runBmEventsScraper never throws for per-event failures (those are in
       // result.errors) — a non-empty errors list is NOT a job failure, it's
@@ -206,7 +222,7 @@ export function startBmEventsScrapeJob(
       _job.status = "done";
       _job.finished_at = new Date().toISOString();
       console.log(
-        `[bm-events-scrape-job] ${runId}: COMPLETE — fetched=${_job.counts.fetched} ` +
+        `[bm-events-scrape-job] ${runId}: COMPLETE${dryRun ? " (dry run)" : ""} — fetched=${_job.counts.fetched} ` +
           `parsed=${_job.counts.parsed} matched_venue=${_job.counts.matched_to_venue} ` +
           `upserted=${_job.counts.upserted} unmatched=${_job.counts.unmatched} ` +
           `match_rate=${_job.counts.match_rate.toFixed(2)} errors=${_job.counts.errors.length}`,
@@ -230,7 +246,7 @@ export function __resetBmEventsScrapeJobForTesting(): void {
   _job = {
     run_id: null,
     status: "idle",
-    opts: { maxEvents: undefined, useRenderWorker: false, correctTimes: true },
+    opts: { maxEvents: undefined, useRenderWorker: false, correctTimes: true, dryRun: false },
     counts: emptyCounts(),
     started_at: null,
     finished_at: null,
