@@ -488,7 +488,8 @@ export function initExperiencesSchema(db: Database.Database): void {
   //   "(... IS NULL OR ... != 1)" read form as the provider-level
   //   experience_providers.catalog_hidden below.
   // hidden_reason: the reason code the hide gave (discontinued |
-  //   not_yet_open | junk_title | provider_not_found | closed_or_bankrupt).
+  //   not_yet_open | junk_title | provider_not_found | closed_or_bankrupt |
+  //   not_an_experience).
   // hidden_at: when the hide was applied (datetime('now') format).
   // All three are written and cleared only by the data-corrections route,
   // which audits every change in experience_data_corrections. Additive and

@@ -1057,6 +1057,8 @@ export function runOpplevelserExperienceDataCorrectionsTests(
           assertTrue(d.results[0].warnings.some((w: any) => w.code === "hidden" && w.was_published === true), "dc-r18b2: dry run previews the hidden warning");
           const r = await post("/admin/experiences-data-corrections", { items: [hide(VIS)] });
           assertEq([r.status, r.body.dry_run, r.body.results?.[0]?.result], [200, true, "would_apply"], "dc-r18b3: route without dry_run:false is a dry run");
+          const shop = await preview([hide(VIS, "not_an_experience")]);
+          assertEq([shop.results[0].result, shop.results[0].warnings.find((w: any) => w.code === "hidden")?.reason], ["would_apply", "not_an_experience"], "dc-r18b3b: a shop or a place to eat has its own reason");
           assertEq(dumpAll(), before, "dc-r18b4: dry runs wrote nothing");
           assertEq(pubOf(VIS), 1, "dc-r18b5: still published after the dry runs");
         }
