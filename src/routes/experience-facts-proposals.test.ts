@@ -343,7 +343,8 @@ export function runExperienceFactsProposalsTests(opts: { log?: boolean } = {}): 
         const Q = "/admin/experience-facts-candidates?limit=25";
         const SITE = `<html><body><h1>Turen</h1><p>${"Lang tekst om turen. ".repeat(400)}</p>
           <footer><p>Oppmøte: Sjøgata 21, 8006 Bodø</p><p>Kontoradresse: Havnegata 7, 8006 Bodø</p>
-          <p>Sjøgata 21, 8006 Bodø</p><p>Besøk oss i Karl Johans gate 1, 0154 Oslo</p></footer></body></html>`;
+          <p>Sjøgata 21, 8006 Bodø</p><p>Besøk oss i Karl Johans gate 1, 0154 Oslo</p>
+          <h3>Oppmøte</h3><p>Se kart.</p><p>Tur AS, Kari Nordmann, Heimvegen 3, 8006 Bodø</p><p>Finn oss: Strandgata 5, 8006 Bodø</p></footer></body></html>`;
         const stubbed = globalThis.fetch;
         globalThis.fetch = (async (url: string | URL | Request) => {
           if (String(url).startsWith("https://tur.example.no")) {
@@ -354,10 +355,16 @@ export function runExperienceFactsProposalsTests(opts: { log?: boolean } = {}): 
         provider("tur", { producer_type: null, hjemmeside: "https://tur.example.no" });
         const tur = (id: string, over: Record<string, unknown> = {}, kommune: string | null = "Bodø", precision = "kommune") => {
           exp(id, { provider_id: "tur", category: "natur_friluft", ...over });
-          expDb.prepare("UPDATE experiences SET kommune = ?, geo_precision = ? WHERE id = ?").run(kommune, precision, id);
+          expDb.prepare("UPDATE experiences SET kommune = ?, fylke = 'Nordland', geo_precision = ? WHERE id = ?").run(kommune, precision, id);
         };
         tur("t-ok"); tur("t-office"); tur("t-bare"); tur("t-oslo"); tur("t-unpub", { verification_status: "needs_review" });
-        tur("t-manual", { content_source: "manual" }); tur("t-known", {}, "Bodø", "address"); tur("t-nokommune", {}, null);
+        tur("t-manual", { content_source: "manual" }); tur("t-known", {}, "Bodø", "address"); tur("t-nokommune", {}, null); tur("t-home");
+        // At an exact position, but at an office in another kommune; a sole trader; and one who has not said yes to showing the address.
+        for (const [p, sql] of [["kontor", "kommune = 'Oslo'"], ["enk", "organisasjonsform = 'ENK', kommune = 'Bodø'"], ["privat", "organisasjonsform = 'ENK', origin = 'self_registered'"], ["tur", "kommune = 'Bodø'"]]) {
+          if (p !== "tur") provider(p, { producer_type: null, hjemmeside: "https://tur.example.no" });
+          expDb.prepare(`UPDATE experience_providers SET ${sql} WHERE id = ?`).run(p);
+        }
+        tur("t-pin", { provider_id: "kontor" }, "Bodø", "address"); tur("t-enk", { provider_id: "enk" }); tur("t-privat", { provider_id: "privat" });
         const place = (id: string) => expDb.prepare("SELECT meeting_point, content_field_evidence FROM experiences WHERE id = ?").get(id) as any;
         const at = (id: string, value: unknown, excerpt: unknown) => ({ id, field: "meeting_point", value, excerpt, source_url: "https://tur.example.no/" });
         const good = at("t-ok", "Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø");
@@ -373,12 +380,12 @@ export function runExperienceFactsProposalsTests(opts: { log?: boolean } = {}): 
         process.env[F] = "1";
         const list = await call("GET", `${Q}&field=meeting_point`);
         const tours = (list.body.items ?? []).filter((x: any) => x.id.startsWith("t-"));
-        assertEq(tours.map((x: any) => x.id), ["t-bare", "t-nokommune", "t-office", "t-ok", "t-oslo"], "d4: on, every published unlocked row without an exact position, also outside the 2026-09-18 scope");
+        assertEq(tours.map((x: any) => x.id), ["t-bare", "t-enk", "t-home", "t-nokommune", "t-office", "t-ok", "t-oslo", "t-pin"], "d4: on, every published unlocked row without an exact position in its own kommune, also outside the 2026-09-18 scope; never a private address");
         const one = tours.find((x: any) => x.id === "t-ok");
         assertEq([one?.empty_fields, one?.kommune, one?.page_text], [["meeting_point"], "Bodø", undefined], "d5: one field, the kommune, and no page text");
-        assertTrue(Array.isArray(one?.address_hints) && one.address_hints.length === 3 && one.address_hints[0].includes("Oppmøte: Sjøgata 21, 8006 Bodø"), `d6: the addresses in the footer with the words around them, each once (${JSON.stringify(one?.address_hints)})`);
+        assertTrue(Array.isArray(one?.address_hints) && one.address_hints.length === 5 && one.address_hints[0].includes("Oppmøte: Sjøgata 21, 8006 Bodø"), `d6: the addresses in the footer with the words around them, each once (${JSON.stringify(one?.address_hints)})`);
         const usual = await call("GET", Q);
-        assertTrue(!(usual.body.items ?? []).some((x: any) => x.id.startsWith("t-")) && (usual.body.items ?? []).every((x: any) => x.address_hints === undefined), "d7: on, the usual list keeps its scope and its page text");
+        assertTrue(!(usual.body.items ?? []).some((x: any) => x.id.startsWith("t-")) && JSON.stringify([usual.body.items, usual.body.rules]) === JSON.stringify([offList.body.items, offList.body.rules]), "d7: on, the usual list is the same as with the switch off");
         assertEq(place("t-ok").meeting_point, null, "d8: the list writes nothing");
 
         const r = await write([
@@ -390,30 +397,45 @@ export function runExperienceFactsProposalsTests(opts: { log?: boolean } = {}): 
           at("t-manual", "Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø"),
           at("t-nokommune", "Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø"),
           { ...at("t-ok", 12, "Oppmøte: Sjøgata 21, 8006 Bodø"), field: "min_age" },
+          at("t-home", "Heimvegen 3, 8006 Bodø", "Oppmøte Se kart. Tur AS, Kari Nordmann, Heimvegen 3, 8006 Bodø"),
+          at("t-enk", "Strandgata 5, 8006 Bodø", "Finn oss: Strandgata 5, 8006 Bodø"),
+          at("t-privat", "Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø"),
+          at("t-pin", "Strandgata 5, 8006 Bodø", "Finn oss: Strandgata 5, 8006 Bodø"),
         ], false);
-        assertEq(["t-ok", "t-office", "t-bare", "t-oslo", "t-unpub", "t-manual", "t-nokommune"].map((id) => reasonOf(r, id, "meeting_point")),
-          ["written", "rejected:address_not_for_guests", "rejected:no_word_that_guests_go_there", "rejected:other_kommune", "rejected:not_published", "rejected:owner_locked", "rejected:other_kommune"],
+        assertEq(["t-ok", "t-pin", "t-office", "t-bare", "t-home", "t-enk", "t-privat", "t-oslo", "t-unpub", "t-manual", "t-nokommune"].map((id) => reasonOf(r, id, "meeting_point")),
+          ["written", "written", "rejected:not_given_as_the_place_to_meet", "rejected:not_given_as_the_place_to_meet", "rejected:not_given_as_the_place_to_meet", "rejected:not_given_as_the_place_to_meet", "rejected:address_private", "rejected:other_kommune", "rejected:not_published", "rejected:owner_locked", "rejected:other_kommune"],
           "d9: only the address guests are given, in the row's own kommune");
         assertEq(reasonOf(r, "t-ok", "min_age"), "rejected:out_of_scope", "d10: the other facts keep the scope rule");
         assertEq([place("t-ok").meeting_point, JSON.parse(place("t-ok").content_field_evidence).meeting_point], ["Sjøgata 21, 8006 Bodø", "https://tur.example.no/"], "d11: written with its source");
-        assertEq(["t-office", "t-bare", "t-oslo"].map((id) => place(id).meeting_point), [null, null, null], "d12: the refused ones stay empty");
+        assertEq(["t-office", "t-bare", "t-oslo", "t-home", "t-enk", "t-privat"].map((id) => place(id).meeting_point), [null, null, null, null, null, null], "d12: the refused ones stay empty");
         const twice = await write([at("t-ok", "Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø")], false);
         assertEq(reasonOf(twice, "t-ok", "meeting_point"), "rejected:field_not_empty", "d13: never overwritten");
         const missing = await write([at("t-bare", "Sjøgata 22, 8006 Bodø", "Oppmøte: Sjøgata 22, 8006 Bodø")]);
         assertEq(reasonOf(missing, "t-bare", "meeting_point"), "rejected:evidence_not_found", "d14: an excerpt the page does not have is refused");
 
-        const v = (value: unknown, excerpt: string, kommune: string | null = "Bodø") => {
-          const x = route.FACT_VALIDATORS.meeting_point.validate(value, { excerpt, row: { kommune } } as any);
+        const v = (value: unknown, excerpt: string, kommune: string | null = "Bodø", fylke: string | null = "Nordland", form = "AS") => {
+          const x = route.FACT_VALIDATORS.meeting_point.validate(value, { excerpt, row: { kommune, fylke, provider_organisasjonsform: form } } as any);
           return x.ok ? x.stored : x.reason;
         };
         assertEq(v("Sjøgata 21, 8006 Bodø", "Vi møtes i Sjøgata 21 8006 Bodø kl. 10"), "Sjøgata 21, 8006 Bodø", "d15: the comma may be missing on the page");
         assertEq(v("Sjøgata 21, 8006 Bodø", "Meeting point: Sjøgata 21, 8006 Bodø"), "Sjøgata 21, 8006 Bodø", "d16: English pages");
         for (const [bad, why] of [["ved brygga", "prose"], ["Sjøgata 21", "no postnummer"], ["Oppmøte: Sjøgata 21, 8006 Bodø", "a label in it"], ["c/o Kari Nordmann, Sjøgata 21, 8006 Bodø", "a person's name"],
-          ["Postboks 21, 8006 Bodø", "a post box"], ["Sjøgata 21, 8006 Bodø, ring 99 99 99 99", "more than an address"], [21, "a number"], ["Sjøgata 21, 8006", "no poststed"]] as Array<[unknown, string]>) {
+          ["Postboks 21, 8006 Bodø", "a post box"], ["P.O. Box 7, 8006 Bodø", "one in English"], ["P O Box 7, 8006 Bodø", "and without points"], ["Pb. 7, 8006 Bodø", "and short"], ["Sjøgata 21, 8006 Bodø, ring 99 99 99 99", "more than an address"], [21, "a number"], ["Sjøgata 21, 8006", "no poststed"]] as Array<[unknown, string]>) {
           assertEq(v(bad, `Oppmøte: ${bad}`), typeof bad === "string" ? "not_a_street_address" : "invalid_value", `d17: refused: ${why}`);
         }
-        assertEq(v("Sjøgata 21, 8006 Bodø", "Finn oss på Facebook. Sjøgata 21, 8006 Bodø"), "address_not_for_guests", "d18: «finn oss på Facebook» does not give an address");
-        assertEq(v("Sjøgata 21, 8006 Bodø", "Sjøgata 21, 8006 Bodø. Oppmøte ved kaia."), "no_word_that_guests_go_there", "d19: the word must stand before the address");
+        for (const yes of ["Oppmøte kl. 10.00 i Havnegata 7, 8006 Bodø", "Møtestedet er Havnegata 7, 8006 Bodø", "Møt opp i Havnegata 7, 8006 Bodø.", "Du finner oss i Havnegata 7, 8006 Bodø", "Besøksadresse: Havnegata 7, 8006 Bodø Postadresse: Postboks 7",
+          "Besøks- og postadresse: Havnegata 7, 8006 Bodø", "Meeting point is at Havnegata 7, 8006 Bodø", "OPPMØTE: HAVNEGATA 7, 8006 BODØ", "Kontor: Havnegata 7, 8006 Bodø. Oppmøte: Havnegata 7, 8006 Bodø"]) assertEq(v("Havnegata 7, 8006 Bodø", yes), "Havnegata 7, 8006 Bodø", `d18: «${yes}»`);
+        for (const nei of ["Oppmøte ved kaia kl. 10. Kontor: Havnegata 7, 8006 Bodø", "Meeting point is at the pier. Our office: Havnegata 7, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø. Arrangør: Bodø Tur AS, Havnegata 7, 8006 Bodø",
+          "Sesongen starter i mai. Bodø Tur AS, Havnegata 7, 8006 Bodø", "Book 24 h before departure. Bodø Tur AS, Havnegata 7, 8006 Bodø", "Oppmøte er IKKE på kontoret i Havnegata 7, 8006 Bodø", "Oppmøte er ikke i Havnegata 7, 8006 Bodø",
+          "Møt opp ved kaia. Daglig leder Kari Nordmann, privat: Havnegata 7, 8006 Bodø", "Oppmøte: se kart. Leveringsadresse: Havnegata 7, 8006 Bodø", "Oppmøte se kart Post: Havnegata 7, 8006 Bodø", "Tidligere besøksadresse: Havnegata 7, 8006 Bodø",
+          "Besøksadresse: Havnegata 7, 8006 Bodø (kun kontor)", "Oppmøte: Havnegata 7, 8006 Bodø er ikke lenger i bruk", "Finn oss på Facebook. Havnegata 7, 8006 Bodø", "Finn oss på Facebook, Havnegata 7, 8006 Bodø", "Havnegata 7, 8006 Bodø. Oppmøte ved kaia.",
+          "Ikke oppmøte: Havnegata 7, 8006 Bodø"]) assertEq(v("Havnegata 7, 8006 Bodø", nei), "not_given_as_the_place_to_meet", `d19: not «${nei}»`);
+        for (const [cut, page] of [["vnegata 7, 8006 Bodø", "Oppmøte: Havnegata 7, 8006 Bodø"], ["Havnegata 7, 8006 Bo", "Oppmøte: Havnegata 7, 8006 Bodø"], ["Havnegata 7, 8006 Bodø", "Oppmøte: Havnegata 7B, 8006 Bodø"]]) assertEq(v(cut, page), "address_not_in_excerpt", `d19b: «${cut}» is not all of «${page}»`);
+        for (const [cut, page] of [["Olavs gate 5, 8006 Bodø", "Oppmøte: St. Olavs gate 5, 8006 Bodø"], ["Strandgate 5, 8006 Bodø", "Oppmøte: Nedre Strandgate 5, 8006 Bodø"], ["Dammen 5, 8006 Bodø", "Oppmøte: Ved Dammen 5, 8006 Bodø"]]) assertEq(v(cut, page), "not_given_as_the_place_to_meet", `d19c: «${cut}» is not all of «${page}»`);
+        assertEq([v("Havnegata 7, 8006 Bodø", "Finn oss: Havnegata 7, 8006 Bodø", "Bodø", "Nordland", "ENK"), v("Havnegata 7, 8006 Bodø", "Oppmøte: Havnegata 7, 8006 Bodø", "Bodø", "Nordland", "ENK")], ["not_given_as_the_place_to_meet", "Havnegata 7, 8006 Bodø"], "d19d: a sole trader's address only when it is called the place to meet");
+        assertEq(v("Havnegata 7, 6070 Tjørvåg", "Oppmøte: Havnegata 7, 6070 Tjørvåg", "Herøy"), "other_kommune", "d19e: Herøy in Møre og Romsdal is not Herøy in Nordland");
+        assertEq(v("Havnegata 7, 6070 Tjørvåg", "Oppmøte: Havnegata 7, 6070 Tjørvåg", "Herøy", "Møre og Romsdal"), "Havnegata 7, 6070 Tjørvåg", "d19f: and there it is right");
+        assertEq([v("Havnegata 7, 8622 Mo", "Oppmøte: Havnegata 7, 8622 Mo i Rana", "Rana"), v("Havnegata 7, 8006 Bodø", "Oppmøte: Havnegata 7, 8006 Bodø", "Bodø", null)], ["other_poststed", "other_kommune"], "d19g: the whole poststed, and a row that has a fylke");
         assertEq(v("Sjøgata 21, 9999 Bodø", "Oppmøte: Sjøgata 21, 9999 Bodø"), "postnummer_unknown", "d20: an unknown postnummer is refused");
         assertEq(v("Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø", "Fauske"), "other_kommune", "d21: another kommune is refused");
         globalThis.fetch = stubbed;

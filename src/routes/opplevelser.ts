@@ -42000,6 +42000,7 @@ router.post("/admin/experience-orgnr-job-run", requireAdmin, async (req: Request
 import { nameSimilarity } from "../services/name-matcher";
 import { getExperienceFactsProposalsStatus } from "../services/experience-facts-proposals-job";
 import { addressHints, experienceMeetingPointFactEnabled, validateMeetingPointAddress } from "../services/experience-meeting-point-fact";
+import { gardssalgEnkAddressHidden } from "../services/gardssalg-enk-address";
 import { wantsStoredTopUp, notInClause, mergeSample } from "./recently-enriched-sample";
 import { describeJudgeHttpError } from "../services/judge-error-body";
 import { findExpiredHold } from "../services/expired-address-hold";
@@ -42095,6 +42096,10 @@ type ExperienceFactsRow = {
   languages: string | null;
   meeting_point: string | null;
   kommune: string | null;
+  fylke: string | null;
+  provider_origin: string | null;
+  provider_organisasjonsform: string | null;
+  provider_visit_address_confirmed_at: string | null;
   category: string | null;
   content_source: string | null;
   content_field_evidence: string | null;
@@ -42111,7 +42116,9 @@ type ExperienceFactsRow = {
 const EXPERIENCE_FACTS_SELECT_COLUMNS =
   `e.id AS id, e.title AS title, e.title_no AS title_no, e.min_age AS min_age,
    e.group_min AS group_min, e.group_max AS group_max, e.age_suitability AS age_suitability,
-   e.languages AS languages, e.meeting_point AS meeting_point, e.kommune AS kommune,
+   e.languages AS languages, e.meeting_point AS meeting_point, e.kommune AS kommune, e.fylke AS fylke,
+   p.origin AS provider_origin, p.organisasjonsform AS provider_organisasjonsform,
+   p.visit_address_confirmed_at AS provider_visit_address_confirmed_at,
    e.category AS category, e.content_source AS content_source,
    e.content_field_evidence AS content_field_evidence, e.source_page_url AS source_page_url,
    e.provider_id AS provider_id, p.hjemmeside AS provider_hjemmeside,
@@ -42256,7 +42263,9 @@ export const FACT_VALIDATORS: Readonly<Record<ExperienceFactField, FactValidator
   // «Gå ut», slice U5 (A2A dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser).
   meeting_point: {
     column: "meeting_point",
-    validate: (value, ctx) => validateMeetingPointAddress(value, ctx.excerpt, ctx.row.kommune),
+    validate: (value, ctx) => validateMeetingPointAddress(value, ctx.excerpt, {
+      kommune: ctx.row.kommune, fylke: ctx.row.fylke, soleTrader: /^\s*ENK\s*$/i.test(ctx.row.provider_organisasjonsform ?? ""),
+    }),
   },
 };
 
@@ -42304,6 +42313,10 @@ function experienceFactsRowRejectReason(row: ExperienceFactsRow | undefined, fie
   // The address of an experience is asked for in the whole published catalogue:
   // «Gå ut» shows all of it. The other facts keep the 2026-09-18 scope rule.
   if (!inScope && field !== "meeting_point") return "out_of_scope";
+  // The owner's own address, until they say it is where guests come.
+  if (field === "meeting_point" && gardssalgEnkAddressHidden({
+    origin: row.provider_origin, organisasjonsform: row.provider_organisasjonsform, visit_address_confirmed_at: row.provider_visit_address_confirmed_at,
+  })) return "address_private";
   if (Number(row.facts_published) !== 1) return "not_published";
   if (isExperienceOwnerLocked(row)) return "owner_locked";
   if (row.provider_id && isGardssalgFieldOwnerLocked({ content_source: row.provider_content_source, field_provenance: row.provider_field_provenance }, field)) {
@@ -42470,7 +42483,7 @@ export async function applyExperienceFactsProposals(
         const col = FACT_VALIDATORS[w.field].column;
         const info = db
           .prepare(
-            `UPDATE experiences SET ${col} = ?, content_field_evidence = ?, updated_at = datetime('now')
+            `UPDATE experiences SET ${col} = ?, content_field_evidence = ?,${w.field === "meeting_point" ? " meeting_point_geocode_attempted_at = NULL," : ""} updated_at = datetime('now')
               WHERE id = ? AND (${col} IS NULL OR TRIM(CAST(${col} AS TEXT)) IN ('', 'null', '[]'))`
           )
           .run(w.stored, JSON.stringify(evidence), w.item.id);
@@ -42514,7 +42527,8 @@ function resolveExperienceFactsCandidatesBudgets(env: Record<string, string | un
 // Nothing is written or stamped here.
 //
 // `?field=meeting_point` (with its switch on) lists the rows of the whole
-// published catalogue whose address is missing, and gives the places in the
+// published catalogue whose address is missing (no exact position, or one from
+// a provider's address outside the row's own kommune), and gives the places in the
 // page that look like an address (`address_hints`) instead of the page text:
 // an address mostly stands in the footer, after the text's cap.
 router.get("/admin/experience-facts-candidates", requireAdmin, async (req: Request, res: Response) => {
@@ -42525,7 +42539,8 @@ router.get("/admin/experience-facts-candidates", requireAdmin, async (req: Reque
   const fetchImpl = (req.app?.get?.("experienceFactsFetchImpl") as typeof fetch | undefined) ?? undefined;
   const fields = experienceFactFields();
   const only = req.query?.field === "meeting_point" && fields.includes("meeting_point");
-  const asked: ExperienceFactField[] = only ? ["meeting_point"] : fields;
+  // The usual list is the same with the switch on: six fields, asked for with the page text.
+  const asked: ExperienceFactField[] = only ? ["meeting_point"] : fields.filter((f) => f !== "meeting_point");
   const anyEmpty = asked.map((c) => `(e.${c} IS NULL OR TRIM(CAST(e.${c} AS TEXT)) IN ('', 'null', '[]'))`).join(" OR ");
   const scanned = db
     .prepare(
@@ -42533,7 +42548,7 @@ router.get("/admin/experience-facts-candidates", requireAdmin, async (req: Reque
          FROM experiences e
          LEFT JOIN experience_providers p ON p.id = e.provider_id
         WHERE ${PUBLISH_GATE_SQL}
-          AND ${only ? "COALESCE(e.geo_precision, '') <> 'address'" : experienceInScopeSql("e.category", "e.provider_id")}
+          AND ${only ? "(COALESCE(e.geo_precision, '') <> 'address' OR LOWER(COALESCE(p.kommune, '')) <> LOWER(COALESCE(e.kommune, '')))" : experienceInScopeSql("e.category", "e.provider_id")}
           AND (e.content_source IS NULL OR e.content_source NOT IN ('manual','claim'))
           AND (${anyEmpty})
           AND e.id > ?
