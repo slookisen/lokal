@@ -9,6 +9,21 @@
  *      T18a: also an order that was confirmed automatically
  *      (orders.confirm_source 'auto'): this e-mail is the only notice the
  *      producer gets of it. Steps 2 and 3 never apply to it.
+ *      T18b-1: and an automatically confirmed order older than one hour with
+ *      no stamp at all (the process restarted before the send, or the send
+ *      was skipped). For automatically confirmed orders the admin gets exactly
+ *      one alert when the attempt does not end in a sent e-mail: a failed one
+ *      alerts in order-notify-service, every other outcome alerts here.
+ *   1b. T18b-1: the buyer's confirmation of an automatically confirmed order
+ *      that FAILED to send (orders.buyer_confirm_failed_at, set by
+ *      order-receipt-service) is re-sent once (buyer_confirm_retried_at)
+ *      while the order is still `confirmed`; a second failure alerts the
+ *      admin. A skip (receipts off, no address, suppressed) is no failure.
+ *      Neither step reads ORDER_AUTO_CONFIRM_ENABLED: an order that was
+ *      confirmed automatically keeps its safety net after the flag is off.
+ *      Both claim before they send: if the process stops between the two, the
+ *      e-mail is not tried again (never twice), and step 4 still leaves an
+ *      order the producer was never told about open.
  *   2. A `pending` order older than ORDER_REMINDER_HOURS (default 24) gets ONE
  *      reminder to the producer (same tokenized link) and the admin gets an
  *      alert at the same time (orders.reminder_sent_at; never again).
@@ -41,7 +56,8 @@
  *      on/after ORDER_AUTOCOMPLETE_SINCE (default: the A1 deploy,
  *      order-lifecycle A1_DEPLOY_ISO), never while
  *      RFB_DISABLE_ORDER_FOLLOWUPS=1. Applies to prepay orders too, and moves
- *      no money for them (no payment step at all).
+ *      no money for them (no payment step at all). T18b-1: never an
+ *      automatically confirmed order whose producer e-mail was not sent.
  *
  * Every transition goes through the shared action layer (order-actions.ts,
  * actor role «system», channel «system_job»).
@@ -54,7 +70,8 @@
 
 import { getDb } from "../database/init";
 import { buildOrderNotificationInput } from "./cart-service";
-import { sendOrderNotificationForOrder, sendAdminOrderAlert } from "./order-notify-service";
+import { sendOrderNotificationForOrder, sendAdminOrderAlert, type OrderNotifyOutcome } from "./order-notify-service";
+import { sendBuyerOrderReceipt } from "./order-receipt-service";
 import { applyOrderAction } from "./order-actions";
 import { autoCompleteDueMs, isOrderAutocompleteEnabled } from "./order-lifecycle";
 
@@ -71,6 +88,8 @@ export function orderAutocancelHours(env: NodeJS.ProcessEnv = process.env): numb
 export interface OrderFollowupsResult {
   examined: number;
   retried: number;
+  /** T18b-1: re-sends of the buyer's confirmation (step 1b), whatever the outcome. */
+  receipts_retried: number;
   reminders_sent: number;
   cancelled: number;
   /** Fase A1: orders closed automatically (completion_source 'auto'). */
@@ -90,7 +109,8 @@ function sqliteStamp(d: Date): string {
  * Step 4's selection (also the dry run in GET /admin/orders/pilot-status):
  * confirmed/ready orders that are due for the automatic close at `now`.
  * Orders confirmed before ORDER_AUTOCOMPLETE_SINCE (default: the A1 deploy)
- * are never selected. Ignores the on/off switch — callers check that.
+ * are never selected, nor (T18b-1) an automatically confirmed order the
+ * producer was never told about (no notify_sent_at). Ignores the on/off switch — callers check that.
  */
 export function listAutoCompleteDue(db: any, now: Date, env: NodeJS.ProcessEnv = process.env): Array<{ id: string }> {
   const open = db.prepare(`
@@ -99,12 +119,16 @@ export function listAutoCompleteDue(db: any, now: Date, env: NodeJS.ProcessEnv =
                     o.updated_at) AS confirmed_at
     FROM orders o
     WHERE o.status IN ('confirmed', 'ready')
+      AND (COALESCE(o.confirm_source, '') <> 'auto' OR o.notify_sent_at IS NOT NULL)
   `).all() as Array<{ id: string; pickup_time: string | null; confirmed_at: string | null }>;
   return open.filter((o) => {
     const due = autoCompleteDueMs(o, env);
     return due !== null && now.getTime() >= due;
   });
 }
+
+/** T18b-1: how old an automatically confirmed order without any send stamp must be before step 1 sends it. */
+const UNSENT_AUTO_ORDER_MS = 3600_000;
 
 export async function processOrderFollowups(
   opts: { now?: Date; db?: any; env?: NodeJS.ProcessEnv } = {},
@@ -114,27 +138,83 @@ export async function processOrderFollowups(
   const db = opts.db ?? _followupTestDb ?? getDb();
   const reminderMs = orderReminderHours(env) * 3600_000;
   const cancelMs = orderAutocancelHours(env) * 3600_000;
-  const out: OrderFollowupsResult = { examined: 0, retried: 0, reminders_sent: 0, cancelled: 0, auto_completed: 0, errors: 0 };
+  const out: OrderFollowupsResult = { examined: 0, retried: 0, receipts_retried: 0, reminders_sent: 0, cancelled: 0, auto_completed: 0, errors: 0 };
   const stamp = sqliteStamp(now);
 
-  // 1. one re-send of a producer e-mail that failed
+  // 1. one re-send of a producer e-mail that failed, or (automatically
+  // confirmed orders only) that left no stamp within an hour
   const failed = db.prepare(`
-    SELECT id FROM orders
-    WHERE (status = 'pending' OR (status = 'confirmed' AND confirm_source = 'auto'))
-      AND notify_failed_at IS NOT NULL AND notify_retried_at IS NULL
-      AND COALESCE(payment_mode, '') <> 'prepay'
-  `).all() as Array<{ id: string }>;
+    SELECT o.id, o.agent_id, o.confirm_source, a.name AS producer_name
+    FROM orders o LEFT JOIN agents a ON a.id = o.agent_id
+    WHERE o.notify_retried_at IS NULL AND COALESCE(o.payment_mode, '') <> 'prepay'
+      AND (
+        (o.status = 'pending' AND o.notify_failed_at IS NOT NULL)
+        OR (o.status = 'confirmed' AND o.confirm_source = 'auto' AND o.notify_sent_at IS NULL
+            AND (o.notify_failed_at IS NOT NULL OR datetime(o.created_at) < ?))
+      )
+  `).all(sqliteStamp(new Date(now.getTime() - UNSENT_AUTO_ORDER_MS))) as
+    Array<{ id: string; agent_id: string; confirm_source: string | null; producer_name: string | null }>;
   for (const r of failed) {
+    const auto = r.confirm_source === "auto";
+    let claimed = false;
+    let outcome: OrderNotifyOutcome | "error" = "error";
     try {
-      const claimed = db.prepare("UPDATE orders SET notify_retried_at = ? WHERE id = ? AND notify_retried_at IS NULL").run(stamp, r.id);
-      if (claimed.changes !== 1) continue;
+      // An automatically confirmed order may have been cancelled while an
+      // earlier one in this run was being sent: then there is nothing to tell.
+      claimed = db.prepare(
+        "UPDATE orders SET notify_retried_at = ? WHERE id = ? AND notify_retried_at IS NULL" +
+        (auto ? " AND status = 'confirmed' AND notify_sent_at IS NULL" : ""),
+      ).run(stamp, r.id).changes === 1;
+      if (!claimed) continue;
       const input = buildOrderNotificationInput(r.id);
-      if (!input) continue;
-      await sendOrderNotificationForOrder(input, { retry: true });
-      out.retried++;
+      if (input) {
+        outcome = await sendOrderNotificationForOrder(input, { retry: true });
+        out.retried++;
+      }
     } catch (err) {
       out.errors++;
       console.error(`[order-followups] retry failed order=${r.id}:`, err);
+    }
+    // «failed» has already alerted in order-notify-service.
+    if (auto && claimed && (outcome === "skipped" || outcome === "error")) {
+      await sendAdminOrderAlert(
+        `Ordre ${r.id.slice(0, 8)}: produsenten har ikke fått beskjed`,
+        `Ordre ${r.id} (produsent ${r.producer_name ?? "ukjent"}, ${r.agent_id}) er bekreftet automatisk til kjøperen, men produsenten har ikke fått beskjed om den.\n` +
+        (outcome === "skipped"
+          ? "E-posten ble ikke sendt ved nytt forsøk, fordi produsenten ikke kan motta bestillinger på e-post nå.\n"
+          : "E-posten ble ikke sendt ved nytt forsøk på grunn av en teknisk feil.\n") +
+        "Ingen flere forsøk. Kontakt produsenten direkte.",
+      );
+    }
+  }
+
+  // 1b. one re-send of the buyer's confirmation that failed (T18b-1). The
+  // alert carries ids only, never the buyer's address or the transport error.
+  const unconfirmed = db.prepare(`
+    SELECT id, agent_id FROM orders
+    WHERE status = 'confirmed' AND confirm_source = 'auto'
+      AND buyer_confirm_failed_at IS NOT NULL AND buyer_confirm_retried_at IS NULL
+      AND COALESCE(payment_mode, '') <> 'prepay'
+  `).all() as Array<{ id: string; agent_id: string }>;
+  for (const r of unconfirmed) {
+    try {
+      const claimed = db.prepare(
+        "UPDATE orders SET buyer_confirm_retried_at = ? WHERE id = ? AND buyer_confirm_retried_at IS NULL AND status = 'confirmed'"
+      ).run(stamp, r.id);
+      if (claimed.changes !== 1) continue;
+      const outcome = await sendBuyerOrderReceipt(r.id, "confirmed");
+      out.receipts_retried++;
+      console.log(`[order-followups] buyer confirmation retried order=${r.id} outcome=${outcome}`);
+      if (outcome === "failed") {
+        await sendAdminOrderAlert(
+          `Ordre ${r.id.slice(0, 8)}: kjøperen har ikke fått bekreftelsen`,
+          `Ordre ${r.id} (produsent ${r.agent_id}) er bekreftet automatisk, men e-posten med bekreftelsen til kjøperen kunne ikke sendes, heller ikke ved nytt forsøk.\n` +
+          "Ingen flere forsøk. Kontakt kjøperen direkte.",
+        );
+      }
+    } catch (err) {
+      out.errors++;
+      console.error(`[order-followups] buyer confirmation retry failed order=${r.id}:`, err);
     }
   }
 

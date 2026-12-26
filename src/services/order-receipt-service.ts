@@ -310,9 +310,34 @@ export function buyerOrderCardUrl(orderId: string, buyerRef: string): string {
   return `${CARD_BASE_URL}/ordre/${encodeURIComponent(orderId)}?ref=${encodeURIComponent(buyerRef)}`;
 }
 
-/** Fire-and-forget after an order transition. Never throws. */
-export async function sendBuyerOrderReceipt(orderId: string, event: ReceiptEvent): Promise<void> {
-  if (!isBuyerReceiptsEnabled()) return;
+export type ReceiptOutcome = "sent" | "skipped" | "failed";
+
+/**
+ * T18b-1: records that the confirmation of an AUTOMATICALLY confirmed order
+ * failed, so the follow-ups job sends it once more. The guard is in the SQL:
+ * no other order is ever stamped. Best-effort, never throws.
+ */
+function markAutoConfirmationFailed(orderId: string): void {
+  try {
+    (_testDb ?? getDb()).prepare(
+      "UPDATE orders SET buyer_confirm_failed_at = datetime('now') WHERE id = ? AND confirm_source = 'auto' AND buyer_confirm_failed_at IS NULL",
+    ).run(orderId);
+  } catch (err: any) {
+    console.error(`[buyer-receipt] could not record the failure order=${orderId}: ${maskEmails(String(err?.message || err))}`);
+  }
+}
+
+/**
+ * Fire-and-forget after an order transition. Never throws. The outcome is for
+ * the follow-ups job; «skipped» (receipts off, no address, suppressed) is no
+ * failure.
+ */
+export async function sendBuyerOrderReceipt(orderId: string, event: ReceiptEvent): Promise<ReceiptOutcome> {
+  if (!isBuyerReceiptsEnabled()) return "skipped";
+  const fail = (): ReceiptOutcome => {
+    if (event === "confirmed") markAutoConfirmationFailed(orderId);
+    return "failed";
+  };
   try {
     const db = _testDb ?? getDb();
     const o = db.prepare(`
@@ -323,15 +348,15 @@ export async function sendBuyerOrderReceipt(orderId: string, event: ReceiptEvent
     `).get(orderId) as
       | { id: string; agent_id: string; buyer_ref: string; total_nok: number | null; cancel_reason: string | null; cancel_detail: string | null; confirm_source: string | null; pickup_time: string | null; order_email: string | null; cart_email: string | null; producer_name: string }
       | undefined;
-    if (!o) return;
+    if (!o) return "skipped";
     const to = plausibleEmail(o.order_email) ?? plausibleEmail(o.cart_email);
     if (!to) {
       console.log(`[buyer-receipt] skipped order=${orderId} reason=no_email`);
-      return;
+      return "skipped";
     }
     if (isBlocked({ email: to }).blocked) {
       console.log(`[buyer-receipt] skipped order=${orderId} reason=suppressed`);
-      return;
+      return "skipped";
     }
     const items = db.prepare(`SELECT name_snapshot AS name, qty, line_total FROM order_items WHERE order_id = ? ORDER BY rowid`).all(orderId) as
       Array<{ name: string | null; qty: number | null; line_total: number | null }>;
@@ -359,15 +384,20 @@ export async function sendBuyerOrderReceipt(orderId: string, event: ReceiptEvent
       // Tekstpakke C punkt 10: the reason of «Avslå – utsolgt» (no flag: approved text).
       ...(event === "declined" ? { declineDetail: o.cancel_detail } : {}),
     });
-    if (!rendered) return;
+    if (!rendered) return "skipped";
     const replyTo = plausibleEmail(contact.email) ?? "kontakt@rettfrabonden.com";
     const send: SendFn = _sendOverride ?? ((opts) => emailService.sendEmail(opts));
     // F8: a receipt is transactional mail, not outreach: no outreach header.
     const res = await send({ to, subject: rendered.subject, textContent: rendered.text, replyTo, redactRecipientInLogs: true, omitAgentHeader: true });
-    if (res?.success) console.log(`[buyer-receipt] sent order=${orderId} event=${event}`);
-    else console.error(`[buyer-receipt] send FAILED order=${orderId} event=${event}: ${maskEmails(String(res?.error || "unknown error"))}`);
+    if (res?.success) {
+      console.log(`[buyer-receipt] sent order=${orderId} event=${event}`);
+      return "sent";
+    }
+    console.error(`[buyer-receipt] send FAILED order=${orderId} event=${event}: ${maskEmails(String(res?.error || "unknown error"))}`);
+    return fail();
   } catch (err: any) {
     console.error(`[buyer-receipt] FAILED order=${orderId} event=${event}: ${maskEmails(String(err?.message || err))}`);
+    return fail();
   }
 }
 
