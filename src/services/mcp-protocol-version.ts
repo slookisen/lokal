@@ -75,6 +75,11 @@ export function mcpModernEraEnabled(): boolean {
   return process.env[MCP_MODERN_ERA_ENV] === "1";
 }
 
+/** `text` while that era is answered, else "": for public texts that only then need a sentence. Read it per build of the text. */
+export function mcpModernEraText(text: string): string {
+  return mcpModernEraEnabled() ? text : "";
+}
+
 function envelopeOf(body: unknown): Record<string, unknown> | undefined {
   const meta = (body as { params?: { _meta?: unknown } } | null | undefined)?.params?._meta;
   return meta && typeof meta === "object" && !Array.isArray(meta) ? meta as Record<string, unknown> : undefined;

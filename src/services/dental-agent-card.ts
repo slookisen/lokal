@@ -6,6 +6,7 @@
  * so tests can call it without spinning up a server.
  */
 
+import { mcpModernEraText } from "./mcp-protocol-version";
 import { signAgentCard } from "./agent-card-signing";
 import { A2A_PROTOCOL_VERSION } from "./a2a-protocol-version";
 import { registeredMcpTools } from "./mcp-tool-manifest";
@@ -94,6 +95,7 @@ export function getDentalAgentCard(honestCount?: number | null): object {
           "Søk er allerede helt åpent uten nøkkel. Gir en egen forbrukslogg; " +
           "rate-grensen på finn-tannlege.com (1000 kall per 15 min, per MCP-økt på /mcp, ellers " +
           "per IP) økes IKKE av nøkkelen. " +
+          mcpModernEraText("Forespørsler i MCP 2026-07-28 har ingen økt og telles per IP på /mcp (med gyldig nøkkel per nøkkel). ") +
           "Voluntary, completely free identity key for AI agents — get one via POST /api/keys " +
           "(optional label/contact_email in the JSON body), no login or account needed. " +
           "The same header name (X-API-Key) may elsewhere also be used for a separate, " +
@@ -101,7 +103,8 @@ export function getDentalAgentCard(honestCount?: number | null): object {
           "X-API-Key refers exclusively to this optional consumer key. " +
           "Search is already fully open without a key. Grants a usage-ledger record; " +
           "finn-tannlege.com's rate limit (1000 calls per 15 minutes, per MCP session on /mcp, " +
-          "otherwise per IP) is not raised by a key.",
+          "otherwise per IP) is not raised by a key." +
+          mcpModernEraText(" Requests of MCP 2026-07-28 have no session and are counted per IP on /mcp (per key with a valid key)."),
       },
     },
     // A2A dev-request 2026-10-17-dental-d3-rettelser (D3d, point 4): the skill

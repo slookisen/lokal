@@ -1,4 +1,5 @@
 
+import { mcpModernEraText } from "../services/mcp-protocol-version";
 import { mcpPackageVersion } from "../config/mcp-versions";
 import express, { Router, Request, Response } from "express";
 import { createSitemapCache, resolveSitemapCacheTtlMs, logSlowSitemap } from "./sitemap-cache-util";
@@ -3214,7 +3215,7 @@ IKKE en pålogging eller et krav for å bruke tjenesten.
   aldri innhold eller argumenter). Merk: rate-grensen på finn-tannlege.com (1000 kall per
   15 min — per MCP-økt på \`/mcp\`, ellers per IP) er IKKE høyere med nøkkel — den høyere
   rate-grensen som nøkkelen gir på enkelte andre vertikaler på plattformen er ikke koblet på
-  her ennå.
+  her ennå.${mcpModernEraText(" Forespørsler i MCP 2026-07-28 har ingen økt og telles per IP på `/mcp` (med gyldig nøkkel per nøkkel).")}
 - Tilbakekall/slett: \`POST ${DENTAL_BASE_URL}/api/keys/revoke\` (stanser nøkkelen, historikk
   beholdes) eller \`POST ${DENTAL_BASE_URL}/api/keys/erase\` (GDPR-sletting av label/e-post).
   Begge tar \`{ "key": "..." }\` i body, eller nøkkelen som \`X-API-Key\`-header.
@@ -3230,7 +3231,7 @@ login or a requirement to use the service. Get a free key via \`POST /api/keys\`
 revoke/erase it any time via \`POST /api/keys/revoke\` or \`POST /api/keys/erase\`. Note: unlike
 some other verticals on this platform, finn-tannlege.com's rate limit (1000 calls per 15
 minutes — per MCP session on \`/mcp\`, otherwise per IP) is not yet raised by a key — the key
-still gets your calls counted in the usage ledger.
+still gets your calls counted in the usage ledger.${mcpModernEraText(" Requests of MCP 2026-07-28 have no session and are counted per IP on `/mcp` (per key with a valid key).")}
 
 ## Datakvalitet og verifisering
 
@@ -4802,7 +4803,7 @@ Description: Norwegian dental practice directory — find and compare dental cli
 Languages: no, en
 Categories: dental, healthcare, directory, norway
 Region: NO
-Rate-limit: 1000 requests per 15 minutes (REST and A2A per IP, MCP per session)
+Rate-limit: 1000 requests per 15 minutes (REST and A2A per IP, MCP per session${mcpModernEraText("; MCP 2026-07-28 has no session and is counted per IP, or per API key")})
 Rate-limit: 500 requests per hour (admin)
 Contact: https://github.com/slookisen/lokal/issues
 `);
