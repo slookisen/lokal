@@ -19,7 +19,7 @@ const TYPES = {
 };
 const COMPRESSED = new Set([".js", ".css"]);
 // Each page and its styles: the shared rules first, the page's own last.
-const PAGES = { forside: ["felles", "forside"], produsenter: ["felles", "produsenter"], eksempel: ["felles", "eksempel"], profil: ["felles", "eksempel", "profil"], enkel: ["felles", "enkel"] };
+const PAGES = { forside: ["felles", "forside"], produsenter: ["felles", "produsenter"], eksempel: ["felles", "eksempel"], profil: ["felles", "eksempel", "profil"], enkel: ["felles", "enkel"], ut: ["felles", "ut"] };
 const FOLDERS = ["bilder", "dorer", "font", "klipp", "klipp/bit", "film"];
 
 function buildBankpaa(outdir = path.join(__dirname, "ut")) {

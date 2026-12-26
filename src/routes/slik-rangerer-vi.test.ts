@@ -493,6 +493,12 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       ],
       pageSorts: sortStatements(oaSrc),
     }, doc.oaWebsite, "c-16: the Opplevagent website's search and lists: order, calls and sorts are documented");
+    const gaaUtSrc = read("routes/opplevagent-gaa-ut.ts");
+    same(sortStatements(gaaUtSrc), doc.oaGaaUtSorts, "c-16c: «Gå ut»: every sort is documented");
+    const opplevelseSrc = read("routes/opplevagent-opplevelse.ts");
+    same(sortStatements(opplevelseSrc), doc.oaOpplevelseSorts, "c-16e: the page of one experience: every sort is documented");
+    ok(orderByClauses(opplevelseSrc).length === 0 && paidNamesIn(opplevelseSrc).length === 0, "c-16f: the page of one experience has no ORDER BY of its own and names nothing paid for");
+    ok(orderByClauses(gaaUtSrc).length === 0 && paidNamesIn(gaaUtSrc).length === 0, "c-16d: «Gå ut» has no ORDER BY of its own and names nothing paid for");
     ok(orderByClauses(oaSrc).length === 0 && !/RANDOM\(/.test(withoutComments(oaSrc)), "c-16b: routes/experiences-seo.ts has no ORDER BY and no RANDOM() of its own");
 
     // The functions that rank, whole. A change inside one of them that is not a
@@ -694,6 +700,11 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       oa: "Ingen kan betale for plass. Vi selger ikke annonser, og vi tar ikke betalt for å stå oppført.",
     }, "s-00d: under the heading stands the promise and nothing else, on all three pages");
     const wholeText = (html: string): string => one(visibleText(html).replace(/&nbsp;/g, " "));
+    const { GAA_UT: gaaUtOrd, OPPLEVELSE: opplevelseOrd } = await import("./opplevagent-gaa-ut-tekster");
+    const oaGaaUt = mod.renderSlikRangererViOpplevagent({} as NodeJS.ProcessEnv, false, true);
+    const today = /<h2 id="lister">[^<]*<\/h2>\n<p>([^<]*)<\/p>/.exec(oa)?.[1] ?? "";
+    ok(today.length > 100 && oaGaaUt === oa.replace(today, gaaUtOrd.rangering) && oaGaaUt !== oa, "s-00f: with «Gå ut» the paragraph about the lists is another, and nothing else on the page");
+    ok(mod.renderSlikRangererViOpplevagent({} as NodeJS.ProcessEnv, false, false, true) === oa.replace(today, `${today} ${opplevelseOrd.rangering}`), "s-00g: with the pages of one experience on, three sentences more in the same paragraph, and nothing else");
     same({ no: fingerprint(wholeText(no)), en: fingerprint(wholeText(en)), oa: fingerprint(wholeText(oa)) }, WHOLE_TEXT_FINGERPRINTS,
       "s-00e: the whole visible text of each page, the heading and the date line included, is the wording sent to Daniel (a changed or added sentence anywhere needs his approval, then a new fingerprint)");
     ok(wholeText(no).startsWith("Slik rangerer vi Ingen kan betale for plass.") && wholeText(en).startsWith("How we rank Nobody can pay for a place.") && wholeText(oa).startsWith("Slik rangerer vi Ingen kan betale for plass.")

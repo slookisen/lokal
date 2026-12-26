@@ -127,6 +127,17 @@ export function aiClicksTileFor(vertical: "dental" | "experiences", profileId: s
   }
 }
 
+/** The tile's words in one line without its box («Klikk fra AI-svar · 60d: 3»); "" when no tile is shown, and on any failure. */
+export function aiClicksLineFor(vertical: "dental" | "experiences", profileId: string): string {
+  try {
+    const now = Date.now();
+    const v = aiClicksTileView(read(vertical, profileId, now), now);
+    return v ? headline(v, "nb") : "";
+  } catch {
+    return "";
+  }
+}
+
 /** The rfb producer page's pf-stat; "" on any failure. */
 export function aiClicksPfStatFor(profileId: string, lang: Lang = "nb"): string {
   try {
