@@ -185,6 +185,16 @@ export function runExperiencesAddressUpgradeTests(opts: { log?: boolean } = {}):
         meeting_point: "Oppmøte: Havnegata 7, 8006 Bodø",
         verification_status: "verified", confidence: "high",
       });
+      // …one whose house number Kartverket does not have (it answers with the neighbours), and one
+      // where the number exists under another postnummer.
+      const expNoSuchNumber = expStore.createExperience({
+        provider_id: withoutAddress, title: "Tur fra et nummer som ikke finnes", category: "natur_friluft",
+        kommune: "Bodø", fylke: "Nordland", meeting_point: "Naboveien 1, 8006 Bodø", verification_status: "verified", confidence: "high",
+      });
+      const expOtherPostnummer = expStore.createExperience({
+        provider_id: withoutAddress, title: "Tur med feil postnummer", category: "natur_friluft",
+        kommune: "Bodø", fylke: "Nordland", meeting_point: "Postveien 3, 8006 Bodø", verification_status: "verified", confidence: "high",
+      });
       const expVaguePoint = expStore.createExperience({
         title: "Fisketur", provider_id: withoutAddress,
         provider_match_status: "matched", kommune: "Bodø", fylke: "Nordland",
@@ -234,9 +244,13 @@ export function runExperiencesAddressUpgradeTests(opts: { log?: boolean } = {}):
             throw new Error(`fetchImpl received a query containing a literal "null" token: ${url}`);
           }
           const body = /havnegata/i.test(url)
-            ? { adresser: [{ representasjonspunkt: MEETING_POINT }] }
+            ? { adresser: [{ representasjonspunkt: MEETING_POINT, nummer: 7, postnummer: "8006", adressenavn: "Havnegata", kommunenavn: "BODØ" }] }
             : /fjellveien/i.test(url)
-            ? { adresser: [{ representasjonspunkt: CARE_OF_MEETING_POINT }] }
+            ? { adresser: [{ representasjonspunkt: CARE_OF_MEETING_POINT, nummer: 8, postnummer: "8003" }] }
+            : /naboveien/i.test(url)
+            ? { adresser: [{ representasjonspunkt: { lat: 67.2, lon: 14.2 }, nummer: 12, postnummer: "8006", adressenavn: "Naboveien", kommunenavn: "BODØ" }] }
+            : /postveien/i.test(url)
+            ? { adresser: [{ representasjonspunkt: { lat: 67.2, lon: 14.2 }, nummer: 3, postnummer: "8050", adressenavn: "Postveien", kommunenavn: "BODØ" }] }
             : { adresser: [] };
           return { ok: true, status: 200, json: async () => body } as unknown as Response;
         }) as unknown as typeof fetch,
@@ -285,6 +299,11 @@ export function runExperiencesAddressUpgradeTests(opts: { log?: boolean } = {}):
           "f3: «ved brygga» is not an address — the row stays honestly at kommune precision");
         assertEq(vague.loc_lat, 67.2804,
           "f4: …with its kommune-centroid position untouched (no guessed point)");
+
+        assertEq(`${rowOf(expNoSuchNumber).geo_precision} ${rowOf(expNoSuchNumber).loc_lat}`, "kommune 67.2804",
+          "f7: «Naboveien 1» where only 12 and 128 exist — never the neighbour's point");
+        assertEq(`${rowOf(expOtherPostnummer).geo_precision} ${rowOf(expOtherPostnummer).loc_lat}`, "kommune 67.2804",
+          "f8: the same street and number under another postnummer is not the place");
 
         // f5-f6: a care-of-prefixed meeting_point with NO postnummer anywhere
         // still resolves via Step F (the fetchImpl mock above already asserts
@@ -375,6 +394,65 @@ export function runExperiencesAddressUpgradeTests(opts: { log?: boolean } = {}):
         ).get(expVaguePoint) as any;
         assertTrue(!!vagueStamp?.at,
           "b2-7: «ved brygga» is stamped as attempted as well, so the not-address-shaped cohort rotates instead of being re-parsed every tick");
+      }
+
+      // ── g1-g9: an address with its source goes before the provider's own ──
+      // (dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser, U5)
+      {
+        const OFFICE = { lat: 59.91, lon: 10.75 };
+        const prov = (navn: string, over: Record<string, unknown> = {}) => {
+          const id = expStore.createProvider({ navn, orgnr: null, orgnr_status: "unmatched", confidence: "low", unmatched_reason: "test" } as any);
+          for (const [k, v] of Object.entries({ adresse: "Kontorgata 1", kommune: "Oslo", lat: OFFICE.lat, lon: OFFICE.lon, geocode_confidence: "high", ...over })) {
+            db.prepare(`UPDATE experience_providers SET ${k} = ? WHERE id = ?`).run(v, id);
+          }
+          return id;
+        };
+        const office = prov("Kontor i Oslo AS");
+        const hidden = prov("Kari Nordmann", { origin: "self_registered", organisasjonsform: "ENK" });
+        const SOURCE = JSON.stringify({ meeting_point: "https://tur.example.no/" });
+        const row = (title: string, meeting_point: string, precision: string, evidence: string | null = SOURCE, provider_id = office) => {
+          const id = expStore.createExperience({ provider_id, title, category: "natur_friluft", kommune: "Bodø", fylke: "Nordland", meeting_point, verification_status: "verified", confidence: "high" });
+          const p = precision === "address" ? OFFICE : { lat: 67.2804, lon: 14.4049 };
+          db.prepare(`UPDATE experiences SET loc_lat = ?, loc_lon = ?, geo_precision = ?, content_field_evidence = ? WHERE id = ?`).run(p.lat, p.lon, precision, evidence, id);
+          return id;
+        };
+        const byArea = row("Oppmøte i Bodø, kontor i Oslo", "Havnegata 7, 8006 Bodø", "kommune");
+        const byPlace = row("Og en ved et stedsnavn", "Havnegata 7, 8006 Bodø", "sted");
+        const noPosition = row("Og en uten posisjon", "Havnegata 7, 8006 Bodø", "address");
+        db.prepare("UPDATE experiences SET loc_lat = NULL, loc_lon = NULL, geo_precision = NULL WHERE id = ?").run(noPosition);
+        const notFound = row("Og en som ikke finnes", "Ukjentveien 7, 8006 Bodø", "kommune");
+        const prose = row("Tekst med kilde", "ved brygga", "kommune");
+        const unsourced = row("Adresse uten kilde", "Havnegata 7, 8006 Bodø", "kommune", null);
+        const broken = row("Kilde som ikke er JSON", "Havnegata 7, 8006 Bodø", "kommune", "{");
+        const priv = row("Hos en som ikke har sagt ja", "Havnegata 7, 8006 Bodø", "kommune", SOURCE, hidden);
+        const otherStreet = row("Bare Nedre Strandgata har nummeret", "Strandgata 5, 8006 Bodø", "kommune");
+        const otherKommune = row("Samme postnummer i nabokommunen", "Grenseveien 9, 8006 Bodø", "kommune");
+        const mine = [byArea, byPlace, noPosition, notFound, prose, unsourced, broken, priv, otherStreet, otherKommune];
+        db.prepare(`UPDATE experiences SET geo_precision = 'address' WHERE geo_precision = 'kommune' AND id NOT IN (${mine.map(() => "?").join(",")})`).run(...mine);
+        const queries: string[] = [];
+        let pauses = 0;
+        const answer = (adressenavn: string, nummer: number, kommunenavn = "BODØ") => [{ representasjonspunkt: { lat: 67.31, lon: 14.41 }, nummer, bokstav: "", postnummer: "8006", adressenavn, kommunenavn }];
+        const gDeps = {
+          sleep: async () => { pauses++; },
+          fetchImpl: (async (input: any) => {
+            const url = decodeURIComponent(String(input));
+            if (url.includes("/adresser/")) queries.push(url);
+            const adresser = /havnegata/i.test(url) ? answer("Havnegata", 7) : /strandgata/i.test(url) ? answer("Nedre Strandgata", 5) : /grenseveien/i.test(url) ? answer("Grenseveien", 9, "FAUSKE") : [];
+            return { ok: true, status: 200, json: async () => ({ adresser }) } as unknown as Response;
+          }) as unknown as typeof fetch,
+        };
+        await worker.experiencesGeocodeTick(50, gDeps);
+        const at = (id: string) => { const r = rowOf(id); return `${r.geo_precision} ${r.loc_lat}`; };
+        assertEq([byArea, byPlace, noPosition].map(at).join(), "address 67.31,address 67.31,address 67.31", "g1: the address guests are given, not the office: from the kommune, from a place name, and from no position");
+        assertEq(at(notFound), "kommune 67.2804", "g2: not found: the kommune, never the office");
+        assertEq([prose, unsourced, broken].map(at).join(), `address ${OFFICE.lat},address ${OFFICE.lat},address ${OFFICE.lat}`, "g3: a text, or an address without a source, changes nothing: the provider's position, as before");
+        assertEq(at(priv), "kommune 67.2804", "g4: a sole trader's address that is not confirmed is not looked up");
+        assertEq([otherStreet, otherKommune].map(at).join(), "kommune 67.2804,kommune 67.2804", "g5: another street with the same end, or the neighbour kommune, is not the place");
+        assertTrue(queries.length === 6 && queries.every((q) => /nummer=\d+&postnummer=8006/.test(q)), `g6: one question a row, with the number and the postnummer (${queries.length})`);
+        assertTrue(pauses >= 6, `g7: and a pause after each (${pauses})`);
+        await worker.experiencesGeocodeTick(50, gDeps);
+        assertEq(at(notFound), "kommune 67.2804", "g8: …and not at the next tick either");
+        assertTrue(queries.filter((q) => /havnegata/i.test(q)).length === 3, "g9: a row that is found is not asked for again");
       }
     } catch (err: any) {
       failed++;

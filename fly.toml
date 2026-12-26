@@ -630,6 +630,20 @@ primary_region = 'arn'
   RFB_PROFIL_V2_ENABLED = '1'
   RFB_LISTER_V2_ENABLED = '1'
   RFB_SIDER_V2_ENABLED = '1'
+  # The last old pages of Rett fra Bonden in the same look (A2A dev-request
+  # 2026-12-26-rfb-gamle-sider-nytt-design, N1 and N2). No new words: every
+  # sentence, link and form is the one from before. Norwegian only.
+  #   RFB_SMASIDER_V2_ENABLED  the small pages one comes to from an e-mail
+  #     (unsubscribe, stock status, preview of a profile, the answer to a
+  #     claim), the ones after a payment, the profile that waits for review,
+  #     and /vilkar (N2).
+  #   RFB_HANDEL_V2_ENABLED    /handleliste and the buyer's order page,
+  #     /ordre/... (N1). The script and what it sends are the same.
+  # Each stands alone. Rollback of one: set it to 'false' or remove the line;
+  # those pages are byte for byte as before on the next deploy. No database
+  # change.
+  RFB_SMASIDER_V2_ENABLED = '1'
+  RFB_HANDEL_V2_ENABLED = '1'
   # Finn-tannlege's new look, «porselen, gull og speil» (A2A dev-request
   # 2026-12-25-finn-tannlege-porselen-ny-nettside). On from 2026-12-25: Daniel
   # approved the new texts word for word and said yes to turning it on that day

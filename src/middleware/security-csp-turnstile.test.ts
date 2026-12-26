@@ -336,7 +336,10 @@ export async function runSecurityCspTurnstileTests(opts: { log?: boolean } = {})
     const setters = walk(srcDir)
       .filter((f) => /content-security-policy|contentSecurityPolicy/i.test(fs.readFileSync(f, "utf8")))
       .map((f) => path.relative(srcDir, f).replace(/\\/g, "/"));
-    assertEq(setters, ["middleware/security.ts"], "c1: security.ts is the only non-test file under src/ that sets a CSP");
+    // The one exception: the download of a file a customer sent (lokal#1964). It is stricter than the pages' policy, and never a page.
+    assertEq(setters, ["middleware/security.ts", "routes/crm.ts"], "c1: security.ts is the only non-test file under src/ that sets a CSP, besides the attachment download in crm.ts");
+    const crm = fs.readFileSync(path.join(srcDir, "routes/crm.ts"), "utf8");
+    assertEq(crm.match(/.*content-security-policy.*/gi)?.map((l) => l.trim()), [`res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");`], "c2: …and that one allows nothing");
   }
 
   return { passed, failed, failures };
