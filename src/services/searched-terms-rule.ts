@@ -200,14 +200,17 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     return from.length === 0 || from.some((b) => !farFromFylke(b, fylke));
   };
 
+  /** The fylker of a fylke or a landsdel; null for any smaller place. */
+  const fylkerOf = (m: PlaceMatch): readonly string[] | null =>
+    m.kind === "landsdel" ? m.values : m.kind === "fylke" ? mergedFylkeParts(m.name) ?? [m.name] : null;
+  const holdsProducer = (fylker: readonly string[], p: Producer): boolean => p.fylke === null || fylker.includes(p.fylke);
+
   /** false only when the place is known to be another one than the producer's. */
   const mayBeOwnPlace = (m: PlaceMatch, p: Producer): boolean => {
-    if (m.kind === "fylke" || m.kind === "landsdel") {
-      const fylker = m.kind === "landsdel" ? m.values : mergedFylkeParts(m.name) ?? [m.name];
-      if (p.fylke === null || fylker.includes(p.fylke)) return true;
-      // Another fylke: a place of its own only when all of it is far away («honning akershus» in Oslo stands).
-      return fylker.some((f) => standsNear(p, f));
-    }
+    const fylker = fylkerOf(m);
+    // Another fylke is another place only when it is far away («honning akershus» in Oslo stands).
+    // Measured to a box around it, so its nearest corner can be a little closer than the fylke is.
+    if (fylker) return holdsProducer(fylker, p) || fylker.some((f) => standsNear(p, f));
     const key = placeKey(m.phrase);
     if (p.cityKey === key || p.cityKey === placeKey(m.name)) return true;
     const area = [...RFB_SEARCH_DISTRICTS, ...RFB_TOWN_PARTS].find((d) => [d.name, ...(d.aliases ?? [])].some((n) => placeKey(n) === key));
@@ -247,6 +250,12 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     const p = places.length > 0 ? producer() : null;
     if (!p) return true;
     const inName = (m: PlaceMatch) => tokenize(m.phrase).every((w) => p.nameKeys.has(placeKey(w)));
-    return places.every(inName) || places.some((m) => isOwnPlace(m, p));
+    // Beside a smaller place, a neighbouring fylke only says where that place is («honning Trysil, Innlandet»).
+    const namesSmaller = places.some((m) => !fylkerOf(m));
+    const counts = (m: PlaceMatch): boolean => {
+      const fylker = fylkerOf(m);
+      return !namesSmaller || !fylker || holdsProducer(fylker, p);
+    };
+    return places.every(inName) || places.some((m) => counts(m) && isOwnPlace(m, p));
   };
 }
