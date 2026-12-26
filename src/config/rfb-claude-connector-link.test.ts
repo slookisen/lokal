@@ -110,6 +110,11 @@ export async function runRfbClaudeConnectorLinkTests(opts: { log?: boolean } = {
   check("claude-dir-1: no src/ file links to the pre-filled add-custom-connector dialog", oldLink.length === 0, oldLink.join(", "));
   const filledIn = /already filled in|ferdig utfylt/;
 
+  // Item 4 of the same request: both MCP servers name the service, not "Lokal platform".
+  const lokalPlatform = [path.join(SRC, "routes", "mcp.ts"), path.join(SRC, "mcp", "server.ts")]
+    .filter((f) => /lokal platform/i.test(fs.readFileSync(f, "utf8"))).map((f) => path.relative(SRC, f));
+  check("claude-dir-4: neither MCP server says Lokal platform", lokalPlatform.length === 0, lokalPlatform.join(", "));
+
   // ── AK1 (b): one literal ──
   const allowed = new Set([
     path.join(SRC, "config", "distribution-channels.ts"),
@@ -162,6 +167,8 @@ export async function runRfbClaudeConnectorLinkTests(opts: { log?: boolean } = {
     const names = lang === "no" ? "i Claudes katalog" : "in Claude's connector directory";
     check(`claude-dir-2-${lang}: /teknologi and /guide-mat-ai say the link opens the directory, not a filled-in form`,
       [tek.body, gma.body].every((b) => b.includes(names) && !filledIn.test(b)));
+    check(`claude-dir-5-${lang}: /teknologi names the directory as method 1`,
+      tek.body.includes(lang === "no" ? "Fra Claudes katalog (anbefalt" : "From Claude's directory (recommended"));
   }
   const llms = invokeGet(discRouter, "/llms.txt");
   check("claude-ak2-llms: /llms.txt answers 200 and names the Claude link",
