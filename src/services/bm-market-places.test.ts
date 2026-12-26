@@ -276,6 +276,13 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
     const r = await run();
     eq([r.errors, venueCount(), venueOf("a-2027-05-15"), venueOf("b-2027-05-16")], [[], 2, "rett", "rett"], "AK2: a rejected place with a page of its own is not made again; its days go to the venue it is a duplicate of");
   });
+  await story(async () => {
+    addVenue({ id: "vinslottet", name: "Vinslottet på Hasle", type: "bm_venue", status: "confirmed", city: "Oslo", address: "Bøkkerveien 4", postal: "0579" });
+    addVenue({ id: "tunet", name: "Hasletunet", type: "bm_venue", status: "rejected", meta: { locations: ["Haslevangen"], duplicate_of: "vinslottet" } });
+    serve({ days: [{ slug: "host-2027-09-01", name: "Høstmarked", location: "Haslevangen" }] });
+    await run();
+    eq([venueOf("host-2027-09-01"), venueCount()], ["vinslottet", 2], "AK2: a day under another name, at the one place the rejected venue was seen, goes to the kept venue");
+  });
   // A venue a person confirmed keeps its days, also when it could not be linked.
   for (const [why, confirmed] of [
     ["another postcode", [{ postal: "6200" }]],
@@ -554,6 +561,9 @@ export async function runBmMarketPlacesTests(opts: { log?: boolean } = {}): Prom
       addVenue({ id: "kept", name: "Vinslottet på Hasle", type: "bm_venue", status: "confirmed" });
       addVenue({ id: "dup", name: "Vinslottet", type: "bm_venue", status: "pending_review" });
       addVenue({ id: "off", name: "Gammelt torg", type: "bm_venue", status: "rejected" });
+      // No market days: a default run reads stored times from the source by its own fetch only when there are some.
+      serve({});
+      eq((await fetch(`${base}/scrape`, { method: "POST", headers: { "x-admin-key": "test-key" } })).status, 200, "route: a call without a body runs");
       serve({ days: [{ slug: "vinslottet-2027-05-15", name: "Vinslottet", location: "Hasle" }] });
 
       eq((await post("/scrape", { dryRun: true }, null)).status, 403, "route: the key is needed");

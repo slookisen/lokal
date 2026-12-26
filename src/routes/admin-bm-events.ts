@@ -56,7 +56,7 @@ router.post("/scrape", async (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
 
   // A body that is not read as JSON could say { dryRun: true } and still start a real run.
-  if (req.is("json") === false) {
+  if (req.is("json") === false && req.headers["content-length"] !== "0") {
     res.status(415).json({ success: false, error: "Kroppen må sendes med Content-Type: application/json" });
     return;
   }
