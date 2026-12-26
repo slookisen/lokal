@@ -7,7 +7,7 @@ import { noCardText, readCard } from "./kortet.js";
 import { report } from "./maaling.js";
 import { choose } from "./navn.js";
 import { oneAtATime } from "./vente.js";
-import { fill } from "./ord.js";
+import { fill, number } from "./ord.js";
 
 const $ = (selector, within = document) => within.querySelector(selector);
 const { tekst: T, adresser } = JSON.parse($("#p2-tekst").textContent);
@@ -138,8 +138,7 @@ function showCard(d) {
     list.append(element);
   }
   body.scrollTop = 0;
-  const count = (n) => Number(n).toLocaleString("nb-NO");
-  const withPeriod = (label, n, period) => `${label}: ${count(n)}${period ? ` (${period})` : ""}`;
+  const withPeriod = (label, n, period) => `${label}: ${number(n)}${period ? ` (${period})` : ""}`;
   const stats = $("#p2-tall");
   stats.hidden = !d.stats;
   if (d.stats) {

@@ -258,10 +258,12 @@ export class MapLayer {
     try {
       const answer = await fetch(this.cardUrl + encodeURIComponent(point.id), { headers: { Accept: "application/json" } });
       if (!answer.ok) return;
-      const { goods: list, about } = await answer.json();
+      const { goods: list, goods_nb: nb = [], about, about_lang: aboutLang } = await answer.json();
       if (this.card?.point !== point) return;
-      const text = list.length ? list.slice(0, GOODS).join(", ") : about;
-      if (text) { goods.textContent = text; goods.hidden = false; this.#holdStill(element); }
+      const said = list.length ? list.slice(0, GOODS) : [about].filter(Boolean);
+      // The farm's own words, on an English page: marked as the Norwegian they are.
+      const words = said.map((it) => { const own = list.length ? nb.includes(it) : aboutLang; return own ? Object.assign(make("span", "", it), { lang: "nb" }) : it; });
+      if (said.length) { goods.replaceChildren(...words.flatMap((it, n) => (n ? [", ", it] : [it]))); goods.hidden = false; this.#holdStill(element); }
     } catch { /* the card stands as it is */ }
   }
   /** `stay`: something else decides what the map shows next. */

@@ -778,8 +778,8 @@ const NETWORK_TEXT: Record<V2Lang, { title: string; description: string; lede: s
   },
 };
 
-/** The page's words, for the new look (rfb-sider-v2.ts), Norwegian only. */
-export const markedsnettverkWords = () => NETWORK_TEXT.no;
+/** The page's words, for the new look (rfb-sider-v2.ts). */
+export const markedsnettverkWords = (lang: V2Lang) => NETWORK_TEXT[lang];
 
 export function markedsnettverkMeta(lang: V2Lang): { title: string; description: string } {
   return { title: NETWORK_TEXT[lang].title, description: NETWORK_TEXT[lang].description };

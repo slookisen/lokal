@@ -360,7 +360,7 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
     ];
     for (const [a, o, want] of cases) same(sentenceFor(answer(a), T, o), want, `f5a: «${want}»`);
     ok(sentenceFor(answer({ query: "drage", unmatched_terms: ["drage"], count: 0, total: 0 }), T).includes("«drage»"), "f5b: an unknown word is named");
-    same([goodsIn("egg og grønnsaker nær Hamar", "Hamar"), goodsIn("ost i Voss!", "Voss"), goodsIn("ost nær meg"), goodsIn("Hamarost", "Hamar"), goodsIn("potet i ås", "Ås")], ["egg og grønnsaker", "ost", "ost", "Hamarost", "potet"], "f5c: the goods without the place");
+    same([goodsIn("egg og grønnsaker nær Hamar", "Hamar"), goodsIn("ost i Voss!", "Voss"), goodsIn("ost nær meg"), goodsIn("Hamarost", "Hamar"), goodsIn("potet i ås", "Ås"), goodsIn("honey near me"), goodsIn("cheese around Hamar", "Hamar"), goodsIn("eggs nearby")], ["egg og grønnsaker", "ost", "ost", "Hamarost", "potet", "honey", "cheese", "eggs"], "f5c: the goods without the place, in either language");
 
     // ── f5e: the numbered pins never cover each other ──
     const { spread } = require("../kart3d/naaler.js") as { spread: (p: Array<{ x: number; y: number }>, room: number) => Array<{ x: number; y: number }> };

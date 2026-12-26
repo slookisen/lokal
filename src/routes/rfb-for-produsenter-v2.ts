@@ -1,7 +1,9 @@
 /**
  * The new top of «For produsenter» (A2A dev-request
- * 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S3), Norwegian only,
- * behind RFB_FOR_PRODUSENTER_V2_ENABLED (services/rfb-nye-forsider-flags.ts).
+ * 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S3), behind
+ * RFB_FOR_PRODUSENTER_V2_ENABLED (services/rfb-nye-forsider-flags.ts), in
+ * English behind RFB_ENGELSK_V2_ENABLED too: without the film, and the card
+ * itself is in Norwegian, as the assistants get it.
  *
  * It takes the place of the old top and of the three steps in «Oversikt». The
  * menu, every anchor, every question with its answer and the JSON-LD are as
@@ -17,14 +19,16 @@ import { kart3dEntryUrl } from "../services/rfb-kart-filer";
 import { loftetTopText, rfbPriceAnswer } from "../services/produsentloftet";
 import type { DailyConversation } from "../services/rfb-samtale";
 import { serializeJsonForScript } from "../services/safe-script-json";
-import { SELGER_AI_SJEKK_TEXTS as SJEKK, SELGER_PROFILE_REQUEST_TEXTS } from "./rfb-ai-sjekk";
+import { SELGER_AI_SJEKK_TEXTS, SELGER_PROFILE_REQUEST_TEXTS } from "./rfb-ai-sjekk";
 import { RFB_KART_POINTS_PATH } from "./rfb-kart";
 import { filmCss, filmSection } from "./rfb-forklaringsfilm";
 import { sidemaalingAddress } from "./rfb-sidemaaling";
-import { esc, fill, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
-import { I_DRIFT, KJOPER_TEKST, PRODUSENT_TEKST as B } from "./rfb-nye-forsider-tekster";
+import { esc, fill, hitGoods, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
+import { adresse, PROFILFORESPORSEL_EN, SJEKK_EN, tekster, type SideLang, type Tekster } from "./rfb-engelske-tekster";
 
 export interface ForProdusenterV2Input {
+  /** The page's language; Norwegian when it is left out. */
+  lang?: SideLang;
   /** RFB_AI_SJEKK_ENABLED: the check can answer on this page. */
   aiSjekk: boolean;
   /** RFB_PROFILE_REQUESTS_ENABLED: «La oss lage profilen for deg». */
@@ -39,22 +43,26 @@ export const SELGER_LOGIN_HREF = "/selger#loginBanner";
 const FIND_MATCH_PATH = "/api/marketplace/find-match";
 const AI_SJEKK_PATH = "/api/marketplace/agents/{id}/ai-sjekk";
 
-const sources = (): string => `<p><strong>${esc(B.B13.sporsmal)}</strong> ${esc(B.B13.svar)}</p>`;
-const erase = (contactHref: string): string =>
+const sources = (B: Tekster["B"]): string => `<p><strong>${esc(B.B13.sporsmal)}</strong> ${esc(B.B13.svar)}</p>`;
+const erase = (B: Tekster["B"], contactHref: string): string =>
   `<p><strong>${esc(B.B14.sporsmal)}</strong> <a href="${esc(contactHref)}">${esc(B.B14.lenke)}</a>${esc(B.B14.rest)}</p>`;
 
 /** The top of the page: the check on the picture, the three cards, the film (behind its own switch), the price. */
 export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
-  const top = loftetTopText("rfb", "no");
+  const lang = i.lang ?? "no";
+  const { B, I, K } = tekster(lang);
+  const SJEKK = lang === "en" ? SJEKK_EN : SELGER_AI_SJEKK_TEXTS;
+  const LAG = lang === "en" ? PROFILFORESPORSEL_EN : SELGER_PROFILE_REQUEST_TEXTS;
+  const top = loftetTopText("rfb", lang);
   const [seen, right] = top.steps;
   const script = kart3dEntryUrl("produsenter");
   const forScript = {
     tekst: {
       loading: SJEKK.loading, cardLead: SJEKK.cardLead, cardFailed: SJEKK.cardFailed, noCard: SJEKK.noCard, views: SJEKK.views, aiSearch: SJEKK.aiSearch,
       missingLead: SJEKK.missingLead, missing: SJEKK.missing, notFound: SJEKK.notFound,
-      B16: B.B16, K23: KJOPER_TEKST.K23, K24: KJOPER_TEKST.K24,
+      B16: B.B16, K23: K.K23, K24: K.K24,
     },
-    adresser: { finn: FIND_MATCH_PATH, sjekk: i.aiSjekk ? AI_SJEKK_PATH : null, punkter: RFB_KART_POINTS_PATH, tredje: script !== null, maaling: sidemaalingAddress() },
+    adresser: { finn: FIND_MATCH_PATH, sjekk: i.aiSjekk ? adresse(AI_SJEKK_PATH, lang) : null, punkter: adresse(RFB_KART_POINTS_PATH, lang), tredje: script !== null, maaling: sidemaalingAddress() },
   };
   const c = i.conversation;
   const check = `<section class="p2-topp" id="gard" data-p2="sjekk">
@@ -67,7 +75,7 @@ export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
           <button type="submit">${esc(SJEKK.button)}</button>
         </form>
         <p class="p2-melding" id="p2-melding" role="status"></p>
-        <p class="p2-ingen" id="p2-ingen" hidden><a class="v3-knapp" href="${SELGER}">${esc(SJEKK.selfRegister)}</a>${i.profileRequests ? `<a href="/lag-profilen" data-lag>${esc(SELGER_PROFILE_REQUEST_TEXTS.makeProfile)}</a>` : ""}</p>
+        <p class="p2-ingen" id="p2-ingen" hidden><a class="v3-knapp" href="${SELGER}">${esc(SJEKK.selfRegister)}</a>${i.profileRequests ? `<a href="/lag-profilen" data-lag>${esc(LAG.makeProfile)}</a>` : ""}</p>
         <div class="p2-valg" id="p2-valg" hidden>
           <h2 tabindex="-1">${esc(B.B11)}</h2>
           <ol></ol>
@@ -76,16 +84,16 @@ export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
         <div class="p2-trygt">
           <p>${esc(top.price)}</p>
           <p><strong>${esc(B.B12.sporsmal)}</strong> ${esc(B.B12.svar)}</p>
-          ${sources()}
-          ${erase(i.contactHref)}
+          ${sources(B)}
+          ${erase(B, i.contactHref)}
         </div>
       </div>
       <article class="p2-kort" id="p2-kort" aria-labelledby="p2-leder" hidden>
         <h2 id="p2-leder" tabindex="-1"></h2>
-        <div class="p2-svar" id="p2-svar" role="region" aria-labelledby="p2-leder" tabindex="0"></div>
+        <div class="p2-svar" id="p2-svar"${lang === "en" ? ' lang="nb"' : ""} role="region" aria-labelledby="p2-leder" tabindex="0"></div>
         <p class="p2-tall" id="p2-tall"></p>
         <p id="p2-mangler"></p>
-        <p class="p2-eid" data-eid="1">${esc(I_DRIFT.verifisertAvEier)}</p>
+        <p class="p2-eid" data-eid="1">${esc(I.verifisertAvEier)}</p>
         <p class="p2-valgene">
           <a class="v3-knapp" id="p2-ta-over" data-eid="0" href="${SELGER}">${esc(SJEKK.takeOver)}</a>
           <a class="v3-knapp" data-eid="1" href="${SELGER_LOGIN_HREF}">${esc(top.loginButton)}</a>
@@ -94,20 +102,20 @@ export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
         </p>
         <p class="p2-gratis" data-eid="0">${esc(SJEKK.free)}</p>
         <div class="p2-smatt" data-eid="0">
-          ${sources()}
-          ${erase(i.contactHref)}
+          ${sources(B)}
+          ${erase(B, i.contactHref)}
         </div>
       </article>
-      <button type="button" class="v3-stans" id="p2-stans" hidden><i aria-hidden="true"></i><span>${esc(KJOPER_TEKST.K23)}</span></button>
+      <button type="button" class="v3-stans" id="p2-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
     </section>`;
 
   const example = c ? `
           <p class="p2-sporsmal">${esc(fill(B.B2, { vare: c.goods, sted: c.place }))}</p>
           <div class="p2-treff">
-            <p>${esc(KJOPER_TEKST.K9)}</p>
-            ${c.hits.map((h) => `<a href="${esc(h.path)}"><b translate="no">${esc(h.name)}</b><span>${esc([h.products.join(", "), h.place].filter(Boolean).join(" · "))}</span></a>`).join("\n            ")}
+            <p>${esc(K.K9)}</p>
+            ${c.hits.map((h) => `<a href="${esc(h.path)}"><b translate="no">${esc(h.name)}</b><span>${hitGoods(h)}</span></a>`).join("\n            ")}
           </div>
-          <p class="p2-merknad">${esc(fill(KJOPER_TEKST.K10, { dato: c.date }))}</p>` : "";
+          <p class="p2-merknad">${esc(fill(K.K10, { dato: c.date }))}</p>` : "";
   const { B3, B4 } = B;
   const cards = `<section class="p2-tre" id="p2-tre" data-p2="synlig-riktig-solgt">
       <ul>
@@ -123,7 +131,7 @@ export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
             <p><b>${esc(B3.hva)}</b></p>
             <p><s>${esc(B3.fra)}</s> <span class="p2-usynlig">${esc(B3.rettet)}</span></p>
             <p class="p2-ny">${esc(B3.til)}</p>
-            <p class="p2-eid">${esc(I_DRIFT.verifisertAvEier)}</p>
+            <p class="p2-eid">${esc(I.verifisertAvEier)}</p>
           </div>
         </li>
         <li>
@@ -153,11 +161,11 @@ export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
       ${check}
       ${cards}
     </div>
-    ${filmSection("produsenter")}
+    ${lang === "no" ? filmSection("produsenter") : ""}
     <section class="p2-pris" data-p2="pris">
       <div>
-        <h2>${esc(I_DRIFT.nullKroner)}</h2>
-        <p>${esc(rfbPriceAnswer("no"))}</p>
+        <h2>${esc(I.nullKroner)}</h2>
+        <p>${esc(rfbPriceAnswer(lang))}</p>
       </div>
     </section>
     <script type="application/json" id="p2-tekst">${serializeJsonForScript(forScript)}</script>
@@ -165,7 +173,8 @@ export function renderForProdusenterV2Top(i: ForProdusenterV2Input): string {
 }
 
 /** «Slik tar du over profilen»: stands in «Oversikt» instead of the old three steps and their buttons. */
-export function forProdusenterV2Steps(): string {
+export function forProdusenterV2Steps(lang: SideLang = "no"): string {
+  const { B } = tekster(lang);
   return `
       <h3>${esc(B.B7)}</h3>
       <ol class="p2-steg">${B.steg.map((s) => `
@@ -174,8 +183,8 @@ export function forProdusenterV2Steps(): string {
 }
 
 /** The last line of the page: what the pictures are, and whose heights they are drawn from. */
-export const forProdusenterV2Credit = (): string => `
-    <p class="p2-bildene">${esc(KJOPER_TEKST.K19)} ${esc(KJOPER_TEKST.K25)}.</p>`;
+export const forProdusenterV2Credit = (lang: SideLang = "no"): string => `
+    <p class="p2-bildene">${esc(tekster(lang).K.K19)} ${esc(tekster(lang).K.K25)}.</p>`;
 
 /** Added after the page's own styles, while the new top is on. */
 export const forProdusenterV2Css = (): string => nyeForsiderCss() + P2_CSS + filmCss();

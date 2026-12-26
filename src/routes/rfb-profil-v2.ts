@@ -1,8 +1,8 @@
 /**
  * A producer's profile in the look of Rett fra Bonden's new pages (A2A
- * dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, S3), Norwegian
- * «/produsent/<navn>» only, behind RFB_PROFIL_V2_ENABLED
- * (services/rfb-nye-forsider-flags.ts).
+ * dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, S3), behind
+ * RFB_PROFIL_V2_ENABLED (services/rfb-nye-forsider-flags.ts), in English
+ * behind RFB_ENGELSK_V2_ENABLED too.
  *
  * Top to bottom: the name, what they sell and the ways to reach them, over the
  * land around the farm; on paper what the profile says, with the contact
@@ -22,8 +22,7 @@ import { isSeasonalEntry, WEEKDAY_NAMES, type OpeningHoursEntry } from "../utils
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
 import { kartkortButton, kartkortForScript, kartlagCss, searchSentences } from "./rfb-kartkort";
 import { esc, fill, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
-import { KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
-import { PROFIL_TEKST as P } from "./rfb-undersider-tekster";
+import { adresse, tekster, type SideLang } from "./rfb-engelske-tekster";
 
 /** A button at the top. `track`: what the page's own click counter calls it; `out`: opens in a new tab. */
 export interface ProfileAction { href: string; text: string; detail?: string; track?: "phone" | "email"; out?: boolean; /** Not for crawlers to follow. */ nofollow?: boolean; id?: string }
@@ -31,6 +30,8 @@ export interface ProfileAction { href: string; text: string; detail?: string; tr
 export interface ProfilePart { heading: string; html: string; kind?: string }
 
 export interface RfbProfilV2Input {
+  /** The page's language; Norwegian when it is left out. */
+  lang?: SideLang;
   id: string;
   name: string;
   city: string;
@@ -38,7 +39,10 @@ export interface RfbProfilV2Input {
   crumbs: Array<{ name: string; href: string }>;
   addressLine: string;
   answer: string | null;
-  description: { primary: string; secondary: string | null } | null;
+  /** `primaryNb`, `secondaryNb`: written in Norwegian, on a page that is not. */
+  description: { primary: string; secondary: string | null; primaryNb?: boolean; secondaryNb?: boolean } | null;
+  /** What the page says about a text that is not in its own language, and more about it. */
+  originalNote?: { text: string; more: string } | null;
   /** Finished badges: the owner's and the register's, and the kinds of goods with the search for them. */
   badges: string[];
   kinds: Array<{ label: string; href: string }>;
@@ -96,9 +100,9 @@ export function splitLede(text: string): [string, string] {
 }
 
 /** The week side by side, when every line is plain opening hours on weekdays; else the lines as they are written. */
-function hours(h: NonNullable<RfbProfilV2Input["hours"]>): string {
+function hours(h: NonNullable<RfbProfilV2Input["hours"]>, lang: SideLang): string {
   const plainWeek = h.list.length > 0 && h.list.every((e) => e.days.length && e.open !== undefined && e.close !== undefined && !e.note && !isSeasonalEntry(e));
-  const inner = plainWeek ? `<dl class="pf2-uke">${WEEKDAY_NAMES.no.map((day, d) => {
+  const inner = plainWeek ? `<dl class="pf2-uke">${WEEKDAY_NAMES[lang].map((day, d) => {
     const open = h.list.filter((e) => (e.days as readonly number[]).includes(d));
     const today = d === h.today;
     const name = `<dt>${esc(day)}${today ? ` <small>${esc(h.todayText)}</small>` : ""}</dt>`;
@@ -117,20 +121,23 @@ function action(a: ProfileAction, first: boolean): string {
 const away = (n: MapNeighbour): string => [n.point.place ?? "", n.km === null ? "" : n.km < 1 ? "< 1 km" : `${n.km} km`].filter(Boolean).join(" · ");
 
 export function renderRfbProfilV2(i: RfbProfilV2Input): string {
+  const lang = i.lang ?? "no";
+  const { K, P } = tekster(lang);
   const script = kart3dEntryUrl("profil");
   const { point, near } = i.map ?? { point: null, near: [] };
   const forScript = {
     id: point?.id ?? null,
     naboer: near.map((n) => n.point.id),
-    tekst: { stans: K.K23, start: K.K24, svar: searchSentences() },
-    adresser: { punkter: RFB_KART_POINTS_PATH, sok: RFB_KART_SEARCH_PATH, bakke: i.groundUrl, kart: script !== null },
-    ...kartkortForScript(i.searchButton, i.allKinds),
+    tekst: { stans: K.K23, start: K.K24, svar: searchSentences(lang) },
+    adresser: { punkter: adresse(RFB_KART_POINTS_PATH, lang), sok: adresse(RFB_KART_SEARCH_PATH, lang), bakke: i.groundUrl, kart: script !== null },
+    ...kartkortForScript(i.searchButton, i.allKinds, lang),
   };
   const buttons = i.actions.map((a, n) => action(a, n === 0 && !i.orderButtonHtml)).join(" ");
   const lede = i.description ? splitLede(i.description.primary) : null;
+  const nb = (it: boolean | undefined): string => (it ? ' lang="nb"' : "");
   const badges = i.badges.map((b) => plain(b));
   const about = lede || i.kinds.length || badges.length ? `<section class="pf2-om">
-          ${lede ? `${lede[0] ? `<p class="pf2-stor">${esc(lede[0])}</p>` : ""}${lede[1] ? `<p>${esc(lede[1])}</p>` : ""}${i.description?.secondary ? `<p>${esc(i.description.secondary)}</p>` : ""}` : ""}
+          ${lede ? `${lede[0] ? `<p class="pf2-stor"${nb(i.description?.primaryNb)}>${esc(lede[0])}</p>` : ""}${lede[1] ? `<p${nb(i.description?.primaryNb)}>${esc(lede[1])}</p>` : ""}${i.description?.secondary ? `<p${nb(i.description.secondaryNb)}>${esc(i.description.secondary)}</p>` : ""}${i.originalNote ? `<p class="pf2-kilde" title="${esc(i.originalNote.more)}">${esc(i.originalNote.text)}</p>` : ""}` : ""}
           ${i.kinds.length || badges.length ? `<ul class="pf2-merker">${i.kinds.map((k) => `<li><a href="${esc(k.href)}">${esc(k.label)}</a></li>`).join("")}${badges.map((b) => `<li>${b}</li>`).join("")}</ul>` : ""}
           ${i.debioApprovalHtml}
         </section>` : "";
@@ -144,7 +151,7 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
         <div class="pf2-knapper">${plain(i.orderButtonHtml)}${buttons}</div>${i.veienHtml ?? ""}
       </div>
       ${point ? `<p class="pf2-note">${esc(point.exact ? P.omtrent : P.omraade)}</p>` : ""}
-      ${kartkortButton()}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
+      ${kartkortButton(lang)}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
     </section>`;
 
   const activity = i.activity ? `<section class="pf2-aktivitet${i.activity.alone ? " pf2-venter" : ""}"><h2>${esc(i.activity.heading)}</h2>${plain(i.activity.html)}${i.activity.tilesHtml ? `<div class="pf-stats">${i.activity.tilesHtml}</div>` : ""}</section>` : "";
@@ -153,7 +160,7 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
         <div class="pf2-hoved">
           ${about}
           ${i.products ? `<section class="pf2-varer"><h2>${esc(P.produkter)}</h2>${i.products.dateLineHtml}<div class="prod-grid${i.products.count > 5 ? " pf2-to" : ""}">${plain(i.products.html)}</div></section>` : ""}
-          ${i.hours ? hours(i.hours) : ""}
+          ${i.hours ? hours(i.hours, lang) : ""}
           ${i.parts.map(part).join("\n          ")}
           ${activity}
         </div>

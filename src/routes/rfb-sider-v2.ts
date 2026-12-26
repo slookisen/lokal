@@ -1,7 +1,8 @@
 /**
  * The rest of Rett fra Bonden's pages in the look of the new ones (A2A
- * dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, S5), Norwegian
- * only, behind RFB_SIDER_V2_ENABLED (services/rfb-nye-forsider-flags.ts).
+ * dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, S5), behind
+ * RFB_SIDER_V2_ENABLED (services/rfb-nye-forsider-flags.ts), in English behind
+ * RFB_ENGELSK_V2_ENABLED too.
  *
  * Here: the pages one reads, the two forms, and the pages for what is not
  * there. routes/seo.ts writes them as before. shell() sends the finished text
@@ -16,8 +17,7 @@ import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
 import { kartkortButton, kartkortForScript, kartlagCss, searchSentences } from "./rfb-kartkort";
 import { listSearchForm, renderRfbListeV2, rfbListerV2Css, type ListRow } from "./rfb-lister-v2";
 import { esc, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
-import { KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
-import { KART_TEKST, PROFIL_TEKST, SIDE_TEKST as S } from "./rfb-undersider-tekster";
+import { adresse, tekster, type SideLang } from "./rfb-engelske-tekster";
 
 /** What each page looks out over: a view in src/kart3d/side-verden.js. */
 const VIEWS: Record<string, string> = {
@@ -30,6 +30,8 @@ const VIEWS: Record<string, string> = {
 const FORMS = new Set(["/kontakt", "/tips-oss", "/lag-profilen"]);
 
 export interface SideV2Words {
+  /** The page's language; Norwegian when it is left out. */
+  lang?: SideLang;
   home: string;
   searchButton: string;
   searchAria: string;
@@ -90,9 +92,9 @@ export function contents(html: string): { html: string; list: Array<{ id: string
 /** The words and addresses for src/kart3d/side.js. `about`: what this page shows on the map. `w`: for the cards of the producers; without them the map is only looked at. */
 export const sideScriptData = (about: Record<string, unknown>, script: string | null, w?: SideV2Words): Record<string, unknown> => ({
   ...about,
-  tekst: { stans: K.K23, start: K.K24, ...(w ? { svar: searchSentences() } : {}) },
-  adresser: { punkter: RFB_KART_POINTS_PATH, sok: RFB_KART_SEARCH_PATH, bakke: groundUrl(), kart: script !== null },
-  ...(w ? kartkortForScript(w.searchButton, w.allKinds) : {}),
+  tekst: { stans: tekster(w?.lang).K.K23, start: tekster(w?.lang).K.K24, ...(w ? { svar: searchSentences(w.lang) } : {}) },
+  adresser: { punkter: adresse(RFB_KART_POINTS_PATH, w?.lang), sok: adresse(RFB_KART_SEARCH_PATH, w?.lang), bakke: groundUrl(), kart: script !== null },
+  ...(w ? kartkortForScript(w.searchButton, w.allKinds, w.lang) : {}),
 });
 
 /** The frame every one of these pages shares: the land behind, the words on it, and what comes after. */
@@ -108,7 +110,7 @@ function frame(f: { kind: string; view: string; topHtml: string; afterHtml: stri
       </div>
       <section class="sd2-topp" id="sd2-topp" data-kart>
         ${f.topHtml}
-        <div class="sd2-knapper">${kartkortButton()}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button></div>
+        <div class="sd2-knapper">${kartkortButton(f.words.lang)}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(tekster(f.words.lang).K.K23)}</span></button></div>
       </section>
       ${f.afterHtml}
     </div>
@@ -116,9 +118,9 @@ function frame(f: { kind: string; view: string; topHtml: string; afterHtml: stri
   </main>`;
 }
 
-const path = (home: string, here: string): string => `<div class="sd2-sti"><a href="/">${esc(home)}</a><i aria-hidden="true">/</i><span>${here}</span></div>`;
+const path = (w: SideV2Words, here: string): string => `<div class="sd2-sti"><a href="${adresse("/", w.lang)}">${esc(w.home)}</a><i aria-hidden="true">/</i><span>${here}</span></div>`;
 /** Who made the land in the picture. */
-export const sideSource = (): string => `<p class="sd2-kilde">${esc(K.K25)}.${groundUrl() ? ` ${esc(PROFIL_TEKST.bakken)}.` : ""}</p>`;
+export const sideSource = (lang?: SideLang): string => `<p class="sd2-kilde">${esc(tekster(lang).K.K25)}.${groundUrl() ? ` ${esc(tekster(lang).P.bakken)}.` : ""}</p>`;
 
 /** What a page is, when its address does not say it: one with a form, or one for what is not there. */
 export type SideV2 =
@@ -139,17 +141,17 @@ export function rfbSideV2(at: string | undefined, written: string, w: SideV2Word
   if (side || FORMS.has(at!)) {
     return frame({
       kind: "skjema", view, words: w,
-      topHtml: `<div class="sd2-ord">${path(w.home, text(p.heading))}${heading}${lede}</div>
+      topHtml: `<div class="sd2-ord">${path(w, text(p.heading))}${heading}${lede}</div>
         <div class="sd2-kort">${p.rest}</div>`,
-      afterHtml: `<div class="sd2-fot">${sideSource()}</div>`,
+      afterHtml: `<div class="sd2-fot">${sideSource(w.lang)}</div>`,
     });
   }
   const { html, list } = contents(p.rest);
-  const beside = list.length > 2 ? `<nav class="sd2-innhold" aria-labelledby="sd2-innhold"><p id="sd2-innhold">${esc(S.innhold)}</p><ol>${list.map((h) => `<li><a href="#${h.id}">${h.text}</a></li>`).join("")}</ol></nav>` : "";
+  const beside = list.length > 2 ? `<nav class="sd2-innhold" aria-labelledby="sd2-innhold"><p id="sd2-innhold">${esc(tekster(w.lang).S.innhold)}</p><ol>${list.map((h) => `<li><a href="#${h.id}">${h.text}</a></li>`).join("")}</ol></nav>` : "";
   return frame({
     kind: "lese", view, words: w,
-    topHtml: `${path(w.home, text(p.heading))}<div class="sd2-ord">${heading}${lede}</div>`,
-    afterHtml: `<div class="sd2-papir"><div class="sd2-spalter${beside ? "" : " sd2-uten"}">${beside}<div class="sd2-brod">${html}${sideSource()}</div></div></div>`,
+    topHtml: `${path(w, text(p.heading))}<div class="sd2-ord">${heading}${lede}</div>`,
+    afterHtml: `<div class="sd2-papir"><div class="sd2-spalter${beside ? "" : " sd2-uten"}">${beside}<div class="sd2-brod">${html}${sideSource(w.lang)}</div></div></div>`,
   });
 }
 
@@ -160,13 +162,13 @@ function missing(p: Parts, w: SideV2Words, side: Extract<SideV2, { kind: "tomt" 
   const perhaps = side.perhaps ?? [];
   return frame({
     kind: "tomt", view: "tomt", words: w,
-    topHtml: `<div class="sd2-ord"><h1>${side.own ? p.heading : esc(S.tomt)}</h1>
+    topHtml: `<div class="sd2-ord"><h1>${side.own ? p.heading : esc(tekster(w.lang).S.tomt)}</h1>
           <div class="sd2-ingress">${side.own ? "" : `<p><b>${p.heading}.</b></p>`}${p.lede}${more.map((said) => `<p>${said}</p>`).join("")}</div>
-          ${listSearchForm({ action: "/sok", q: "", aria: w.searchAria, placeholder: KART_TEKST.sokIKart, button: w.searchButton, near: null })}
+          ${listSearchForm({ action: adresse("/sok", w.lang), q: "", aria: w.searchAria, placeholder: tekster(w.lang).KART.sokIKart, button: w.searchButton, near: null })}
           <div class="sd2-videre">${(ways.match(/<a\b[\s\S]*?<\/a>/g) ?? []).join(" ")}</div>${perhaps.length ? `
           ${(/<h2[\s\S]*?<\/p>/.exec(others) ?? [""])[0]}
           <ul class="sd2-lys" id="sd2-lys">${perhaps.map((s) => `<li data-id="${esc(s.id)}"><a href="${esc(s.href)}"><b translate="no">${esc(s.name)}</b> <span translate="no">${esc(s.place)}</span></a></li>`).join("")}</ul>` : ""}</div>`,
-    afterHtml: `<div class="sd2-fot">${sideSource()}</div>`,
+    afterHtml: `<div class="sd2-fot">${sideSource(w.lang)}</div>`,
   });
 }
 
@@ -265,7 +267,8 @@ const SIDE_CSS = `
 // ─── «Langs ruten» and the market networks: the lists' frame, with the map beside ───
 
 const WORDS_OF_THE_WAY = {
-  from: "Fra", to: "Til", fromHint: "f.eks. Oslo", toHint: "f.eks. Trondheim", detour: "Maks omvei:", drink: "Bare drikke", go: "Finn stopp",
+  no: { from: "Fra", to: "Til", fromHint: "f.eks. Oslo", toHint: "f.eks. Trondheim", detour: "Maks omvei:", drink: "Bare drikke", go: "Finn stopp" },
+  en: { from: "From", to: "To", fromHint: "e.g. Oslo", toHint: "e.g. Trondheim", detour: "Max detour:", drink: "Drink only", go: "Find stops" },
 } as const;
 
 /** The places that are only known by name, each opened when it is asked for. They can be a hundred. */
@@ -289,10 +292,10 @@ export interface ReiseV2Input {
 /** The way from one place to another: the form on the picture, the stops on paper in the order one passes them, and a line of light through them. */
 export function renderReiseV2(i: ReiseV2Input): string {
   const { form: f } = i;
-  const T = WORDS_OF_THE_WAY;
+  const T = WORDS_OF_THE_WAY[i.words.lang ?? "no"];
   return renderRfbListeV2({
-    crumbs: [{ name: i.words.home, href: "/" }], here: i.heading, headingHtml: esc(i.heading), lines: i.lede ? [esc(i.lede)] : [],
-    searchHtml: `<form class="rv2" id="rv2" method="GET" action="/reise">
+    lang: i.words.lang, crumbs: [{ name: i.words.home, href: adresse("/", i.words.lang) }], here: i.heading, headingHtml: esc(i.heading), lines: i.lede ? [esc(i.lede)] : [],
+    searchHtml: `<form class="rv2" id="rv2" method="GET" action="${adresse("/reise", i.words.lang)}">
                 <label>${T.from}<input type="text" name="from" value="${esc(f.from)}" placeholder="${T.fromHint}" autocomplete="off" enterkeyhint="next" required></label>
                 <label>${T.to}<input type="text" name="to" value="${esc(f.to)}" placeholder="${T.toHint}" autocomplete="off" enterkeyhint="search" required></label>
                 <label class="rv2-hele"><span>${T.detour} <output id="rv2-omvei">${f.detourKm}</output> km</span><input type="range" name="detour" min="5" max="60" step="5" value="${f.detourKm}"></label>
@@ -333,6 +336,8 @@ export interface NettverkV2Input {
   kind?: string;
   heading: string;
   lede: string;
+  /** `lede` is in Norwegian on a page that is not. */
+  ledeNb?: boolean;
   /** Finished parts of the page as it is written today: before the list, the list's own heading, and after it. */
   beforeHtml?: string;
   listHeading?: string;
@@ -344,8 +349,8 @@ export interface NettverkV2Input {
 /** A market network, or all of them: who is in it on paper, and the country beside. */
 export function renderNettverkV2(i: NettverkV2Input): string {
   return renderRfbListeV2({
-    crumbs: [{ name: i.words.home, href: "/" }, ...(i.parent ? [i.parent] : [])], here: i.heading, headingHtml: `${i.kind ? `<small class="nv2-slag">${esc(i.kind)}</small>` : ""}${esc(i.heading)}`,
-    lines: [esc(i.lede)], rows: i.rows ?? [], emptyHtml: i.emptyHtml, afterHtml: i.afterHtml && unstyled(plain(i.afterHtml)),
+    lang: i.words.lang, crumbs: [{ name: i.words.home, href: adresse("/", i.words.lang) }, ...(i.parent ? [i.parent] : [])], here: i.heading, headingHtml: `${i.kind ? `<small class="nv2-slag">${esc(i.kind)}</small>` : ""}${esc(i.heading)}`,
+    lines: [i.ledeNb ? `<span lang="nb">${esc(i.lede)}</span>` : esc(i.lede)], rows: i.rows ?? [], emptyHtml: i.emptyHtml, afterHtml: i.afterHtml && unstyled(plain(i.afterHtml)),
     beforeHtml: [i.beforeHtml && unstyled(plain(i.beforeHtml)), i.listHeading && `<h2>${esc(i.listHeading)}</h2>`].filter(Boolean).join("\n        "),
     allKinds: i.words.allKinds, searchButton: i.words.searchButton,
   });

@@ -14,13 +14,12 @@ import { isRfbKartkortEnabled } from "../services/rfb-nye-forsider-flags";
 import { groundUrl } from "../services/rfb-terreng";
 import { esc } from "./rfb-nye-forsider-grunn";
 import { noProductMatchText, outsideNorwayText } from "../services/rfb-search-reading";
-import { I_DRIFT, KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
-import { KART_TEKST, PROFIL_TEKST } from "./rfb-undersider-tekster";
+import { adresse, tekster, type SideLang } from "./rfb-engelske-tekster";
 import { RFB_KART_CARD_PATH } from "./rfb-kart";
 
 /** The way to the whole map; the script shows it once the map is there. */
-export function kartkortButton(): string {
-  return isRfbKartkortEnabled() ? `<button type="button" class="kl-knapp" id="v3-utforsk" hidden>${esc(KART_TEKST.utforsk)}</button>
+export function kartkortButton(lang: SideLang = "no"): string {
+  return isRfbKartkortEnabled() ? `<button type="button" class="kl-knapp" id="v3-utforsk" hidden>${esc(tekster(lang).KART.utforsk)}</button>
       ` : "";
 }
 
@@ -28,26 +27,28 @@ export function kartkortButton(): string {
  * For the page's data to its script; empty while the switch is off. `searchButton`: the text on the page's own search
  * button. `kinds`: the kinds of goods, key and name, as the page writes them.
  */
-export function kartkortForScript(searchButton: string, kinds: Array<{ key: string; label: string }>): { kortet?: unknown } {
+export function kartkortForScript(searchButton: string, kinds: Array<{ key: string; label: string }>, lang: SideLang = "no"): { kortet?: unknown } {
   if (!isRfbKartkortEnabled()) return {};
+  const { KART, I } = tekster(lang);
   return {
     kortet: {
-      adresse: RFB_KART_CARD_PATH,
+      adresse: adresse(RFB_KART_CARD_PATH, lang),
       bakke: groundUrl() ?? undefined, // the map goes closer to a farm where there is ground for it
-      tekst: { ...KART_TEKST, verifisert: I_DRIFT.verifisertAvEier, sok: searchButton, kategorier: Object.fromEntries(kinds.map((k) => [k.key, k.label])) },
+      tekst: { ...KART, verifisert: I.verifisertAvEier, sok: searchButton, kategorier: Object.fromEntries(kinds.map((k) => [k.key, k.label])) },
     },
   };
 }
 
 /** Who made the ground close to the farms, after the credit for the country's; empty while the page does not show it. */
-export const groundCredit = (): string => (isRfbKartkortEnabled() && groundUrl() ? ` ${esc(PROFIL_TEKST.bakken)}.` : "");
+export const groundCredit = (lang: SideLang = "no"): string => (isRfbKartkortEnabled() && groundUrl() ? ` ${esc(tekster(lang).P.bakken)}.` : "");
 
 /** The sentence over the hits of a search on the map (src/kart3d/ord.js), as on the front page. */
-export function searchSentences(): Record<string, string> {
+export function searchSentences(lang: SideLang = "no"): Record<string, string> {
+  const { K, I } = tekster(lang);
   return {
     K3: K.K3, K3_uten_vare: K.K3_uten_vare, K3_uten_sted: K.K3_uten_sted, K21: K.K21, deg: K.deg,
-    utenforNorge: outsideNorwayText("{sted}", "no"), ingenVare: noProductMatchText(["{ord}"], "no"),
-    trengerPosisjon: I_DRIFT.trengerPosisjon, ingenResultater: I_DRIFT.ingenResultater,
+    utenforNorge: outsideNorwayText("{sted}", lang), ingenVare: noProductMatchText(["{ord}"], lang),
+    trengerPosisjon: I.trengerPosisjon, ingenResultater: I.ingenResultater,
   };
 }
 

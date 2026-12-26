@@ -31,8 +31,8 @@ export const RFB_PREVIEW_END_PATH = `${RFB_PREVIEW_PATH}/avslutt`;
 const KEY = /^[A-Za-z0-9_-]{32,}$/;
 const DAYS = 14;
 
-/** The new pages, and what the map on them fetches. A place's page may have any name of one part; the site's other pages of one part are only marked as previewed. */
-export const NYE_FORSIDER_DEKKET = /^\/(?:for-produsenter|produsent\/[^/]+(?:\/(?:epost|kontakt))?|kategori\/[^/]+|mat\/[^/]+\/[^/]+|samtale\/[^/]+|(?!(?:en|sv)\/?$)[^/.]+|api\/kart\/rfb(?:\/sok|\/kort\/[^/]+)?|kart3d\/(?:bakke\/[^/]+\/)?[^/]+)?$/;
+/** The new pages, in Norwegian and in English («/en/…»: this runs before the language is read), and what the map on them fetches. A place's page may have any name of one part; the site's other pages of one part are only marked as previewed. */
+export const NYE_FORSIDER_DEKKET = /^(?=\/)(?:\/en(?=\/|$))?\/?(?:for-produsenter|produsent\/[^/]+(?:\/(?:epost|kontakt))?|kategori\/[^/]+|mat\/[^/]+\/[^/]+|samtale\/[^/]+|(?!(?:en|sv)\/?$)[^/.]+|api\/kart\/rfb(?:\/sok|\/kort\/[^/]+)?|kart3d\/(?:bakke\/[^/]+\/)?[^/]+)?$/;
 
 /** The only writes that are previewed: what «Veien dit» on a profile asks, and its count (routes/veien-dit-api.ts). */
 export const RFB_PREVIEW_POSTS = ["/api/marketplace/veien-dit", "/api/marketplace/veien-dit/tall"];
