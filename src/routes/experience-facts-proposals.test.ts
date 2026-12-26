@@ -13,6 +13,10 @@
  *      own fetch), the write-pause 423, a real fill-only write with
  *      provenance, and ZERO calls to api.anthropic.com throughout.
  *
+ *   D. `meeting_point` (dev-request 2026-12-26-opplevagent-gaa-ut-andre-
+ *      opplevelser, U5): refused while its switch is off; on, only a whole
+ *      address in the row's own kommune that the page gives to guests.
+ *
  * Conventions as in gardssalg-visit-proposals-job.test.ts (in-memory DBs,
  * router.handle(), globalThis.fetch stubbed and restored in finally).
  */
@@ -35,6 +39,8 @@ export function runExperienceFactsProposalsTests(opts: { log?: boolean } = {}): 
     const prevAdminKey = process.env.ADMIN_KEY;
     const prevAnthropicKey = process.env.ANTHROPIC_API_KEY;
     const prevFetch = globalThis.fetch;
+    const prevMeetingPoint = process.env.EXPERIENCE_FACTS_MEETING_POINT_ENABLED;
+    delete process.env.EXPERIENCE_FACTS_MEETING_POINT_ENABLED;
     process.env.EXPERIENCES_DB_PATH = ":memory:";
     process.env.ADMIN_KEY = process.env.ADMIN_KEY || "experience-facts-proposals-test-key";
     process.env.ANTHROPIC_API_KEY = "test-anthropic-key-experience-facts";
@@ -314,7 +320,7 @@ export function runExperienceFactsProposalsTests(opts: { log?: boolean } = {}): 
       }
 
       // ═══════════════ C. registry shape ════════════════════════════════
-      assertEq(Object.keys(route.FACT_VALIDATORS).sort(), ["age_suitability", "group_max", "group_min", "languages", "min_age", "title_no"], "c1: exactly the six allowed fields");
+      assertEq(Object.keys(route.FACT_VALIDATORS).sort(), ["age_suitability", "group_max", "group_min", "languages", "meeting_point", "min_age", "title_no"], "c1: exactly the six fields, and meeting_point behind its own switch (part D)");
       assertEq(route.EXPERIENCE_FACTS_TITLE_NO_MIN_SIMILARITY, 0.6, "c2: title_no similarity threshold is a named constant");
       // c3/c4: languages — only "no" for Norwegian, and whole-word language names.
       {
@@ -330,7 +336,91 @@ export function runExperienceFactsProposalsTests(opts: { log?: boolean } = {}): 
         assertEq(lang.validate(["no", "en"], ctxOf("Guidede turer på norske og engelske.")), { ok: true, stored: JSON.stringify(["no", "en"]) }, "c4-4: inflected -e form still counts");
         assertEq(lang.validate(["de"], ctxOf("Vi snakker tysk.")), { ok: true, stored: JSON.stringify(["de"]) }, "c4-5: word before punctuation counts");
       }
+
+      // ═══════════════ D. meeting_point (U5) ════════════════════════════
+      {
+        const F = "EXPERIENCE_FACTS_MEETING_POINT_ENABLED";
+        const Q = "/admin/experience-facts-candidates?limit=25";
+        const SITE = `<html><body><h1>Turen</h1><p>${"Lang tekst om turen. ".repeat(400)}</p>
+          <footer><p>Oppmøte: Sjøgata 21, 8006 Bodø</p><p>Kontoradresse: Havnegata 7, 8006 Bodø</p>
+          <p>Sjøgata 21, 8006 Bodø</p><p>Besøk oss i Karl Johans gate 1, 0154 Oslo</p></footer></body></html>`;
+        const stubbed = globalThis.fetch;
+        globalThis.fetch = (async (url: string | URL | Request) => {
+          if (String(url).startsWith("https://tur.example.no")) {
+            return { ok: true, status: 200, text: async () => SITE, arrayBuffer: async () => new TextEncoder().encode(SITE).buffer, headers: { get: () => null } } as unknown as Response;
+          }
+          return stubbed(url as string);
+        }) as typeof fetch;
+        provider("tur", { producer_type: null, hjemmeside: "https://tur.example.no" });
+        const tur = (id: string, over: Record<string, unknown> = {}, kommune: string | null = "Bodø", precision = "kommune") => {
+          exp(id, { provider_id: "tur", category: "natur_friluft", ...over });
+          expDb.prepare("UPDATE experiences SET kommune = ?, geo_precision = ? WHERE id = ?").run(kommune, precision, id);
+        };
+        tur("t-ok"); tur("t-office"); tur("t-bare"); tur("t-oslo"); tur("t-unpub", { verification_status: "needs_review" });
+        tur("t-manual", { content_source: "manual" }); tur("t-known", {}, "Bodø", "address"); tur("t-nokommune", {}, null);
+        const place = (id: string) => expDb.prepare("SELECT meeting_point, content_field_evidence FROM experiences WHERE id = ?").get(id) as any;
+        const at = (id: string, value: unknown, excerpt: unknown) => ({ id, field: "meeting_point", value, excerpt, source_url: "https://tur.example.no/" });
+        const good = at("t-ok", "Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø");
+
+        // Off: as before.
+        const off = await write([good], false);
+        assertEq([reasonOf(off, "t-ok", "meeting_point"), place("t-ok").meeting_point], ["rejected:field_not_allowed", null], "d1: off, the field does not exist");
+        const offList = await call("GET", Q);
+        assertTrue(offList.body.rules.fields.length === 6 && !offList.body.rules.fields.includes("meeting_point"), "d2: off, the candidates name the six fields");
+        const offOnly = await call("GET", `${Q}&field=meeting_point`);
+        assertEq((offOnly.body.items ?? []).map((x: any) => x.id), (offList.body.items ?? []).map((x: any) => x.id), "d3: off, ?field= changes nothing");
+
+        process.env[F] = "1";
+        const list = await call("GET", `${Q}&field=meeting_point`);
+        const tours = (list.body.items ?? []).filter((x: any) => x.id.startsWith("t-"));
+        assertEq(tours.map((x: any) => x.id), ["t-bare", "t-nokommune", "t-office", "t-ok", "t-oslo"], "d4: on, every published unlocked row without an exact position, also outside the 2026-09-18 scope");
+        const one = tours.find((x: any) => x.id === "t-ok");
+        assertEq([one?.empty_fields, one?.kommune, one?.page_text], [["meeting_point"], "Bodø", undefined], "d5: one field, the kommune, and no page text");
+        assertTrue(Array.isArray(one?.address_hints) && one.address_hints.length === 3 && one.address_hints[0].includes("Oppmøte: Sjøgata 21, 8006 Bodø"), `d6: the addresses in the footer with the words around them, each once (${JSON.stringify(one?.address_hints)})`);
+        const usual = await call("GET", Q);
+        assertTrue(!(usual.body.items ?? []).some((x: any) => x.id.startsWith("t-")) && (usual.body.items ?? []).every((x: any) => x.address_hints === undefined), "d7: on, the usual list keeps its scope and its page text");
+        assertEq(place("t-ok").meeting_point, null, "d8: the list writes nothing");
+
+        const r = await write([
+          good,
+          at("t-office", "Havnegata 7, 8006 Bodø", "Kontoradresse: Havnegata 7, 8006 Bodø"),
+          at("t-bare", "Sjøgata 21, 8006 Bodø", "Sjøgata 21, 8006 Bodø"),
+          at("t-oslo", "Karl Johans gate 1, 0154 Oslo", "Besøk oss i Karl Johans gate 1, 0154 Oslo"),
+          at("t-unpub", "Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø"),
+          at("t-manual", "Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø"),
+          at("t-nokommune", "Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø"),
+          { ...at("t-ok", 12, "Oppmøte: Sjøgata 21, 8006 Bodø"), field: "min_age" },
+        ], false);
+        assertEq(["t-ok", "t-office", "t-bare", "t-oslo", "t-unpub", "t-manual", "t-nokommune"].map((id) => reasonOf(r, id, "meeting_point")),
+          ["written", "rejected:address_not_for_guests", "rejected:no_word_that_guests_go_there", "rejected:other_kommune", "rejected:not_published", "rejected:owner_locked", "rejected:other_kommune"],
+          "d9: only the address guests are given, in the row's own kommune");
+        assertEq(reasonOf(r, "t-ok", "min_age"), "rejected:out_of_scope", "d10: the other facts keep the scope rule");
+        assertEq([place("t-ok").meeting_point, JSON.parse(place("t-ok").content_field_evidence).meeting_point], ["Sjøgata 21, 8006 Bodø", "https://tur.example.no/"], "d11: written with its source");
+        assertEq(["t-office", "t-bare", "t-oslo"].map((id) => place(id).meeting_point), [null, null, null], "d12: the refused ones stay empty");
+        const twice = await write([at("t-ok", "Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø")], false);
+        assertEq(reasonOf(twice, "t-ok", "meeting_point"), "rejected:field_not_empty", "d13: never overwritten");
+        const missing = await write([at("t-bare", "Sjøgata 22, 8006 Bodø", "Oppmøte: Sjøgata 22, 8006 Bodø")]);
+        assertEq(reasonOf(missing, "t-bare", "meeting_point"), "rejected:evidence_not_found", "d14: an excerpt the page does not have is refused");
+
+        const v = (value: unknown, excerpt: string, kommune: string | null = "Bodø") => {
+          const x = route.FACT_VALIDATORS.meeting_point.validate(value, { excerpt, row: { kommune } } as any);
+          return x.ok ? x.stored : x.reason;
+        };
+        assertEq(v("Sjøgata 21, 8006 Bodø", "Vi møtes i Sjøgata 21 8006 Bodø kl. 10"), "Sjøgata 21, 8006 Bodø", "d15: the comma may be missing on the page");
+        assertEq(v("Sjøgata 21, 8006 Bodø", "Meeting point: Sjøgata 21, 8006 Bodø"), "Sjøgata 21, 8006 Bodø", "d16: English pages");
+        for (const [bad, why] of [["ved brygga", "prose"], ["Sjøgata 21", "no postnummer"], ["Oppmøte: Sjøgata 21, 8006 Bodø", "a label in it"], ["c/o Kari Nordmann, Sjøgata 21, 8006 Bodø", "a person's name"],
+          ["Postboks 21, 8006 Bodø", "a post box"], ["Sjøgata 21, 8006 Bodø, ring 99 99 99 99", "more than an address"], [21, "a number"], ["Sjøgata 21, 8006", "no poststed"]] as Array<[unknown, string]>) {
+          assertEq(v(bad, `Oppmøte: ${bad}`), typeof bad === "string" ? "not_a_street_address" : "invalid_value", `d17: refused: ${why}`);
+        }
+        assertEq(v("Sjøgata 21, 8006 Bodø", "Finn oss på Facebook. Sjøgata 21, 8006 Bodø"), "address_not_for_guests", "d18: «finn oss på Facebook» does not give an address");
+        assertEq(v("Sjøgata 21, 8006 Bodø", "Sjøgata 21, 8006 Bodø. Oppmøte ved kaia."), "no_word_that_guests_go_there", "d19: the word must stand before the address");
+        assertEq(v("Sjøgata 21, 9999 Bodø", "Oppmøte: Sjøgata 21, 9999 Bodø"), "postnummer_unknown", "d20: an unknown postnummer is refused");
+        assertEq(v("Sjøgata 21, 8006 Bodø", "Oppmøte: Sjøgata 21, 8006 Bodø", "Fauske"), "other_kommune", "d21: another kommune is refused");
+        globalThis.fetch = stubbed;
+        delete process.env[F];
+      }
     } finally {
+      if (prevMeetingPoint === undefined) delete process.env.EXPERIENCE_FACTS_MEETING_POINT_ENABLED; else process.env.EXPERIENCE_FACTS_MEETING_POINT_ENABLED = prevMeetingPoint;
       if (restoreMainDb) restoreMainDb();
       globalThis.fetch = prevFetch;
       if (prevAnthropicKey === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = prevAnthropicKey;

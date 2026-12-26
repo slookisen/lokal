@@ -185,6 +185,16 @@ export function runExperiencesAddressUpgradeTests(opts: { log?: boolean } = {}):
         meeting_point: "Oppmøte: Havnegata 7, 8006 Bodø",
         verification_status: "verified", confidence: "high",
       });
+      // …one whose house number Kartverket does not have (it answers with the neighbours), and one
+      // where the number exists under another postnummer.
+      const expNoSuchNumber = expStore.createExperience({
+        provider_id: withoutAddress, title: "Tur fra et nummer som ikke finnes", category: "natur_friluft",
+        kommune: "Bodø", fylke: "Nordland", meeting_point: "Naboveien 1, 8006 Bodø", verification_status: "verified", confidence: "high",
+      });
+      const expOtherPostnummer = expStore.createExperience({
+        provider_id: withoutAddress, title: "Tur med feil postnummer", category: "natur_friluft",
+        kommune: "Bodø", fylke: "Nordland", meeting_point: "Postveien 3, 8006 Bodø", verification_status: "verified", confidence: "high",
+      });
       const expVaguePoint = expStore.createExperience({
         title: "Fisketur", provider_id: withoutAddress,
         provider_match_status: "matched", kommune: "Bodø", fylke: "Nordland",
@@ -234,9 +244,13 @@ export function runExperiencesAddressUpgradeTests(opts: { log?: boolean } = {}):
             throw new Error(`fetchImpl received a query containing a literal "null" token: ${url}`);
           }
           const body = /havnegata/i.test(url)
-            ? { adresser: [{ representasjonspunkt: MEETING_POINT }] }
+            ? { adresser: [{ representasjonspunkt: MEETING_POINT, nummer: 7, postnummer: "8006" }] }
             : /fjellveien/i.test(url)
-            ? { adresser: [{ representasjonspunkt: CARE_OF_MEETING_POINT }] }
+            ? { adresser: [{ representasjonspunkt: CARE_OF_MEETING_POINT, nummer: 8, postnummer: "8003" }] }
+            : /naboveien/i.test(url)
+            ? { adresser: [12, 128].map((nummer) => ({ representasjonspunkt: { lat: 67.2, lon: 14.2 }, nummer, postnummer: "8006" })) }
+            : /postveien/i.test(url)
+            ? { adresser: [{ representasjonspunkt: { lat: 67.2, lon: 14.2 }, nummer: 3, postnummer: "8050" }] }
             : { adresser: [] };
           return { ok: true, status: 200, json: async () => body } as unknown as Response;
         }) as unknown as typeof fetch,
@@ -285,6 +299,11 @@ export function runExperiencesAddressUpgradeTests(opts: { log?: boolean } = {}):
           "f3: «ved brygga» is not an address — the row stays honestly at kommune precision");
         assertEq(vague.loc_lat, 67.2804,
           "f4: …with its kommune-centroid position untouched (no guessed point)");
+
+        assertEq(`${rowOf(expNoSuchNumber).geo_precision} ${rowOf(expNoSuchNumber).loc_lat}`, "kommune 67.2804",
+          "f7: «Naboveien 1» where only 12 and 128 exist — never the neighbour's point");
+        assertEq(`${rowOf(expOtherPostnummer).geo_precision} ${rowOf(expOtherPostnummer).loc_lat}`, "kommune 67.2804",
+          "f8: the same street and number under another postnummer is not the place");
 
         // f5-f6: a care-of-prefixed meeting_point with NO postnummer anywhere
         // still resolves via Step F (the fetchImpl mock above already asserts

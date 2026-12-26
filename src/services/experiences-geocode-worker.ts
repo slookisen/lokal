@@ -62,6 +62,8 @@ export const EXPERIENCES_BBOX_REPAIR_JOB = "experiences-geocode-bbox-repair";
 export const EXPERIENCES_BBOX_REPAIR_MIN_INTERVAL_HOURS = 24;
 
 const VERTICAL = "experiences";
+/** Between two rows in Step F, as geocodeOne() waits between its own calls. */
+const KARTVERKET_PAUSE_MS = 350;
 
 // ── Fase 1b — is this free text actually an address? ─────────────────
 // dev-request 2026-07-25-reisesok-korridor-discovery-og-naerhetssok.
@@ -1223,8 +1225,7 @@ export async function experiencesGeocodeTick(
   // with it the original defect.
   const meetingPointRows = db
     .prepare(
-      `SELECT e.id AS id, e.meeting_point AS meeting_point, e.kommune AS kommune,
-              p.poststed AS poststed
+      `SELECT e.id AS id, e.meeting_point AS meeting_point, e.kommune AS kommune
          FROM experiences e
          LEFT JOIN experience_providers p ON p.id = e.provider_id
         WHERE e.geo_precision = 'kommune'
@@ -1240,7 +1241,6 @@ export async function experiencesGeocodeTick(
     id: string;
     meeting_point: string | null;
     kommune: string | null;
-    poststed: string | null;
   }>;
 
   const upgradeFromMeetingPoint = db.prepare(
@@ -1272,13 +1272,14 @@ export async function experiencesGeocodeTick(
         stampAttempt(row.id);
         continue;
       }
-      const result = await geocodeOne(
-        parsed.street,
-        parsed.postnummer ?? "",
-        row.poststed ?? row.kommune ?? "",
-        deps
-      );
-      if (result.confidence === "no_match") {
+      // The house number, the postnummer and the kommune must all fit. The adresse-API's own free
+      // text search answers «Undredalsvegen 1» with number 12 and 128 (measured 2026-12-26): a point
+      // up to a kilometre off, on a page that says it is exact.
+      const result = row.kommune
+        ? await resolveMissingPostnummerViaKommune(parsed.street, row.kommune, deps.fetchImpl ?? fetch)
+        : ({ status: "no_match" } as const);
+      await (deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(KARTVERKET_PAUSE_MS);
+      if (result.status !== "hit" || (parsed.postnummer && result.postnummer !== parsed.postnummer)) {
         stats.meeting_point_no_match++;
         stampAttempt(row.id);
         continue;
