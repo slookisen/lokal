@@ -329,6 +329,8 @@ export async function runOpplevagentOpplevelseTests(opts: { log?: boolean } = {}
     ok(ord.length === ORD.antall && sha === ORD.sha, "o9: the words are the ones on the owner's list", [ord.length, sha]);
     const fly = fs.readFileSync(path.join(__dirname, "../../fly.toml"), "utf8");
     ok(ORD.godkjent !== null || !new RegExp(`^\\s*${FLAG}\\s*=`, "m").test(fly), "o9: the switch is not in fly.toml while the words wait for the owner");
+    const isOn = (flag: string) => new RegExp(`^\\s*${flag}\\s*=\\s*['"](?:1|true)['"]`, "m").test(fly);
+    ok(isOn(FLAG) === isOn(GAA_UT), "o9: «Gå ut» and the page of one experience are on or off together in fly.toml");
     for (const t of ord) ok(!FORBUDT.some((re) => re.test(t.toLowerCase())) && !/\b(øl|sider|vin|brennevin|alkohol|rus|gratis|garanti|book nå)\b/i.test(t), `o9: «${t.slice(0, 40)}» keeps the owner's rules`);
   } catch (err) {
     ok(false, "the tests threw", (err as Error).stack);
