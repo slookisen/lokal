@@ -6401,6 +6401,33 @@ function initSchema(db: Database.Database): void {
     console.error("Migration orders.cancel_detail (T12) failed:", err);
   }
 
+  // T18a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, automatic
+  // confirmation, services/order-auto-confirm.ts). Additive only, no CHECK:
+  //   orders.confirm_source : nullable; 'auto' when the order was confirmed
+  //     by the platform for a producer with orders.auto_confirm on, written
+  //     with the status change. NULL on every other row.
+  try {
+    const orderCols = new Set((db.prepare(`PRAGMA table_info(orders)`).all() as Array<{ name: string }>).map((c) => c.name));
+    if (!orderCols.has("confirm_source")) db.exec(`ALTER TABLE orders ADD COLUMN confirm_source TEXT`);
+  } catch (err) {
+    console.error("Migration orders.confirm_source (T18a) failed:", err);
+  }
+
+  // T18b-1 (same dev-request; the safety net around automatic confirmation).
+  // Additive only, NULL on every other row:
+  //   orders.buyer_confirm_failed_at : when the buyer's confirmation e-mail
+  //     for an automatically confirmed order FAILED to send (a skip is no
+  //     failure). Set by order-receipt-service.
+  //   orders.buyer_confirm_retried_at: when the single re-send was claimed by
+  //     the order-followups job. Non-NULL = no further retry.
+  try {
+    const orderCols = new Set((db.prepare(`PRAGMA table_info(orders)`).all() as Array<{ name: string }>).map((c) => c.name));
+    if (!orderCols.has("buyer_confirm_failed_at")) db.exec(`ALTER TABLE orders ADD COLUMN buyer_confirm_failed_at TEXT`);
+    if (!orderCols.has("buyer_confirm_retried_at")) db.exec(`ALTER TABLE orders ADD COLUMN buyer_confirm_retried_at TEXT`);
+  } catch (err) {
+    console.error("Migration orders.buyer_confirm_* (T18b-1) failed:", err);
+  }
+
   // B2 (dev-request 2026-10-28-rfb-bestillinger-fra-start-til-slutt-for-eier):
   // the stock-check reminder (services/stock-check-reminder.ts). Additive.
   //   stock_check_notices : one row per reserved reminder e-mail. The job
@@ -7302,6 +7329,25 @@ function initSchema(db: Database.Database): void {
     if (!String(err?.message || "").includes("duplicate column name")) {
       console.error("Migration client_ip_shadow_windows.non_public_by_json failed:", err);
     }
+  }
+
+  // dev-request 2026-12-26-epostvern-teller-for-avviste-visninger: answers
+  // with an e-mail held back by the e-mail guard, per UTC day, host and reason
+  // (services/email-reveal-withheld-store.ts). Counts only: no IP, no id.
+  // day is YYYY-MM-DD; 90-day retention, pruned by the writer.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS email_reveal_withheld_daily (
+        day TEXT NOT NULL,
+        host TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        requests INTEGER NOT NULL,
+        emails_withheld INTEGER NOT NULL,
+        PRIMARY KEY (day, host, reason)
+      );
+    `);
+  } catch (err) {
+    console.error("Migration email_reveal_withheld_daily failed:", err);
   }
 
   // ─── dev-request 2026-09-09-outreach-profilkvalitet: agents-city-backfill ──

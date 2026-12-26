@@ -62,7 +62,7 @@ import {
   applyOrderAction, cancelActionsEnabled as layerCancelActionsEnabled, t12OrderActionsActive, t12SellerActionFrom,
   type OrderAction, type OrderCancelDetail,
 } from "../services/order-actions";
-import { orderActionsComponentHtml, t12DoneBannerText, type OrderComponentClasses } from "./owner-orders-view";
+import { AUTO_CONFIRMED_BADGE, orderActionsComponentHtml, t12DoneBannerText, type OrderComponentClasses } from "./owner-orders-view";
 import { isOrderAutocompleteEnabled, noShowEarliestMs, formatPickupTimeOslo } from "../services/order-lifecycle";
 import { randomUUID } from "crypto";
 import { PRICE_BY_AGREEMENT, PARTIAL_SUM_LABEL, summarizePricing } from "../services/order-pricing";
@@ -868,7 +868,7 @@ body{font-family:system-ui,sans-serif;background:#f5f3ee;color:#1e2b23;margin:0}
     <h1>Henteordre hos ${escapePageHtml(order.producer_name)}</h1>
     <div class="ref">${escapePageHtml(orderRef)}</div>
     ${banner}
-    <div class="status-line">Status: <strong>${escapePageHtml(statusLabel)}</strong>${CANCEL_REASON_LABEL[order.cancel_reason || ""] ? ` (${CANCEL_REASON_LABEL[order.cancel_reason || ""]})` : ""}</div>
+    <div class="status-line">Status: <strong>${escapePageHtml(statusLabel)}</strong>${CANCEL_REASON_LABEL[order.cancel_reason || ""] ? ` (${CANCEL_REASON_LABEL[order.cancel_reason || ""]})` : ""}</div>${order.confirm_source === "auto" ? `\n    <div class="status-line">${AUTO_CONFIRMED_BADGE}</div>` : ""}
     <div class="recap">
       <div><strong>Opprettet:</strong> ${escapePageHtml(osloTime(order.created_at))}</div>
       ${order.pickup_time ? `<div><strong>Hentetid:</strong> ${escapePageHtml(osloTime(order.pickup_time))}</div>` : ""}

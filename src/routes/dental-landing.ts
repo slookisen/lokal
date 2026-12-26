@@ -210,6 +210,7 @@ export function registerDentalLandingRoutes(router: Router, deps: DentalLandingD
       cards: agents.map((a) => deps.clinicCard(a)).join(""),
       listLabel: heading,
       after: deps.paginationHtml(page, totalPages, basePath) + (showLanding ? landing.faqHtml : ""),
+      kart: new URLSearchParams(place.scope === "fylke" ? { fylke: place.name, fasett: facet.slug } : { sted: place.path.slice("/sted/".length), fasett: facet.slug }).toString(),
     })) ?? `
 <main>
   <div class="profile-header">

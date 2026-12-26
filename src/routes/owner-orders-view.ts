@@ -67,6 +67,8 @@ export interface OwnerOrder {
   status: string;
   cancel_reason: string | null;
   completion_source: string | null;
+  /** T18a: 'auto' = confirmed by the platform for the producer. */
+  confirm_source: string | null;
   pickup_time: string | null;
   total_nok: number | null;
   created_at: string;
@@ -80,7 +82,7 @@ export interface OwnerOrder {
   timeline: Array<{ from_status: string | null; to_status: string; created_at: string }>;
 }
 
-const ORDER_COLS = `o.id, o.agent_id, a.name AS producer_name, o.status, o.cancel_reason, o.completion_source,
+const ORDER_COLS = `o.id, o.agent_id, a.name AS producer_name, o.status, o.cancel_reason, o.completion_source, o.confirm_source,
        o.pickup_time, o.total_nok, o.created_at, o.updated_at,
        o.buyer_name, o.buyer_email, o.buyer_phone, o.delivery_note`;
 
@@ -97,6 +99,7 @@ function hydrate(db: any, r: any): OwnerOrder {
     buyer_phone: r.buyer_phone ?? null,
     delivery_note: r.delivery_note ?? null,
     completion_source: r.completion_source ?? null,
+    confirm_source: r.confirm_source ?? null,
     payment_mode: paymentMode,
     items,
     timeline: getOrderTimeline(r.id),
@@ -172,6 +175,9 @@ export function statusLabel(o: Pick<OwnerOrder, "status" | "cancel_reason" | "co
     default: return { text: o.status, cls: "end" };
   }
 }
+
+/** T18a: the badge of an order with confirm_source 'auto' («Mine ordrer», the compact page and the old order page). */
+export const AUTO_CONFIRMED_BADGE = "Bekreftet automatisk";
 
 const TIMELINE_LABEL: Record<string, string> = {
   pending: "Mottatt", confirmed: "Bekreftet", ready: "Bekreftet", declined: "Avslått", completed: "Avsluttet", cancelled: "Kansellert",
@@ -558,7 +564,7 @@ export function renderOrderRow(o: OwnerOrder, ctx: RowContext): string {
   <summary>
     <span class="mo-top"><span class="mo-date">${esc(shortDate(o.created_at))}</span><span class="mo-who">${esc(who)}</span><span class="mo-badge mo-${st.cls}">${esc(st.text)}</span></span>
     <span class="mo-items-line">${esc(itemsSummary(o.items))}</span>
-    <span class="mo-pick-line">${esc(pick)}</span>
+    <span class="mo-pick-line">${esc(pick)}</span>${o.confirm_source === "auto" ? `\n    <span class="mo-pick-line"><span class="mo-badge mo-ok">${AUTO_CONFIRMED_BADGE}</span></span>` : ""}
   </summary>
   ${detailHtml(o, ctx)}
 </details>`;

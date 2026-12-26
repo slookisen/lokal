@@ -15,7 +15,8 @@ const TYPES = { ".js": "text/javascript; charset=utf-8", ".bin": "application/oc
 /** Pictures and the typeface: found in the manifest by their own name («norge-bred.webp», «endodonti-07.webp»). */
 const LOOSE = [["bilder", ".webp"], ["bilder/tann", ".webp"], ["font", ".woff2"]];
 const COMPRESSED = new Set([".js", ".bin"]);
-/** The pages' scripts. kart.js is split off: only a machine that shows the live map fetches it. */
+/** The pages' scripts. kart.js is split off: only a machine that shows the live map fetches it. So is gatekart.js, with
+ * Leaflet and its own styles: only somebody who opens the street map does. */
 const PAGES = ["side", "forside", "klinikker"];
 
 function buildPorselen(outdir = path.join(__dirname, "ut")) {
@@ -23,7 +24,7 @@ function buildPorselen(outdir = path.join(__dirname, "ut")) {
   const result = esbuild.buildSync({
     entryPoints: Object.fromEntries(PAGES.filter((p) => fs.existsSync(at(`${p}.js`))).map((p) => [p, at(`${p}.js`)])),
     bundle: true, minify: true, splitting: true, metafile: true, format: "esm", target: ["es2022"], platform: "browser",
-    outdir, write: false, legalComments: "none", loader: { ".bin": "file", ".webp": "file" }, publicPath: URL_PREFIX,
+    outdir, write: false, legalComments: "none", loader: { ".bin": "file", ".webp": "file", ".css": "text" }, publicPath: URL_PREFIX,
     entryNames: "[name]-[hash]", chunkNames: "[name]-[hash]", assetNames: "[name]-[hash]", logLevel: "warning",
   });
 

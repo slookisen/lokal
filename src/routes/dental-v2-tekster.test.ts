@@ -9,6 +9,7 @@
  *   t2  a switch that shows a text that waits for approval is off in fly.toml.
  *
  * The list for approval: A2A marketing-drafts/2026-12-25-finn-tannlege-nye-
+ * tekster.md, and for the street map 2026-12-26-finn-tannlege-gatekart-
  * tekster.md. The checksums are sha256 of the text as UTF-8. A changed text is
  * a new text: it goes back to WAITING with its new checksum until it is
  * approved. `npx tsx src/routes/dental-v2-tekster.test.ts --list` prints the
@@ -21,7 +22,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { KLINIKKORD } from "../utils/klinikkord";
 import { KLINIKKER_TEKST } from "./dental-for-klinikker";
-import { DENTAL_V2_TEKST } from "./dental-v2-tekster";
+import { DENTAL_GATEKART_TEKST, DENTAL_V2_TEKST } from "./dental-v2-tekster";
 
 export interface TestSummary {
   passed: number;
@@ -34,6 +35,7 @@ const PARTS = {
   v2: { texts: DENTAL_V2_TEKST as unknown, flag: "DENTAL_DESIGN_V2_ENABLED" },
   klinikker: { texts: KLINIKKER_TEKST as unknown, flag: "DENTAL_FOR_KLINIKKER_ENABLED" },
   ord: { texts: KLINIKKORD as unknown, flag: "DENTAL_DESIGN_V2_ENABLED" },
+  gatekart: { texts: DENTAL_GATEKART_TEKST as unknown, flag: "DENTAL_GATEKART_ENABLED" },
 } as const;
 
 /** Every text under its path («v2.naer.knapp»); a text with a number in it is read with «%». */
@@ -235,6 +237,23 @@ const APPROVED: Record<string, string> = {
   "ord.pris.medium": "2c7a17cf890053a1",
   "ord.pris.mid": "2c7a17cf890053a1",
   "ord.pris.high": "b921ea86cb60df52",
+  // Daniel, live 2026-12-26 (A2A daniel-responses/2026-12-26-live-finn-tannlege-gatekart.md).
+  "gatekart.apne": "d02f23d20c573a47",
+  "gatekart.tittel": "86457c4d091f9723",
+  "gatekart.lukk": "fc23fb1977ee62a3",
+  "gatekart.inn": "9b818d63f602c32a",
+  "gatekart.ut": "58a3a638fb92cd4d",
+  "gatekart.eksakt": "0d36ec66ebe839a4",
+  "gatekart.omtrentlig": "2488c15a2507a786",
+  "gatekart.omtrent": "eac98650b504032c",
+  "gatekart.her": "7f3bb6e6bc0970d2",
+  "gatekart.ring": "c553f73b160e8071",
+  "gatekart.se": "1fc3ba11e8c7d087",
+  "gatekart.lukkKort": "c55bebe062336d96",
+  "gatekart.henter": "512cbd357818fccb",
+  "gatekart.feilKlinikker": "f0fd3a22efcc2241",
+  "gatekart.feilKart": "4efe167126db6b26",
+  "gatekart.personvern": "3436c41e0f8c0d71",
 };
 
 /** On the list, but not approved yet. */

@@ -342,6 +342,174 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       ok(escd.html.includes("<li>egg &lt;b&gt;&amp;&lt;/b&gt; &quot;ost&quot;</li>") && !escd.html.includes("<b>&</b>"), "searches: a term is escaped in the HTML version");
     }
 
+    // ── F1: text nobody wrote, and searches for another place (searched-terms-rule.ts) ──
+    // Again every term that must go is asked more often than those that may stand.
+    {
+      const place = db.prepare("UPDATE agents SET city = ?, lat = ?, lng = ?, categories = ? WHERE id = ?");
+      const at = (id: string, name: string, city: string, lat: number | null, lng: number | null, categories: string[]) => {
+        agent(id, name);
+        place.run(city, lat, lng, JSON.stringify(categories), id);
+      };
+      at("f1-reko", "REKO-ringen Tønsberg", "Tønsberg", 59.27, 10.41, ["reko"]);
+      at("f1-fisk", "Hommelstad Gård", "Hamar", 60.79, 11.07, ["meat", "fish"]);
+      at("f1-honning", "Bilyst Elbe", "Hønefoss", 60.17, 10.26, ["honey"]);
+      at("f1-marked", "Farmors Marked", "Kristiansand", 58.15, 8.0, ["vegetables", "other"]);
+      at("f1-navn", "Voss Ysteri", "Hamar", 60.79, 11.07, ["dairy"]);
+      at("f1-to", "Selvplukk", "Mjøndalen/Drammen", null, null, ["berries"]);
+      at("f1-ukjent", "Uten Sted", "", null, null, ["eggs"]);
+      // Producers elsewhere: their category buttons are where the button texts come from.
+      at("f1-x1", "REKO Gol", "Gol", 60.7, 8.95, ["reko"]);
+      at("f1-x2", "REKO Kvam", "Kvam", 61.66, 9.7, ["reko"]);
+      at("f1-x3", "REKO Rosendal", "Rosendal", 59.99, 6.01, ["reko"]);
+      at("f1-x4", "Bodø Fisk", "Bodø", 67.28, 14.4, ["fish"]);
+      at("f1-x5", "Farsund Butikk", "Farsund", 58.09, 6.8, ["other", "sheep"]);
+      let n = 0;
+      const ask = (id: string, term: string, times: number) => {
+        for (let i = 0; i < times; i++) conv.run(`f1-${++n}`, id, term, "2026-11-10 10:00:00");
+      };
+      const shown = (id: string): string[] => buildOwnerMonthlyReport(db as any, id, nov, { nowMs: NOW, extras: true })!.extras!.searches;
+      const eq = (got: string[], want: string[], label: string) => ok(JSON.stringify(got) === JSON.stringify(want), `F1: ${label} (got ${JSON.stringify(got)})`);
+
+      for (const t of ["reko-ring Gol", "reko-ring Kvam", "reko-ring Rosendal"]) ask("f1-reko", t, 9);
+      const reko = buildOwnerMonthlyReport(db as any, "f1-reko", nov, { nowMs: NOW, extras: true })!;
+      eq(reko.extras!.searches, [], "the three REKO searches for other places are not listed");
+      ok(!reko.text.includes(OWNER_REPORT_SEARCHES_HEADING) && !reko.html.includes(OWNER_REPORT_SEARCHES_HEADING), "F1: with no search left the whole section is left out");
+      ask("f1-reko", "rå honning tønsberg", 3);
+      ask("f1-reko", "rå honning", 2);
+      ask("f1-reko", "reko vestfold", 1);
+      eq(shown("f1-reko"), ["rå honning tønsberg", "rå honning", "reko vestfold"], "the producer's own town, no place, and its own fylke are listed");
+
+      ask("f1-fisk", "fisk Bodø", 9);
+      ask("f1-fisk", "fisk bodø", 8);          // typed by a person: another place all the same
+      ask("f1-fisk", "fersk fisk i Nordland", 7);
+      ask("f1-fisk", "laks averøy", 6);         // no producer there and no town in the table: judged by its fylke
+      ask("f1-fisk", "fisk Hamar", 5);          // the producer's own button
+      ask("f1-fisk", "fersk fisk Hamar", 3);    // no button says this
+      ask("f1-fisk", "fisk brumunddal", 2);     // the next town
+      ask("f1-fisk", "fisk hedmarken", 1);      // the district it lies in
+      eq(shown("f1-fisk"), ["fersk fisk Hamar", "fisk brumunddal", "fisk hedmarken"], "another place goes, however it is written; the town, the next town and the district stand");
+
+      ask("f1-honning", "nærhetssøk", 9);
+      ask("f1-honning", "Nærhetssøk", 8);
+      ask("f1-honning", "honey, meat — organic", 7);
+      ask("f1-honning", "honning", 2);
+      ask("f1-honning", "hønefoss", 1);
+      eq(shown("f1-honning"), ["honning", "hønefoss"], "phrases our own code writes are not listed");
+
+      ask("f1-marked", "annet Farsund", 9);
+      ask("f1-marked", "annet kristiansand", 8);
+      ask("f1-marked", "annet", 7);
+      ask("f1-marked", "sheep Farsund", 6);
+      ask("f1-marked", "vegetables Kristiansand", 5); // the English page's button
+      ask("f1-marked", "gulrot", 1);
+      eq(shown("f1-marked"), ["gulrot"], "«annet» and the buttons of the Norwegian and English pages are not listed");
+
+      ask("f1-navn", "voss ysteri", 3);
+      ask("f1-navn", "ysteri voss sentrum", 2);
+      ask("f1-navn", "ost bergen", 9);
+      eq(shown("f1-navn"), ["voss ysteri", "ysteri voss sentrum"], "a place in the producer's own name is its name");
+
+      ask("f1-to", "bær Mjøndalen/Drammen", 3);
+      ask("f1-to", "drammen", 2);
+      ask("f1-to", "bær larvik", 9);
+      eq(shown("f1-to"), ["drammen"], "a stored place that names two towns: both are its own");
+
+      ask("f1-ukjent", "egg bodø", 2);
+      ask("f1-ukjent", "nærhetssøk", 3);
+      eq(shown("f1-ukjent"), ["egg bodø"], "a producer without a known place is not judged on places");
+
+      const { getProfileActivity, getTopQueryTermsInRange } = require("./profile-activity-service") as typeof import("./profile-activity-service");
+      // The rule itself, term by term (first review of lokal#1949).
+      const { searchedTermRule } = require("./searched-terms-rule") as typeof import("./searched-terms-rule");
+      const judge = (id: string, stand: string[], go: string[]) => {
+        const rule = searchedTermRule(db as any, id);
+        for (const t of stand) ok(rule(t), `F1 rule: ${id} keeps «${t}»`);
+        for (const t of go) ok(!rule(t), `F1 rule: ${id} drops «${t}»`);
+      };
+      // Keys and phrases the server stores; one key alone is a word a person can type.
+      judge("f1-ukjent", ["honey", "egg, honning", "egg og ost"], ["honey, meat", "dairy, eggs", "local, fresh", "honey — local", "strukturert søk", "Strukturert søk", "annat", "other"]);
+      judge("f1-reko", ["røkt ål", "ål", "juletre gran", "honning moss", "tønsberg eller bergen", "egg oslo og tønsberg", "mat østlandet"],
+        ["egg kristiansand", "egg bergen", "mat vestlandet", "fisk lofoten", "fisk fosen", "egg troms"]);
+      // Without coordinates: what cannot be told stands.
+      at("f1-u1", "Potetgården", "Brandbu", null, null, ["vegetables"]);
+      at("f1-u2", "Tørrfiskbua", "Henningsvær", null, null, ["fish"]);
+      at("f1-u3", "Fiskebua", "Herøy", null, null, ["fish"]);
+      at("f1-u4", "Eggbua", "Ukjentgrenda", null, null, ["eggs"]);
+      judge("f1-u1", ["potet hadeland", "egg jevnaker", "egg roa"], ["egg bodø"]);
+      judge("f1-u2", ["tørrfisk lofoten"], ["fisk bergen"]);
+      judge("f1-u3", ["fisk ulsteinvik"], []);
+      judge("f1-u4", ["egg holmestrand"], []);
+      judge("f1-to", ["bær eiker", "bær hokksund", "bær lier"], ["bær bergen"]);
+      // A place with no known position, just across a fylke border, may be near.
+      at("f1-u5", "Fjellgården", "Røros", 62.57, 11.38, ["meat"]);
+      judge("f1-u5", ["egg os", "egg tolga", "egg vingelen"], ["egg farsund", "fisk averøya kristiansand"]);
+      // A region and a district far from the producer, and near it.
+      at("f1-u6", "Lofotfisk", "Svolvær", 68.23, 14.57, ["fish"]);
+      judge("f1-u6", ["fisk lofoten", "røkt ål"], ["fisk i ål", "potet hadeland", "egg toten"]);
+      // A stored city that is a fylke or a region is no point (second review): its towns stand, towns far from it go.
+      const wide = (id: string, city: string, stand: string[], go: string[]) => {
+        at(id, "Gården", city, null, null, []);
+        judge(id, stand, go);
+        at(`${id}-p`, "Gården", city, 60.5, 6.5, []); // the area's middle, stored as if it were the producer's
+        judge(`${id}-p`, stand, go);
+      };
+      wide("f1-w1", "Vestland", ["fisk bergen", "ost sogndal", "egg førde", "egg stryn"], ["fisk bodø", "egg hamar"]);
+      wide("f1-w2", "Innlandet", ["egg hamar", "egg lillehammer", "egg gjøvik"], ["fisk bodø"]);
+      wide("f1-w3", "Rogaland", ["egg egersund", "egg stavanger"], ["egg hamar"]);
+      wide("f1-w4", "Lofoten", ["fisk svolvær", "fisk bergen"], []);
+      wide("f1-w5", "Trøndelag", ["ost røros"], ["egg oslo"]);
+      // A name that is two towns, with a producer in the other one.
+      at("f1-h1", "Nordfisk", "Herøy", 65.97, 12.29, []);
+      at("f1-h2", "Sørfisk", "Herøy", 62.32, 5.75, []);
+      judge("f1-u3", ["fisk ulsteinvik", "fisk ålesund", "fisk sandnessjøen"], ["fisk oslo"]);
+      // …and as the place asked for: near one of the two is enough.
+      at("f1-h3", "Kystgården", "Ulsteinvik", 62.34, 5.85, []);
+      judge("f1-h3", ["fisk herøy"], []);
+      // The same kommune, however far apart.
+      at("f1-k2", "Annen", "Heimdal", 63.35, 10.35, []);
+      at("f1-k3", "Feilplassert", "Trondheim", 62.4, 10.9, []); // 100 km from Heimdal by its coordinate
+      judge("f1-k3", ["egg heimdal"], []);
+      // Goods and everyday words that are place names too.
+      judge("f1-fisk", ["sylte", "hjemmelaget sylte", "sylte til jul", "fersk torsken", "silda", "gård ved fjellet", "sand"], ["fisk i torsken", "ost i sylte"]);
+
+      // The Swedish page's button, and a stored city with a space after it.
+      at("f1-u7", "Ägg", "Skien ", 59.21, 9.61, ["eggs"]);
+      judge("f1-u7", ["egg Skien nord"], ["ägg Skien", "eggs Skien", "egg Skien"]);
+      // Odd stored categories never throw.
+      db.prepare("UPDATE agents SET categories = 'ikke json' WHERE id = 'f1-u7'").run();
+      judge("f1-u7", ["egg Skien"], []);
+      db.prepare("UPDATE agents SET categories = '{\"a\":1}' WHERE id = 'f1-u7'").run();
+      judge("f1-u7", ["egg Skien"], []);
+
+      // It runs on every profile page: many producers and 300 texts for other places must stay cheap.
+      // The time is generous (a slow CI machine); the first version, which read every producer per text, took 250–650 ms.
+      db.transaction(() => {
+        for (let i = 0; i < 1900; i++) at(`f1-many-${i}`, `Gård ${i}`, `Sted${i % 700}`, 59 + (i % 90) / 10, 6 + (i % 50) / 10, ["eggs", "meat"]);
+      })();
+      const towns = ["bodø", "tromsø", "alta", "narvik", "harstad", "mosjøen"];
+      const many = Array.from({ length: 300 }, (_, i) => `vare${i} ${towns[i % towns.length]}`);
+      searchedTermRule(db as any, "f1-reko")("oppvarming bodø");
+      const best = Math.min(...[0, 1, 2].map(() => {
+        const t0 = performance.now();
+        const rule = searchedTermRule(db as any, "f1-reko");
+        const kept = many.filter(rule).length;
+        ok(kept === 0, "F1 cost: 300 texts for towns far away are all left out");
+        return performance.now() - t0;
+      }));
+      ok(best < 150, `F1 cost: 300 texts against 1900 producers in under 150 ms (took ${best.toFixed(0)} ms)`);
+
+      // Rows beyond the first 30 are read, so a real search is found behind many button texts.
+      for (let i = 0; i < 40; i++) ask("f1-u1", `${"a".repeat(2 + (i % 20))}${i} bodø`, 2);
+      ask("f1-u1", "mandelpotet", 1);
+      eq(getTopQueryTermsInRange(db as any, "f1-u1", { from: "2026-11-01", to: "2026-11-30" }).map((t) => t.term), ["mandelpotet"], "a real search behind 40 texts for another place is found");
+
+      // The profile's «Hva folk søker etter» follows the same rule.
+      eq(getProfileActivity(db as any, "f1-fisk", "/produsent/x").topQueryTerms.map((t) => t.term), ["fersk fisk Hamar", "fisk brumunddal", "fisk hedmarken"], "the profile page shows the same three");
+
+      db.prepare("DELETE FROM conversations WHERE id LIKE 'f1-%'").run();
+      db.prepare("DELETE FROM agents WHERE id LIKE 'f1-%'").run();
+    }
+
     // ── The flag ─────────────────────────────────────────────────────────
     ok(!isOwnerMonthlyReportSendEnabled({}), "flag: unset = off");
     ok(isOwnerMonthlyReportSendEnabled({ [OWNER_MONTHLY_REPORT_SEND_FLAG]: "1" }) && isOwnerMonthlyReportSendEnabled({ [OWNER_MONTHLY_REPORT_SEND_FLAG]: "true" }), "flag: «1» and «true» = on");

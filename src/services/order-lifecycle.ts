@@ -19,6 +19,9 @@
  *                                    (A1_DEPLOY_ISO), so switching the feature
  *                                    on never sweeps up older open orders. An
  *                                    unparseable value falls back to the default.
+ *   ORDER_AUTO_CONFIRM_ENABLED       «1» lets a new order be confirmed right away
+ *                                    for a producer who has chosen it (T18a,
+ *                                    order-auto-confirm.ts). Default OFF.
  *   ORDER_NO_SHOW_MIN_HOURS          hours after confirmation before a seller
  *                                    may report «Kunden kom ikke» on an order
  *                                    WITHOUT a pickup time (default 3). With a
@@ -30,6 +33,11 @@ export const A1_DEPLOY_ISO = "2026-10-22T12:45:34.000Z";
 
 export function isOrderAutocompleteEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.ORDER_AUTOCOMPLETE_ENABLED === "1";
+}
+
+/** T18a: orders.auto_confirm may take effect (order-auto-confirm.ts has the other conditions). */
+export function isOrderAutoConfirmEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.ORDER_AUTO_CONFIRM_ENABLED === "1";
 }
 
 function envPositive(name: string, dflt: number, env: NodeJS.ProcessEnv): number {
