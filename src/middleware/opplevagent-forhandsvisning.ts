@@ -28,7 +28,7 @@ export const BANKPAA_DEKKET = new RegExp("^/(?:" + [
   "for-produsenter(?:/eksempel|/navn\\.json)?", "kategori/gardssalg/produsent/[^/]+", "bankpaa/.+",
   "kategori/gardssalg/(?:book/[^/]+(?:/confirm/[^/]+)?|status/[^/]+/[^/]+(?:/avlys)?|svar/[^/]+(?:/avlys)?|(?:gjestesvar|bekreft|eier)/[^/]+)",
   "for-tilbydere/finn",
-  "opplevelser", "(?:kategori|fylke|kommune)/[^/]+", "kategori/(?!gardssalg/)[^/]+/[^/]+", "sok", "reise",
+  "opplevelser", "(?:kategori|fylke|kommune)/[^/]+", "kategori/(?!gardssalg/)[^/]+/[^/]+", "sok", "reise", "(?:opplevelse|tilbyder)/[^/]+",
 ].join("|") + ")?$");
 
 export function opplevagentForhandsvisning(req: Request, res: Response, next: NextFunction): void {

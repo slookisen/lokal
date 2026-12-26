@@ -66,3 +66,38 @@ export const alleGaaUtTekster = (): string[] => [
   ...Object.values(GAA_UT_SLAG).flatMap((s) => [s.navn, s.hva]).filter(Boolean),
   ...Object.values(GAA_UT),
 ];
+
+/** The page of one experience and of one provider (routes/opplevagent-opplevelse.ts, slice U4). A list of its own: it is read and approved for itself. */
+export const OPPLEVELSE = {
+  bestill: "Bestill hos {navn}",
+  les: "Les mer hos {navn}",
+  hvorErDet: "Hvor er det?",
+  ikkeAdresse: "Vi har ikke nøyaktig adresse. Spør tilbyderen.",
+  paaKartet: "Se {sted} på kartet",
+  hosDem: "Du bestiller og betaler hos dem.",
+  tilBestilling: "Gå til bestillingen",
+  altFra: "Se alt fra {navn}",
+  om: "Om opplysningene",
+  merI: "Mer i {fylke}",
+  /** On «Slik rangerer vi», after the words about the lists, while the switch is on. */
+  rangering: "På første side til en tilbyder står opplevelsene i alfabetisk rekkefølge, hvert slag for seg. Nederst på siden til en opplevelse viser vi opptil seks andre i samme fylke. Først kommer de av samme slag, og de fra samme kommune står foran de andre.",
+} as const;
+
+/** Words the site has today, said on these two pages too. */
+export const OPPLEVELSE_KJENT = {
+  tilbyderen: "tilbyderen",
+  tilbyder: "Tilbyder",
+  nettsted: "Tilbyderens nettside",
+  automatisk: "Automatisk sammendrag fra katalogdata",
+  verifisert: "Verifisert mot Brønnøysundregistrene",
+  verifiseres: "Tilbyder under verifisering.",
+  orgNr: "org.nr.",
+  telefon: "Telefon",
+  oppmote: "Oppmøte",
+  kilde: "Kilde",
+  oppdatert: "Sist oppdatert",
+  kontakt: "Kontaktinformasjon",
+  fakta: "Kort fortalt",
+} as const;
+
+export const alleOpplevelseTekster = (): string[] => Object.values(OPPLEVELSE);

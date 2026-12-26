@@ -9,15 +9,15 @@
  * the same rows. If it cannot, the page is the one of today.
  */
 import { bankpaaManifest } from "../services/opplevagent-bankpaa-filer";
-import { isOpplevagentGaaUtEnabled } from "../services/opplevagent-bankpaa-flags";
+import { isOpplevagentGaaUtEnabled, isOpplevagentOpplevelseV2Enabled } from "../services/opplevagent-bankpaa-flags";
 import { listGaaUtRows, listPublishedCategories, listPublishedFylker, type BrowseFilter, type GaaUtRow } from "../services/experience-store";
 import { inPlace } from "../services/place-preposition";
 import { bunn, esc, ettBilde, fil, fill, harKlipp, medNyKropp, num, topp } from "./opplevagent-bankpaa-grunn";
 import { FORSIDE } from "./opplevagent-bankpaa-tekster";
-import { GAA_UT as T, GAA_UT_KJENT as K, GAA_UT_SLAG as SLAG } from "./opplevagent-gaa-ut-tekster";
+import { GAA_UT as T, GAA_UT_KJENT as K, GAA_UT_SLAG as SLAG, OPPLEVELSE_KJENT as O } from "./opplevagent-gaa-ut-tekster";
 
 export interface Lenke { navn: string; href: string; antall?: number; aktiv?: boolean }
-type Side = "inngang" | "kategori" | "fylke" | "kommune" | "kombo";
+type Side = "inngang" | "kategori" | "fylke" | "kommune" | "kombo" | "tilbyder";
 
 /** What a handler of today says about its page besides what renderBrowsePage() already gets. */
 export interface GaaUtValg {
@@ -27,6 +27,8 @@ export interface GaaUtValg {
   lenker?: () => { navn: string; liste: Lenke[] };
   /** «Nærmest deg først»: is the list sorted that way now, and the two lines about it (HTML of today). */
   naer?: { aktiv: boolean; radius: number; linjer: string };
+  /** The page of one provider: where it is, the way to its own page (the counting address), and today's contact lines. */
+  tilbyder?: { sted: string; nettsted: string | null; verifisert: boolean; kontakt: string };
 }
 
 export interface GaaUtListe extends GaaUtValg {
@@ -54,7 +56,8 @@ export const slagBilde = (category: string | null | undefined): string =>
 
 const nb = (a: string, b: string): number => a.localeCompare(b, "nb");
 export const navnPa = (r: { title: string; title_no?: string | null }): string => r.title_no || r.title;
-const stor = (s: string): string => (s ? s[0].toUpperCase() + s.slice(1) : s);
+export const slagVises = (category: string | null | undefined): boolean => Boolean(category && Object.hasOwn(SLAG, category) && SLAG[category].vis !== false);
+export const stor = (s: string): string => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
 /** Which of the three sizes a heading gets: by its length, and by its longest word, which must fit on a line of its own. */
 export function h1Str(h1: string, lang = [26, 9], lengst = [48, 13]): string {
@@ -208,6 +211,14 @@ const ingress = (hele: readonly GaaUtRow[], total: number, side: Side): string =
   return total === 1 ? T.en : fill(kommuner > 1 ? T.antallKommuner : T.antall, { antall: num(total), kommuner: num(kommuner) });
 };
 
+/** The picture through the gate: the kind of the page, or what a provider has most of; a page about a place has the road. */
+function bildeFor(d: GaaUtListe, rows: readonly GaaUtRow[]): string {
+  if (d.side !== "tilbyder") return slagBilde(d.filter.category);
+  const antall = new Map<string | null, number>();
+  for (const r of rows) antall.set(r.category, (antall.get(r.category) ?? 0) + 1);
+  return slagBilde([...antall.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]);
+}
+
 function liste(d: GaaUtListe, rows: GaaUtRow[], hele: readonly GaaUtRow[], alle: boolean, bilde: string): string {
   const { side, filter } = d;
   const delt = alle && side !== "kombo" ? grupper(rows, side) : [];
@@ -227,9 +238,11 @@ function liste(d: GaaUtListe, rows: GaaUtRow[], hele: readonly GaaUtRow[], alle:
     : flere ? delt.map((g) => gruppe(g.navn, g.rader, g.id)).join("")
       : gruppe("", (alle ? [...rows].sort((a, b) => nb(navnPa(a), navnPa(b))) : rows).map((r) => gaaUtRad(r, uten, d.avstand(r))));
   const andre = d.lenker?.();
-  return `<section class="port kat"><div class="utsyn">${utBilde(bilde)}</div>${bildenote()}<div class="ramme ord">${sti(d.crumbs)}<h1${h1Str(h1)}>${esc(h1)}</h1><p class="ingress"${knapper ? ` id="antall" data-en="${esc(T.en)}" data-flere="${esc(T.antall)}"` : ""}>${esc(ingress(hele, d.total, side))}</p></div></section>
+  const t = d.tilbyder;
+  return `<section class="port kat"><div class="utsyn">${utBilde(bilde)}</div>${bildenote()}<div class="ramme ord">${sti(d.crumbs)}<h1${h1Str(h1)}>${esc(h1)}</h1>${t?.sted ? `<p class="hvor">${esc(t.sted)}</p>` : ""}<p class="ingress"${knapper ? ` id="antall" data-en="${esc(T.en)}" data-flere="${esc(T.antall)}"` : ""}>${esc(ingress(hele, d.total, side))}</p>${t?.nettsted ? `<p class="knapper"><a class="knapp" href="${esc(t.nettsted)}" target="_blank" rel="noopener nofollow">${esc(O.nettsted)}</a></p>` : ""}</div></section>
 ${velg}
 <section class="liste lys"><div class="ramme">${d.naer?.linjer ?? ""}<p class="ingen" role="status" hidden>${esc(T.ingen)}</p>${kropp}${alle ? "" : d.pager}</div></section>
+${t && (t.kontakt || t.verifisert) ? `<div class="lys kontakt"><div class="ramme"><section class="kort"><h2>${esc(O.kontakt)}</h2>${t.kontakt}${t.verifisert ? `<p class="smaa">${esc(O.verifisert)}.</p>` : ""}</section></div></div>` : ""}
 ${andre ? lenkeliste(andre.navn, andre.liste) : ""}
 ${d.kart ? `<div class="lys kartet"><div class="ramme">${d.kart}</div></div>` : ""}
 <div class="lys etter"><div class="ramme">${sokefelt("", { category: filter.kommune ? null : filter.category, fylke: filter.fylke })}${d.sporsmal}</div></div>`;
@@ -241,9 +254,9 @@ function iRekke(slugs: readonly string[]): GaaUtRow[] {
   return slugs.flatMap((s) => alle.get(s) ?? []);
 }
 
-function paa(html: string, kropp: () => { hode: string; kropp: string }): string {
+export function paaNy(on: () => boolean, html: string, kropp: () => { hode: string; kropp: string }): string {
   try {
-    if (!isOpplevagentGaaUtEnabled() || !bankpaaManifest()) return html;
+    if (!on() || !bankpaaManifest()) return html;
     const ny = kropp();
     return medNyKropp(html, ny.hode, ny.kropp) ?? html;
   } catch (e) {
@@ -254,13 +267,13 @@ function paa(html: string, kropp: () => { hode: string; kropp: string }): string
 
 /** `html`, a list page as it is today, in the new look; unchanged while the switch is off. */
 export function gaaUtListe(html: string, d: GaaUtListe): string {
-  return paa(html, () => {
+  return paaNy(() => (d.side === "tilbyder" ? isOpplevagentOpplevelseV2Enabled() : isOpplevagentGaaUtEnabled()), html, () => {
     // Every experience on the first page, not 24 of them; the numbered pages stand as they are.
     const hele = d.side === "inngang" || d.naer?.aktiv ? [] : listGaaUtRows(d.filter);
     const alle = d.page === 1 && hele.length > 0;
     const rows = alle ? hele : iRekke(d.slugs);
     if (d.side === "inngang") return { hode: gaaUtHode(d.page > 1 ? "" : "port-annet"), kropp: gaaUtKropp(inngang(d, rows), doren()) };
-    const bilde = slagBilde(d.filter.category); // the road, where the page is about a place
+    const bilde = bildeFor(d, rows);
     return { hode: gaaUtHode(bilde, d.kart ? d.kartStil : ""), kropp: gaaUtKropp(liste(d, rows, hele, alle, bilde), doren()) };
   });
 }
@@ -284,7 +297,7 @@ export interface GaaUtSok {
 }
 
 export function gaaUtSok(html: string, d: GaaUtSok): string {
-  return paa(html, () => {
+  return paaNy(isOpplevagentGaaUtEnabled, html, () => {
     const antall = d.grupper.reduce((n, g) => n + g.slugs.length, 0);
     const prod = d.produsenter.map((p) => `<li><a class="opp" href="${esc(p.href)}"><b>${esc(p.navn)}</b>${p.fakta.length ? ` <span class="fakta-l">${p.fakta.map((f) => esc(f)).join(" · ")}</span>` : ""}</a></li>`);
     const opp = d.grupper.filter((g) => g.slugs.length).map((g) => gruppe(g.navn || (prod.length ? K.opplevelser : ""), iRekke(g.slugs).map((r) => gaaUtRad(r, [], d.avstand(r)))));
@@ -301,7 +314,7 @@ ${sokefelt(d.q, d.skjult)}
 
 /** «Langs ruten». The words and the list are the page's own; css/ut.css draws its class names. */
 export function gaaUtReise(html: string, d: { hode: string; innhold: string }): string {
-  return paa(html, () => ({
+  return paaNy(isOpplevagentGaaUtEnabled, html, () => ({
     hode: gaaUtHode(""),
     // The words over the slider follow it from js/ut.js: the attribute of today is stopped by the page's own security header.
     kropp: gaaUtKropp(`<section class="hode"><div class="ramme">${d.hode.replace(/(<input type="range"[^>]*?)\s+oninput="[^"]*"/, "$1")}</div></section><section class="liste lys reise"><div class="ramme">${d.innhold}</div></section>`),

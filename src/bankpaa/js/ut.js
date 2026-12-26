@@ -109,3 +109,14 @@ if (omvei) {
   const ord = $('label[for="rf-detour"]');
   omvei.addEventListener("input", () => { ord.textContent = ord.textContent.replace(/\d+/, omvei.value); });
 }
+
+// On a phone the way to the provider follows along, except where it or the footer is on the screen already.
+const fast = $(".fast");
+if (fast) {
+  const sett = new Map();
+  const o = new IntersectionObserver((l) => {
+    for (const x of l) sett.set(x.target, x.isIntersecting);
+    fast.classList.toggle("nede", [...sett.values()].some(Boolean));
+  });
+  for (const e of $$(".port .knapper, .bunn")) o.observe(e);
+}

@@ -81,7 +81,7 @@ import { localizedPath, Lang } from "../i18n/t";
 import { TRUST_SCORE_WEIGHTS } from "../services/trust-score-service";
 import { FOR_PRODUSENTER_PATH, isForProdusenterPageEnabled } from "./rfb-for-produsenter-anchors";
 import { FORSIDE } from "./opplevagent-bankpaa-tekster";
-import { GAA_UT } from "./opplevagent-gaa-ut-tekster";
+import { GAA_UT, OPPLEVELSE } from "./opplevagent-gaa-ut-tekster";
 
 import { publishedDateText, SLIK_RANGERER_VI_OPPDATERT_ENV } from "../services/produsentloftet";
 
@@ -237,8 +237,8 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
 }
 
 /** Opplevagent's page body (inside experiences-seo.ts's legalPage()). Norwegian only, like /for-tilbydere. */
-/** `nearestOnFrontPage`: the front page has the doors, and with them «Nærmest meg» (routes/opplevagent-forside-v3.ts). `gaaUt`: the lists are those of «Gå ut» (routes/opplevagent-gaa-ut.ts), which stand by name. */
-export function renderSlikRangererViOpplevagent(env: NodeJS.ProcessEnv = process.env, nearestOnFrontPage = false, gaaUt = false): string {
+/** `nearestOnFrontPage`: the front page has the doors, and with them «Nærmest meg» (routes/opplevagent-forside-v3.ts). `gaaUt`: the lists are those of «Gå ut» (routes/opplevagent-gaa-ut.ts), which stand by name. `opplevelse`: so are the pages of one provider and of one experience (routes/opplevagent-opplevelse.ts). */
+export function renderSlikRangererViOpplevagent(env: NodeJS.ProcessEnv = process.env, nearestOnFrontPage = false, gaaUt = false, opplevelse = false): string {
   return `<div data-page="slik-rangerer-vi">
 <h1>Slik rangerer vi</h1>
 <p>Ingen kan betale for plass. Vi selger ikke annonser, og vi tar ikke betalt for å stå oppført.</p>
@@ -247,7 +247,7 @@ export function renderSlikRangererViOpplevagent(env: NodeJS.ProcessEnv = process
 <p>Har du oppgitt et sted, kan du velge å sortere etter avstand. Da kommer de nærmeste først. Søker du bare på et sted, uten ord, kommer også de nærmeste først.</p>
 <p>Søker du fra siden til en kategori eller et fylke, står treffene derfra for seg, foran de andre.</p>
 <h2 id="lister">I lister uten søk</h2>
-<p>${gaaUt ? esc(GAA_UT.rangering) : "Opplevelsene vi er sikrest på opplysningene til, kommer først. Deretter sorteres de etter tittel. På sidene for fylke og kommune kan du velge «Nærmest deg først». Da sorteres de etter avstand."}</p>
+<p>${gaaUt ? esc(GAA_UT.rangering) : "Opplevelsene vi er sikrest på opplysningene til, kommer først. Deretter sorteres de etter tittel. På sidene for fylke og kommune kan du velge «Nærmest deg først». Da sorteres de etter avstand."}${opplevelse ? ` ${esc(OPPLEVELSE.rangering)}` : ""}</p>
 <h2 id="gardssalg">Gårdssalg og besøk hos produsenter</h2>
 <p>Lista er sortert etter navn. Det samme gjelder når du søker etter en produsent på nettsiden.${nearestOnFrontPage ? ` ${esc(FORSIDE.rangering)}` : ""}</p>
 <h2 id="ai">AI-assistenter</h2>
@@ -510,14 +510,20 @@ export const RANKING_CODE_DOCUMENTED = {
    * «Gå ut» (routes/opplevagent-gaa-ut.ts), every sort: the seasons of one
    * experience, the groups of a list (the kinds as they stand in the list of
    * kinds, the counties by name), the experiences by name, inside a group and
-   * where there is one group only, and the list of counties. Said on the page
-   * with GAA_UT.rangering while the switch is on.
+   * where there is one group only, the kind a provider has most of (its
+   * picture), and the list of counties. `oaOpplevelseSorts`
+   * (routes/opplevagent-opplevelse.ts): the six at the foot of an experience. Said on the page
+   * with GAA_UT.rangering and OPPLEVELSE.rangering while the switches are on.
    */
+  oaOpplevelseSorts: [
+    "const rows = listGaaUtRows({ fylke: d.fylke }).filter((r) => annen(r) && (r.category === d.category || slagVises(r.category))).sort(naer)",
+  ],
   oaGaaUtSorts: [
     "ord.sort((a, b) => ARET.indexOf(a) - ARET.indexOf(b))",
     ".sort(([a], [b]) => plass(a) - plass(b) || nb(a, b))",
     "rader: list.sort((a, b) => nb(navnPa(a), navnPa(b)))",
     "const fylker = listPublishedFylker().sort((a, b) => nb(a.fylke, b.fylke))",
+    "return slagBilde([...antall.entries()].sort((a, b) => b[1] - a[1])",
     ": gruppe(\"\", (alle ? [...rows].sort((a, b) => nb(navnPa(a), navnPa(b)))",
   ],
   /**

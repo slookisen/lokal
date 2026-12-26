@@ -39,13 +39,13 @@ import * as path from "path";
 import { analyticsService } from "../services/analytics-service";
 import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
-import { aiDeliveriesCountFor, aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
+import { aiDeliveriesCountFor, aiDeliveriesLineFor, aiDeliveriesTileFor } from "../services/profile-ai-deliveries-tile";
 import {
   CLAIM_BANNER_REF, claimBannerPeriod, claimBannerText, fillClaimBannerCount, fillLoftetStats, isProdusentloftetEnabled, opplevagentTakeOverButtonName,
   LOFTET_GREETING_CSS, loftetGreetingHtml, loftetTopText, OPPLEVAGENT_PRICE_ANSWER_WITH_LOFTET, SLIK_RANGERER_VI_PATH,
 } from "../services/produsentloftet";
 import { renderSlikRangererViOpplevagent, slikRangererViMeta } from "./slik-rangerer-vi";
-import { aiClicksTileFor } from "../services/profile-ai-clicks-tile";
+import { aiClicksLineFor, aiClicksTileFor } from "../services/profile-ai-clicks-tile";
 import { TRAFFIC_YEAR_KEYS, trafficYearCell, trafficYearLangOf, type TrafficYear, type TrafficYearKey } from "../services/traffic-year-compute";
 import { filterQueryText } from "../services/search-tracking";
 import { getExperiencesAgentCard, OPPLEVAGENT_CHATGPT_APP_URL } from "../services/experiences-agent-card";
@@ -185,7 +185,7 @@ import { EXPERIENCE_TAGS, type ExperienceTag } from "../services/experience-tags
 import { opplevagentWebMcpScriptTags } from "../services/webmcp-flags";
 import { bankpaaManifest } from "../services/opplevagent-bankpaa-filer";
 import {
-  isOpplevagentForProdusenterEnabled, isOpplevagentForsideV3Enabled, isOpplevagentGaaUtEnabled, isOpplevagentProfilV2Enabled,
+  isOpplevagentForProdusenterEnabled, isOpplevagentForsideV3Enabled, isOpplevagentGaaUtEnabled, isOpplevagentOpplevelseV2Enabled, isOpplevagentProfilV2Enabled,
 } from "../services/opplevagent-bankpaa-flags";
 import { dorTypeOf, listDorer, tarImotBesok } from "../services/opplevagent-dorer";
 import { isGamleSiderVidereEnabled, profilForKommune, profilForOpplevelse, profilForTilbyder } from "../services/opplevagent-gamle-sider";
@@ -193,6 +193,7 @@ import { bankpaaRouter } from "./opplevagent-bankpaa";
 import { FOR_PRODUSENTER_PATH, medNyKropp } from "./opplevagent-bankpaa-grunn";
 import { dorForBesok, medEnkelKropp, type Dor } from "./opplevagent-enkle-sider";
 import { gaaUtListe, gaaUtReise, gaaUtSok, slagNavn, type GaaUtValg, type Lenke } from "./opplevagent-gaa-ut";
+import { erBestilling, gaaUtOpplevelse } from "./opplevagent-opplevelse";
 import { STEDSTYPE as BANKPAA_STEDSTYPE } from "./opplevagent-bankpaa-tekster";
 import { forsideHode, forsideKropp } from "./opplevagent-forside-v3";
 import { profilHode, profilKropp } from "./opplevagent-profil-v2";
@@ -4247,7 +4248,7 @@ function renderOpplevelseDetail(
   const ogImage = ogImageUrl(url, cat);
   const ogImageAlt = `${displayTitle}${cat ? " — " + catLabel(cat) : ""} | Opplevagent`;
 
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="${htmlLangAttr(uiLang)}">
 <head>
 <meta charset="utf-8">
@@ -4419,6 +4420,23 @@ ${oaSiteNav({ lang: uiLang, path: noPath, switcher: switcherOn })}
 ${oaSiteFooter({ lang: uiLang })}
 </body>
 </html>`;
+  if (lang !== "no") return html;
+  // «Gå ut» (routes/opplevagent-opplevelse.ts): the same row in the new look, while its switch is on.
+  const harPunkt = lat !== null && lon !== null && isPlausibleNorwayCoord(lat, lon);
+  return gaaUtOpplevelse(html, () => ({
+    slug, navn: displayTitle, category: cat, kommune: exp.kommune ?? null, fylke: exp.fylke ?? null,
+    varighet: [exp.duration_min ?? null, exp.duration_max ?? null], season: exp.season || [],
+    pris: { fra: exp.price_from ?? null, enhet: exp.price_unit ?? null }, fakta: pageFacts, bestilling: exp.booking_type ?? null,
+    beskrivelse: safeExpDescription, automatisk: exp.description_kind === "faktalinje",
+    tilbyder: provName ? { navn: provName, side: `/tilbyder/${encodeURIComponent(String(provider!.slug || provider!.id))}`, verifisert: brregVerified, orgNr } : null,
+    ut: bookingUrl ? { href: profileLinkHref("opplevelse", expId, "booking"), bestill: exp.booking_type !== "none" && erBestilling(bookingUrl) }
+      : provSite ? { href: profileLinkHref("opplevelse", expId, "website"), bestill: false } : null,
+    nettsted: provSite ? profileLinkHref("opplevelse", expId, "website") : null,
+    telefon: provTel ? `<a href="tel:${escapeHtml(provTel.replace(/\s+/g, ""))}"${profileLinkBeaconAttrs("opplevelse", expId, "phone")}>${escapeHtml(provTel)}</a>${profileClickBeaconScript()}` : "",
+    kart: harPunkt && presentation !== "no-point" ? mapBlock : "", kartStil: MINI_MAP_CSS,
+    ki: [aiDeliveriesLineFor("experiences", expId), aiClicksLineFor("experiences", expId)],
+    kilde: evUrl ? { href: evUrl, vert: hostOf(evUrl) } : null, oppdatert: kfUpdated,
+  }));
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -9799,6 +9817,10 @@ router.get("/tilbyder/:providerSlugOrId", (req: Request, res: Response, next: Ne
     // here would misleadingly imply the visitor is on that marketing page.
     useSharedChrome: true,
     noindex: providerNoindex,
+    gaaUt: {
+      side: "tilbyder", filter: { providerId },
+      tilbyder: { sted: place, nettsted: provSite ? profileLinkHref("tilbyder", providerId, "website") : null, verifisert: brregVerified, kontakt: contact.contactHtml },
+    },
   });
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
@@ -11467,7 +11489,7 @@ router.get(SLIK_RANGERER_VI_PATH, (_req: Request, res: Response, next: NextFunct
   const meta = slikRangererViMeta("opplevagent", "no");
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(process.env, isOpplevagentForsideV3Enabled() && !!bankpaaManifest(), isOpplevagentGaaUtEnabled() && !!bankpaaManifest()), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }));
+  res.send(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(process.env, isOpplevagentForsideV3Enabled() && !!bankpaaManifest(), isOpplevagentGaaUtEnabled() && !!bankpaaManifest(), isOpplevagentOpplevelseV2Enabled() && !!bankpaaManifest()), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }));
 });
 
 // ═══════════════════════════════════════════════════════════

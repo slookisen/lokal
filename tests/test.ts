@@ -58762,6 +58762,7 @@ runSerial(async () => {
   console.log("\n── Opplevagent «Bank på»: the texts and the pages ──");
   for (const [label, run] of [
     ["opplevagent-enkle-sider", async () => (require("../src/routes/opplevagent-enkle-sider.test") as typeof import("../src/routes/opplevagent-enkle-sider.test")).runOpplevagentEnkleSiderTests({ log: false })],
+    ["opplevagent-opplevelse", async () => (require("../src/routes/opplevagent-opplevelse.test") as typeof import("../src/routes/opplevagent-opplevelse.test")).runOpplevagentOpplevelseTests({ log: false })],
     ["opplevagent-gaa-ut", async () => (require("../src/routes/opplevagent-gaa-ut.test") as typeof import("../src/routes/opplevagent-gaa-ut.test")).runOpplevagentGaaUtTests({ log: false })],
     ["opplevagent-bankpaa-tekster", async () => (require("../src/routes/opplevagent-bankpaa-tekster.test") as typeof import("../src/routes/opplevagent-bankpaa-tekster.test")).runOpplevagentBankpaaTeksterTests({ log: false })],
     ["opplevagent-bankpaa", async () => (require("../src/routes/opplevagent-bankpaa.test") as typeof import("../src/routes/opplevagent-bankpaa.test")).runOpplevagentBankpaaTests({ log: false })],
