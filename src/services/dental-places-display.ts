@@ -122,11 +122,11 @@ export function hidesDentalPosition(agent: { organisasjonsform?: string | null; 
 const UNIT_NUMBER = /bruksenhetsnummer/i;
 
 /**
- * The same number by its other names, as a word of its own, any case:
+ * The same number by its other names, with no letter next to it, any case:
  * «Leilighet 16», «Leil. 355», «Leilighetsnr 4», «Hybel 509», «Bolignummer
  * 049», «Bolignr H102». «Leilighetsveien 3» and «Boligveien 5» are streets.
  */
-export const FLAT_NUMBER = /(?<![\p{L}\p{N}])(?:leil(?:ighet)?(?:s?(?:nummer|nr))?|hybel(?:nummer|nr)?|bolig(?:nummer|nr))(?!\p{L})/iu;
+export const FLAT_NUMBER = /(?<!\p{L})(?:leil(?:ighet)?(?:s?(?:nummer|nr))?|hybel(?:leilighet|nummer|nr)?|bolig ?(?:nummer|nr))(?!\p{L})/iu;
 
 /**
  * «c/o» or «v/» (by, on behalf of) with no letter or digit next to it; any

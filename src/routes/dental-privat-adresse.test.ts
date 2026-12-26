@@ -324,7 +324,7 @@ export async function runDentalPrivatAdresseTests(opts: { log?: boolean } = {}):
       // Daniel, live 2026-12-26: a flat's number by its other names (A2A dev-request 2026-12-26-finn-tannlege-gatekart).
       for (const adresse of [
         "Leilighet 16, Prøvegata 1", "LEILIGHET 0702, PRØVEGATA 1", "Prøvegata 1, leilighet 103", "Prøvegata 1 leil 4", "Leil. 355, Prøvegata 12A", "Leilighetsnr. 4, Prøvegata 1", "Leilighetsnummer 4, Prøvegata 1",
-        "Hybel 509, Prøvegata 1", "Bolignummer 049, Prøvegata 1", "Bolignr H102, Prøvegata 1", "Bolignummer Ho3o3, Prøvegata 1", "c/o Testby Tannklinikk, Leilighet 16, Prøvegata 1",
+        "Hybel 509, Prøvegata 1", "Bolignummer 049, Prøvegata 1", "Bolignr H102, Prøvegata 1", "Bolignummer Ho3o3, Prøvegata 1", "Bolig nr 4, Prøvegata 1", "Hybelleilighet 4, Prøvegata 1", "Prøvegata 5Leilighet 4", "c/o Testby Tannklinikk, Leilighet 16, Prøvegata 1",
       ]) {
         ok(enk(adresse), `U22: ENK, ${JSON.stringify(adresse)} (a flat's number) -> private`);
         ok(!display.isPrivateEnkAddress({ organisasjonsform: "AS", adresse }), `U22b: AS, ${JSON.stringify(adresse)} -> not private (ENK only)`);

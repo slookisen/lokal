@@ -71,6 +71,9 @@ export async function runDentalGatekartTests(opts: { log?: boolean } = {}): Prom
     "c/o Kari Testdatter", "co/ Kari Testdatter", "c / o Kari Testdatter", "C.O. Kari Testdatter", "v/Kari Testdatter", "Att: Kari Testdatter", "Att. Kari Testdatter", "Kari Testdatter", "Tannlege Kari Testdatter", "Kari Huset", "Testesen", "Boks 5 Kari Testdatter", "0150 Kari Testdatter",
   ]) eq(dentalStreet(`${home}, Storgata 5`, "0150"), null, `s5: «${home}, Storgata 5» may be a home`);
   eq([dentalStreet("Enhet 16, Solsenteret", "0150"), dentalStreet("Seksjon 3", "0150")], [null, null], "s5: a unit's number is not a street's");
+  for (const adresse of ["Hybelhuset, Storgata 5", "Hybelbygget, Storgata 5", "Storgata 5, Hybelgården", "Storgata 5Leilighet 4", "Hybelleilighet 4, Storgata 5", "Bolig nr 4, Storgata 5"]) {
+    eq(dentalStreet(adresse, "0150"), null, `s5: «${adresse}» may be a home`);
+  }
   eq([dentalStreet("Storgata 5 H0101", "0150"), dentalStreet("Storgata 5, leilighet 16", "0150")], [null, null], "s5: also after the street");
   ok(dentalStreetKey("Storgata 5B", "0150") !== "" && dentalStreetKey("Storgata 5B", "0150") === dentalStreetKey("2. etg, STORGATA 5 b", "0150"), "s2: the same doorway, however it is written");
   ok(new Set([["Storgata 5", "0150"], ["Storgata 5B", "0150"], ["Storgata 5", "0151"], ["Storgata 6", "0150"]].map(([a, p]) => dentalStreetKey(a, p))).size === 4, "s3: another letter, number or postnummer is another doorway");

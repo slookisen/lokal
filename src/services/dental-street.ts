@@ -23,7 +23,7 @@ const WORKPLACE = /(?:sent(?:er|eret|ret)|klinikk(?:en|ene)?|helsepark|legevakt|
 /** A building's name. Several of the endings are surnames too («Huset»), so: one word, or the ending as a word of its own after another. */
 const BUILDING = /^(?:\p{L}[\p{L}-]*(?:gården|bygget|huset|torget|parken|bryggen|piren)|\p{L}[\p{L}-]* (?:gården|torg|torget|bygget))$/iu;
 /** A dwelling, beside the names isPrivateEnkAddress knows it by. */
-const DWELLING = /(?<!\p{L})(?:bruks|bolig)enhet/iu;
+const DWELLING = /(?<!\p{L})(?:(?:bruks|bolig)enhet|hybel)/iu;
 /** Who the post goes to: that part is a name, not a street. */
 const ADDRESSEE = /^(?:c\s*[/.]?\s*o\s*[/.]|v\/|att\b)/iu;
 /** «Storgata 5», «17. mai gate 12 B», «Prinsens gate 3-5»: a name, then a number, and no more. */
