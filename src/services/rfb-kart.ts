@@ -22,13 +22,16 @@
 import { gzipSync } from "node:zlib";
 import { getDb } from "../database/init";
 import { debioSwitchOffAgentIds, hidesAddress, publicFieldChoicesForMany, withoutHiddenFields, type PublicFieldChoices } from "../owner-features/enforce";
+import { localizedPath } from "../i18n/t";
 import { slugify } from "../utils/slug";
 import { isValidLatLng } from "../utils/geo-query";
 import { isAsPublicView } from "./agent-visibility";
 import { isJunkDescription, normalizeProse } from "./description-quality";
 import { haversineDistanceKm } from "./geo-distance";
 import { isExactPrecision } from "./geo-precision";
+import { translateProductName } from "../i18n/product-glossary";
 import { knowledgeService, parseProductPrice, publicOwnerAboutText } from "./knowledge-service";
+import { getPublishedProfileTranslations } from "./profile-translations";
 import { marketplaceRegistry } from "./marketplace-registry";
 
 export interface MapPosition {
@@ -87,9 +90,9 @@ export function mapPositionsFor(ids: Iterable<string>, choices: Map<string, Publ
   return out;
 }
 
-/** The profile's path, as every list on the site links it. */
-export function producerPath(name: string): string {
-  return `/produsent/${slugify(name)}`;
+/** The profile's path, as every list on the site links it, on the pages in this language. */
+export function producerPath(name: string, lang: "no" | "en" = "no"): string {
+  return localizedPath(`/produsent/${slugify(name)}`, lang);
 }
 
 export function buildMapPoints(): MapPoint[] {
@@ -128,10 +131,9 @@ export interface MapPointsAnswer {
  */
 export const MAP_POINTS_MAX_AGE_S = 60;
 
-let cached: { db: unknown; builtAt: number; answer: MapPointsAnswer } | null = null;
+let cached: { db: unknown; builtAt: number; answer: MapPointsAnswer; english?: MapPointsAnswer } | null = null;
 
-function buildAnswer(): MapPointsAnswer {
-  const points = buildMapPoints();
+function buildAnswer(points: MapPoint[] = buildMapPoints()): MapPointsAnswer {
   const json = Buffer.from(JSON.stringify({ count: points.length, points }), "utf8");
   return { points, json, gzip: gzipSync(json, { level: 9 }) };
 }
@@ -140,8 +142,16 @@ function buildAnswer(): MapPointsAnswer {
  * The answer of GET /api/kart/rfb, built at most once a minute. The
  * admin's «as public» view shows the test producer, so it neither reads nor
  * fills the shared answer (as getActiveAgents() does with its own cache).
+ * On the English pages: the same points, with the way to the English profile.
  */
-export function mapPointsAnswer(now: number = Date.now()): MapPointsAnswer {
+export function mapPointsAnswer(now: number = Date.now(), lang: "no" | "en" = "no"): MapPointsAnswer {
+  if (lang === "en") {
+    const { points } = mapPointsAnswer(now);
+    const own = cached?.answer.points === points ? cached : null;
+    const english = own?.english ?? buildAnswer(points.map((p) => ({ ...p, path: localizedPath(p.path, lang) })));
+    if (own) own.english = english;
+    return english;
+  }
   if (isAsPublicView()) return buildAnswer();
   const db = getDb();
   if (!cached || cached.db !== db || now - cached.builtAt >= MAP_POINTS_MAX_AGE_S * 1000 || now < cached.builtAt) {
@@ -161,8 +171,8 @@ export interface MapNeighbour {
 }
 
 /** A producer's own light and the nearest others, for «Naboene» on the profile. Null when the producer is not on the map. */
-export function mapNeighbours(agentId: string, count: number): { point: MapPoint; near: MapNeighbour[] } | null {
-  const { points } = mapPointsAnswer();
+export function mapNeighbours(agentId: string, count: number, lang: "no" | "en" = "no"): { point: MapPoint; near: MapNeighbour[] } | null {
+  const { points } = mapPointsAnswer(undefined, lang);
   const point = points.find((p) => p.id === agentId);
   if (!point) return null;
   const near = points
@@ -179,6 +189,8 @@ export interface MapCard {
   goods: string[];
   /** The start of the profile's own text, for a producer that lists no goods; "" for none. */
   about: string;
+  /** The language of `about`, on a page that has another one. */
+  about_lang?: string;
 }
 
 const MAP_CARD_GOODS = 8;
@@ -202,8 +214,9 @@ function opening(text: string): string {
  * What the card of a light says beside the point's own name, place and kinds of goods; null for a producer without a
  * light (buildMapPoints()). The same sources and guards as the profile: no organic claim without a valid Debio
  * status, nothing the owner has hidden, no scraped junk. Reading it is not a visit to the profile.
+ * On the English pages the goods and the text are in English where the site has them so, as on the profile.
  */
-export function mapCard(agentId: string): MapCard | null {
+export function mapCard(agentId: string, lang: "no" | "en" = "no"): MapCard | null {
   const agent = marketplaceRegistry.getActiveAgents().find((a) => a.id === agentId && a.role === "producer");
   const choices = agent && publicFieldChoicesForMany([agentId]).get(agentId);
   if (!agent || !mapPosition(agent, choices)) return null;
@@ -217,8 +230,13 @@ export function mapCard(agentId: string): MapCard | null {
     if (name && !section && name.length <= 60 && !notForTheCard(name) && !goods.has(name.toLowerCase())) goods.set(name.toLowerCase(), name);
     if (goods.size === MAP_CARD_GOODS) break;
   }
-  if (goods.size) return { goods: [...goods.values()], about: "" };
-  const text = [knowledge.description, knowledge.about].find((t) => t && !isJunkDescription(t));
-  const about = text ? opening(normalizeProse(publicOwnerAboutText(agentId, text)) || "") : "";
-  return { goods: [], about: notForTheCard(about) ? "" : about };
+  if (goods.size) {
+    const shown = [...goods.values()];
+    return { goods: lang === "no" ? shown : shown.map((name) => translateProductName(name, lang, { organicAllowed: info.agent?.debioVerified === true })), about: "" };
+  }
+  const translated = getPublishedProfileTranslations(getDb(), "rfb", "agent", agentId, lang); // none for the Norwegian pages
+  const [text, inEnglish] = [[knowledge.description, translated.description], [knowledge.about, translated.about]].find(([t]) => t && !isJunkDescription(t)) ?? [];
+  const said = inEnglish || text;
+  const about = said ? opening(normalizeProse(publicOwnerAboutText(agentId, said)) || "") : "";
+  return { goods: [], about: notForTheCard(about) ? "" : about, ...(lang === "no" || inEnglish ? {} : { about_lang: "nb" }) };
 }

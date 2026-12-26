@@ -1,7 +1,7 @@
 /**
  * The pages with a list of producers in the look of Rett fra Bonden's new pages
  * (A2A dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, S4),
- * Norwegian only, behind RFB_LISTER_V2_ENABLED (services/rfb-nye-forsider-flags.ts):
+ * behind RFB_LISTER_V2_ENABLED (services/rfb-nye-forsider-flags.ts), in English behind RFB_ENGELSK_V2_ENABLED too:
  * the search, a place or county, the sales channels, goods in a place, and
  * «Verifisert av eier».
  *
@@ -23,8 +23,7 @@ import { groundUrl } from "../services/rfb-terreng";
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
 import { kartkortButton, kartkortForScript, kartlagCss, searchSentences } from "./rfb-kartkort";
 import { esc, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
-import { I_DRIFT, KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
-import { KART_TEKST, LISTE_TEKST as L, PROFIL_TEKST } from "./rfb-undersider-tekster";
+import { adresse, tekster, type SideLang, type Tekster } from "./rfb-engelske-tekster";
 
 /** A producer in a list, as the cards of the other look have it. */
 export interface ListRow {
@@ -39,9 +38,13 @@ export interface ListRow {
   verified: boolean;
   /** Finished: when one passes it on the way («Langs ruten»). */
   whenHtml?: string;
+  /** `about` is in Norwegian on a page that is not. */
+  aboutNb?: boolean;
 }
 
 export interface RfbListeV2Input {
+  /** The page's language; Norwegian when it is left out. */
+  lang?: SideLang;
   /** What is before this page: Home, and the page over this one. */
   crumbs: Array<{ name: string; href: string }>;
   here: string;
@@ -85,20 +88,20 @@ function name(text: string): string {
 /** Many stored texts stop in the middle of a word at a fixed length: all of it stands, and says that there is more. */
 const more = (text: string): string => (text.length >= 160 && /[\p{L},]/u.test(text.slice(-1)) ? `${text}…` : text);
 
-function row(r: ListRow, i: number, lit: Set<string>): string {
-  const where = [r.placeHtml && `<span translate="no">${r.placeHtml}</span>`, r.verified && `<em>${esc(I_DRIFT.verifisertAvEier)}</em>`].filter(Boolean).join(" · ");
-  return `<li class="li2-rad"${lit.has(r.id) ? ` data-id="${esc(r.id)}"` : ""} data-slag="${esc(r.kinds.map(kindKey).join(" "))}"><a href="${esc(r.href)}"><i class="li2-nr" aria-hidden="true">${i + 1}</i> <span class="li2-tekst">${r.whenHtml ? `<span class="li2-nar">${r.whenHtml}</span> ` : ""}<b translate="no">${name(r.name)}</b>${where ? ` <span class="li2-hvor">${where}</span>` : ""}${r.about ? ` <span class="li2-om">${esc(more(r.about))}</span>` : ""}${r.kinds.length ? ` <span class="li2-slag">${r.kinds.map((k, n) => `<span${n < SAID ? "" : " hidden"}>${esc(k)}</span>`).join(" ")}</span>` : ""}</span></a></li>`;
+function row(r: ListRow, i: number, lit: Set<string>, T: Tekster): string {
+  const where = [r.placeHtml && `<span translate="no">${r.placeHtml}</span>`, r.verified && `<em>${esc(T.I.verifisertAvEier)}</em>`].filter(Boolean).join(" · ");
+  return `<li class="li2-rad"${lit.has(r.id) ? ` data-id="${esc(r.id)}"` : ""} data-slag="${esc(r.kinds.map(kindKey).join(" "))}"><a href="${esc(r.href)}"><i class="li2-nr" aria-hidden="true">${i + 1}</i> <span class="li2-tekst">${r.whenHtml ? `<span class="li2-nar">${r.whenHtml}</span> ` : ""}<b translate="no">${name(r.name)}</b>${where ? ` <span class="li2-hvor">${where}</span>` : ""}${r.about ? ` <span class="li2-om"${r.aboutNb ? ' lang="nb"' : ""}>${esc(more(r.about))}</span>` : ""}${r.kinds.length ? ` <span class="li2-slag">${r.kinds.map((k, n) => `<span${n < SAID ? "" : " hidden"}>${esc(k)}</span>`).join(" ")}</span>` : ""}</span></a></li>`;
 }
 
 /** The kinds of goods worth choosing between: more than one producer has it, and not all of them. */
-function filter(rows: ListRow[], heading: string): string {
+function filter(rows: ListRow[], heading: string, T: Tekster): string {
   const count = new Map<string, { label: string; n: number }>();
   for (const r of rows) for (const label of r.kinds) count.set(kindKey(label), { label, n: (count.get(kindKey(label))?.n ?? 0) + 1 });
   const said = heading.toLowerCase();
   const kinds = [...count].filter(([, k]) => k.n > 1 && k.n < rows.length && !said.includes(k.label.toLowerCase())).sort((a, b) => b[1].n - a[1].n || a[1].label.localeCompare(b[1].label, "nb")).slice(0, KINDS);
   if (kinds.length < 2) return "";
   const button = (key: string, label: string, n: number) => `<button type="button" aria-pressed="${!key}" data-slag="${esc(key)}">${esc(label)} <small>${n}</small></button>`;
-  return `<div class="li2-filter" id="li2-filter" role="group" aria-label="${esc(L.visBare)}" hidden>${button("", KART_TEKST.alle, rows.length)} ${kinds.map(([key, k]) => button(key, k.label, k.n)).join(" ")}</div>
+  return `<div class="li2-filter" id="li2-filter" role="group" aria-label="${esc(T.L.visBare)}" hidden>${button("", T.KART.alle, rows.length)} ${kinds.map(([key, k]) => button(key, k.label, k.n)).join(" ")}</div>
         <p class="li2-lyd" id="li2-lyd" role="status"></p>`;
 }
 
@@ -107,7 +110,7 @@ function filter(rows: ListRow[], heading: string): string {
  * is drawn, and it does not need the map. A folded row can still be found with the browser's own search in the page,
  * and Back from a profile finds the list as it was left.
  */
-const LIST_SCRIPT = `
+const listScript = (lang: SideLang): string => `
     <script>
     (function () {
       var list = document.getElementById("li2-rader"), more = document.getElementById("li2-flere"), kinds = document.getElementById("li2-filter"), aloud = document.getElementById("li2-lyd");
@@ -148,33 +151,36 @@ const LIST_SCRIPT = `
         kind = b.getAttribute("data-slag");
         open = ${OPEN};
         var n = change().length;
-        aloud.textContent = n + (n === 1 ? " produsent" : " produsenter");
+        aloud.textContent = n + (n === 1 ? ${lang === "en" ? `" producer" : " producers"` : `" produsent" : " produsenter"`});
       });
     })();
     </script>`;
 
 /** A drawn table with one kind of goods. It says itself that it is a drawing: it shows nobody's goods. Goods without a picture get none. */
-function foodPicture(key: string | undefined): string {
+function foodPicture(key: string | undefined, T: Tekster): string {
   const slug = MAT_CATEGORIES.find((c) => c.key === key)?.slug;
   const src = slug ? kart3dEntryUrl(`vare-${slug}.webp`) : null;
-  return src ? `<div class="li2-vare"><img src="${src}" alt="" width="1680" height="535" decoding="async"><small>${esc(L.illustrasjon)}</small></div>` : "";
+  return src ? `<div class="li2-vare"><img src="${src}" alt="" width="1680" height="535" decoding="async"><small>${esc(T.L.illustrasjon)}</small></div>` : "";
 }
 
 export function renderRfbListeV2(i: RfbListeV2Input): string {
+  const lang = i.lang ?? "no";
+  const T = tekster(lang);
+  const { K } = T;
   const script = kart3dEntryUrl("liste");
   const lit = new Set(i.rows.length ? mapPointsAnswer().points.map((p) => p.id) : []);
-  const food = foodPicture(i.food);
+  const food = foodPicture(i.food, T);
   const plainHeading = i.headingHtml.replace(/<[^>]+>/g, "");
   const forScript = {
     alle: !!i.wholeArea,
     ...(i.way ? { vei: i.way } : {}),
-    tekst: { stans: K.K23, start: K.K24, svar: searchSentences() },
-    adresser: { punkter: RFB_KART_POINTS_PATH, sok: RFB_KART_SEARCH_PATH, bakke: groundUrl(), kart: script !== null },
-    ...kartkortForScript(i.searchButton, i.allKinds),
+    tekst: { stans: K.K23, start: K.K24, svar: searchSentences(lang) },
+    adresser: { punkter: adresse(RFB_KART_POINTS_PATH, lang), sok: adresse(RFB_KART_SEARCH_PATH, lang), bakke: groundUrl(), kart: script !== null },
+    ...kartkortForScript(i.searchButton, i.allKinds, lang),
   };
-  const list = i.rows.length ? `${filter(i.rows, plainHeading)}
-        <ol class="li2-rader" id="li2-rader">${i.rows.map((r, n) => row(r, n, lit)).join("\n")}</ol>
-        <button type="button" class="li2-flere" id="li2-flere" data-tekst="${esc(L.visFlere)}" hidden></button>${LIST_SCRIPT}` : i.emptyHtml ? `<div class="li2-tomt">${i.emptyHtml}</div>` : "";
+  const list = i.rows.length ? `${filter(i.rows, plainHeading, T)}
+        <ol class="li2-rader" id="li2-rader">${i.rows.map((r, n) => row(r, n, lit, T)).join("\n")}</ol>
+        <button type="button" class="li2-flere" id="li2-flere" data-tekst="${esc(T.L.visFlere)}" hidden></button>${listScript(lang)}` : i.emptyHtml ? `<div class="li2-tomt">${i.emptyHtml}</div>` : "";
 
   return `
   ${script ? `<script type="module" src="${script}"></script>` : ""}
@@ -200,11 +206,11 @@ export function renderRfbListeV2(i: RfbListeV2Input): string {
         ${list}
         ${i.afterHtml ?? ""}
         ${i.faqHtml ?? ""}
-        <p class="li2-kilde">${esc(K.K25)}.${groundUrl() ? ` ${esc(PROFIL_TEKST.bakken)}.` : ""}</p>
+        <p class="li2-kilde">${esc(K.K25)}.${groundUrl() ? ` ${esc(T.P.bakken)}.` : ""}</p>
           </div>
         </div>
         <div class="li2-kart" id="li2-kart" data-kart>
-          ${kartkortButton()}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
+          ${kartkortButton(lang)}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
         </div>
       </div>
     </div>

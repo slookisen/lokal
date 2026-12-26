@@ -27,7 +27,7 @@ import fs from "fs";
 import path from "path";
 import type Database from "better-sqlite3";
 import { getDb } from "../database/init";
-import { isRfbSiderV2Enabled } from "../services/rfb-nye-forsider-flags";
+import { isRfbEngelskV2Enabled, isRfbSiderV2Enabled } from "../services/rfb-nye-forsider-flags";
 import { selgerV2 } from "./rfb-selger-v2";
 import { aiSjekkLimiter } from "../middleware/security";
 import { marketplaceRegistry } from "../services/marketplace-registry";
@@ -63,15 +63,15 @@ export interface AiSjekkStats {
 }
 
 /** The public numbers of the profile tiles, or null when the profile does not show them (threshold, or the owner's choice). */
-export function aiSjekkStats(payload: any): AiSjekkStats | null {
+export function aiSjekkStats(payload: any, lang: "nb" | "en" = "nb"): AiSjekkStats | null {
   if (!payload || typeof payload !== "object" || payload.publicCounts === false) return null;
   const y = payload.year;
-  const nb = y?.labels?.nb;
-  if (!y || !nb || !y.humanViews || !y.aiDeliveries) return null;
+  const labels = y?.labels?.[lang];
+  if (!y || !labels || !y.humanViews || !y.aiDeliveries) return null;
   const human = Number(y.humanViews.value);
   const ai = Number(y.aiDeliveries.value);
   if (!Number.isFinite(human) || !Number.isFinite(ai)) return null;
-  return { humanViews: human, humanViewsPeriod: String(nb.humanViews || ""), aiDeliveries: ai, aiDeliveriesPeriod: String(nb.aiDeliveries || "") };
+  return { humanViews: human, humanViewsPeriod: String(labels.humanViews || ""), aiDeliveries: ai, aiDeliveriesPeriod: String(labels.aiDeliveries || "") };
 }
 
 // ─── Counting (AK7): how many checks per day. Nothing about who checked. ────
@@ -177,7 +177,7 @@ router.get("/agents/:id/ai-sjekk", (req: Request, res: Response, next: NextFunct
     try {
       const pagePath = `/produsent/${slugify(card.name || "")}`;
       const read = await readAgentStats(agentId, pagePath);
-      if (read.status === 200) stats = aiSjekkStats(publicStatsPayload(read.payload, agentId, pagePath));
+      if (read.status === 200) stats = aiSjekkStats(publicStatsPayload(read.payload, agentId, pagePath), req.lang === "en" && isRfbEngelskV2Enabled() ? "en" : "nb"); // /en/… is asked by the English page
     } catch {
       stats = null; // the numbers are an extra; the card is the answer
     }

@@ -1,7 +1,8 @@
 /**
  * The shopping list, /handleliste, in the look of Rett fra Bonden's new pages
- * (A2A dev-request 2026-12-26-rfb-gamle-sider-nytt-design, N1), Norwegian,
- * behind RFB_HANDEL_V2_ENABLED (services/rfb-nye-forsider-flags.ts).
+ * (A2A dev-request 2026-12-26-rfb-gamle-sider-nytt-design, N1), behind
+ * RFB_HANDEL_V2_ENABLED (services/rfb-nye-forsider-flags.ts), /en/shopping-list
+ * behind RFB_ENGELSK_V2_ENABLED too.
  *
  * handleliste-page.ts writes the page as before: the words, the four steps, the
  * fields and the script that fills them. Here the heading and the line under it
@@ -9,10 +10,11 @@
  * its style by the names it has. Nothing is added, and the script is the same.
  */
 import { nyeForsiderPreloads, picture } from "./rfb-nye-forsider-grunn";
+import type { SideLang } from "./rfb-engelske-tekster";
 import { rfbSiderV2Css, sideSource } from "./rfb-sider-v2";
 
 /** The page in its new frame, or null when it is not written as this file knows it: then it is shown as before. */
-export function handlelisteV2(content: string): string | null {
+export function handlelisteV2(content: string, lang: SideLang = "no"): string | null {
   const [, h1, lede, steps] = /^\s*<main class="hl-wrap">\s*<h1>([^<]*)<\/h1>\s*<p class="hl-lede">([^<]*)<\/p>([\s\S]*)<\/main>\s*$/.exec(content) ?? [];
   if (!steps) return null;
   return `
@@ -25,7 +27,7 @@ export function handlelisteV2(content: string): string | null {
         <h1>${h1}</h1>
         <p class="hl-lede">${lede}</p>${steps}
       </section>
-      <div class="sd2-fot">${sideSource()}</div>
+      <div class="sd2-fot">${sideSource(lang)}</div>
     </div>
   </main>`;
 }

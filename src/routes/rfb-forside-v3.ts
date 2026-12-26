@@ -1,7 +1,8 @@
 /**
  * Rett fra Bonden's front page for buyers (A2A dev-request
- * 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S2), Norwegian «/» only,
- * behind RFB_FORSIDE_V3_ENABLED (services/rfb-nye-forsider-flags.ts).
+ * 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter, S2), behind
+ * RFB_FORSIDE_V3_ENABLED (services/rfb-nye-forsider-flags.ts), in English
+ * behind RFB_ENGELSK_V2_ENABLED too (without the film: it speaks Norwegian).
  *
  * Top to bottom: the search on the map, the promise, the conversation with an
  * assistant, the table with the goods, the film (behind its own switch,
@@ -25,7 +26,7 @@ import { filmCss, filmSection } from "./rfb-forklaringsfilm";
 import { groundCredit, kartkortButton, kartkortCss, kartkortForScript } from "./rfb-kartkort";
 import { sidemaalingAddress } from "./rfb-sidemaaling";
 import { esc, fill, num, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
-import { I_DRIFT, KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
+import { adresse, tekster, type SideLang } from "./rfb-engelske-tekster";
 
 export interface GoodsCount {
   /** CATEGORY_MAP's key, e.g. «dairy». */
@@ -36,6 +37,8 @@ export interface GoodsCount {
 }
 
 export interface RfbForsideV3Input {
+  /** The page's language; Norwegian when it is left out. */
+  lang?: SideLang;
   heroTitleHtml: string;
   heroSub: string;
   searchAction: string;
@@ -74,29 +77,31 @@ const ON_THE_TABLE: Readonly<Record<string, { wide: Spot; tall: Spot }>> = {
 const spotStyle = ({ wide, tall }: { wide: Spot; tall: Spot }): string =>
   [["b", wide], ["h", tall]].map(([k, v]) => { const p = v as Spot; return `--${k}x:${p.x};--${k}y:${p.y};--${k}a:${p.at ?? 0.5};--${k}o:${p.under ? 0 : 1}`; }).join(";");
 
-function goodsLink(g: GoodsCount): string {
-  return `<a href="/sok?q=${encodeURIComponent(g.query)}" data-sok="${esc(g.query)}"><span>${esc(g.label)} <small>(${num(g.count)})</small></span></a>`;
+function goodsLink(g: GoodsCount, lang: SideLang): string {
+  return `<a href="${adresse("/sok", lang)}?q=${encodeURIComponent(g.query)}" data-sok="${esc(g.query)}"><span>${esc(g.label)} <small>(${num(g.count, lang)})</small></span></a>`;
 }
 
 export function renderRfbForsideV3(i: RfbForsideV3Input): string {
-  const T = rfbForsideV2Text("no");
+  const lang = i.lang ?? "no";
+  const { K, I } = tekster(lang);
+  const T = rfbForsideV2Text(lang);
   const numbers = [
-    `<strong>${esc(T.numbersProducers(num(i.producers)))}</strong>`,
-    esc(T.numbersPlaces(num(i.places))),
-    ...(i.ai ? [esc(T.numbersAi(i.ai.valueText, v2PeriodText("no", i.ai.since, i.ai.sinceLabel)))] : []),
+    `<strong>${esc(T.numbersProducers(num(i.producers, lang)))}</strong>`,
+    esc(T.numbersPlaces(num(i.places, lang))),
+    ...(i.ai ? [esc(T.numbersAi(i.ai.valueText, v2PeriodText(lang, i.ai.since, i.ai.sinceLabel)))] : []),
   ].join(" &middot; ");
   const c = i.conversation;
   const script = kart3dEntryUrl("forside");
   const forScript = {
     tekst: {
       K3: K.K3, K3_uten_vare: K.K3_uten_vare, K3_uten_sted: K.K3_uten_sted, K4: K.K4, K20: K.K20, K21: K.K21, K23: K.K23, K24: K.K24, deg: K.deg,
-      utenforNorge: outsideNorwayText("{sted}", "no"), ingenVare: noProductMatchText(["{ord}"], "no"),
-      trengerPosisjon: I_DRIFT.trengerPosisjon, ingenResultater: I_DRIFT.ingenResultater,
+      utenforNorge: outsideNorwayText("{sted}", lang), ingenVare: noProductMatchText(["{ord}"], lang),
+      trengerPosisjon: I.trengerPosisjon, ingenResultater: I.ingenResultater,
       henter: T.locating, avslaatt: T.denied,
     },
-    adresser: { sok: RFB_KART_SEARCH_PATH, punkter: RFB_KART_POINTS_PATH, kart: script !== null, maaling: sidemaalingAddress() },
+    adresser: { sok: adresse(RFB_KART_SEARCH_PATH, lang), punkter: adresse(RFB_KART_POINTS_PATH, lang), kart: script !== null, maaling: sidemaalingAddress() },
     samtale: c ? { lat: c.lat, lng: c.lng, ids: c.hits.map((h) => h.id) } : null,
-    ...kartkortForScript(i.searchButton, i.goods),
+    ...kartkortForScript(i.searchButton, i.goods, lang),
   };
 
   const search = `<section class="v3-sok" id="finn" data-v3="sok">
@@ -123,14 +128,14 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
           <p>${numbers} <a href="${esc(i.slikTellerViHref)}">${esc(T.numbersLink)}</a></p>
         </div>
       </div>
-      ${kartkortButton()}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
+      ${kartkortButton(lang)}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
     </section>`;
 
   const promise = `<section class="v3-loftet" id="loftet" data-v3="loftet">
       <div>
-        <h2>${esc(I_DRIFT.ingenKanBetale)}</h2>
+        <h2>${esc(I.ingenKanBetale)}</h2>
         <p>${esc(K.K11)}</p>
-        <a class="v3-knapp" href="${esc(i.slikRangererViHref)}">${esc(I_DRIFT.slikRangererVi)}</a>
+        <a class="v3-knapp" href="${esc(i.slikRangererViHref)}">${esc(I.slikRangererVi)}</a>
       </div>
     </section>`;
 
@@ -162,11 +167,11 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
       <div class="v3-bilde">
         ${picture("bord-bred.webp", "bord-hoy.webp", 'loading="lazy" decoding="async"')}
         <ul aria-label="${esc(T.categoriesLabel)}">
-          ${onTable.map((g) => `<li style="${spotStyle(ON_THE_TABLE[g.key])}">${goodsLink(g)}</li>`).join("\n          ")}
+          ${onTable.map((g) => `<li style="${spotStyle(ON_THE_TABLE[g.key])}">${goodsLink(g, lang)}</li>`).join("\n          ")}
         </ul>
       </div>
-      <h2>${esc(I_DRIFT.tilBordet)}</h2>
-      ${beside.length ? `<ul class="v3-ved-siden" aria-label="${esc(T.categoriesLabel)}">${beside.map((g) => `<li>${goodsLink(g)}</li>`).join("")}</ul>` : ""}
+      <h2>${esc(I.tilBordet)}</h2>
+      ${beside.length ? `<ul class="v3-ved-siden" aria-label="${esc(T.categoriesLabel)}">${beside.map((g) => `<li>${goodsLink(g, lang)}</li>`).join("")}</ul>` : ""}
     </section>`;
 
   const producers = i.featured.length ? `<section class="v3-hvem" data-v3="produsenter">
@@ -178,7 +183,7 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
         <p><a href="${esc(i.verifiedHref)}">${esc(T.producersAll)}</a></p>
       </section>` : "";
 
-  const band = i.ai ? T.bandWithNumber(i.ai.valueText, v2PeriodText("no", i.ai.since, i.ai.sinceLabel)) : T.bandWithoutNumber;
+  const band = i.ai ? T.bandWithNumber(i.ai.valueText, v2PeriodText(lang, i.ai.since, i.ai.sinceLabel)) : T.bandWithoutNumber;
   return `
   ${script ? `<script type="module" src="${script}"></script>` : ""}
   <noscript><style>.v3-naer{display:none!important}</style></noscript>
@@ -194,7 +199,7 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
       ${conversation}
     </div>
     ${table}
-    ${filmSection("kjopere")}
+    ${lang === "no" ? filmSection("kjopere") : ""}
     <div class="v3-lyst">
       ${producers}
       <section class="v3-selger" data-v3="produsentband">
@@ -205,7 +210,7 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
         <a class="v3-knapp" href="${esc(i.selgerHref)}">${esc(T.bandButton)}</a>
       </section>
       ${i.faqHtml}
-      <p class="v3-bildene">${esc(K.K19)} ${esc(K.K25)}.${groundCredit()}</p>
+      <p class="v3-bildene">${esc(K.K19)} ${esc(K.K25)}.${groundCredit(lang)}</p>
     </div>
     <script type="application/json" id="v3-tekst">${serializeJsonForScript(forScript)}</script>
   </main>`;

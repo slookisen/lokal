@@ -258,9 +258,10 @@ export class MapLayer {
     try {
       const answer = await fetch(this.cardUrl + encodeURIComponent(point.id), { headers: { Accept: "application/json" } });
       if (!answer.ok) return;
-      const { goods: list, about } = await answer.json();
+      const { goods: list, about, about_lang: aboutLang } = await answer.json();
       if (this.card?.point !== point) return;
       const text = list.length ? list.slice(0, GOODS).join(", ") : about;
+      if (!list.length && aboutLang) goods.lang = aboutLang; // the farm's own words, on an English page
       if (text) { goods.textContent = text; goods.hidden = false; this.#holdStill(element); }
     } catch { /* the card stands as it is */ }
   }

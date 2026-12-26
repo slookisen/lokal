@@ -11,7 +11,7 @@ export const esc = (s: unknown): string =>
   String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 export const fill = (text: string, values: Record<string, string | number>): string =>
   text.replace(/\{(\w+)\}/g, (all, key: string) => (key in values ? String(values[key]) : all));
-export const num = (n: number): string => n.toLocaleString("nb-NO");
+export const num = (n: number, lang: string = "no"): string => n.toLocaleString(lang === "en" ? "en-GB" : "nb-NO");
 
 /** The browser needs the picture that fits: tall on a phone held upright, wide otherwise. */
 export const TALL = "(max-aspect-ratio: 4/5)";

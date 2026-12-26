@@ -70,8 +70,12 @@
     var b = document.createElement("button");
     b.id = BUTTON_ID;
     b.type = "button";
-    b.textContent = "Legg til på hjemskjerm";
-    b.setAttribute("aria-label", "Legg til på hjemskjerm");
+    // In English on the English pages of the new look (RFB_ENGELSK_V2_ENABLED);
+    // the ones before it have it in Norwegian.
+    var english = document.documentElement.lang === "en" && document.querySelector("#v3, #p2");
+    var words = english ? "Add to home screen" : "Legg til på hjemskjerm";
+    b.textContent = words;
+    b.setAttribute("aria-label", words);
     b.style.cssText = [
       "display:none",
       "position:fixed",

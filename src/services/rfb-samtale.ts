@@ -21,6 +21,8 @@ import { getAgentKnowledgeSummary, isCategoryLabelProduct } from "../routes/mcp"
 import { dailySelection, osloDayIndex } from "../routes/rfb-forside-v2";
 import { showableProductName } from "../routes/rfb-webmcp";
 import { activeVettedListableSql, isAsPublicView, notOwnerHiddenSql, ownerHiddenAgentIds } from "./agent-visibility";
+import { translateProductName } from "../i18n/product-glossary";
+import { VARER_EN, type SideLang } from "../routes/rfb-engelske-tekster";
 import { producerPath } from "./rfb-kart";
 import { runSokSearch } from "./rfb-sok-search";
 
@@ -38,7 +40,7 @@ export interface DailyConversation {
   place: string;
   lat: number;
   lng: number;
-  /** «22. desember 2026», Norwegian time. */
+  /** «22. desember 2026», Norwegian time; «22 December 2026» on the English pages. */
   date: string;
   hits: ConversationHit[];
 }
@@ -93,6 +95,19 @@ function stillListed(db: ReturnType<typeof getDb>, answer: DailyConversation | n
   return row.n === ids.length;
 }
 
+const dateOf = (nowMs: number, locale: string): string =>
+  new Intl.DateTimeFormat(locale, { timeZone: "Europe/Oslo", day: "numeric", month: "long", year: "numeric" }).format(new Date(nowMs));
+
+/** The same conversation for a page in this language: the same question and the same producers. */
+export async function conversationOfTheDayIn(lang: SideLang, nowMs: number = Date.now()): Promise<DailyConversation | null> {
+  const c = await conversationOfTheDay(nowMs);
+  if (!c || lang === "no") return c;
+  return {
+    ...c, goods: VARER_EN[c.goods] ?? c.goods, date: dateOf(nowMs, "en-GB"),
+    hits: c.hits.map((h) => ({ ...h, path: producerPath(h.name, lang), products: h.products.map((p) => translateProductName(p, lang)) })),
+  };
+}
+
 /** Today's conversation; null when no question has two producers who list the goods (a small catalogue). */
 export async function conversationOfTheDay(nowMs: number = Date.now()): Promise<DailyConversation | null> {
   const db = getDb();
@@ -112,8 +127,7 @@ export async function conversationOfTheDay(nowMs: number = Date.now()): Promise<
       return [];
     });
     if (hits.length < HITS_SHOWN) continue;
-    const date = new Intl.DateTimeFormat("nb-NO", { timeZone: "Europe/Oslo", day: "numeric", month: "long", year: "numeric" }).format(new Date(nowMs));
-    answer = { goods: example.goods, place: example.place, lat: example.lat, lng: example.lng, date, hits };
+    answer = { goods: example.goods, place: example.place, lat: example.lat, lng: example.lng, date: dateOf(nowMs, "nb-NO"), hits };
     break;
   }
   if (!isAsPublicView()) cached = { db, day, builtAt: nowMs, answer };

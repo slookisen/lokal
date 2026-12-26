@@ -3,7 +3,7 @@
  * 2026-12-22-rfb-nye-forsider-kjopere-og-produsenter), each behind its own
  * switch, off by default and read fresh on every call.
  *
- *  RFB_FORSIDE_V3_ENABLED          the front page for buyers, «/» (Norwegian only)
+ *  RFB_FORSIDE_V3_ENABLED          the front page for buyers, «/»
  *  RFB_FOR_PRODUSENTER_V2_ENABLED  the page for producers, «/for-produsenter»
  *  RFB_SIDEMAALING_ENABLED         the two pages tell, without saying who, whether the 3D picture was shown
  *                                  and how soon the page could be used (S5 part 3, routes/rfb-sidemaaling.ts)
@@ -12,9 +12,9 @@
  *                                  over the whole window (A2A dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler,
  *                                  S1; routes/rfb-kartkort.ts); shows nothing without a page that draws the map
  *  RFB_PROFIL_V2_ENABLED           the producers' profiles in the same look, standing in the land around the farm (the
- *                                  same dev-request, S3; routes/rfb-profil-v2.ts), Norwegian only
+ *                                  same dev-request, S3; routes/rfb-profil-v2.ts)
  *  RFB_LISTER_V2_ENABLED           the pages with a list of producers in the same look, with the list's lights on the map
- *                                  beside it (the same dev-request, S4; routes/rfb-lister-v2.ts), Norwegian only
+ *                                  beside it (the same dev-request, S4; routes/rfb-lister-v2.ts)
  *  RFB_SIDER_V2_ENABLED            the other pages in the same look: the pages one reads, the forms, /reise, the networks,
  *                                  /samtaler, /selger and the pages for what is not there (the same dev-request, S5;
  *                                  routes/rfb-sider-v2.ts, rfb-samtaler-v2.ts and rfb-selger-v2.ts)
@@ -22,6 +22,8 @@
  *                                  2026-12-26-rfb-gamle-sider-nytt-design, N2; routes/rfb-smasider-v2.ts)
  *  RFB_HANDEL_V2_ENABLED           the shopping list and the buyer's order page, in the same look (the same dev-request, N1;
  *                                  routes/rfb-handleliste-v2.ts, routes/rfb-ordreside-v2.ts)
+ *  RFB_ENGELSK_V2_ENABLED          the English pages in the same look (the same dev-request, N4; routes/rfb-engelske-tekster.ts):
+ *                                  each one when the switch of its Norwegian page is on too. Shows nothing by itself
  *
  * The first two may hold a share of the visitors (S5 part 2): «10», «50» or
  * «100» per cent. «1» and «true» are everybody, as for every other switch;
@@ -65,6 +67,7 @@ export const RFB_LISTER_V2_FLAG = "RFB_LISTER_V2_ENABLED";
 export const RFB_SIDER_V2_FLAG = "RFB_SIDER_V2_ENABLED";
 export const RFB_SMASIDER_V2_FLAG = "RFB_SMASIDER_V2_ENABLED";
 export const RFB_HANDEL_V2_FLAG = "RFB_HANDEL_V2_ENABLED";
+export const RFB_ENGELSK_V2_FLAG = "RFB_ENGELSK_V2_ENABLED";
 
 function on(env: NodeJS.ProcessEnv, name: string): boolean {
   const v = (env[name] || "").trim().toLowerCase();
@@ -114,6 +117,16 @@ export function isRfbSmasiderV2Enabled(env: NodeJS.ProcessEnv = process.env): bo
 /** The shopping list and the buyer's order page. Off, they are byte for byte the ones from before. */
 export function isRfbHandelV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return on(env, RFB_HANDEL_V2_FLAG) || isNyeForsiderPreview();
+}
+
+/** The English pages. Off, they are byte for byte the ones from before, whatever the Norwegian ones look like. */
+export function isRfbEngelskV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return on(env, RFB_ENGELSK_V2_FLAG) || isNyeForsiderPreview();
+}
+
+/** The new look on a page in this language, where `ready` says that it is on for the Norwegian one. Swedish keeps the look it has. */
+export function inNewLook(lang: string | undefined, ready: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
+  return ready && (lang === "no" || (lang === "en" && isRfbEngelskV2Enabled(env)));
 }
 
 /** The map's routes and files: on while a page that draws the map is on for anybody. */

@@ -58604,6 +58604,27 @@ runSerial(async () => {
   }
 });
 
+// The English pages in the new look (A2A dev-request 2026-12-26-rfb-gamle-sider-nytt-design, N4), behind
+// RFB_ENGELSK_V2_ENABLED: their words letter for letter as on the list, the switch off in fly.toml while one waits; off
+// as before, on with every sentence, link and form, and no Norwegian that is not marked. Own :memory: database and
+// loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The English pages in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbEngelskeTeksterTests } = require("../src/routes/rfb-engelske-tekster.test") as typeof import("../src/routes/rfb-engelske-tekster.test");
+    const { runRfbEngelskV2Tests } = require("../src/routes/rfb-engelsk-v2.test") as typeof import("../src/routes/rfb-engelsk-v2.test");
+    for (const [name, r] of [["rfb-engelske-tekster", runRfbEngelskeTeksterTests({ log: false })], ["rfb-engelsk-v2", await runRfbEngelskV2Tests({ log: false })]] as const) {
+      passed += r.passed;
+      failed += r.failed;
+      for (const f of r.failures) failures.push(`${name}: ${f}`);
+      console.log(`  ${name}: ${r.passed} passed, ${r.failed} failed`);
+    }
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-engelsk-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The buyer's order page in the new look (the same A2A dev-request, N1), behind RFB_HANDEL_V2_ENABLED: off as before, on
 // with every sentence, link, form and button, and each press does the same. Own :memory: database and loopback server;
 // e-mail is stubbed; sets and restores the switches.

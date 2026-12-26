@@ -228,6 +228,16 @@ produsentene som lys på kartet ved siden av. Tallet på lyset er tallet i lista
 - Ordresiden `/ordre/…`: sett også `ORDER_BUYER_RECEIPTS_ENABLED=1`, send en bestilling fra handlelista, og åpne lenken i
   kvitteringen på `/testmiljo`. Sett `ORDER_MESSAGES_ENABLED=1` for å se meldingene.
 
+### De engelske sidene
+
+`RFB_ENGELSK_V2_ENABLED=1` står i `testmiljo.env`. Sett 0 for å se sidene som før. En side får den nye stilen på engelsk
+når både denne og sidens egen bryter er på. Svensk er som før.
+- Åpne `/en`, og bytt språk øverst på en side du kjenner på norsk.
+- Ordene ligger i `src/routes/rfb-engelske-tekster.ts`. `src/routes/rfb-engelske-tekster.test.ts` sier hvilke som venter
+  på Daniel. Bryteren kan ikke stå på i `fly.toml` før alle er godkjent.
+- Filmene og «Veien dit» er bare på norsk. `/samtaler`, `/selger`, `/mat/…` og `/vilkar` finnes ikke på engelsk.
+- Produsentenes egne ord står på norsk, merket som norsk, når det ikke finnes en publisert oversettelse.
+
 ### Den nye toppen på siden for produsenter
 
 `RFB_FOR_PRODUSENTER_V2_ENABLED=1` står i `testmiljo.env`, så
