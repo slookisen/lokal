@@ -139,11 +139,15 @@ function parseObj(raw: string | null): Record<string, unknown> | null {
 }
 
 /** null = not locked; otherwise the skip reason. */
-export function ownerLockReason(curatedFields: string | null, fieldProvenance: string | null): string | null {
+export function ownerLockReason(
+  curatedFields: string | null,
+  fieldProvenance: string | null,
+  lockKeys: readonly string[] = LOCK_KEYS,
+): string | null {
   const locks = parseObj(curatedFields);
   const prov = parseObj(fieldProvenance);
   if (locks === null || prov === null) return "owner_lock_unreadable";
-  for (const k of LOCK_KEYS) {
+  for (const k of lockKeys) {
     if (Object.prototype.hasOwnProperty.call(locks, k)) return "owner_locked";
     const recs = prov[k];
     const list = Array.isArray(recs) ? recs : recs && typeof recs === "object" ? [recs] : [];

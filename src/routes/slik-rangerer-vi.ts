@@ -792,6 +792,13 @@ export const RANKING_CODE_DOCUMENTED = {
       "featuredOrganicAllowed",
       "renderBetalingContent"
     ],
+    // The plan for which venue is which place at bondensmarked.no: no payment, sort or score.
+    "services/bm-events-scraper.ts": [
+      "BmPlacePlan",
+      "applyBmPlacePlan",
+      "plan",
+      "planBmPlaces"
+    ],
     "services/experience-store.ts": [
       "GardssalgRollbackPlanItem",
       "planGardssalgContentRollback",
