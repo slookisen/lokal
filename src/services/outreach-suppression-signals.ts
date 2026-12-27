@@ -21,6 +21,7 @@ import { getOpenDbHandles } from "../database/db-factory";
 import {
   CrossPlatformIndex,
   buildCrossPlatformIdentity,
+  sentAtMs,
   type CrossPlatformIdentity,
   type CrossPlatformMatch,
 } from "./cross-platform-match";
@@ -81,32 +82,43 @@ export function outreachSentLogHasVerticalColumn(db: any): boolean {
 }
 
 // Steg 4 / 4e (cross-platform cooldown): an index of the most-recent NON-'rfb'
-// vertical sends (and when), within `cooldownDays`, read from
-// outreach_sent_log. Both platforms send from the same verified address, so a
-// producer mailed recently by another vertical must be excluded from THIS
-// vertical's outreach too — see admin-outreach-candidates.ts's own header
-// comment for the full rationale.
+// vertical sends (and when), within `cooldownDays`. Both platforms send from the
+// same verified address, so a producer mailed recently by another vertical must
+// be excluded from THIS vertical's outreach too — see
+// admin-outreach-candidates.ts's own header comment for the full rationale.
+//
+// Two sources:
+//   • outreach_sent_log (main DB), rows of a vertical other than 'rfb'. These
+//     match on address + e-mail domain (website / org number are not stored).
+//   • when the caller passes `opts.expDb`: Opplevagent's own send log in the
+//     experiences DB, with the provider's website and org number. The mirror of
+//     those sends in outreach_sent_log is NOT complete — its triggers skip a
+//     recipient address that resolves to no RFB agent, which is exactly the
+//     send that can only match by domain / website / org.nr.
 //
 // dev-request 2026-10-08-kryssplattform-karantene-produsent-og-domene: the
 // index no longer answers on the exact e-mail address only. `find()` also
 // matches the same (non-free-mail) e-mail domain, the same website host and
 // the same org number — see cross-platform-match.ts — and says which rule hit.
-// The prior send's website / org number are not stored in outreach_sent_log;
-// for Opplevagent sends they are read from the experiences database when the
-// caller passes it (`opts.expDb`). Without it only email + domain can match.
+// `last_sent_at` is returned as ISO, so that the most recent send wins across
+// the two timestamp shapes the sources use.
 // Defensive: on a database that hasn't run the `vertical_id` migration yet,
-// this returns an empty index rather than throwing (same probe the original
-// inline code used).
+// the outreach_sent_log source is left out rather than throwing (same probe the
+// original inline code used).
 export function getCrossPlatformSuppressors(
   db: any,
   cooldownDays: number,
   opts?: { expDb?: any },
 ): CrossPlatformIndex<CrossPlatformSuppressor> {
-  const cutoff = new Date(Date.now() - cooldownDays * 86400 * 1000).toISOString();
+  const cutoffMs = Date.now() - cooldownDays * 86400 * 1000;
+  const cutoff = new Date(cutoffMs).toISOString();
   const index = new CrossPlatformIndex<CrossPlatformSuppressor>();
+  const toIso = (sentAt: string): string => {
+    const ms = sentAtMs(sentAt);
+    return ms === null ? sentAt : new Date(ms).toISOString();
+  };
 
   if (outreachSentLogHasVerticalColumn(db)) {
-    const opplevagentById = opts?.expDb ? loadOpplevagentIdentityByEmail(opts.expDb, cutoff) : new Map();
     for (const r of db
       .prepare(
         `SELECT LOWER(recipient_email) AS email, vertical_id, MAX(sent_at) AS last_sent_at
@@ -117,11 +129,16 @@ export function getCrossPlatformSuppressors(
           GROUP BY LOWER(recipient_email), vertical_id`,
       )
       .all(cutoff) as Array<{ email: string; vertical_id: string; last_sent_at: string }>) {
-      const extra = opplevagentById.get(r.email) as { website: string | null; orgNr: string | null } | undefined;
-      index.add(
-        buildCrossPlatformIdentity({ email: r.email, website: extra?.website, orgNr: extra?.orgNr }),
-        { vertical: r.vertical_id, last_sent_at: r.last_sent_at },
-      );
+      index.add(buildCrossPlatformIdentity({ email: r.email }), {
+        vertical: r.vertical_id,
+        last_sent_at: toIso(r.last_sent_at),
+      });
+    }
+  }
+
+  if (opts?.expDb) {
+    for (const r of listOpplevagentSends(opts.expDb, cutoffMs)) {
+      index.add(r.identity, { vertical: "experiences", last_sent_at: r.sent_at });
     }
   }
   return index;
@@ -149,27 +166,39 @@ export function getOpenExperiencesDb(): any | null {
   }
 }
 
-// Opplevagent provider website + org number per recipient address, for the
-// sends in the window. Best effort: a missing table / column (older or test
-// database) just means no website / org_nr matching, never an error.
-function loadOpplevagentIdentityByEmail(
+// Opplevagent's own real (non-test) sends at or after `cutoffMs`, with the
+// provider's website and org number; `sent_at` is returned as ISO. A send whose
+// provider row is gone keeps its address + domain identity. Best effort: a
+// missing table / column (older or test database) yields no sends, never an
+// error, leaving the outreach_sent_log source on its own.
+function listOpplevagentSends(
   expDb: any,
-  cutoff: string,
-): Map<string, { website: string | null; orgNr: string | null }> {
-  const out = new Map<string, { website: string | null; orgNr: string | null }>();
+  cutoffMs: number,
+): Array<{ identity: CrossPlatformIdentity; sent_at: string }> {
+  const out: Array<{ identity: CrossPlatformIdentity; sent_at: string }> = [];
+  // SQL pre-filter on the date one day early (a string compare across the two
+  // timestamp shapes is off near the boundary); the exact cut is on parsed times.
+  const sqlCutoff = new Date(cutoffMs - 86400 * 1000).toISOString().slice(0, 10);
   try {
     for (const r of expDb
       .prepare(
-        `SELECT LOWER(l.recipient_email) AS email, p.hjemmeside AS hjemmeside, p.org_nr AS org_nr
+        `SELECT l.recipient_email AS email, l.sent_at AS sent_at, p.hjemmeside AS hjemmeside, p.org_nr AS org_nr
            FROM experience_outreach_sent_log l
-           JOIN experience_providers p ON p.id = l.provider_id
-          WHERE l.is_test = 0 AND l.sent_at >= ?`,
+           LEFT JOIN experience_providers p ON p.id = l.provider_id
+          WHERE l.is_test = 0
+            AND l.recipient_email IS NOT NULL AND l.recipient_email != ''
+            AND l.sent_at >= ?`,
       )
-      .all(cutoff) as Array<{ email: string; hjemmeside: string | null; org_nr: string | null }>) {
-      out.set(r.email, { website: r.hjemmeside, orgNr: r.org_nr });
+      .all(sqlCutoff) as Array<{ email: string; sent_at: string; hjemmeside: string | null; org_nr: string | null }>) {
+      const ms = sentAtMs(r.sent_at);
+      if (ms === null || ms < cutoffMs) continue;
+      out.push({
+        identity: buildCrossPlatformIdentity({ email: r.email, website: r.hjemmeside, orgNr: r.org_nr }),
+        sent_at: new Date(ms).toISOString(),
+      });
     }
   } catch {
-    /* experiences schema not available — email + domain matching only */
+    /* experiences schema not available */
   }
   return out;
 }

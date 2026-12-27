@@ -240,6 +240,100 @@ export function runCrossPlatformMatchTests(): TestSummary {
     expDb.close();
   }
 
+  // ── Opplevagent sends that are NOT mirrored in outreach_sent_log ─────
+  {
+    const rfbDb = new Database(":memory:");
+    rfbDb.exec(`
+      CREATE TABLE outreach_sent_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, recipient_email TEXT,
+        sent_at TEXT NOT NULL, vertical_id TEXT NOT NULL DEFAULT 'rfb');
+    `);
+    const expDb = new Database(":memory:");
+    expDb.exec(`
+      CREATE TABLE experience_providers (id TEXT PRIMARY KEY, org_nr TEXT, hjemmeside TEXT);
+      CREATE TABLE experience_outreach_sent_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, provider_id TEXT NOT NULL, recipient_email TEXT NOT NULL,
+        sent_at TEXT NOT NULL, is_test INTEGER NOT NULL DEFAULT 0);
+    `);
+    const sqliteTs = (iso: string) => iso.slice(0, 19).replace("T", " ");
+    const send = (providerId: string, email: string, sentAt: string, isTest = 0) =>
+      expDb
+        .prepare(`INSERT INTO experience_outreach_sent_log (provider_id, recipient_email, sent_at, is_test) VALUES (?, ?, ?, ?)`)
+        .run(providerId, email, sentAt, isTest);
+    const provider = (id: string, orgNr: string | null, website: string | null) =>
+      expDb.prepare(`INSERT INTO experience_providers VALUES (?, ?, ?)`).run(id, orgNr, website);
+    const find = (input: { email?: string; website?: string; orgNr?: string }, days = 60) =>
+      getCrossPlatformSuppressors(rfbDb, days, { expDb }).find(buildCrossPlatformIdentity(input));
+
+    provider("p-main", "923456789", "https://www.bakkegard.no");
+    send("p-main", "eventer@bakkegard-drift.no", sqliteTs(daysAgoIso(29)));
+    const byEmail = find({ email: "Eventer@bakkegard-drift.no" });
+    eq(byEmail?.match, "email", "um1: unmirrored send blocks the same address");
+    eq(byEmail?.hit.vertical, "experiences", "um2: unmirrored send is reported as experiences");
+    eq(find({ email: "post@bakkegard-drift.no" })?.match, "domain", "um3: unmirrored send blocks on e-mail domain");
+    eq(find({ email: "x@annen.no", website: "bakkegard.no" })?.match, "website", "um4: unmirrored send blocks on website");
+    eq(find({ email: "x@annen.no", orgNr: "923 456 789" })?.match, "org_nr", "um5: unmirrored send blocks on org.nr");
+    eq(find({ email: "x@annen.no", website: "annet.no", orgNr: "111111111" }), undefined, "um6: unrelated producer not blocked");
+    eq(getCrossPlatformSuppressors(rfbDb, 60).find(buildCrossPlatformIdentity({ email: "post@bakkegard-drift.no" })), undefined, "um7: not read without expDb");
+
+    provider("p-test", "934567891", "https://testgard.no");
+    send("p-test", "post@testgard.no", nowIso, 1);
+    eq(find({ email: "post@testgard.no", website: "testgard.no", orgNr: "934567891" }), undefined, "um8: test send does not block");
+
+    send("p-gone", "post@borte-gard.no", nowIso);
+    eq(find({ email: "post@borte-gard.no" })?.match, "email", "um9: missing provider row still matches by address");
+    eq(find({ email: "salg@borte-gard.no" })?.match, "domain", "um10: missing provider row still matches by domain");
+
+    // Window boundary in both timestamp shapes: one minute inside / outside.
+    const edge = (days: number, minutes: number) => new Date(Date.now() - days * 86400_000 + minutes * 60_000).toISOString();
+    send("p-b1", "a@sqlite-inne.no", sqliteTs(edge(60, 1)));
+    send("p-b2", "a@sqlite-ute.no", sqliteTs(edge(60, -1)));
+    send("p-b3", "a@iso-inne.no", edge(60, 1));
+    send("p-b4", "a@iso-ute.no", edge(60, -1));
+    send("p-b5", "a@gammel.no", daysAgoIso(90));
+    eq(find({ email: "a@sqlite-inne.no" })?.match, "email", "um11: SQLite-format send just inside the window blocks");
+    eq(find({ email: "a@sqlite-ute.no" }), undefined, "um12: SQLite-format send just outside the window does not");
+    eq(find({ email: "a@iso-inne.no" })?.match, "email", "um13: ISO send just inside the window blocks");
+    eq(find({ email: "a@iso-ute.no" }), undefined, "um14: ISO send just outside the window does not");
+    eq(find({ email: "a@gammel.no" }), undefined, "um15: send older than the window does not block");
+
+    // Most recent send wins across the two shapes (a plain string compare would pick the ISO one).
+    const day = daysAgoIso(5).slice(0, 10);
+    send("p-m1", "a@blandet.no", `${day}T01:00:00.000Z`);
+    send("p-m2", "b@blandet.no", `${day} 23:00:00`);
+    eq(find({ email: "c@blandet.no" })?.hit.last_sent_at, `${day}T23:00:00.000Z`, "um16: later SQLite-format send wins over earlier ISO send");
+
+    // A mirror row next to the direct row for the same send changes neither match nor result.
+    rfbDb
+      .prepare(`INSERT INTO outreach_sent_log (agent_id, recipient_email, sent_at, vertical_id) VALUES ('a-1', 'eventer@bakkegard-drift.no', ?, 'experiences')`)
+      .run(sqliteTs(daysAgoIso(29)));
+    eq(find({ email: "eventer@bakkegard-drift.no" })?.match, "email", "um17: mirrored send still reports match=email");
+    eq(find({ email: "eventer@bakkegard-drift.no" })?.hit.vertical, "experiences", "um18: mirrored send still reports experiences");
+    eq(find({ email: "x@annen.no", orgNr: "923456789" })?.match, "org_nr", "um19: mirrored send still matches on org.nr");
+
+    // Missing table / column: today's behaviour (mirror only), never a throw.
+    for (const [label, schema] of [
+      ["no send log", "CREATE TABLE experience_providers (id TEXT PRIMARY KEY, org_nr TEXT, hjemmeside TEXT)"],
+      ["no org_nr column", `CREATE TABLE experience_providers (id TEXT PRIMARY KEY, hjemmeside TEXT);
+        CREATE TABLE experience_outreach_sent_log (provider_id TEXT, recipient_email TEXT, sent_at TEXT, is_test INTEGER)`],
+    ] as const) {
+      const brokenDb = new Database(":memory:");
+      brokenDb.exec(schema);
+      let got: unknown;
+      try {
+        got = getCrossPlatformSuppressors(rfbDb, 60, { expDb: brokenDb }).find(
+          buildCrossPlatformIdentity({ email: "post@bakkegard-drift.no" }),
+        )?.match;
+      } catch (err: any) {
+        got = "threw: " + String(err?.message || err);
+      }
+      eq(got, "domain", `um20: ${label} -> mirror-only matching, no error`);
+      brokenDb.close();
+    }
+    rfbDb.close();
+    expDb.close();
+  }
+
   // ── AC4: RFB candidates dry run reports `match` per suppressed row ───
   try {
     const { __setDbForTesting, __initSchemaForTesting, getDb } = require("../database/init") as
@@ -251,6 +345,10 @@ export function runCrossPlatformMatchTests(): TestSummary {
     const testDb = new Database(":memory:");
     testDb.pragma("journal_mode = DELETE");
     testDb.pragma("foreign_keys = OFF");
+    // The route reads Opplevagent's sends through the already-open experiences handle.
+    const { getDb: getVerticalDb, __resetDbFactoryForTesting } = require("../database/db-factory") as
+      typeof import("../database/db-factory");
+    const prevExpPath = process.env.EXPERIENCES_DB_PATH;
     try {
       __setDbForTesting(testDb as any);
       __initSchemaForTesting(testDb as any);
@@ -289,6 +387,13 @@ export function runCrossPlatformMatchTests(): TestSummary {
       insertPoolAgent("cpm-fri", "Fri Gard", "post@frigard.no");
       insertOtherLaneSend("cpm-other-1", "eventer@druehagen.no", "experiences");
       insertOtherLaneSend("cpm-other-2", "kari.nordmann@gmail.com", "experiences");
+      // An Opplevagent send that was never mirrored into outreach_sent_log.
+      insertPoolAgent("cpm-umirror", "Uspeilet Gard", "post@uspeiletgard.no");
+      process.env.EXPERIENCES_DB_PATH = ":memory:";
+      __resetDbFactoryForTesting();
+      getVerticalDb("experiences")
+        .prepare(`INSERT INTO experience_outreach_sent_log (provider_id, recipient_email, sent_at) VALUES ('cpm-p', 'eventer@uspeiletgard.no', datetime('now'))`)
+        .run();
 
       let result: { status: number; body: any } = { status: 200, body: undefined };
       const req: any = { method: "GET", url: "/", query: { mode: "first" }, headers: { "x-admin-key": process.env.ADMIN_KEY } };
@@ -309,8 +414,13 @@ export function runCrossPlatformMatchTests(): TestSummary {
       eq(producers.some((p) => p.agent_id === "cpm-gmail"), false, "ac2d: a different gmail address is not cross-platform suppressed");
       eq(emails.includes("ola.bonde@gmail.com"), true, "ac2e: the gmail candidate stays a candidate");
       eq(emails.includes("post@frigard.no"), true, "ac4b: unrelated candidate unaffected");
-      eq(result.body?.cross_platform_cooldown?.by_match, { domain: 1 }, "ac4c: by_match counts per rule");
+      eq(producers.find((p) => p.agent_id === "cpm-umirror")?.match, "domain", "um21: route reports match=domain for an unmirrored send");
+      eq(emails.includes("post@uspeiletgard.no"), false, "um22: route excludes the candidate after an unmirrored send");
+      eq(result.body?.cross_platform_cooldown?.by_match, { domain: 2 }, "ac4c: by_match counts per rule");
     } finally {
+      __resetDbFactoryForTesting();
+      if (prevExpPath === undefined) delete process.env.EXPERIENCES_DB_PATH;
+      else process.env.EXPERIENCES_DB_PATH = prevExpPath;
       if (prevAdminKey === undefined) delete process.env.ADMIN_KEY;
       else process.env.ADMIN_KEY = prevAdminKey;
       try { if (prevDb) __setDbForTesting(prevDb); } catch { /* best effort */ }
