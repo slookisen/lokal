@@ -153,6 +153,8 @@ export {
   type DedupPassResult,
 } from "./experience-dedup";
 import { shouldNoindexExperience, type ProduktByCellStats } from "./experience-indexability";
+import { matDrikkeCategorySql } from "./experience-scope";
+import { NOT_AN_EXPERIENCE } from "./opplevagent-ikke-opplevelse";
 
 const VERTICAL = "experiences";
 
@@ -2650,6 +2652,22 @@ export function findExistingExperienceMatch(candidate: {
 }): DedupCandidateRow | null {
   const db = getDb(VERTICAL);
   return findExistingCandidateMatch(db, candidate);
+}
+
+/**
+ * Whether what this provider has under «Mat og drikke» was taken down as a shop, with none of it published. A harvest that
+ * finds the shop again under another title must not bring it back (POST /admin/bulk-load). A provider that still has a
+ * published experience there is let through, and so is one whose row is shown again. A provider that was merged into
+ * another (merged_into) goes by the one it became part of: a harvest under the old name still finds the old one.
+ */
+export function isTakenDownAsShop(providerId: string | null | undefined): boolean {
+  if (!providerId) return false;
+  const food = matDrikkeCategorySql("e.category");
+  return !!getDb(VERTICAL).prepare(
+    `WITH RECURSIVE same(id) AS (SELECT @id UNION SELECT m.merged_into FROM experience_providers m JOIN same ON m.id = same.id WHERE m.merged_into IS NOT NULL)
+     SELECT 1 WHERE EXISTS (SELECT 1 FROM experiences e WHERE e.provider_id IN (SELECT id FROM same) AND ${food} AND e.catalog_hidden = 1 AND e.hidden_reason = '${NOT_AN_EXPERIENCE}')
+       AND NOT EXISTS (SELECT 1 FROM experiences e LEFT JOIN experience_providers p ON p.id = e.provider_id WHERE e.provider_id IN (SELECT id FROM same) AND ${food} AND ${PUBLISH_GATE_SQL})`,
+  ).get({ id: providerId });
 }
 
 // ─── Bulk insert (Phase A harvest ingest) ───────────────────────────
