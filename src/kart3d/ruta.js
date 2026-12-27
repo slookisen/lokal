@@ -53,12 +53,13 @@ export function besidePanel(panel, { width, height }, top = 0) {
 /**
  * The part of the map the road is to stand in, 0-1 as in fitTo(): beside the panel or over it, with room at the edges for
  * the farm's name and the mark where the road starts. `map` is as large as the window or a little higher; `top`: where
- * the page's own menu ends; `window.floor`: where the map's own buttons begin.
+ * the page's own menu ends; `window.floor`: where the map's own buttons begin. Never so low that the road is a smear: a
+ * panel that is higher up than that covers some of it.
  */
 export function freeArea(map, panel, window, top = 0) {
   const beside = besidePanel(panel, window, top);
   const [left, right] = [beside ? panel.right : 0, window.width];
-  const bottom = beside ? window.floor ?? window.height : clamp(panel.top, top + 90, window.height);
+  const bottom = beside ? window.floor ?? window.height : clamp(panel.top, top + Math.min(240, (window.height - top) * 0.4), window.height);
   const [x, over, under] = [Math.max((right - left) * 0.1, 34), Math.max((bottom - top) * 0.12, 50), Math.max((bottom - top) * 0.1, 24)];
   return [(left + x) / map.width, (top + over) / map.height, (right - x) / map.width, (bottom - under) / map.height];
 }

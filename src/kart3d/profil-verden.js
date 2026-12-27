@@ -49,24 +49,36 @@ export function openRoad(world, id, line, { panel, menu, buttons }) {
   const all = [...road.map(([u, v]) => map.at(u, v)), [...world.positionOf(id)]];
   const reach = all.reduce((most, p) => Math.max(most, Math.hypot(p[0] - all[0][0], p[2] - all[0][2])), 0);
   const e = mix(0.8, 0.96, smooth(3, 10, reach)); // the longer, the more from above: else the far end lies behind the curve of the earth
-  /** Where the panel is now, the window with the top of the map's own buttons, and where the page's menu ends. */
+  const roomOver = (height) => Math.max(innerHeight * 0.46, innerHeight - height); // what the map gets over the panel, in a low window
+  /**
+   * Where the panel is now, the window with the top of the map's own buttons, and where the page's menu ends. For
+   * somebody who reads farther down, the panel is where it will be when they come back up.
+   */
   const page = () => {
+    const now = panel.getBoundingClientRect();
+    const seen = now.bottom > 0 && now.top < innerHeight;
+    const box = seen ? now : { top: Math.min(now.top + scrollY, roomOver(now.height)), right: now.right, height: now.height };
     const row = buttons.getBoundingClientRect(); // not shown yet when the answer came before the map: then about as high as they are
     const floor = row.height ? row.top : innerHeight - 90;
     const window = { width: innerWidth, height: innerHeight, floor: floor > innerHeight / 2 && floor < innerHeight ? floor : innerHeight };
-    return [panel.getBoundingClientRect(), window, Math.max(0, menu?.getBoundingClientRect().bottom ?? 0)];
+    return [box, window, Math.max(0, menu?.getBoundingClientRect().bottom ?? 0), seen];
   };
+  /** In a low window the map gets the upper part, and what there is no room for of the panel is a scroll away. */
+  function makeRoom() {
+    const [box, window, top, seen] = page();
+    const down = roomOver(box.height) - box.top;
+    if (seen && down > 1 && !besidePanel(box, window, top)) scrollBy({ top: -down, behavior: "instant" });
+  }
 
-  // In a low window the map gets the upper part, and what there is no room for of the panel is a scroll away.
-  const [box, window, top] = page();
-  const down = Math.max(window.height * 0.46, window.height - box.height) - box.top;
-  if (down > 1 && !besidePanel(box, window, top)) scrollBy({ top: -down, behavior: "instant" });
-
-  let size = "";
+  let [size, wide] = ["", 0];
   let shot = null;
   const fit = () => {
     const now = `${world.width}x${world.height}`;
-    if (now !== size) { size = now; shot = fitTo(world, all, freeArea(world, ...page()), { e, f: 36, nearest: 0.2, spare: 0 }); }
+    if (now !== size) {
+      // Again when the phone is turned, but not when its address bar comes and goes.
+      if (world.width !== wide) { wide = world.width; makeRoom(); }
+      size = now; shot = fitTo(world, all, freeArea(world, ...page()), { e, f: 36, nearest: 0.2, spare: 0 });
+    }
     return shot;
   };
   let drawnOn = []; // the ground and the size of the window the line was drawn for

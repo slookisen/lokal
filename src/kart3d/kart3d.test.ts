@@ -410,7 +410,56 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       ok(freeArea(wide, { top: 553, right: 560 }, { ...wide, floor: 822 }, 56)[3] * 900 < 800, "m15k: and over the map's own buttons");
       ok(beside[0] * 1440 > 560 && beside[3] > 0.8 && sideways[0] * 844 > 500, "m15i: on a wide window, and a phone held sideways, beside the panel", { beside, sideways });
       const tiny = { width: 320, height: 420 };
-      for (const top of [-60, 40, 200]) { const a = freeArea(tiny, { top, right: 300 }, tiny, 56); ok(a[2] - a[0] > 0.2 && a[3] - a[1] > 0.02, `m15j: a panel at ${top} px leaves a place for it`, a); }
+      for (const top of [-60, 40, 200]) { const a = freeArea(tiny, { top, right: 300 }, tiny, 56); ok(a[2] - a[0] > 0.2 && (a[3] - a[1]) * 420 > 60, `m15j: a panel at ${top} px leaves a place for it`, a); }
+
+      // openRoad() on a page of numbers: what is scrolled, and what the road is fitted to.
+      const g = globalThis as any;
+      const stands = [require.resolve("./kartlag.js"), require.resolve("./verden.js")]; // these need a page and the built files
+      const names = ["innerWidth", "innerHeight", "scrollY", "scrollBy"];
+      const real = names.map((n) => Object.getOwnPropertyDescriptor(globalThis, n));
+      const set = (n: string, value: unknown) => Object.defineProperty(globalThis, n, { value, configurable: true, writable: true });
+      try {
+        for (const id of stands) require.cache[id] = { id, filename: id, loaded: true, exports: { upright: { matches: true }, MapLayer: class {}, openWorld: null } } as unknown as NodeModule;
+        const { openRoad } = require("./profil-verden.js");
+        const page = { panelTop: 500, height: 330, moved: [] as number[] };
+        set("scrollBy", ({ top, behavior }: { top: number; behavior: string }) => { page.moved.push(top); g.scrollY += top; page.panelTop -= top; if (behavior !== "instant") page.moved.push(NaN); });
+        const box = (top: number, height: number, right: number) => ({ top, height, bottom: top + height, right });
+        const panel = { getBoundingClientRect: () => box(page.panelTop, page.height, g.innerWidth - 20) };
+        const parts = { panel, menu: { getBoundingClientRect: () => box(0, 56, g.innerWidth) }, buttons: { getBoundingClientRect: () => box(0, 0, 0) } };
+        const farm = { id: "g", name: "Gard", place: "Hamar", lat: hamar[0], lng: hamar[1] };
+        const frames = new Set<() => void>();
+        const roads: Array<[number[][] | null, number | undefined, { again?: boolean } | undefined]> = [];
+        const at3 = (u: number, v: number) => [u / 100, 0, v / 100];
+        const world = {
+          map: { near: null, wide: null, metresIn: () => null, at: at3 }, byId: new Map([["g", farm]]), time: 0,
+          get width() { return g.innerWidth; }, get height() { return g.innerHeight; },
+          positionOf: () => at3(...(plane(hamar) as [number, number])), toScreen: () => ({ x: 100, y: 100, inFront: true }),
+          onFrame: (f: () => void) => { frames.add(f); return () => frames.delete(f); },
+          road: (places: number[][] | null, seconds?: number, options?: { again?: boolean }) => { roads.push([places, seconds, options]); },
+        };
+        const openAt = (width: number, height: number, panelTop: number, scrolled: number) => {
+          set("innerWidth", width); set("innerHeight", height); set("scrollY", scrolled);
+          Object.assign(page, { panelTop, moved: [] });
+          return openRoad(world, "g", [oslo, eidsvoll, hamar], parts);
+        };
+        const reachOf = (road: { view: () => { shot: () => { r: number } } }) => road.view().shot().r;
+        const upright = openAt(390, 844, 514, 0);
+        const r = reachOf(upright);
+        same(page.moved, [], "m15l: a phone with room for both: nothing is scrolled");
+        ok(roads.at(-1)![0]!.flat().every(Number.isFinite) && roads.at(-1)![2]!.again === false && r > 0.2, "m15m: and the road is drawn", r);
+        set("innerHeight", 790); reachOf(upright); frames.forEach((f) => f());
+        same([page.moved, roads.at(-1)![2]!.again], [[], true], "m15n: the address bar comes: drawn for the new size, and nothing is scrolled");
+        upright.close();
+        same([frames.size, roads.at(-1)![0]], [0, null], "m15o: closed: no road, and nothing listens");
+        const turned = openAt(844, 390, 136, 160);
+        page.moved = []; set("innerWidth", 390); set("innerHeight", 844); page.panelTop = 136;
+        const now = reachOf(turned);
+        ok(page.moved.length === 1 && page.panelTop > 380 && now < r * 1.15, "m15p: the phone is turned upright: the map gets its place again, and the road is as large as when it was opened that way", { page, now, r });
+        turned.close();
+        const away = openAt(390, 844, -700, 1214);
+        ok(page.moved.length === 0 && Math.abs(reachOf(away) - r) < r * 0.05, "m15q: the map comes while somebody reads farther down: they stay there, and the road fits the page as it is at the top", { page, r: reachOf(away), was: r });
+        away.close();
+      } finally { names.forEach((n, i) => { const d = real[i]; if (d) Object.defineProperty(globalThis, n, d); else delete g[n]; }); for (const id of [...stands, require.resolve("./profil-verden.js")]) delete require.cache[id]; }
     }
 
     // ── m10: the card's camera ──

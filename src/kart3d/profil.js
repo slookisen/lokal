@@ -26,6 +26,9 @@ const map = showMap({
       road?.close();
       road = way && openRoad(world, data.id, way, { panel: $("#pf2-veien"), menu: $(".nav"), buttons: $("#v3-stans") });
       page.classList.toggle("pf2-rute", !!road);
+      // The words step back, and so does the button that was just pressed: the keyboard goes on inside the panel.
+      const focused = road && document.activeElement?.closest(".pf2-sti,.pf2-ord,.pf2-note");
+      if (focused && !$("#pf2-veien").contains(document.activeElement)) $("#pf2-veien .pf2-veien-lukk").focus({ preventScroll: true });
     }
     const home = (options) => {
       followWay();
