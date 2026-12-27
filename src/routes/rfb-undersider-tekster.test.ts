@@ -80,7 +80,7 @@ const WAITING: Record<string, string> = {
   "veien.aapne": "fc7f9b89ff13235f6ea4bfd2189767ea654370c15c2adf7bb5b05038d12abd28",
   "veien.uten": "96ca5602a13c20221f22ed52d36013475acf0322ebf24df6cc54d6140296456f",
   "veien.ikke": "d6e34b1303e56774caa5469f993762b48552b08829455dadb71228b931ba76d9",
-  "veien.personvern": "85b59856b9f310f0e4342657a30033d1b1ec1f224b1233f23e9b0faf7bc38133",
+  "veien.personvern": "78c55cbe177d171853f64902154e0349f87aa811585593e65d8d831c8d193359",
   "veien.personvernMottaker": "778d01cfbe8712bb0efcbb0aa62caac1a67ba332c8e8b43792e090559f9ae725",
   "veien.personvernUtenfor": "5fd1709fc2bc750d45ea8f70051535f03f7959df88066c44f02d0965c3dd55be",
 };

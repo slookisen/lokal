@@ -16,6 +16,8 @@
  *       visits not counted, nothing in contact_clicks, deleted in time.
  *   f6  the privacy page says so only while it is on.
  *   f7  the script asks once, on a press, and stores nothing.
+ *   f8  the map (S3b) is told of the road only while the panel is open, gets the line alone, and keeps nothing; the
+ *       panel can be closed. How the line is laid out is tried in src/kart3d/kart3d.test.ts (m15).
  *
  * What the panel does in a browser is tried by hand (docs/testmiljo.md).
  * Own :memory: database and loopback server; the router is a stub.
@@ -116,7 +118,7 @@ export async function runRfbVeienFeltTests(opts: { log?: boolean } = {}): Promis
 
     const { rfbForhandsvisning, RFB_PREVIEW_POSTS } = require("../middleware/rfb-forhandsvisning") as typeof import("../middleware/rfb-forhandsvisning");
     const api = require("./veien-dit-api") as typeof import("./veien-dit-api");
-    const { PROFIL_TEKST, VEIEN_TEKST: V } = require("./rfb-undersider-tekster") as typeof import("./rfb-undersider-tekster");
+    const { KART_TEKST, PROFIL_TEKST, VEIEN_TEKST: V } = require("./rfb-undersider-tekster") as typeof import("./rfb-undersider-tekster");
     const { googleRouteUrl } = require("./rfb-veien-felt") as typeof import("./rfb-veien-felt");
     const app = express();
     app.set("trust proxy", true);
@@ -132,12 +134,12 @@ export async function runRfbVeienFeltTests(opts: { log?: boolean } = {}): Promis
     app.use((_req, res) => { res.status(404).send("not found"); });
     server = await new Promise<http.Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
     const port = (server.address() as AddressInfo).port;
-    const ask = (method: string, p: string, body?: unknown, headers: Record<string, string> = {}) => new Promise<Answer>((resolve, reject) => {
+    const ask = (method: string, p: string, body?: unknown, headers: Record<string, string> = {}, raw?: string) => new Promise<Answer>((resolve, reject) => {
       http.request({ host: "127.0.0.1", port, path: p, method, agent: false, headers: { "User-Agent": CHROME, Host: "rettfrabonden.com", ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...headers } }, (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => resolve({ status: res.statusCode || 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
-      }).on("error", reject).end(body === undefined ? undefined : JSON.stringify(body));
+      }).on("error", reject).end(body === undefined ? raw : JSON.stringify(body));
     });
     const page = async (p: string, headers?: Record<string, string>) => (await ask("GET", p, undefined, headers)).body;
     /** The address of «Veien dit» at the top of the page. */
@@ -264,10 +266,20 @@ export async function runRfbVeienFeltTests(opts: { log?: boolean } = {}): Promis
       [404, 404, 404], "f4f: Opplevagent's address stays closed, and nothing is previewed on its site");
     same(RFB_PREVIEW_POSTS, [api.VEIEN_DIT_PATHS.rfb, api.VEIEN_DIT_TALL_PATH], "f4g: these two are the only writes that are previewed");
     ok(routed.length === 1, "f4h: nothing else reached the router", routed.length);
+    // A body that is not JSON fails before the preview is looked at: the same short answer there, and nothing of it elsewhere.
+    const broken = (p: string, headers: Record<string, string> = {}) => ask("POST", p, undefined, { "Content-Type": "application/json", "Content-Length": "2", ...headers }, "{,");
+    same((await Promise.all([ASK, TALL].map((p) => broken(p, { Cookie: cookie })))).map((r) => [r.status, r.body]), [[400, '{"feil":"ugyldig"}'], [400, '{"feil":"ugyldig"}']], "f4i: broken JSON in the preview");
+    ok((await Promise.all([ASK, TALL].map((p) => broken(p)))).every((r) => r.status === 400 && !r.body.includes("ugyldig")), "f4j: and off, no trace of the two addresses");
 
     // ── f7: the script ──
     const code = fs.readFileSync(path.join(__dirname, "../kart3d/veien.js"), "utf8");
     ok((code.match(/getCurrentPosition/g) ?? []).length === 1 && !/watchPosition|Storage|document\.cookie|indexedDB|history\.|\blocation\.|console\.|https?:|import\b/.test(code), "f7: it asks in one place, and neither stores, logs nor loads anything");
+
+    // ── f8: the panel and the map ──
+    ok(new RegExp(`<button type="button" class="pf2-veien-lukk" aria-label="${KART_TEKST.lukk}"></button>`).test(panel), "f8a: the panel has a way out with a name");
+    const profil = fs.readFileSync(path.join(__dirname, "../kart3d/profil.js"), "utf8");
+    ok(/addEventListener\("veien-dit", \(\{ detail \}\) => \{\s+const now = detail\?\.linje \?\? null;\s+if \(now !== way\) \{ way = now; map\.home\(\); \}\s+\}\);/.test(profil) && !/Storage|console\.|document\.cookie|history\.|fetch\(/.test(profil), "f8b: the map takes the line alone, and keeps and sends nothing");
+    ok((code.match(/tellMap\(/g) ?? []).length === 2 && /tellMap\(on \? answer : null\)/.test(code) && /if \(!panel\.hidden\) tellMap\(answer\);/.test(code), "f8c: it is told when there is an answer in an open panel, and when the panel opens and closes");
   } catch (e) {
     ok(false, "the tests threw", (e as Error).stack);
   } finally {

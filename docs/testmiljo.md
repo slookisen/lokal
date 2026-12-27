@@ -188,6 +188,8 @@ posisjonen brukes til. Nettleseren spør først når du trykker en gang til. Set
 - Ruta er oppdiktet og kommer fra testmiljøet selv (`ROUTING_PROVIDER=osrm`, `src/testmiljo/road-router.ts`), også på `/reise`.
 - `/produsent/testgarden-last` har nøyaktig posisjon og får en rute uten ferge. `/produsent/testgarden-gratispost` får en med
   ferge. De andre får omtrentlig avstand til stedet, når stedet er kjent uten oppslag på nettet.
+- Når svaret er en rute, tegner kartet den fra den blå prikken (deg) til gården, og ordene på siden viker til feltet lukkes.
+  Med «Stans bevegelsen» står streken der med en gang. Uten kart (redusert bevegelse, svak maskin) står tallene i feltet alene.
 - Prøv også å si nei til posisjonen, og å slå av JavaScript: knappen til Google Maps virker begge deler.
 - Åpninger og klikk til Google Maps telles per dag og profil i `rfb_veien_dit_daily`, uten posisjon, og leses på
   `/admin/analytics/rfb-nye-forsider` (`veien_dit`). De er ikke med i kontaktklikkene.
