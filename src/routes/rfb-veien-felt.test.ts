@@ -246,7 +246,9 @@ export async function runRfbVeienFeltTests(opts: { log?: boolean } = {}): Promis
     ok([saysNo, offNo].every((h) => plain(h).includes("Når du søker langs en reiserute, kan Kartverket få stedsnavnene du skriver, og Mapbox (USA) får koordinatene til stedene for å regne ut kjøreruta.")), "f6d: the route search is described with the switch on and off");
     const cut = [`\n    <p><strong>${PROFIL_TEKST.veien}:</strong> ${V.personvern}</p>`, `\n      <li>${V.personvernMottaker.replace("Mapbox", "<strong>Mapbox</strong>")}</li>`, `\n      <li>${V.personvernUtenfor}</li>`]
       .reduce((html, part) => html.replace(part, ""), saysNo);
-    ok(cut === offNo, "f6c: and the page is otherwise the same to the last byte");
+    const [dated, undated] = ["Sist oppdatert: 27. desember 2026", "Sist oppdatert: 26. desember 2026"];
+    ok(saysNo.split(dated).length === 2 && !saysNo.includes(undated) && offNo.split(undated).length === 2, "f6e: the page is dated the day it began to say so, and the day before with the switch off");
+    ok(cut.replace(dated, undated) === offNo, "f6c: and the page is otherwise the same to the last byte");
 
     // ── f4: the secret preview, with the flag off ──
     same((await Promise.all([ASK, TALL].map((p) => ask("POST", p, p === ASK ? { id: farm, ...POS } : good)))).map((r) => [r.status, r.body]), [[404, "not found"], [404, "not found"]], "f4a: off: both addresses are 404");
