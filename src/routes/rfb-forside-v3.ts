@@ -219,18 +219,12 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
 /** Added after the shell's own styles, on this page only. */
 export const rfbForsideV3Css = (lang: SideLang = "no"): string => nyeForsiderCss() + V3_CSS + filmCss() + kartkortCss() + (lang === "en" ? V3_CSS_EN : "");
 
-/** Two sentences are longer in English. On a phone the button stands under the question in the field, until a search has
- *  filled it. In a window wider than it is high the heading over the table keeps to one line, and is smaller in a low one,
- *  clear of the labels under it. */
+/** The question in the field is longer in English: on a phone the button stands under it, until a search has filled it. */
 const V3_CSS_EN = `
   @media (max-width: 439px) {
     .v3:not(.v3-har-svar) #v3-form { flex-wrap: wrap; } .v3:not(.v3-har-svar) #v3-form input { flex-basis: 100%; } .v3:not(.v3-har-svar) #v3-form button { flex: 1; }
   }
   @media (max-width: 359px) { #v3-form input { font-size: 18px; } }
-  @media (min-width: 900px), (min-aspect-ratio: 1/1) { .v3-bord h2 { max-width: none; } }
-  @media (max-width: 899px) and (min-aspect-ratio: 1/1) { .v3-bord h2 { top: 64px; } }
-  @media (min-width: 900px) and (max-height: 760px) { .v3-bord h2 { top: 64px; font-size: min(4.6vw, 8vh); } }
-  @media (min-width: 900px) and (min-aspect-ratio: 21/10) { .v3-bord h2 { top: 64px; font-size: min(3.6vw, 50px); } }
 `;
 
 const V3_CSS = `
@@ -327,6 +321,9 @@ const V3_CSS = `
   .v3-bord a:hover span, .v3-bord a:focus-visible span { background: var(--papir); color: #2a1804; }
   .v3-ved-siden { position: absolute; z-index: 2; left: var(--kant); right: 24px; bottom: 28px; display: flex; flex-wrap: wrap; gap: 8px; }
   .v3-ved-siden a { text-decoration: none; }
+  /* Only the labels take a click. The heading, the row and the boxes round the labels lie over other labels. */
+  .v3-bord h2, .v3-ved-siden, .v3-bilde li { pointer-events: none; }
+  .v3-bord a { pointer-events: auto; }
 
   /* 5-7. In daylight. */
   .v3-lyst { background: var(--eng); color: #1a2b14; --glod: #2D5016; }
@@ -416,4 +413,9 @@ const V3_CSS = `
     .v3-bord a span { padding: 0 11px; font-size: 15.5px; } .v3-bord a small { font-size: 14px; margin-left: 4px; }
   }
   @media (max-width: 899px) and (min-aspect-ratio: 4/5) { .v3-under, .v3-tall p:first-child { display: none; } }
+  /* The heading over the table: one line in a window wider than it is high, and smaller in a low one, clear of the labels under it. */
+  @media (min-width: 900px), (min-aspect-ratio: 1/1) { .v3-bord h2 { max-width: none; } }
+  @media (max-width: 899px) and (min-aspect-ratio: 1/1) { .v3-bord h2 { top: 64px; } }
+  @media (min-width: 900px) and (max-height: 760px) { .v3-bord h2 { top: 64px; font-size: min(4.6vw, 8vh); } }
+  @media (min-width: 900px) and (min-aspect-ratio: 21/10) { .v3-bord h2 { top: 64px; font-size: min(3.6vw, 50px); } }
 `;

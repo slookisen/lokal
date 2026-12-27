@@ -55,7 +55,8 @@ const GRUNN_CSS = `
 
   /* The menu lies on the picture. */
   nav.nav { background: rgba(6,26,33,.8); border-bottom: 0; padding-inline: var(--kant); }
-  .ft { padding-inline: var(--kant); } .ft-inner { max-width: none; } .ft .ft-col h4, .ft .ft-bottom { color: #a8a8a8; opacity: 1; }
+  .ft { position: relative; padding-inline: var(--kant); } /* over the picture, which on a short page is higher than what covers it */
+  .ft-inner { max-width: none; } .ft .ft-col h4, .ft .ft-bottom { color: #a8a8a8; opacity: 1; }
   .nav-logo, .nav-logo:hover { color: #f6f3ea; }
   @media (pointer: coarse) { .nav-logo { min-height: 44px; } .ft-col a { margin: 0; padding-block: 11px; } } /* room for a finger */
   @media (min-width: 769px) {
@@ -69,6 +70,9 @@ const GRUNN_CSS = `
   .nav-logo, .nav-links > a { white-space: nowrap; }
   @media (min-width: 769px) and (max-width: 960px) {
     nav.nav { padding-inline: 16px; } .nav-logo { font-size: 1.05rem; } .nav-links { gap: 10px; } .nav-links > a { font-size: .8rem; } .nav-links > a.nav-cta { padding-inline: 12px; }
+  }
+  @media (min-width: 769px) and (max-width: 820px) {
+    .nav-logo { font-size: 1rem; } .nav-links { gap: 8px; } .nav-links > a { font-size: .75rem; } .nav-links > a.nav-cta { padding-inline: 9px; } .nav-links .lang-switch { margin-right: 0; } .nav-links .lang-switch > button { padding-inline: 8px; }
   }
   .nav a:focus-visible, .nav button:focus-visible { outline: 3px solid #ffb45e; outline-offset: 2px; }
 
