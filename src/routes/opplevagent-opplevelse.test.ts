@@ -331,6 +331,7 @@ export async function runOpplevagentOpplevelseTests(opts: { log?: boolean } = {}
     ok(ORD.godkjent !== null || !new RegExp(`^\\s*${FLAG}\\s*=`, "m").test(fly), "o9: the switch is not in fly.toml while the words wait for the owner");
     const isOn = (flag: string) => new RegExp(`^\\s*${flag}\\s*=\\s*['"](?:1|true)['"]`, "m").test(fly);
     ok(isOn(FLAG) === isOn(GAA_UT), "o9: «Gå ut» and the page of one experience are on or off together in fly.toml");
+    ok(!isOn(GAA_UT) || isOn("OPPLEVAGENT_GAMLE_SIDER_VIDERE_ENABLED"), "o9: «Gå ut» is not on in fly.toml while its lists still show the old pages of producers of drinks (G1)");
     for (const t of ord) ok(!FORBUDT.some((re) => re.test(t.toLowerCase())) && !/\b(øl|sider|vin|brennevin|alkohol|rus|gratis|garanti|book nå)\b/i.test(t), `o9: «${t.slice(0, 40)}» keeps the owner's rules`);
   } catch (err) {
     ok(false, "the tests threw", (err as Error).stack);
