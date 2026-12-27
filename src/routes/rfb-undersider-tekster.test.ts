@@ -35,7 +35,7 @@ const PARTS = {
   veien: { texts: texts.VEIEN_TEKST, list: "VEIEN_TEKST", flag: "VEIEN_DIT_RFB_ENABLED" },
 } as const;
 
-/** Approved word for word, all 27 on 24 December 2026. */
+/** Approved word for word: 27 on 24 December 2026, the 15 of «Veien dit» on 27 December 2026. */
 const APPROVED: Record<string, string> = {
   "kart.seProfilen": "a70bc002b703e721f1a05da97de08e433101351e3d833499ca06f8b24349744b",
   "kart.lukk": "fc23fb1977ee62a3a063d217945ac82d0ee3a7d2e2f32b1709523df63f09c796",
@@ -64,10 +64,7 @@ const APPROVED: Record<string, string> = {
   "liste.illustrasjon": "d98804f374a982628bf5026f02c621451bd9d3b77445c11e05fdbadc36cafef9",
   "side.innhold": "eeac75d2894e31f38498d66b3028397e24283daba03982780ebec32cb87a37a0",
   "side.tomt": "fbd802b75726b25b6ad2f5cc2244a6555eeec9277d00063a9ec018fc7bc288d6",
-};
-
-/** On the list, but not approved yet. */
-const WAITING: Record<string, string> = {
+  // «Veien dit», 27 December 2026.
   "veien.sporsmaal": "25fd5342d664e1a44077829fceef4a8824b0b73a30d51af60280a9dfa16f9802",
   "veien.ja": "e5b6227b112b584855cdba93aa6474dbcaaf8e5399b0c2dfbdf2ceb0366cc971",
   "veien.venter": "6ef41d3363c2dbcd9891539082ae06d853ecf00032a220bb3b9df00703aab6c1",
@@ -84,6 +81,9 @@ const WAITING: Record<string, string> = {
   "veien.personvernMottaker": "778d01cfbe8712bb0efcbb0aa62caac1a67ba332c8e8b43792e090559f9ae725",
   "veien.personvernUtenfor": "5fd1709fc2bc750d45ea8f70051535f03f7959df88066c44f02d0965c3dd55be",
 };
+
+/** On the list, but not approved yet. */
+const WAITING: Record<string, string> = {};
 
 export function runRfbUndersiderTeksterTests(opts: { log?: boolean } = {}): TestSummary {
   const log = opts.log ?? true;

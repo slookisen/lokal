@@ -630,6 +630,24 @@ primary_region = 'arn'
   RFB_PROFIL_V2_ENABLED = '1'
   RFB_LISTER_V2_ENABLED = '1'
   RFB_SIDER_V2_ENABLED = '1'
+  # «Veien dit» on the new profiles in Norwegian (A2A dev-request
+  # 2026-12-25-veien-dit-kart-paa-profilene, S3). On from 2026-12-27: Daniel
+  # approved the 15 texts word for word and asked for it to be turned on
+  # (routes/rfb-undersider-tekster.test.ts holds them, and fails if this is on
+  # while one of them waits).
+  #   The button opens a field that says what is sent and to whom. Only when the
+  #   visitor presses «Ja, vis veien» does the browser ask for the position. It
+  #   is rounded to about 100 metres, sent to Mapbox and not stored, and the
+  #   road is drawn on the map. Without an answer, and without script, the
+  #   button leads to Google Maps as before. A producer whose exact place we do
+  #   not know, or whose owner shows only the place, never gets a line.
+  # With it on, POST /api/marketplace/veien-dit and .../tall answer (404
+  # before), and /personvern in Norwegian says what is sent. The pages in
+  # English and Swedish and everything the AI assistants read are as before.
+  # Needs RFB_PROFIL_V2_ENABLED and MAPBOX_ACCESS_TOKEN (a Fly secret, set).
+  # Rollback: set it to 'false' or remove the line; the profiles and /personvern
+  # are byte for byte as before on the next deploy. No database change.
+  VEIEN_DIT_RFB_ENABLED = '1'
   # The last old pages of Rett fra Bonden in the same look (A2A dev-request
   # 2026-12-26-rfb-gamle-sider-nytt-design, N1 and N2). No new words: every
   # sentence, link and form is the one from before. Norwegian only.

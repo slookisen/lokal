@@ -4591,7 +4591,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
     <h2>Endringer i denne policyen</h2>
     <p>Hvis vi endrer hvordan vi behandler data, oppdaterer vi denne siden. Vi har ingen nyhetsbrev eller popup-varsler \u2014 sjekk denne siden hvis du lurer.</p>
 
-    <p class="pv-updated">Sist oppdatert: 26. desember 2026</p>
+    <p class="pv-updated">Sist oppdatert: ${veien ? "27. desember 2026" : "26. desember 2026"}</p>
   </section>`;
 
   res.send(shell(
