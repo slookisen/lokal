@@ -708,6 +708,36 @@ primary_region = 'arn'
   OPPLEVAGENT_FOR_PRODUSENTER_ENABLED = '1'
   OPPLEVAGENT_PROFIL_V2_ENABLED = '1'
   OPPLEVAGENT_HANDVERKSFILM_ENABLED = '1'
+  # «Gå ut», the other experiences on Opplevagent in the look of «Bank på» (A2A
+  # dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser). Every new
+  # text was approved word for word by Daniel on 2026-12-26
+  # (routes/opplevagent-gaa-ut.test.ts and routes/opplevagent-opplevelse.test.ts
+  # hold them). The first two are turned on and off together: their pages link to
+  # each other, and /slik-rangerer-vi tells about both. The third has to be on
+  # while they are.
+  #   OPPLEVAGENT_GAA_UT_ENABLED            /opplevelser, the lists by kind,
+  #     county and municipality, the search and the trip planner, in Norwegian,
+  #     and the way out to them on the front page. Adds the approved sentences
+  #     about the order of the lists to /slik-rangerer-vi.
+  #   OPPLEVAGENT_OPPLEVELSE_V2_ENABLED     the page of one experience and of
+  #     one provider, with the same facts as before.
+  #   OPPLEVAGENT_GAMLE_SIDER_VIDERE_ENABLED
+  #     A producer of drinks that also has an old page as «an experience»
+  #     («Omvisning og ølsmaking») is only on its profile: the old addresses
+  #     lead there, and lists, counts, sitemap, the API, MCP and A2A leave the
+  #     old rows out. The lists of «Gå ut» would show them otherwise, and
+  #     nothing there may be about tasting (A2A dev-request 2026-12-26-
+  #     opplevagent-gamle-sider-nytt-design-og-videresending, G1).
+  # Apart from those old rows, titles, descriptions, canonical, structured data,
+  # llms.txt, the API, MCP and A2A are as before. On for '1' or 'true', read per
+  # call (services/opplevagent-bankpaa-flags.ts, opplevagent-gamle-sider.ts). A
+  # Fly secret with the same name overrides a line. Rollback: set all three to
+  # 'false' or remove the lines; the pages are byte for byte as before on the
+  # next deploy, but /slik-rangerer-vi keeps its day (routes/slik-rangerer-vi.ts).
+  # No database change.
+  OPPLEVAGENT_GAA_UT_ENABLED = '1'
+  OPPLEVAGENT_OPPLEVELSE_V2_ENABLED = '1'
+  OPPLEVAGENT_GAMLE_SIDER_VIDERE_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'
