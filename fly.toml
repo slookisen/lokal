@@ -644,6 +644,15 @@ primary_region = 'arn'
   # change.
   RFB_SMASIDER_V2_ENABLED = '1'
   RFB_HANDEL_V2_ENABLED = '1'
+  # The English pages (/en) in the same look (the same dev-request, N4). On
+  # from 2026-12-27: Daniel approved the English words word for word and said
+  # yes to turning it on (routes/rfb-engelske-tekster.test.ts holds them, and
+  # fails if this is on while a text waits). A page is new in English when its
+  # own switch above is on too. The Norwegian pages, the Swedish ones and the
+  # answers the AI assistants get from us are as before.
+  # Rollback: set it to 'false' or remove the line; the English pages are byte
+  # for byte as before on the next deploy. No database change.
+  RFB_ENGELSK_V2_ENABLED = '1'
   # Finn-tannlege's new look, «porselen, gull og speil» (A2A dev-request
   # 2026-12-25-finn-tannlege-porselen-ny-nettside). On from 2026-12-25: Daniel
   # approved the new texts word for word and said yes to turning it on that day
