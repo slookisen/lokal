@@ -219,12 +219,15 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
 /** Added after the shell's own styles, on this page only. */
 export const rfbForsideV3Css = (lang: SideLang = "no"): string => nyeForsiderCss() + V3_CSS + filmCss() + kartkortCss() + (lang === "en" ? V3_CSS_EN : "");
 
-/** The question in the field is longer in English. On a phone the button stands under it, until a search has filled the field. */
+/** Two sentences are longer in English. On a phone the button stands under the question in the field, until a search has
+ *  filled it; and in a wide window the heading over the table keeps to one line, clear of the labels under it. */
 const V3_CSS_EN = `
   @media (max-width: 439px) {
     .v3:not(.v3-har-svar) #v3-form { flex-wrap: wrap; } .v3:not(.v3-har-svar) #v3-form input { flex-basis: 100%; } .v3:not(.v3-har-svar) #v3-form button { flex: 1; }
   }
   @media (max-width: 359px) { #v3-form input { font-size: 18px; } }
+  @media (min-width: 900px) { .v3-bord h2 { max-width: none; } }
+  @media (min-width: 900px) and (max-height: 760px) { .v3-bord h2 { top: 64px; font-size: min(4.6vw, 8vh); } }
 `;
 
 const V3_CSS = `
