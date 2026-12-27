@@ -12,6 +12,7 @@
  *   n6  «Along the way» says in English what the search has to say.
  *   n7  the day's conversation: every kind of goods has an English word, and the producers are the same.
  *   n8  no film, and no panel of «Veien dit»: they are in Norwegian.
+ *   n9  an English page leaves the shared list of producers as it was: the Norwegian pages, and what assistants get, stay in Norwegian.
  *
  * Exported runRfbEngelskV2Tests({log}) -> TestSummary; wired into tests/test.ts.
  * Standalone: npx tsx src/routes/rfb-engelsk-v2.test.ts
@@ -237,6 +238,10 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
     ok(/<h[23][^>]*>Certifications</.test(on["/en/produsent/mjosa-mat"].html) && !/Sertifiseringer/.test(on["/en/produsent/mjosa-mat"].html), "n4h: and so has the heading over the certificates");
     ok(on["/en/produsent/testtorg"].html.includes('<span lang="nb">Høstmarked (Stortorget)</span>'), "n4i: a market day's own name is marked as Norwegian", /bm-events-list[\s\S]{0,300}/.exec(on["/en/produsent/testtorg"].html)?.[0]);
 
+    const ours = ["/en/om", "/en/teknologi", "/en/personvern", "/en/kontakt"], nbOurs = await all(ours.map((p) => p.slice(3)));
+    ok([on, off].every((a) => ours.every((p) => !/matprodusent|E-post/.test(words(english(a[p].html)))) && words(a["/en/om"].html).includes("makes local food producers visible") && words(a["/en/personvern"].html).includes("an open catalogue of local food producers in Norway") && words(a["/en/teknologi"].html).split("food producers").length === 3 && />Email \*<\/label>/.test(a["/en/kontakt"].html)), "n4j: «food producers» and «Email» in the English sentences, in both looks", ours.map((p) => /.{30}(?:matprodusent|E-post).{20}/.exec(words(english(on[p].html)))?.[0]));
+    ok(["/om", "/teknologi", "/personvern"].every((p) => words(nbOurs[p].html).includes("matprodusenter")) && />E-post \*<\/label>/.test(nbOurs["/kontakt"].html), "n4k: and the Norwegian words on the Norwegian pages");
+
     // ── n5 ──
     const points = JSON.parse((await get("/en/api/kart/rfb")).html);
     const nbPoints = JSON.parse(no["/api/kart/rfb"].html);
@@ -310,6 +315,26 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
     } finally {
       files.__setKart3dDirForTesting(null);
       fs.rmSync(built, { recursive: true, force: true });
+    }
+
+    // ── n9 ── the registry's rows are shared for a minute by everyone who asks
+    const TOTEN = ids["Toten Frukt"], IN_ENGLISH = "Toten Frukt sells apples and pears from its own farm.";
+    db.prepare("INSERT OR IGNORE INTO agent_salgskanal (agent_id, category_slug, source) VALUES (?, 'gardsbutikk', 'manual')").run(TOTEN);
+    db.prepare("UPDATE agents SET is_verified = 1, trust_score = 0.95 WHERE id = ?").run(TOTEN);
+    for (const newPages of [true, false]) {
+      for (const k of [...PAGES_ON, "RFB_FORSIDE_V2_ENABLED"]) setEnv(k, newPages ? "1" : null);
+      marketplaceRegistry.invalidateCache();
+      const lists = ["/hamar", "/innlandet", "/kategori/gardsbutikk", "/verifisert-av-eier", "/sok?q=epler", ...(newPages ? [] : ["/", "/produsent/mjosa-mat"])];
+      // The front page shows the last conversations, and a search makes one.
+      const same = (h: string): string => settled(h).replace(/\/samtale\/[\da-f-]{36}/g, "/samtale/");
+      const [rows, norwegian] = [marketplaceRegistry.getActiveAgents(), await all(lists)];
+      const rowsBefore = JSON.stringify(rows);
+      const shownInEnglish = await all(lists.map((p) => (p === "/" ? "/en" : `/en${p}`)));
+      const again = await all(lists);
+      const which = newPages ? "new look" : "old look";
+      ok(Object.values(shownInEnglish).every((a) => a.html.includes(IN_ENGLISH)), `n9a: ${which}: every kind of list shows the published translation on the English page`, Object.keys(shownInEnglish).filter((p) => !shownInEnglish[p].html.includes(IN_ENGLISH)));
+      ok(rows === marketplaceRegistry.getActiveAgents() && JSON.stringify(rows) === rowsBefore, `n9b: ${which}: and leaves the producers everyone shares as they were`, rows.find((a) => a.id === TOTEN)?.description);
+      ok(lists.every((p) => !again[p].html.includes(IN_ENGLISH) && same(again[p].html) === same(norwegian[p].html)), `n9c: ${which}: so the Norwegian page is the same after a visit to the English one`, lists.filter((p) => again[p].html.includes(IN_ENGLISH) || same(again[p].html) !== same(norwegian[p].html)));
     }
   } catch (err) {
     failed++;

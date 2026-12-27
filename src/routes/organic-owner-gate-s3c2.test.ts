@@ -309,8 +309,7 @@ export async function runOrganicOwnerGateS3c2Tests(opts: { log?: boolean } = {})
     for (const id of [U, V, N]) addTranslation(id, EN_TEXT);
     const translated = (id: string, nbAbout: string) => {
       const k = new Map<string, { about?: string | null }>([[id, { about: nbAbout }]]);
-      const rows = [{ id, description: "", about: nbAbout }];
-      seo.applyPublishedTranslations(rows, "en", k);
+      const rows = seo.applyPublishedTranslations([{ id, description: "", about: nbAbout }], "en", k);
       return [rows[0].about, k.get(id)!.about];
     };
     flags(false, false);

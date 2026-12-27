@@ -322,7 +322,10 @@ const inEnglish = new WeakSet<object>();
  * description/about where one exists (bulk, one query per list). Respects the
  * serve flag through getPublishedProfileTranslationsBulk (returns {} when
  * off), so with the flag off every list renders byte-identically. Norwegian:
- * no-op. Mutates the passed objects (they are per-request rows).
+ * no-op. Returns copies of the rows it changes, so use what it returns: the
+ * rows are often the registry's own, shared for a minute with the Norwegian
+ * pages and the answers to assistants. `knowledgeById` is the caller's own map,
+ * and gets copies too.
  */
 export function applyPublishedTranslations<T extends { id: string; description?: string | null; about?: string | null }>(
   rows: T[],
@@ -337,18 +340,19 @@ export function applyPublishedTranslations<T extends { id: string; description?:
     console.error("[seo] applyPublishedTranslations failed — cards keep Norwegian:", e);
     return rows;
   }
-  for (const r of rows) {
-    const t = map.get(r.id);
-    if (!t) continue;
+  return rows.map((row) => {
+    const t = map.get(row.id);
+    if (!t) return row;
+    const r = { ...row };
     if (t.description && r.description) { r.description = t.description; if (lang === "en") inEnglish.add(r); }
     // Økologi S3c-2: a published translation of an owner-written about loses
     // its organic sentences as the Norwegian text does (gate off = t.about).
     const tAbout = t.about ? publicOwnerAboutText(r.id, t.about) : t.about;
     if (tAbout && "about" in r && r.about) r.about = tAbout;
     const k = knowledgeById?.get(r.id);
-    if (k && tAbout && k.about) k.about = tAbout;
-  }
-  return rows;
+    if (k && tAbout && k.about) knowledgeById!.set(r.id, { ...k, about: tAbout });
+    return r;
+  });
 }
 
 // Daniel 2026-09-03 (screenshot): category chips read "Kjøtt / Grønnsaker /
@@ -2322,8 +2326,7 @@ router.get("/", async (req: Request, res: Response) => {
         if (featuredInfo?.agent.debioVerified === true && !featuredDebioOff.has(a.id)) featuredOrganicAllowed.add(a.id);
       }
     });
-    applyPublishedTranslations(featured, lang, featuredKnowledge);
-    const featuredCards = featured.map((a: any, i: number) => {
+    const featuredCards = applyPublishedTranslations(featured, lang, featuredKnowledge).map((a: any, i: number) => {
       if (i < 3 && a.isClaimed) return producerCardUltraRich(a, featuredKnowledge.get(a.id) || {}, lang, featuredOrganicAllowed.has(a.id));
       if (i < 11 && a.isClaimed) return producerCardMediumRich(a, featuredKnowledge.get(a.id) || {}, lang);
       return producerCard(a, undefined, lang);
@@ -2930,10 +2933,10 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       } catch { /* non-critical — don't break search if logging fails */ }
     }
 
-    applyPublishedTranslations(results.map((r: any) => r.agent), lang);
+    const shown = applyPublishedTranslations(results.map((r: any) => r.agent), lang);
     const newLook = inNewLook(lang, isRfbListerV2Enabled());
     const newLang = sideLang(lang);
-    const resultCards = newLook ? "" : markets.map((m) => producerCard(m, undefined, lang)).join("") + results.map((r: any) => producerCard(r.agent, r.matchReasons, lang)).join("");
+    const resultCards = newLook ? "" : markets.map((m) => producerCard(m, undefined, lang)).join("") + results.map((r: any, i: number) => producerCard(shown[i], r.matchReasons, lang)).join("");
 
     // REVIEW FOLLOW-UP item 7: on a coordinates-only search this used to build
     // `?q=&heleNorge=true`, which hits the "no q and no coords" branch at the
@@ -3048,7 +3051,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     const similarNames = `${lang === "en" ? "No exact name match for" : "Fant ingen eksakte navnematch for"} ${queryLabel} \u2014 ${lang === "en" ? "showing producers with similar names." : "viser produsenter med lignende navn."}`;
     const v2BrowseHtml = isRfbForsideV2Enabled() ? rfbBrowseSectionsHtml(lang) : "";
     const words = rfbForsideV2Text(newLang);
-    const rows = newLook ? [...markets, ...results.map((r: any) => r.agent)].map(listRow(newLang)) : [];
+    const rows = newLook ? [...markets, ...shown].map(listRow(newLang)) : [];
     const content = newLook ? renderRfbListeV2({
       ...listPageWords(newLang),
       crumbs: [listHome(newLang)],
@@ -3206,7 +3209,7 @@ router.get("/om", (req: Request, res: Response) => {
   const content = en ? `
   <section class="om-hero">
     <h1>Food deserves to be <em>found</em></h1>
-    <p>${brand} makes local ${getConfig().domain_dictionary.entity_plural_long} visible \u2014 not only to people, but to the AI assistants that help them shop.</p>
+    <p>${brand} makes local food producers visible \u2014 not only to people, but to the AI assistants that help them shop.</p>
   </section>
 
   <section class="om-sec">
@@ -3390,7 +3393,7 @@ router.get("/teknologi", (req: Request, res: Response) => {
     </div>
 
     <h2>The protocols we use</h2>
-    <p>${brand} uses open standards that let any AI assistant find and understand information about Norwegian ${getConfig().domain_dictionary.entity_plural_long}:</p>
+    <p>${brand} uses open standards that let any AI assistant find and understand information about Norwegian food producers:</p>
 
     <div class="tech-proto">
       <div class="proto-card">
@@ -3430,7 +3433,7 @@ router.get("/teknologi", (req: Request, res: Response) => {
     <p>Everything happens automatically. The producer doesn't have to do anything \u2014 we collect data from public sources, verify it, and make it available to all AI platforms.</p>
 
     <h2 id="mcp-oppsett">Set up MCP \u2014 search from your AI</h2>
-    <p>MCP (Model Context Protocol) lets your AI assistant search our database of ${totalAgents}+ ${getConfig().domain_dictionary.entity_plural_long} directly. Here's how to set it up:</p>
+    <p>MCP (Model Context Protocol) lets your AI assistant search our database of ${totalAgents}+ food producers directly. Here's how to set it up:</p>
 
     <div id="chatgpt-mcp" class="setup-guide">
       <h3>&#128154; ChatGPT (easiest)</h3>
@@ -4197,7 +4200,7 @@ router.get("/personvern", (req: Request, res: Response) => {
 
   <section class="pv-sec">
     <h2>Who we are</h2>
-    <p>${brand} is an open catalogue of local ${getConfig().domain_dictionary.entity_plural_long} in Norway, available at rettfrabonden.com. ${companyControllerSentenceHtml("en", { siteName: getConfig().display_name, siteEmail: `kontakt@${getConfig().domain}` })}</p>
+    <p>${brand} is an open catalogue of local food producers in Norway, available at rettfrabonden.com. ${companyControllerSentenceHtml("en", { siteName: getConfig().display_name, siteEmail: `kontakt@${getConfig().domain}` })}</p>
 
     <h2>What we collect</h2>
     <p>We collect different types of data depending on how you use the service. Here is the full overview:</p>
@@ -5170,7 +5173,7 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
 
   try {
     const { byCategory, counts } = loadSalgskanalMembers();
-    const members = byCategory.get(slug) || [];
+    const members = applyPublishedTranslations(byCategory.get(slug) || [], lang);
     const n = counts[slug] || 0;
     const d = SALGSKANAL_DISPLAY[slug];
     const name = SALGSKANAL_CATEGORY_NAMES[slug];
@@ -5180,7 +5183,6 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
       ? `${n} producer${n === 1 ? "" : "s"}`
       : `${n} produsent${n === 1 ? "" : "er"}`;
 
-    applyPublishedTranslations(members, lang);
     const newLook = inNewLook(lang, isRfbListerV2Enabled());
     const newLang = sideLang(lang);
     const rows = newLook ? members.map(listRow(newLang)) : [];
@@ -5729,7 +5731,7 @@ router.get("/verifisert-av-eier", (req: Request, res: Response) => {
 
   try {
     const agents = marketplaceRegistry.getActiveAgents();
-    const members = agents.filter((a: any) => a.isVerified === true);
+    const members = applyPublishedTranslations(agents.filter((a: any) => a.isVerified === true), lang);
     const n = members.length;
 
     const countLabel = lang === "en"
@@ -5741,7 +5743,6 @@ router.get("/verifisert-av-eier", (req: Request, res: Response) => {
       ? "Producers whose owner has personally claimed and confirmed this profile."
       : "Produsenter der eieren selv har krevd og bekreftet profilen.";
 
-    applyPublishedTranslations(members, lang);
     const newLook = inNewLook(lang, isRfbListerV2Enabled());
     const newLang = sideLang(lang);
     const rows = newLook ? members.map(listRow(newLang)) : [];
@@ -5905,10 +5906,10 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
     // and their own coordinate; see placeSlugsForCity() (SD-02). Every other
     // slug works as before.
     const fylke = fylkeForPlaceSlug(citySlug);
-    const cityAgents = agents.filter((a: any) => {
+    const cityAgents = applyPublishedTranslations(agents.filter((a: any) => {
       const city = a.city || a.location?.city || "";
       return placeSlugsForCity(city, a.location).includes(citySlug);
-    });
+    }), lang);
 
     if (cityAgents.length === 0) {
       return res.status(404).send(shell(
@@ -5941,7 +5942,6 @@ router.get("/:city", (req: Request, res: Response, next: any) => {
     // in the top-producer list. The city visit itself is already recorded as
     // a page view by the analytics middleware.
 
-    applyPublishedTranslations(cityAgents, lang);
     const newLook = inNewLook(lang, isRfbListerV2Enabled());
     const newLang = sideLang(lang);
     const rows = newLook ? cityAgents.map(listRow(newLang)) : [];
@@ -9726,7 +9726,7 @@ router.get("/kontakt", (req: Request, res: Response) => {
     </div>
 
     <div style="margin-bottom:20px">
-      <label for="cf-email" style="display:block;font-weight:600;margin-bottom:6px">E-post *</label>
+      <label for="cf-email" style="display:block;font-weight:600;margin-bottom:6px">${en ? "Email" : "E-post"} *</label>
       <input type="email" id="cf-email" name="email" required maxlength="254" autocomplete="email" style="width:100%;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font-size:1rem;box-sizing:border-box">
     </div>
 
