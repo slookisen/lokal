@@ -324,7 +324,7 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
     for (const newPages of [true, false]) {
       for (const k of [...PAGES_ON, "RFB_FORSIDE_V2_ENABLED"]) setEnv(k, newPages ? "1" : null);
       marketplaceRegistry.invalidateCache();
-      const lists = ["/hamar", "/innlandet", "/kategori/gardsbutikk", "/verifisert-av-eier", "/sok?q=epler", ...(newPages ? [] : ["/", "/produsent/mjosa-mat"])];
+      const lists = ["/hamar", "/innlandet", "/kategori/gardsbutikk", "/verifisert-av-eier", "/sok?q=epler", ...(newPages ? [] : ["/", "/produsent/mjosa-mat", "/produsent/toten-frukts"])];
       // The front page shows the last conversations, and a search makes one.
       const same = (h: string): string => settled(h).replace(/\/samtale\/[\da-f-]{36}/g, "/samtale/");
       const [rows, norwegian] = [marketplaceRegistry.getActiveAgents(), await all(lists)];
@@ -333,6 +333,8 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
       const again = await all(lists);
       const which = newPages ? "new look" : "old look";
       ok(Object.values(shownInEnglish).every((a) => a.html.includes(IN_ENGLISH)), `n9a: ${which}: every kind of list shows the published translation on the English page`, Object.keys(shownInEnglish).filter((p) => !shownInEnglish[p].html.includes(IN_ENGLISH)));
+      const asNorwegian = Object.keys(shownInEnglish).filter((p) => new RegExp(`lang="nb"[^>]*>\\s*${IN_ENGLISH}`).test(shownInEnglish[p].html));
+      if (newPages) ok(asNorwegian.length === 0, "n9d: new look: and does not mark it as Norwegian", asNorwegian);
       ok(rows === marketplaceRegistry.getActiveAgents() && JSON.stringify(rows) === rowsBefore, `n9b: ${which}: and leaves the producers everyone shares as they were`, rows.find((a) => a.id === TOTEN)?.description);
       ok(lists.every((p) => !again[p].html.includes(IN_ENGLISH) && same(again[p].html) === same(norwegian[p].html)), `n9c: ${which}: so the Norwegian page is the same after a visit to the English one`, lists.filter((p) => again[p].html.includes(IN_ENGLISH) || same(again[p].html) !== same(norwegian[p].html)));
     }

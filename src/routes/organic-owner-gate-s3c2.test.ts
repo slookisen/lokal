@@ -308,8 +308,10 @@ export async function runOrganicOwnerGateS3c2Tests(opts: { log?: boolean } = {})
     setEnv("PROFILE_TRANSLATIONS_SERVE_ENABLED", "true");
     for (const id of [U, V, N]) addTranslation(id, EN_TEXT);
     const translated = (id: string, nbAbout: string) => {
-      const k = new Map<string, { about?: string | null }>([[id, { about: nbAbout }]]);
+      const own = { about: nbAbout };
+      const k = new Map<string, { about?: string | null }>([[id, own]]);
       const rows = seo.applyPublishedTranslations([{ id, description: "", about: nbAbout }], "en", k);
+      assertEq(own.about, nbAbout, "seo-tr-own: the caller's own knowledge object keeps its Norwegian text");
       return [rows[0].about, k.get(id)!.about];
     };
     flags(false, false);
