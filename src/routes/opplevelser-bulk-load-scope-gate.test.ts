@@ -39,6 +39,8 @@
  *       gårdssalg cohort (producer_type set) gets a NEW row with a
  *       NON-mat_drikke category inserted anyway — the OR rule, provider
  *       cohort alone is enough.
+ *   (f) a new title from a provider whose food pages were all taken down as
+ *       a shop → not inserted, no judge call, named in the answer.
  *   (d) hard invariant: this call never issues an UPDATE against any
  *       existing row — proven via SQLite total_changes() delta matching
  *       exactly the rows this call itself INSERTED (no other write).
@@ -354,6 +356,63 @@ export function runOpplevelserBulkLoadScopeGateTests(
         });
 
         expDb.exec(`DROP TABLE IF EXISTS scope_composite_probe`);
+      }
+
+      // ═══ (f) a shop that was taken down is not let in under another title ═
+      // (A2A dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser, U0)
+      {
+        const add = (navn: string, rows: Array<{ title: string; category?: string; hidden?: string; status?: string }>, type: string | null = null) => {
+          const id = expStore.createProvider({ navn, hjemmeside: `https://${navn.toLowerCase().replace(/[^a-z]+/g, "")}.example`, source: "seed" });
+          expDb.prepare("UPDATE experience_providers SET brreg_active = 1, producer_type = ? WHERE id = ?").run(type, id);
+          for (const r of rows) {
+            const e = expStore.createExperience({ provider_id: id, title: r.title, category: r.category ?? "mat_drikke", kommune: "Voss", verification_status: r.status ?? "verified", confidence: "high" } as any);
+            if (r.hidden) expDb.prepare("UPDATE experiences SET catalog_hidden = 1, hidden_reason = ? WHERE id = ?").run(r.hidden, e);
+          }
+          return id;
+        };
+        add("Tunet Ostebutikk", [{ title: "Ostebutikken på tunet", hidden: "not_an_experience" }]);
+        add("Haugen Ysteri", [{ title: "Butikken på Haugen", hidden: "not_an_experience" }, { title: "Ystekurs for nybegynnere" }]);
+        add("Fjellheim Kafé", [{ title: "Lunsj på Fjellheim", hidden: "outdated" }]);
+        add("Elvebakken Sideri", [{ title: "Utsalg på Elvebakken", hidden: "not_an_experience" }], "sideri");
+        add("Lia Gardsutsalg", [{ title: "Gardsutsalget i Lia", hidden: "not_an_experience" }, { title: "Fottur til setra", category: "natur_friluft" }]);
+        const row = (provider_name: string, title: string) => ({ title, provider_name, category: "mat_drikke", kommune: "Voss", fylke: "Vestland", confidence: "high", evidence_url: "https://inscope.example/side" });
+        const experiences = [
+          row("Tunet Ostebutikk", "Lokale delikatesser rett fra produsenten"), row("Tunet Ostebutikk", "Ostebutikken på tunet"),
+          row("Haugen Ysteri", "Langbord med gardsmat"), row("Fjellheim Kafé", "Kveldsbord med utsikt"),
+          row("Elvebakken Sideri", "Omvisning i eplehagen"), row("Lia Gardsutsalg", "Smak av bygda"),
+        ];
+        const stopped = [{ provider_name: "Tunet Ostebutikk", title: "Lokale delikatesser rett fra produsenten" }, { provider_name: "Lia Gardsutsalg", title: "Smak av bygda" }];
+
+        const dry = await callRoute(opplevelserRouter, { headers: adminHeaders, body: { experiences } });
+        assertEq(dry.body.skipped_taken_down_as_shop, [stopped[0], { provider_name: "Tunet Ostebutikk", title: "Ostebutikken på tunet" }, stopped[1]], "sg-5a: dry-run names the rows that would bring a shop back");
+        assertEq(dry.body.experiences_inserted, 3, "sg-5b: dry-run counts the three others");
+
+        const judged = judgeCalls;
+        const r = await callRoute(opplevelserRouter, { headers: adminHeaders, body: { experiences, apply: true } });
+        assertEq(r.body.skipped_taken_down_as_shop, stopped, "sg-5c: apply names the two that were stopped; the one with the old title is the hidden row itself");
+        assertEq([r.body.experiences_inserted, r.body.skipped, judgeCalls - judged], [3, 1, 3], "sg-5d: three let in and judged, one the row we have, and no judge call on the stopped");
+        assertEq(experiences.map((x) => !!expDb.prepare("SELECT 1 FROM experiences WHERE title = ? AND COALESCE(catalog_hidden, 0) = 0").get(x.title)), [false, false, true, true, true, false],
+          "sg-5e: a provider with a published experience, one hidden for another reason and a producer of drinks are let in; a published walk does not open for the shop");
+
+        // The edges of the rule, asked directly.
+        const { isTakenDownAsShop } = expStore;
+        const hidden = "not_an_experience";
+        const edge = {
+          two_categories: add("Myra Gardsbutikk", [{ title: "Butikken på Myra", category: "kultur_historie, mat_drikke", hidden }]),
+          one_waiting: add("Nes Gardsbutikk", [{ title: "Butikken på Nes", hidden }, { title: "Ost fra Nes", status: "needs_review" }]),
+          not_food: add("Vik Turbod", [{ title: "Turboden i Vik", category: "natur_friluft", hidden }]),
+          merged: add("Tunet Ost", []), merged_twice: add("Tunet Gardsost", []), nothing: add("Ny Gard", []),
+        };
+        const into = expDb.prepare("UPDATE experience_providers SET merged_into = ? WHERE id = ?");
+        into.run((expStore.getProviderByName("Tunet Ostebutikk") as { id: string }).id, edge.merged);
+        into.run(edge.merged, edge.merged_twice);
+        assertEq(Object.entries(edge).filter(([, id]) => isTakenDownAsShop(id)).map(([k]) => k), ["two_categories", "one_waiting", "merged", "merged_twice"],
+          "sg-5g: a row in two categories counts, one that waits for review does not open, a hidden walk is no shop, and a merged provider goes by the one it became");
+        assertEq([isTakenDownAsShop(null), isTakenDownAsShop("no-such-provider")], [false, false], "sg-5h: no provider, no shop");
+
+        expDb.prepare("UPDATE experiences SET catalog_hidden = 0, hidden_reason = NULL WHERE title = 'Ostebutikken på tunet'").run();
+        const again = await callRoute(opplevelserRouter, { headers: adminHeaders, body: { experiences: experiences.slice(0, 1), apply: true } });
+        assertEq([again.body.experiences_inserted, again.body.skipped_taken_down_as_shop], [1, []], "sg-5f: when the row is shown again, new ones are let in");
       }
     } catch (err: any) {
       failed++;
