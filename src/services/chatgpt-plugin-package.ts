@@ -213,7 +213,15 @@ export function buildPluginManifest(
 export function buildMcpJson(spec: PluginAppSpec): Record<string, unknown> {
   return {
     $schema: MCP_SCHEMA_URL,
-    mcpServers: { [spec.mcpServerName]: { type: "streamable-http", url: spec.mcpUrl } },
+    mcpServers: {
+      [spec.mcpServerName]: {
+        type: "streamable-http",
+        url: spec.mcpUrl,
+        // Required in every uploaded ZIP since 2026-12: the portal refuses the
+        // package without it. "none": all three servers are public.
+        extensions: { "com.openai": { auth: { type: "none" } } },
+      },
+    },
   };
 }
 
@@ -279,6 +287,7 @@ export function validatePluginManifest(manifest: any, mcp: any): string[] {
   if (servers.length !== 1) errors.push("mcp.json: exactly one MCP server (plugin-level test cases need one)");
   for (const s of servers) {
     if (s?.type !== "streamable-http" || typeof s?.url !== "string" || !HTTPS.test(s.url)) errors.push("mcp.json: a streamable-http server with an HTTPS url");
+    if (s?.extensions?.["com.openai"]?.auth?.type !== "none") errors.push("mcp.json: extensions[\"com.openai\"].auth.type must be \"none\" (public servers without sign-in)");
   }
   return errors;
 }

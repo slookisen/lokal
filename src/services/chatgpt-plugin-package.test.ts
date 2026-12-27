@@ -66,7 +66,7 @@ export function runChatgptPluginPackageTests(opts: { log?: boolean } = {}): Test
         `p3: ${spec.name} carries five positive and three negative cases`);
       assertTrue(ext.review.test_cases.positive.every((c: any, i: number) => c.prompt === submission.test_cases[i].user_prompt && c.expected_behavior === submission.test_cases[i].expected_output),
         `p4: ${spec.name} positive cases keep the submitted prompt and expected result`);
-      assertTrue(JSON.stringify(Object.values(mcp.mcpServers)) === JSON.stringify([{ type: "streamable-http", url: spec.mcpUrl }]) && spec.mcpUrl === `${spec.site}/mcp`,
+      assertTrue(JSON.stringify(Object.values(mcp.mcpServers)) === JSON.stringify([{ type: "streamable-http", url: spec.mcpUrl, extensions: { "com.openai": { auth: { type: "none" } } } }]) && spec.mcpUrl === `${spec.site}/mcp`,
         `p5: ${spec.name} mcp.json declares the one production MCP server`);
       assertTrue(["websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL"].every((k) => ext.interface[k].startsWith(spec.site)),
         `p6: ${spec.name} listing URLs are on its own site`);
@@ -124,6 +124,9 @@ export function runChatgptPluginPackageTests(opts: { log?: boolean } = {}): Test
     m.extensions["com.openai"].interface.brandColor = "#A8E6A0";
     assertTrue(validatePluginManifest(m, mcp).some((e) => e.startsWith("brandColor")), "v4: a brand colour without 2:1 contrast on white is caught");
     assertTrue(validatePluginManifest(base(), { mcpServers: {} }).some((e) => e.startsWith("mcp.json")), "v5: a package without its MCP server is caught");
+    const noAuth: any = structuredClone(mcp);
+    for (const s of Object.values(noAuth.mcpServers) as any[]) delete s.extensions;
+    assertTrue(validatePluginManifest(base(), noAuth).some((e) => e.includes("auth.type")), "v6: an MCP server without auth.type is caught (the portal refuses it)");
   } catch (err: any) {
     failed++;
     failures.push("chatgpt-plugin-package: unexpected error: " + String(err?.stack || err));
