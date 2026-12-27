@@ -257,9 +257,8 @@ export async function runRfbEngelskV2Tests(opts: { log?: boolean } = {}): Promis
     ok(on["/en/hamar"].html.includes(LISTE_EN.visBare) || !/visBare/.test(on["/en/hamar"].html), "n5h: and on a list");
     const install = fs.readFileSync(path.join(__dirname, "../public/install-prompt.js"), "utf8");
     ok(install.includes(`english ? "${DELER_EN.hjemskjerm}" : `), "n5i: the button that adds the site to the home screen says what the list has for it");
-    const forEnglish = ["#v3-form { flex-wrap: wrap; }", ".v3-bord h2 { max-width: none; }", ".v3-bord h2 { top: 64px; }", ".v3-bord h2 { top: 64px; font-size: min(4.6vw, 8vh); }", ".v3-bord h2 { top: 64px; font-size: min(3.6vw, 50px); }"];
-    const nbFront = (await get("/")).html;
-    ok(forEnglish.every((rule) => on["/en"].html.includes(rule) && !nbFront.includes(rule)), "n5j: the button under the longer question on a phone, and the longer heading over the table on one line, smaller in a low window, are on the English front page only");
+    const button = "#v3-form { flex-wrap: wrap; }";
+    ok(on["/en"].html.includes(button) && !(await get("/")).html.includes(button), "n5j: the button stands under the longer question on a phone, on the English front page only");
 
     // ── n6 ──
     const [way, unknown] = [on[WAY[1]].html, on[WAY[2]].html];

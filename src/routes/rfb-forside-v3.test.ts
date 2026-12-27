@@ -224,11 +224,18 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
       ".v3-bilde { width: max(100vw, 46.15vh); width: max(100cqw, 46.15cqh); aspect-ratio: 6 / 13; }",
       "left: min(var(--bx) * 100%, 50% + 50vw - 38px); top: calc(var(--by) * 100%); }", ".v3-bilde li { --a: var(--ha); --o: var(--ho); left: calc(var(--hx) * 100%); top: calc(var(--hy) * 100%); }",
       "top: clamp(76px, 10vh, 120px); max-width: 13em; font-size: clamp(34px, min(4.6vw, 9vh), 72px);", ".v3-bord h2 { top: 64px; font-size: 28px; }",
+      "@media (min-width: 900px), (min-aspect-ratio: 1/1) { .v3-bord h2 { max-width: none; } }", "@media (max-width: 899px) and (min-aspect-ratio: 1/1) { .v3-bord h2 { top: 64px; } }",
+      "@media (min-width: 900px) and (max-height: 760px) { .v3-bord h2 { top: 64px; font-size: min(4.6vw, 8vh); } }", "@media (min-width: 900px) and (min-aspect-ratio: 21/10) { .v3-bord h2 { top: 64px; font-size: min(3.6vw, 50px); } }",
       ".v3-bord { view-timeline: --v3-bord; }", ".v3-bilde { animation: v3-naermere linear both; animation-timeline: --v3-bord; }", "@keyframes v3-naermere { from { transform: scale(1.12); } 45%, to { transform: none; } }",
     ];
     same(drawnFrom.filter((rule) => !html.includes(rule)), [], "f3f2: the table is laid out by the rules the test draws from");
+    // On a phone the box round «Bær», which nobody sees, lay over the middle of «Grønnsaker» and took the tap.
+    const style = [...html.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n");
+    ok(style.includes(".v3-bord h2, .v3-ved-siden, .v3-bilde li { pointer-events: none; }") && style.includes(".v3-bord a { pointer-events: auto; }") && (style.match(/\.v3-(?:bord|bilde|ved-siden)[^{}]*\{[^}]*pointer-events: auto/g) ?? []).length === 1, "f3f4: only the labels take a tap, not the heading, the row or the boxes round the labels");
+    ok(/@media \(min-width: 769px\) and \(max-width: 820px\) \{\s*\.nav-logo \{ font-size: 1rem; \} \.nav-links \{ gap: 8px; \} \.nav-links > a \{ font-size: \.75rem; \}/.test(style), "f3f5: the menu is tighter on a narrow tablet, where it used to be wider than the window");
+    ok(/\n  \.ft \{ position: relative;/.test(style), "f3f6: the footer lies over the picture behind the page, which covered its first links on short pages");
     const crossing: string[] = [];
-    const windows = [[1920, 1080], [1440, 900], [1280, 720], [1024, 768], [844, 390], [768, 1024], [1440, 2560], [1200, 1800], [1200, 1500], [1080, 1920], [900, 1200], [540, 701], [430, 932], [412, 600], [390, 844], [390, 664], [375, 667], [375, 553], [360, 640], [344, 882], [320, 900], [320, 568], [320, 454], [280, 653]];
+    const windows = [[1920, 1080], [1440, 900], [1280, 720], [1024, 768], [844, 390], [768, 1024], [2560, 940], [1920, 915], [1920, 914], [1920, 800], [1536, 761], [1536, 730], [1440, 700], [1366, 650], [1280, 632], [1280, 600], [1024, 600], [932, 430], [900, 414], [896, 414], [812, 375], [667, 375], [568, 320], [1440, 2560], [1200, 1800], [1200, 1500], [1080, 1920], [900, 1200], [540, 701], [430, 932], [412, 600], [390, 844], [390, 664], [375, 667], [375, 553], [360, 640], [344, 882], [320, 900], [320, 568], [320, 454], [280, 653]];
     for (const [w, vh] of windows) {
       const tall = w / vh <= 0.8, h = Math.max(tall ? Math.max(416 + 0.64 * w, 110 + 1.02 * w) : 540, Math.min(1180, Math.max(540, vh))), pw = Math.max(w, tall ? h * 6 / 13 : h * 16 / 9), ph = tall ? pw * 13 / 6 : pw * 9 / 16, k = tall ? "h" : "b";
       const width = (name: string) => (tall ? 62 + name.length * 7.6 : 73 + name.length * 8.3);
@@ -237,9 +244,11 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
         return { name, l, r: l + width(name), t, b: t + 44 };
       });
       const edge = w < 900 ? 20 : Math.max(24, (w - 1280) / 2);
-      // The heading: 12.9 em on one line, else 7.5 em over 5.3 em.
-      const short = w < 900 && vh <= 700 && w <= vh, size = short ? 28 : Math.min(72, Math.max(34, Math.min(0.046 * w, 0.09 * vh))), top = short ? 64 : Math.min(120, Math.max(76, vh / 10));
-      (w - edge - 24 >= 12.9 * size ? [12.9] : [7.5, 5.3]).forEach((em, n) => boxes.push({ name: "the heading", l: edge, r: edge + em * size, t: top + n * 1.05 * size, b: top + (n + 1) * 1.05 * size }));
+      // The heading: 12.9 em on one line, else 7.5 em over 5.3 em. In a window wider than it is high, the English one: 15.1 em on one line.
+      const short = w < 900 && vh <= 700 && w <= vh, low = w >= 900 && vh <= 760, wide = w >= 900 && w / vh >= 2.1, one = w >= 900 || w >= vh;
+      const size = wide ? Math.min(0.036 * w, 50) : low ? Math.min(0.046 * w, 0.08 * vh) : short ? 28 : Math.min(72, Math.max(34, Math.min(0.046 * w, 0.09 * vh)));
+      const top = short || low || wide || (w < 900 && w >= vh) ? 64 : Math.min(120, Math.max(76, vh / 10));
+      (one ? [15.1] : w - edge - 24 >= 12.9 * size ? [12.9] : [7.5, 5.3]).forEach((em, n) => boxes.push({ name: "the heading", l: edge, r: edge + em * size, t: top + n * 1.05 * size, b: top + (n + 1) * 1.05 * size }));
       // The row below wraps, and stands on the bottom.
       const rows: Array<typeof boxes> = [[]];
       let left = edge;
@@ -253,7 +262,7 @@ export async function runRfbForsideV3Tests(opts: { log?: boolean } = {}): Promis
         for (const c of boxes.slice(n + 1)) if (a.name !== c.name && a.l < c.r && c.l < a.r && a.t < c.b && c.t < a.b) crossing.push(`${w}x${vh}: ${a.name} on ${c.name}`);
       });
     }
-    same(crossing, [], "f3f3: and no label lies on another, on the heading or outside, from 280 to 1920 pixels, also standing on end");
+    same(crossing, [], "f3f3: and no label lies on another, on the heading or outside, from 280 to 2560 pixels, also standing on end and in low windows");
     const faq = (s: string) => /<section class="sec fq-sec"[\s\S]*?<\/section>/.exec(s)?.[0] ?? "";
     ok(faq(main).includes('id="sporsmal-og-svar"') && faq(main) === faq(offNo), "f3g: the questions and answers, as today");
     const links = (s: string) => [...s.slice(s.indexOf('<footer class="ft">')).matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
