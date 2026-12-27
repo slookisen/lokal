@@ -217,7 +217,21 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
 }
 
 /** Added after the shell's own styles, on this page only. */
-export const rfbForsideV3Css = (): string => nyeForsiderCss() + V3_CSS + filmCss() + kartkortCss();
+export const rfbForsideV3Css = (lang: SideLang = "no"): string => nyeForsiderCss() + V3_CSS + filmCss() + kartkortCss() + (lang === "en" ? V3_CSS_EN : "");
+
+/** Two sentences are longer in English. On a phone the button stands under the question in the field, until a search has
+ *  filled it. In a window wider than it is high the heading over the table keeps to one line, and is smaller in a low one,
+ *  clear of the labels under it. */
+const V3_CSS_EN = `
+  @media (max-width: 439px) {
+    .v3:not(.v3-har-svar) #v3-form { flex-wrap: wrap; } .v3:not(.v3-har-svar) #v3-form input { flex-basis: 100%; } .v3:not(.v3-har-svar) #v3-form button { flex: 1; }
+  }
+  @media (max-width: 359px) { #v3-form input { font-size: 18px; } }
+  @media (min-width: 900px), (min-aspect-ratio: 1/1) { .v3-bord h2 { max-width: none; } }
+  @media (max-width: 899px) and (min-aspect-ratio: 1/1) { .v3-bord h2 { top: 64px; } }
+  @media (min-width: 900px) and (max-height: 760px) { .v3-bord h2 { top: 64px; font-size: min(4.6vw, 8vh); } }
+  @media (min-width: 900px) and (min-aspect-ratio: 21/10) { .v3-bord h2 { top: 64px; font-size: min(3.6vw, 50px); } }
+`;
 
 const V3_CSS = `
   #v3-merker b { position: absolute; left: -14px; top: -44px; width: 28px; height: 28px; border-radius: 50% 50% 50% 4px; background: var(--glod); color: #2a1804; font-weight: 700; font-size: 15px; line-height: 28px; text-align: center; opacity: 0; transition: opacity .4s; }

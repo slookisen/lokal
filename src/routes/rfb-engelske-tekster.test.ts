@@ -49,7 +49,7 @@ const PARTS: Record<string, { list: string; en: unknown; no?: unknown }> = {
 const REST = ["adresse", "tekster"];
 
 /** On the English pages before the new look, word for word. */
-const APPROVED: Record<string, string> = {
+const BEFORE: Record<string, string> = {
   "produsent.B3.hva": "7c01795782fe2bc4b9761e5639e43ab5d0afaa45dd926063eaac7053e6f0a92b",
   "produsent.B14.lenke": "47aaf31b83d6bfd705b80bcd5b6269be4caa3cf54cfa546b0ae7bc4078b39b0f",
   "drift.slikRangererVi": "1e064790eb9285a12828cdb5595eb9f8d2ab8532923e5c094891c2a16ceaee49",
@@ -70,10 +70,10 @@ const APPROVED: Record<string, string> = {
   "deler.nettverk": "1409bf2288a9b52ff55c675aaac9a71a92ceb9e0c0ce4b155839fc62829567f6",
 };
 
-/** On the list, but not approved yet. */
-const WAITING: Record<string, string> = {
+/** Approved word for word by Daniel on 26 December 2026: 128 lines on his list, eight of them with other words than were proposed. */
+const APPROVED: Record<string, string> = {
   "kjoper.K1": "85fa628035bff2ed6b2014b96a3d813a6004c4b9c4b682e28e36819b39bec016",
-  "kjoper.K2": "cf20101d518f1de4ff569c5d84c289ec4a18856ed9b63391f6478a89838b99f3",
+  "kjoper.K2": "01d74e0bb39e9a9e3b0037fd946a7e699f5c158f0c650eaee87afbe3450885f8",
   "kjoper.K3": "21602c6abd5b9af60656cd458014e58c349f295f08152cc725f45a012d561583",
   "kjoper.K3_uten_vare": "4ca9e9b4750e211c6ef1f03c1285ebb4efcf4b10551ce4f223b8e3d4d09acdbc",
   "kjoper.K3_uten_sted": "6da50edf8e1ce913f1ea1c6177812724de1e7b0f06ca62aa40c692c601333266",
@@ -89,7 +89,7 @@ const WAITING: Record<string, string> = {
   "kjoper.K16": "1598404628a90e32dc9b58bef46ab8c374e4a090af3baa1ec57ce44afe47070f",
   "kjoper.K17": "5733388145a141b66628daee7efc5960d6b607010adfd990f0ef3b3586f13a16",
   "kjoper.K19": "24d901edd8e5890b8a040ea9e9c5306ffe77cf34990665f7f19b3752c889e929",
-  "kjoper.K20": "d443b8b149f1ca9e59075802e0442e2328085a0a993b6e773a8aa641163f7b88",
+  "kjoper.K20": "6eea11b65aeeaf498078b0ad29c7dbeab1f51ab256e285d987c45c0e6bda22aa",
   "kjoper.deg": "bb0347a468d97e98a9c00e37cebec1ab930f6f1221cae0f1fbb92b07e1900ba2",
   "kjoper.K21": "49169f71f96cb3b6d911bbd5aa5cd2260d2069c46835c3089bd636c7b258bd05",
   "kjoper.K22": "b8c76ffd6e21de3e579338a8a5692b743a6e93da47c653ede5dcb0702c74aba8",
@@ -107,7 +107,7 @@ const WAITING: Record<string, string> = {
   "produsent.B4.varer.0.0": "4215c815d99b8e2f579773e8fe469232db1f13b9c53888e73e09c2110fb0db42",
   "produsent.B4.varer.0.1": "ec42b6d3f42581958f0ad6d98493eda403c8fe18a5bd4657adac5f607cca1bef",
   "produsent.B4.varer.1.0": "d82da1e0650a7a283aaac372657c0f750f82654e69d178d682ea178b2d7b88d5",
-  "produsent.B4.varer.1.1": "5f0808166fcbb0e847b7003523399d7b7ee8946750a6afab3ad11596337a1f58",
+  "produsent.B4.varer.1.1": "ec072005a3bc5ddf2d29f05b5353728e68293ebe0fe4efe4cd135eca53049eca",
   "produsent.B4.hentes": "aee22d016dba3c737a4ea688c576e4d6cf40cfbcf603b75f5d42f5a43a9781e7",
   "produsent.B4.knapp": "2bd3ab32cca02c039e286cb83c9ef0ceb7bea74339ef23caa4070499caea8a0d",
   "produsent.B7": "c9c27af9724ef08d6af4912eac9802c87fc0bf7532aecd5ab3ad2b9799733a12",
@@ -173,19 +173,19 @@ const WAITING: Record<string, string> = {
   "deler.markederUka": "8c0787c12dce3e2d68e4d11ee000f27e397cc9f14962762ffe86b62a69391dc5",
   "deler.markeder30": "f630406062d9cc495e4dda7a9c71a23555ccb3d320147008ad9c1bbad0ffadba",
   "deler.lokallag": "ff527d92ee684adc19c19ef9a694f12b816a5801d726e0cce0c59f156647c965",
-  "deler.markedsplasser": "eb01390768745e0f179890e1d9a5f1ea4dd50619a32b0eb5f03f8b6955a244f4",
-  "deler.lokallagOgMarkedsplasser": "0c7c26fd7542f6c22652b18e55c8e967812c4e5bdd632c36cbe4b0f8e327b891",
+  "deler.markedsplasser": "25e49b9907d973ba6c1ea7d23df55e5d4e34efb6837b1224cc1b20530166e2ba",
+  "deler.lokallagOgMarkedsplasser": "dd5d05f4c0aec1bbd7ac2e2fc6b04dd113885da8aa933091b9a60646d2e5c2c7",
   "deler.produsenterINettverket": "8c39fa084a3a4717d70a63e2c810adbe0eeea5ac5d76efa7260803417df14980",
-  "deler.antallMarkedsplasser": "781f4136aef6d72131ad554eb63beaae4b96354c6ead422846700e88fafb64db",
+  "deler.antallMarkedsplasser": "77690860b3b2dc99d9270a7caf60778ff51612c87d06c8dea5336f6efd7fa77e",
   "deler.ingenMedlemmer": "040e34428cb4949eb530c86ae8196987e22bf66d54ab94b9bdac15939629904f",
   "deler.ingenBeskrivelse": "328f2de5abae2cec3a7b92a80c816ceb4cb30b55d0100c0d5d393d25298c5332",
   "deler.norskeTekster": "71b5ec99e16882baa8541cca9aad6f82807f54d1d2a0e1d4c7cf9c2f6d749e40",
-  "deler.vanligeVarer": "67fda1cb4b15df9d1b05409e996837190d9029ee4f6a756eb270ba3ae7b8b36c",
+  "deler.vanligeVarer": "1eedf1339cf16d2dd2fbf673036ee43de7de541581ca82967c88cbabad1ff80f",
   "deler.enVerifisert": "d318cdb6b26a6acebd6f5ee80a0e92abf7c990c889940beb651e2192c5e6b3eb",
   "deler.flereVerifisert": "1df902bbf6fc112ae7b4d1455b8ce1a03c6fcd9fd0f432392140ed3d383a9d2e",
   "deler.taKontakt": "10c913e5a93dad80c093e222a8726188223404077be0288462ad3f6dc526f143",
   "deler.hjemskjerm": "1d4b34eff080b359d6a1564945ffde72503f6764459c3e1a73c1ef7750b86718",
-  "deler.salgssted": "0d574c809c56f701580b85ab2302e4de0cad3296e6a00cb917c970de0201a489",
+  "deler.salgssted": "1cc0861eff49a1191420b59933d31886ec9a7d7069e392c9d43fd9d35ce493cd",
   "deler.bransjeorganisasjon": "c927d63befae5de445438f1171315e0012a2c437f76d9d4f067428e2cbd9113e",
   "deler.sertifisering": "305ca8b3a0650f0f482608ac54baf72aabb6196418b5b4a8c77ac7d20d5b0a6a",
   "deler.samvirke": "2ba147f4089632cec120beb25111785d3a30208c42a2ce9e4c41fdece1507da4",
@@ -202,6 +202,9 @@ const WAITING: Record<string, string> = {
   "varer.spekemat": "08b250a37d7eba788791af637e0fa894e39a5152326a891c0d3b9480f632af79",
   "varer.syltetøy": "7152e6ec048e24fadb1076257daa655ab198bc310e44f5531b5a02e544613d49",
 };
+
+/** On the list, but not approved yet. */
+const WAITING: Record<string, string> = {};
 
 const flat = (o: unknown, at = ""): Array<[string, string]> =>
   typeof o === "string" ? [[at, o]] : Object.entries(o as object).flatMap(([k, v]) => flat(v, at ? `${at}.${k}` : k));
@@ -227,12 +230,12 @@ export function runRfbEngelskeTeksterTests(opts: { log?: boolean } = {}): TestSu
       if (/\.nr$/.test(id)) { ok(text === nb.get(key), `e1: ${id} is the number of the step, as in Norwegian`); continue; }
       seen.add(id);
       const sum = crypto.createHash("sha256").update(text, "utf8").digest("hex");
-      ok(sum === APPROVED[id] || sum === WAITING[id], `e1: ${id} is the text on the list: «${text}»`);
+      ok([BEFORE[id], APPROVED[id], WAITING[id]].includes(sum), `e1: ${id} is the text on the list: «${text}»`);
       if (no) ok(nb.has(key) && places(text) === places(nb.get(key)!), `e3: ${id} has the places of the Norwegian text`);
       ok(!/[æøå«»]/i.test(text.replace(NAMES, "")), `e3: ${id} is in English`);
     }
   }
-  const listed = [...Object.keys(APPROVED), ...Object.keys(WAITING)];
+  const listed = [BEFORE, APPROVED, WAITING].flatMap((list) => Object.keys(list));
   ok(new Set(listed).size === listed.length && listed.every((id) => seen.has(id)), "e1: every text on the list is in the file, once");
   ok(Object.keys(texts).sort().join() === [...Object.values(PARTS).map((p) => p.list), ...REST].sort().join(), "e1: the file has no list of texts that this test does not read");
   const waiting = Object.keys(WAITING).length;
