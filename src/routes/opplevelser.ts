@@ -322,6 +322,7 @@ import {
   // dev-request 2026-07-04-opplevagent-dedup-og-norske-titler, item 1 —
   // re-harvest guard (never insert/resurrect a duplicate already known/merged)
   findExistingExperienceMatch,
+  isTakenDownAsShop,
   scoreExperienceRichness,
   // dev-request 2026-07-04-opplevagent-dedup-og-norske-titler, item 1 follow-up —
   // admin-triggerable run of the one-off backfill (no flyctl/SSH access to the
@@ -2405,6 +2406,14 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
   // effect is visible before anyone flips apply:true. NEVER an existing-row
   // status change — this only ever suppresses a NEW insert.
   let skippedOutOfScope = 0;
+  // dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser, U0: rows from a
+  // provider whose pages were taken down as a shop (isTakenDownAsShop in
+  // experience-store.ts), found again under another title. Named in the answer: a
+  // real experience among them is entered by hand (POST /api/opplevelser), and
+  // from then on the provider's rows are let in. A dry-run finds the provider by
+  // org.nr and name only, and does not compare titles, so its list can be
+  // shorter or longer than the one from apply.
+  const skippedTakenDownAsShop: { provider_name: string; title: string }[] = [];
   // dev-request 2026-09-14-svarteliste-navnematch-bommer-pa-listenavn-
   // varianter: providers resolved to an ALREADY-EXISTING row via the domain
   // fallback (org_nr miss + name miss, website's registrable domain matches
@@ -2501,11 +2510,14 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
         // when ITS OWN category includes mat_drikke.
         const existingForScope = (verdict.org_nr ? getProviderByOrgnr(verdict.org_nr) : null) ?? getProviderByName(name);
         const dryProviderInCohort = isProviderInGardssalgCohort(existingForScope);
+        const dryTakenDownAsShop = !dryProviderInCohort && isTakenDownAsShop(existingForScope?.id as string | undefined);
         for (const r of rows) {
-          if (isExperienceInScope({ providerInCohort: dryProviderInCohort, category: r.category ?? null })) {
-            experiencesInserted += 1;
-          } else {
+          if (!isExperienceInScope({ providerInCohort: dryProviderInCohort, category: r.category ?? null })) {
             skippedOutOfScope += 1;
+          } else if (dryTakenDownAsShop) {
+            skippedTakenDownAsShop.push({ provider_name: name, title: r.title });
+          } else {
+            experiencesInserted += 1;
           }
         }
         providersInserted += 1;
@@ -2592,6 +2604,7 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
       // (worded differently by a different source) must never insert a new
       // duplicate row, and must never resurrect a row already merged away by
       // the dedup pass (findExistingExperienceMatch only looks at unmerged rows).
+      const takenDownAsShop = !providerInCohort && isTakenDownAsShop(providerId);
       for (const r of rows) {
         // Scope gate (dev-request 2026-09-18-opplevagent-skop-katalogen-til-
         // gardssalg-og-drikke, del 1): stop the inflow of out-of-scope rows
@@ -2654,6 +2667,11 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
           // (Part 1) the titles don't corroborate closely enough to trust a
           // content write — both are legitimate "no write" outcomes.
           skipped++;
+          continue;
+        }
+        // The same shop under another title: not let in, and no judge call spent on it.
+        if (takenDownAsShop) {
+          skippedTakenDownAsShop.push({ provider_name: name, title: r.title });
           continue;
         }
         // ── Admission gate (apply mode, NEW inserts with an evidence_url
@@ -2755,6 +2773,7 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
     // — additive, reported in BOTH dry-run and apply so the freed-up
     // judge/Brreg budget is visible from the very first run after deploy.
     skipped_out_of_scope: skippedOutOfScope,
+    skipped_taken_down_as_shop: skippedTakenDownAsShop,
     // Katalogfakta S3c-i-a: number of catalog-fact values (min_age,
     // age_suitability, languages codes, group_min/group_max) dropped as
     // invalid across all rows — counted in BOTH dry-run and apply.

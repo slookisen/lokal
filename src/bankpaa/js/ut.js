@@ -8,9 +8,10 @@ const spar = Boolean(navigator.connection?.saveData) || /2g/.test(navigator.conn
 const SETT = "gaa-ut-porten";
 const settFor = () => { try { return sessionStorage.getItem(SETT); } catch { return "1"; } };
 
-// The gate opens once per visit; after that it stands open.
+// The gate opens once per visit; after that it stands open. It waits until the page is loaded: decoding the clip
+// while the page is laid out holds a slow phone up.
 const film = $(".port video");
-if (film && !rolig && !spar && !settFor()) {
+const aapne = () => {
   film.muted = true;
   film.src = film.dataset.src;
   film.addEventListener("playing", () => {
@@ -19,7 +20,8 @@ if (film && !rolig && !spar && !settFor()) {
   }, { once: true });
   film.addEventListener("ended", () => film.classList.remove("paa"));
   film.play().catch(() => film.classList.remove("paa"));
-}
+};
+if (film && !rolig && !spar && !settFor()) addEventListener("load", () => (window.requestIdleCallback || setTimeout)(aapne, { timeout: 2500 }));
 
 // The window beside the kinds shows what is behind the one that is chosen.
 const vindu = $(".vindu");

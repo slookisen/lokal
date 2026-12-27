@@ -295,6 +295,8 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     ok(ajar.length === 20 && ajar.every((f) => /^\dt?\.webp$/.test(f)), "b5b: behind a producer's door in the list there is a road between trees, no equipment", ajar.filter((f) => !/^\dt?\.webp$/.test(f)));
     ok(!/Hemmelig|Fjordgin/.test(other.body.slice(other.body.indexOf("</head>"))) && other.body.includes(esc(T.PROFIL.produkter).split("{")[0]), "b5c: the profile lists no products, and points to the producer's own site");
     ok(/noindex/.test(String(own.headers["x-robots-tag"])) && /<meta name="robots" content="noindex/.test(own.body), "b5d: the example is not indexed");
+    // A door nobody has reached is not laid out, and its height is a guess: 221 guesses put a link below them hundreds of pixels off. The height of one that has been drawn is remembered (auto), or «back» from such a link ends somewhere else.
+    ok(/\.dorer li\{content-visibility:auto;contain-intrinsic-size:auto \d+px auto \d+px\}:root:has\(:target:not\(#dorer\)\) \.dorer li\{content-visibility:visible\}/.test(fs.readFileSync(path.join(folder, "css/forside.css"), "utf8")), "b5b: the doors are laid out in full for a link to a place below them");
     // What a reader sees without a script: nothing that is hidden, no dialog.
     const inView = (h: string) => h.replace(/<(\w+)[^>]*\shidden[\s>][\s\S]*?<\/\1>/g, "").replace(/<(script|style|dialog|noscript)[\s\S]*?<\/\1>/g, "").replace(/<[^>]+>/g, " ");
     setEnv(FILM, null);
