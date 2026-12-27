@@ -437,10 +437,10 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
           onFrame: (f: () => void) => { frames.add(f); return () => frames.delete(f); },
           road: (places: number[][] | null, seconds?: number, options?: { again?: boolean }) => { roads.push([places, seconds, options]); },
         };
-        const openAt = (width: number, height: number, panelTop: number, scrolled: number) => {
+        const openAt = (width: number, height: number, panelTop: number, scrolled: number, pressed = true) => {
           set("innerWidth", width); set("innerHeight", height); set("scrollY", scrolled);
           Object.assign(page, { panelTop, moved: [] });
-          return openRoad(world, "g", [oslo, eidsvoll, hamar], parts);
+          return openRoad(world, "g", [oslo, eidsvoll, hamar], { ...parts, pressed });
         };
         const reachOf = (road: { view: () => { shot: () => { r: number } } }) => road.view().shot().r;
         const upright = openAt(390, 844, 514, 0);
@@ -456,9 +456,20 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
         const now = reachOf(turned);
         ok(page.moved.length === 1 && page.panelTop > 380 && now < r * 1.15, "m15p: the phone is turned upright: the map gets its place again, and the road is as large as when it was opened that way", { page, now, r });
         turned.close();
-        const away = openAt(390, 844, -700, 1214);
+        const away = openAt(390, 844, -700, 1214, false);
         ok(page.moved.length === 0 && Math.abs(reachOf(away) - r) < r * 0.05, "m15q: the map comes while somebody reads farther down: they stay there, and the road fits the page as it is at the top", { page, r: reachOf(away), was: r });
         away.close();
+        const past = openAt(390, 844, -86, 600, false); // 244 px of the panel is still in sight
+        ok(page.moved.length === 0 && Math.abs(reachOf(past) - r) < r * 0.05, "m15r: nor is somebody who has read a little past the panel moved", { page, r: reachOf(past), was: r });
+        past.close();
+        const reading = openAt(844, 390, 136, 160);
+        page.moved = []; page.panelTop = -209; // read on: the panel's lower edge at 121
+        set("innerWidth", 390); set("innerHeight", 844); reachOf(reading);
+        same(page.moved, [], "m15s: nor when they turn the phone");
+        reading.close();
+        const low = openAt(568, 320, 40, 100); // under the menu's edge, and taller than there is room for
+        ok(page.moved.length === 1 && page.panelTop > 140, "m15t: but who has just asked for the road in a low window sees it", page);
+        low.close();
       } finally { names.forEach((n, i) => { const d = real[i]; if (d) Object.defineProperty(globalThis, n, d); else delete g[n]; }); for (const id of [...stands, require.resolve("./profil-verden.js")]) delete require.cache[id]; }
     }
 

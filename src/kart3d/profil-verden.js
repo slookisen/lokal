@@ -38,9 +38,9 @@ const STEP = 6; // pixels
 /**
  * Draws the road to the farm (`line`: [[lat, lng], …], «Veien dit») and gives { view, ends, close }: the view that holds
  * all of it in the part of the window the panel leaves free, and the names at its two ends (kartlag.js). Null when it is
- * not on the map.
+ * not on the map. `pressed`: the visitor has just asked for it, and is not reading something else while the map comes.
  */
-export function openRoad(world, id, line, { panel, menu, buttons }) {
+export function openRoad(world, id, line, { panel, menu, buttons, pressed = true }) {
   const { map } = world;
   const found = world.positionOf(id) && roadOnMap(line);
   if (!found) return null;
@@ -51,23 +51,28 @@ export function openRoad(world, id, line, { panel, menu, buttons }) {
   const e = mix(0.8, 0.96, smooth(3, 10, reach)); // the longer, the more from above: else the far end lies behind the curve of the earth
   const roomOver = (height) => Math.max(innerHeight * 0.46, innerHeight - height); // what the map gets over the panel, in a low window
   /**
-   * Where the panel is now, the window with the top of the map's own buttons, and where the page's menu ends. For
-   * somebody who reads farther down, the panel is where it will be when they come back up.
+   * Where the panel is, the window with the top of the map's own buttons, and where the page's menu ends. For somebody
+   * who has read on past the panel's top, it is where it will be when they come back up.
    */
   const page = () => {
     const now = panel.getBoundingClientRect();
-    const seen = now.bottom > 0 && now.top < innerHeight;
-    const box = seen ? now : { top: Math.min(now.top + scrollY, roomOver(now.height)), right: now.right, height: now.height };
+    const top = Math.max(0, menu?.getBoundingClientRect().bottom ?? 0);
+    const box = now.top >= top && now.top < innerHeight ? now : { top: Math.min(now.top + scrollY, roomOver(now.height)), right: now.right, height: now.height };
     const row = buttons.getBoundingClientRect(); // not shown yet when the answer came before the map: then about as high as they are
     const floor = row.height ? row.top : innerHeight - 90;
     const window = { width: innerWidth, height: innerHeight, floor: floor > innerHeight / 2 && floor < innerHeight ? floor : innerHeight };
-    return [box, window, Math.max(0, menu?.getBoundingClientRect().bottom ?? 0), seen];
+    return [box, window, top];
   };
-  /** In a low window the map gets the upper part, and what there is no room for of the panel is a scroll away. */
-  function makeRoom() {
-    const [box, window, top, seen] = page();
-    const down = roomOver(box.height) - box.top;
-    if (seen && down > 1 && !besidePanel(box, window, top)) scrollBy({ top: -down, behavior: "instant" });
+  /**
+   * In a low window the map gets the upper part, and what there is no room for of the panel is a scroll away. Somebody
+   * who has read on is left where they are, unless it is what they just `asked` for.
+   */
+  function makeRoom(asked) {
+    const now = panel.getBoundingClientRect();
+    const [box, window, top] = page();
+    const down = roomOver(now.height) - now.top;
+    const here = now.top < innerHeight && (asked ? now.bottom > 0 : now.top >= top);
+    if (here && down > 1 && !besidePanel(box, window, top)) scrollBy({ top: -down, behavior: "instant" });
   }
 
   let [size, wide] = ["", 0];
@@ -76,7 +81,7 @@ export function openRoad(world, id, line, { panel, menu, buttons }) {
     const now = `${world.width}x${world.height}`;
     if (now !== size) {
       // Again when the phone is turned, but not when its address bar comes and goes.
-      if (world.width !== wide) { wide = world.width; makeRoom(); }
+      if (world.width !== wide) { makeRoom(!wide && pressed); wide = world.width; }
       size = now; shot = fitTo(world, all, freeArea(world, ...page()), { e, f: 36, nearest: 0.2, spare: 0 });
     }
     return shot;

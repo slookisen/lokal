@@ -19,12 +19,13 @@ const map = showMap({
     let part = "top";
     let road = null; // `way` as it is drawn
     let drawn = null;
+    let shown = false; // the map has been there since before this press
     /** The road as the visitor has asked for it, or none. While it shows, the page's own words step back (rfb-veien-felt.ts). */
     function followWay() {
       if (way === drawn) return;
       drawn = way;
       road?.close();
-      road = way && openRoad(world, data.id, way, { panel: $("#pf2-veien"), menu: $(".nav"), buttons: $("#v3-stans") });
+      road = way && openRoad(world, data.id, way, { panel: $("#pf2-veien"), menu: $(".nav"), buttons: $("#v3-stans"), pressed: shown });
       page.classList.toggle("pf2-rute", !!road);
       // The words step back, and so does the button that was just pressed: the keyboard goes on inside the panel.
       const focused = road && document.activeElement?.closest(".pf2-sti,.pf2-ord,.pf2-note");
@@ -32,6 +33,7 @@ const map = showMap({
     }
     const home = (options) => {
       followWay();
+      shown = true;
       return world.go(part === "top" && road ? road.view() : views[part](), options);
     };
     return {
