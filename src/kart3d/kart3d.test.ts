@@ -375,6 +375,44 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       } finally { names.forEach((n, i) => { const d = real[i]; if (d) Object.defineProperty(globalThis, n, d); else delete g[n]; }); }
     }
 
+    // ── m15: the road to a farm («Veien dit») ──
+    {
+      const { evenRoad, freeArea, roadOnMap } = require("./ruta.js");
+      const { toPlane } = require("./projeksjon.js");
+      const [oslo, eidsvoll, hamar, copenhagen, malmo] = [[59.911, 10.753], [60.33, 11.26], [60.7949, 11.0677], [55.676, 12.568], [55.605, 13.003]];
+      const plane = ([lat, lng]: number[]) => { const { u, v } = toPlane(lat, lng); return [u, v]; };
+      const apart = (p: number[], q: number[]) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+      const home = roadOnMap([oslo, eidsvoll, hamar]);
+      same([home.whole, home.road], [true, [oslo, eidsvoll, hamar].map(plane)], "m15a: the whole road, from the visitor to the farm");
+      const abroad = roadOnMap([copenhagen, malmo, oslo, hamar]);
+      same([abroad.whole, abroad.road], [false, [oslo, hamar].map(plane)], "m15b: from abroad: from where it comes in on the map, and nobody is marked as standing there");
+      same([roadOnMap([copenhagen, malmo]), roadOnMap([copenhagen, hamar])], [null, null], "m15c: no part of it on the map: no line");
+      const long = Array.from({ length: 3000 }, (_, i) => [i * 0.5, Math.sin(i / 9) * 6]);
+      for (const [name, road, step] of [["one bend", home.road, 0.7], ["a long one", long, 0.9]] as Array<[string, number[][], number]>) {
+        const even = evenRoad(road, step);
+        const steps = even.slice(1).map((p: number[], i: number) => apart(p, even[i]));
+        ok(apart(even[0], road[0]) < 1e-9 && apart(even.at(-1), road.at(-1)!) < 1e-6 && even.length <= 901, `m15d: ${name}: it starts and ends where the road does`, [even[0], even.at(-1), even.length]);
+        const usual = [...steps].sort((a, b) => a - b)[steps.length >> 1];
+        ok(steps.every((s: number) => s > usual * 0.5 && s < usual * 1.6), `m15e: ${name}: in even steps`, [Math.min(...steps), usual, Math.max(...steps)]);
+        const off = (p: number[]) => Math.min(...road.slice(1).map((b, i) => {
+          const a = road[i], [x, y] = [b[0] - a[0], b[1] - a[1]];
+          const t = Math.min(1, Math.max(0, ((p[0] - a[0]) * x + (p[1] - a[1]) * y) / (x * x + y * y)));
+          return apart(p, [a[0] + x * t, a[1] + y * t]);
+        }));
+        ok(even.every((p: number[]) => off(p) < usual * 1.2), `m15f: ${name}: never farther from the road than about a step`, Math.max(...even.map(off)));
+      }
+      ok(evenRoad([[5, 5], [5, 5]], 0.1).every((p: number[]) => p[0] === 5 && p[1] === 5), "m15g: a visitor who is there already gives no broken numbers");
+      const phone = { width: 390, height: 844 }, wide = { width: 1440, height: 900 }, low = { width: 844, height: 390 };
+      const [over, beside, sideways] = [
+        freeArea(phone, { top: 423, right: 370 }, phone, 56), freeArea(wide, { top: 553, right: 560 }, wide, 56), freeArea(low, { top: 152, right: 500 }, low, 0),
+      ];
+      ok(over[3] * 844 < 423 && over[1] * 844 > 90 && over[0] > 0.05 && over[2] < 0.95, "m15h: on a phone the road stands between the menu and the panel", over);
+      ok(freeArea(wide, { top: 553, right: 560 }, { ...wide, floor: 822 }, 56)[3] * 900 < 800, "m15k: and over the map's own buttons");
+      ok(beside[0] * 1440 > 560 && beside[3] > 0.8 && sideways[0] * 844 > 500, "m15i: on a wide window, and a phone held sideways, beside the panel", { beside, sideways });
+      const tiny = { width: 320, height: 420 };
+      for (const top of [-60, 40, 200]) { const a = freeArea(tiny, { top, right: 300 }, tiny, 56); ok(a[2] - a[0] > 0.2 && a[3] - a[1] > 0.02, `m15j: a panel at ${top} px leaves a place for it`, a); }
+    }
+
     // ── m10: the card's camera ──
     {
       const { around, between, cameraOf } = require("./kamera.js");

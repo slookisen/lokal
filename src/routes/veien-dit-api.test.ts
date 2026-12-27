@@ -518,7 +518,7 @@ export async function runVeienDitApiTests(opts: { log?: boolean } = {}): Promise
       }
 
       logged.length = 0;
-      for (const path of [RFB, `/en${RFB}`, `${RFB}/`, OA]) {
+      for (const path of [RFB, `/en${RFB}`, `${RFB}/`, OA, `${RFB}/tall`, `/en${RFB}/tall`]) {
         const a = await post(path, null, { raw: `{"id":"a1","lat":${POS.lat},"lng":${POS.lng},}` });
         eq([a.status, a.text, a.headers["cache-control"]], [400, '{"feil":"ugyldig"}', "no-store"], `k4 ${path}: a body that is not JSON is refused without quoting it`);
       }

@@ -69,7 +69,7 @@ export const VEIEN_TEKST = {
   aapne: "Åpne ruta i Google Maps",
   uten: "Uten posisjonen din kan vi ikke vise ruta her. Du kan åpne den i Google Maps.",
   ikke: "Vi kan ikke vise ruta her. Du kan åpne den i Google Maps.",
-  personvern: "På siden til en produsent kan du be om å få se veien dit. Bare hvis du sier ja når nettleseren spør om posisjonen din, sender vi den til Mapbox i USA, som regner ut ruta. Vi runder den av til omtrent 100 meter først, og Mapbox får ikke IP-adressen din fra oss. Vi lagrer ikke posisjonen. Vi teller hvor mange ganger feltet åpnes, og hvor mange som går videre til Google Maps, per produsent og dag, uten noe om hvem du er. Tallene slettes etter 180 dager. Åpner du ruta i Google Maps, gjelder Googles egne vilkår. Grunnlaget er samtykket ditt.",
+  personvern: "På siden til en produsent kan du be om å få se veien dit. Bare hvis du sier ja, og nettleseren har lov til å bruke posisjonen din, sender vi den til Mapbox i USA, som regner ut ruta. Vi runder den av til omtrent 100 meter først, og Mapbox får ikke IP-adressen din fra oss. Vi lagrer ikke posisjonen. Grunnlaget for at vi bruker posisjonen, er samtykket ditt. Vi teller også hvor mange ganger feltet åpnes, og hvor mange som går videre til Google Maps, per produsent og dag, uten noe om hvem du er. Tallene slettes etter 180 dager. Åpner du ruta i Google Maps, gjelder Googles egne vilkår.",
   personvernMottaker: "Mapbox får posisjonen din, avrundet til omtrent 100 meter, når du ber om å få se veien til en produsent.",
   personvernUtenfor: "Når du ber om å få se veien til en produsent, sendes posisjonen din, avrundet til omtrent 100 meter, til Mapbox (USA)",
 } as const;

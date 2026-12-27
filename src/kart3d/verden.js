@@ -189,7 +189,15 @@ export async function openWorld(canvas, { points, small, nearUrl, onFail }) {
     /** Lights these producers and dims the rest; null lights everyone. */
     light(look) { const n = look ? map.select(look.ids, look) : map.select(null); loop.touch(); return n; },
     ring(slot, [x, , z], { radius = 0.5, power = 1.2, lasts = 2.4 } = {}) { rings.push({ slot, x, z, radius, power, lasts, age: 0 }); loop.touch(); },
-    road(places, seconds = 2.6) { map.route(places); roadSpeed = places ? 1 / seconds : 0; loop.touch(); },
+    /** A road of light through these places, drawn in so many seconds; null takes it away. `again`: the same road on finer ground. `lift`: how high over the ground. */
+    road(places, seconds = 2.6, { again = false, lift = 0.012 } = {}) {
+      const drawn = loop.paused ? 1 : again ? u.uDrawn.value : 0;
+      map.route(places);
+      u.uDrawn.value = drawn;
+      u.uLift.value = lift;
+      roadSpeed = places ? 1 / seconds : 0;
+      loop.touch();
+    },
     onFrame(f) { listeners.add(f); return () => listeners.delete(f); },
     positionOf(id) { const i = map.indexOf.get(id); return i === undefined ? null : map.positions.subarray(i * 3, i * 3 + 3); },
     /**

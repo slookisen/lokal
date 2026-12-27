@@ -338,12 +338,12 @@ export const ROUTE_VERTEX = /* glsl */ `
 attribute vec3 onward;
 attribute vec2 place;
 uniform vec2 uScreen;
-uniform float uSquash, uWidth;
+uniform float uSquash, uWidth, uLift;
 varying vec2 vPlace;
 void main() {
   vPlace = place;
   mat4 m = projectionMatrix * viewMatrix;
-  vec4 a = m * vec4(bend(vec3(position.x, position.y * uSquash + .012, position.z)), 1.), b = m * vec4(bend(vec3(onward.x, onward.y * uSquash + .012, onward.z)), 1.);
+  vec4 a = m * vec4(bend(vec3(position.x, position.y * uSquash + uLift, position.z)), 1.), b = m * vec4(bend(vec3(onward.x, onward.y * uSquash + uLift, onward.z)), 1.);
   vec2 d = normalize((b.xy / b.w - a.xy / a.w) * uScreen + vec2(1e-5, 0.));
   a.xy += vec2(-d.y, d.x) * place.y * uWidth / uScreen * 2. * a.w;
   gl_Position = a;

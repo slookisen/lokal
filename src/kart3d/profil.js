@@ -3,21 +3,41 @@
 import { inSight, showMap } from "./underside.js";
 
 const data = JSON.parse(document.querySelector("#pf2-data").textContent);
+const $ = (selector) => document.querySelector(selector);
+const page = $("#v3");
 const windows = [...document.querySelectorAll("[data-kart]")]; // the parts of the page the map is seen through
 const neighbours = document.querySelector("#pf2-naboer");
+let way = null; // the road «Veien dit» (veien.js) has got an answer about, while its panel is open: [[lat, lng], …]
 
 const map = showMap({
   data, on: "pf2-paa",
   load: () => import("./profil-verden.js"),
   seen: () => inSight(windows),
   tappable: (e) => !!e.target.closest?.("[data-kart]") && !e.target.closest("a,button,input,select,label,form,.pf2-glass"),
-  begin(world, { profileViews }) {
+  begin(world, { profileViews, openRoad }) {
     const views = profileViews(world, data.id, data.naboer);
     let part = "top";
-    const home = (options) => world.go(views[part](), options);
+    let road = null; // `way` as it is drawn
+    let drawn = null;
+    /** The road as the visitor has asked for it, or none. While it shows, the page's own words step back (rfb-veien-felt.ts). */
+    function followWay() {
+      if (way === drawn) return;
+      drawn = way;
+      road?.close();
+      road = way && openRoad(world, data.id, way, { panel: $("#pf2-veien"), menu: $(".nav"), buttons: $("#v3-stans") });
+      page.classList.toggle("pf2-rute", !!road);
+    }
+    const home = (options) => {
+      followWay();
+      return world.go(part === "top" && road ? road.view() : views[part](), options);
+    };
     return {
       home,
-      layer: { around: () => (data.id ? [data.id, ...data.naboer] : null) }, // the whole map starts here, not over the country
+      layer: {
+        around: () => (data.id ? [data.id, ...data.naboer] : null), // the whole map starts here, not over the country
+        ends: () => road?.ends, taken: ".pf2-glass,.pf2-papir,.kl-knapp,.v3-stans",
+      },
+      end: () => page.classList.remove("pf2-rute"),
       /** Where the reader is decides which view the map shows. */
       follow() {
         const b = neighbours?.getBoundingClientRect();
@@ -26,6 +46,11 @@ const map = showMap({
       },
     };
   },
+});
+
+document.addEventListener("veien-dit", ({ detail }) => {
+  const now = detail?.linje ?? null;
+  if (now !== way) { way = now; map.home(); }
 });
 
 /** A row of «Naboene» under the mouse or the keyboard shows its light. */

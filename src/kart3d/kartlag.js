@@ -43,6 +43,7 @@ export class MapLayer {
    *   frame     the element the names lie in, whose corner is the map's; the window without it
    *   around()  the ids «Utforsk kartet» starts at; the whole country without it
    *   townNames the page's own view has the names of the towns too     taken  what they must not cover there
+   *   ends()    what names the two ends of the road the page shows: (wanted, room) => void; none for no road
    *   numberAt(x, y)  the producer whose number on the map is there    onPoint(point)  the light under the mouse; null for none
    */
   constructor(world, options) {
@@ -328,7 +329,8 @@ export class MapLayer {
     if (this.sinceNames > 0.3) { this.sinceNames = 0; this.#chooseNames(); }
     for (const n of this.names.values()) {
       const s = world.toScreen(n.at());
-      this.#put(n.element, s.x - n.width / 2, s.y - n.element.offsetHeight - n.up, n.shown && s.inFront);
+      const x = s.x - n.width / 2;
+      this.#put(n.element, n.within ? clamp(x, 8, world.width - n.width - 8) : x, s.y - n.element.offsetHeight - n.up, n.shown && s.inFront);
     }
   }
   /** Farms close by, or the largest towns from afar, with none on top of another or on the page's own words. */
@@ -336,22 +338,24 @@ export class MapLayer {
     const { world } = this;
     const wanted = new Map();
     const r = world.shown?.r ?? 9;
-    if ((this.busy || this.townNames) && (world.flying > 0.8 || (this.busy && world.close))) {
+    const ends = !this.card && this.ends?.();
+    if ((this.busy || this.townNames || ends) && (world.flying > 0.8 || (this.busy && world.close))) {
       const taken = [];
       for (const element of document.querySelectorAll(this.taken && !this.busy ? `${TAKEN},${this.taken}` : TAKEN)) {
         const b = element.getBoundingClientRect();
         if (b.width && b.bottom > 0 && b.top < innerHeight && getComputedStyle(element).opacity > 0.1 && element.checkVisibility?.({ visibilityProperty: true }) !== false) taken.push([b.left - 6, b.top - 4, b.right + 6, b.bottom + 4]);
       }
-      const room = (x, y, width, height) => {
+      const room = (x, y, width, height, keep = true) => {
         const k = [x - width / 2 - 5, y - height - 3, x + width / 2 + 5, y + 4];
         if (k[0] < 4 || k[2] > world.width - 4 || k[1] < 4 || k[3] > world.height) return false;
         if (taken.some((q) => k[0] < q[2] && k[2] > q[0] && k[1] < q[3] && k[3] > q[1])) return false;
-        taken.push(k);
+        if (keep) taken.push(k);
         return true;
       };
       const most = narrow.matches ? 9 : 14;
+      if (ends) ends(wanted, room);
       if (this.busy && r < 1.6) this.#farmNames(wanted, room, most);
-      else if (this.explorer || (this.townNames && !this.card)) {
+      else if (this.explorer || ((this.townNames || ends) && !this.card)) {
         const least = r > 9 ? 9 : r > 4 ? 5 : 2;
         for (const town of this.towns) {
           if (wanted.size >= most || town.count < least) break;
