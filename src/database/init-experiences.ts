@@ -2571,7 +2571,8 @@ export function initExperiencesSchema(db: Database.Database): void {
   // routes/opplevelser.ts) ───────────────────────────────────────────────
   // One row per APPLIED, source-backed factual correction of one logical
   // field (kommune, fylke, title, season, duration, price_from,
-  // homepage_url, provider, source_page_url, visibility) on one experience. `column_changes` is a JSON
+  // price_unit, homepage_url, provider, source_page_url, visibility,
+  // booking_url, description) on one experience. `column_changes` is a JSON
   // array of every physical write the correction made ({table, row_id,
   // column, json_key?, old, new} per column, plus {op:"insert"} for a
   // provider row it created), which is exactly what the revert route reads
