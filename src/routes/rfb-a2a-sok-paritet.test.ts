@@ -44,6 +44,8 @@
  *       lokal_search now adds those further out (rfb-search-widening.ts).
  *       Four of /sok's pages too: they said «Ingen treff nær Bergen» above a
  *       producer in Bergen, and now say «Bare 1 treff nær Bergen».
+ *       «Valen Gård» was captured again on 2026-12-28: Valen is an official
+ *       place now (services/norway-place-points.ts), with its own point.
  *       The MCP contract is pinned in rfb-mcp-contract-freeze.test.ts.
  *
  * Data: I-W's fixtures (rfb-sok-ukjente-ord-bakeri-sted.test.ts) plus

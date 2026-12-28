@@ -1,5 +1,5 @@
 {
- "_source": "Captured on main c9be20ea (before I-AA, dev-request 2026-10-17-integrasjonstest-oppfolging) with paritetMainCapture() in src/routes/rfb-a2a-sok-paritet.test.ts (npx tsx src/routes/rfb-a2a-sok-paritet.test.ts --print): the sha256 of /sok's masked page (stable()) per control search, the sha256 of lokal_search's text per search, and the producers A2A and /sok answered the searches I-AA changes with; F2b (2026-11-08, A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side): the «sok» page hashes captured again on purpose, only those: the shared RFB header gained the mobile «Meny» button, its CSS and script (and a <noscript> fallback) 2026-12-25 (A2A dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok): the answers for the searches that name a fylke (Finnmark, Innlandet, Vestfold) were captured again: they no longer give a distance from the middle of the fylke.; the «sok» page hashes captured again on purpose, only those, for A2A dev-request 2026-12-28-rydding-etter-gjennomgang: the shared RFB head has the new share picture, the menu says «Finn mat nær deg», and «Samtaler» is in the footer; a line-by-line diff of the pages against main cf8be91c shows only those lines",
+ "_source": "Captured on main c9be20ea (before I-AA, dev-request 2026-10-17-integrasjonstest-oppfolging) with paritetMainCapture() in src/routes/rfb-a2a-sok-paritet.test.ts (npx tsx src/routes/rfb-a2a-sok-paritet.test.ts --print): the sha256 of /sok's masked page (stable()) per control search, the sha256 of lokal_search's text per search, and the producers A2A and /sok answered the searches I-AA changes with; F2b (2026-11-08, A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side): the «sok» page hashes captured again on purpose, only those: the shared RFB header gained the mobile «Meny» button, its CSS and script (and a <noscript> fallback) 2026-12-25 (A2A dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok): the answers for the searches that name a fylke (Finnmark, Innlandet, Vestfold) were captured again: they no longer give a distance from the middle of the fylke.; the «sok» page hashes captured again on purpose, only those, for A2A dev-request 2026-12-28-rydding-etter-gjennomgang: the shared RFB head has the new share picture, the menu says «Finn mat nær deg», and «Samtaler» is in the footer; a line-by-line diff of the pages against main af43bd2d shows only those lines",
  "sok": {
   "q=Where+can+I+buy+reindeer+meat+in+Finnmark%3F": "c786a0d0eea01e241524935117d6aa8a2de8040f82e2079b696f3639fdc84f12",
   "q=Find+a+farm+in+Vestfold+with+raw+honey": "0b1e707048d04cc740bbf9795f372abe13194673588a12640f51679b04758a53",
@@ -17,7 +17,7 @@
   "q=lam+i+Innlandet": "6cc619e36af7e4a311ff33db78155dc0e612c614edd8e8ca722159216ea0c792",
   "q=honning+Vestfold": "c35a86880e1ac00785166ff4d613b122bd7ae7abe8021435f9608aca9e2b2aec",
   "q=Grini": "16c7eb94f02fec962783a06016ad734e512324c228c346cbdb7c07eae18a04b8",
-  "q=Valen+G%C3%A5rd": "d17dd93b326743260606312ebfb8c24672086ed53300b6853e4d9e48ef731354",
+  "q=Valen+G%C3%A5rd": "484f05a0a7b800ec855ed7534ba46891d2b81c8d0f1b11a7b2689587bc3e9bb1",
   "q=bakervarer+i+Trondheim": "a6041f029c93e67ff574d1a567745522e23c153b8a2c87ad4acee488855bbb5f",
   "q=br%C3%B8d+Trondheim": "b9a5171d3c482c05b8d7306cb156a41b7be67952fd37686524e063e2159e983e",
   "q=bakeri+Trondheim": "f1e6edf2d895ad7310e1a08443c9417e7c8696171a409bfe589389b08d6c0cf7",
@@ -45,7 +45,7 @@
   "lam i Innlandet": "1a0136825318f615d97336ca22074a07f7a92909cf17db07637bf1bea31dd4d1",
   "honning Vestfold": "6b5e57212162b07b8989fc334642dd1e882677b52d3657db8be9c28eb08a5492",
   "Grini": "dca8e6e769de0ba77e9b3db451dbeae076ba1555d295fb3e5aa2d0d58abbfaa0",
-  "Valen Gård": "4b06403a84a901031fa3b5cc99e73ed2da2624cdb95a25235c54d23464fba49a",
+  "Valen Gård": "dc6ee10f945b9074a02dac8d24fe2dba028efa4d6bed2610840a91f625a954bb",
   "bakervarer i Trondheim": "31d12d487bd0619955234557aee3c13acf2d09f67adeb7241c69ab2ae2f304ae",
   "brød Trondheim": "dee13d033e8034ca1bf643819e6f6a1529b77a8be580d3796ea14db65385de8c",
   "bakeri Trondheim": "b86bf9313e2945fd74e001d855842722d723bf5e1b74fa54232b021b6c6880e0",
