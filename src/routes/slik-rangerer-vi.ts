@@ -596,7 +596,7 @@ export const RANKING_CODE_DOCUMENTED = {
     { file: "services/rfb-samtale.ts", start: "async function hitsFor(example: ConversationExample, turn: number): Promise<ConversationHit[]> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
-    { file: "routes/experiences-a2a.ts", start: "function messageNearPlace(text: string, { near, terms, category }: ReturnType<typeof interpretDiscoverQuery>) {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-a2a.ts", start: "function messageNearPlace(text: string, { near, terms, category, season, weather, indoor_outdoor }: ReturnType<typeof interpretDiscoverQuery>) {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-a2a.ts", start: "export function handleExperiencesMessageSend(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/opplevelser.ts", start: "function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: number): Record<string, unknown> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/opplevelser.ts", start: "router.get(\"/discover\")", reorders: [], orderBys: [], paymentWords: [] },
@@ -650,7 +650,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "marketplace-registry.ts rowToAgent()": "473c1ecd70d09fd1",
     "experience-store.ts listPublishedExperiences()": "9613b962201ff53d",
     "experience-store.ts discoverExperiences()": "aafa75c7e0bea543",
-    "experience-store.ts discoverExperiencesRelaxed()": "4f45412dd7eca068",
+    "experience-store.ts discoverExperiencesRelaxed()": "d9e3b9dde477d80d",
     "experience-store.ts queryDiscoverExperiences()": "94a2546aec7f5a2b",
     "experience-store.ts listGardssalgProviders()": "1fba596f3cb9c48c"
   },

@@ -41,6 +41,7 @@ import { Router, Request, Response } from "express";
 import { z } from "zod";
 import {
   discoverExperiences,
+  discoverExperiencesFylkeFirst,
   discoverExperiencesRelaxed,
   buildNearestNote,
   buildTermsMatchedNote,
@@ -232,11 +233,13 @@ function messageSearchTerms(text: string, read = interpretDiscoverQuery(text)): 
  * A message with a Norwegian place no experience mentions («Sandvika»,
  * «badstue i Høvik»): what is near it, or the nearest that has the words, as
  * discover_experiences and REST answer it. Null for any other message, and
- * when only something without the words, or without the activity, is near.
+ * when only something without the words, the activity, the season, the weather
+ * or indoors/outdoors asked for is near.
  */
-function messageNearPlace(text: string, { near, terms, category }: ReturnType<typeof interpretDiscoverQuery>) {
+function messageNearPlace(text: string, { near, terms, category, season, weather, indoor_outdoor }: ReturnType<typeof interpretDiscoverQuery>) {
   if (!near || foreignPlaceIn(text) || isStockfishPurchase(text) || category === GARDSSALG_CATEGORY) return null;
-  const filter = { lat: near.lat, lng: near.lng, radius_km: NEAR_PLACE_RADIUS_KM, category, text_terms: terms };
+  const asked = { category, season, weather, indoor_outdoor, text_terms: terms };
+  const filter = { lat: near.lat, lng: near.lng, radius_km: NEAR_PLACE_RADIUS_KM, ...asked };
   const { results, relaxedKeys, textTermsMatched } = discoverExperiencesRelaxed(filter, 20, { nearestOfKind: true });
   const hasActivity = terms?.some(isKnownActivityWord);
   if (results.length === 0 || relaxedKeys.some((k) => k !== "radius_km" && !(k === "text_terms" && hasActivity))) return null;
@@ -245,7 +248,7 @@ function messageNearPlace(text: string, { near, terms, category }: ReturnType<ty
     : `Fant ${results.length} opplevelse(r) innen ${NEAR_PLACE_RADIUS_KM} km fra ${near.name}, de nærmeste først. / ` +
       `Found ${results.length} experience(s) within ${NEAR_PLACE_RADIUS_KM} km of ${near.name}, nearest first.`) +
     (textTermsMatched !== undefined ? ` ${buildTermsMatchedNote(terms?.length ?? 0, textTermsMatched)}` : "");
-  return { results, summary, filter: { near, radius_km: NEAR_PLACE_RADIUS_KM, category, text_terms: terms } };
+  return { results, summary, filter: { near, radius_km: NEAR_PLACE_RADIUS_KM, ...asked } };
 }
 
 // ─── Gårdssalg intent detection (dev-request 2026-07-25-gardssalg-a2a-nl-
@@ -678,16 +681,12 @@ export function handleExperiencesMessageSend(
       });
     }
 
-    let relaxed = discoverExperiencesRelaxed(filter, 20);
+    // «Hammerfest»: a kommune without experiences gives the rest of its fylke.
+    const relaxed = discoverExperiencesFylkeFirst(filter, 20);
     // «Rjukan», «museum Jessheim»: a town read as its fylke, with nothing that has its name. What is near it, as REST answers.
     const town = relaxed.relaxedKeys.length > 0 && messageText ? readAsNearTown(interpretDiscoverQuery(messageText)) : null;
     const nearTown = town && messageText ? messageNearPlace(messageText, town) : null;
     if (nearTown) return nearbyAnswer(nearTown);
-    // «Hammerfest»: a kommune without experiences. The rest of its fylke, as REST and discover_experiences answer.
-    if (filter.kommune && relaxed.relaxedKeys.includes("kommune")) {
-      const inFylke = discoverExperiencesRelaxed(filter, 20, { protectKeys: ["kommune", "fylke"], widenKommuneToFylke: true });
-      if (inFylke.results.length > 0) relaxed = inFylke;
-    }
     const { results, relaxedKeys } = relaxed;
     const relaxationNote = buildRelaxationNote(relaxedKeys);
 

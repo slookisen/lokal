@@ -240,7 +240,10 @@ export function runOpplevelserDiscoverQueryTests(opts: { log?: boolean } = {}): 
       }
       const ukjentby = await rest("kommune=Ukjentby");
       assertTrue(ukjentby.count > 0 && JSON.stringify(ukjentby.relaxed_filters) === '["kommune"]',
-        "n3: without q an empty kommune is still relaxed away as before (place protection is MCP/q only)");
+        "n3: without q an unknown kommune is still relaxed away as before (place protection is MCP/q only)");
+      const storslettOnly = await rest("kommune=Storslett");
+      assertTrue(storslettOnly.count > 0 && storslettOnly.relaxed_filters[0] === expStore.KOMMUNE_TO_FYLKE_STEP && storslettOnly.results.every((r: any) => r.fylke === "Troms" || r.fylke === "Troms og Finnmark"),
+        `n3b: and a kommune with no experiences gives the rest of its fylke, not the whole country (${JSON.stringify(storslettOnly.relaxed_filters)})`);
       assertEq(Object.keys(await rest("fylke=Troms")), ["vertical", "query", "count", "total", "results"], "n4: a direct hit answers with exactly the old fields");
       const repeated = await callRoute(router, "/discover?q=hval&q=Troms%C3%B8", { q: ["hval", "Tromsø"] });
       assertEq(repeated.body, await rest(""), "n5: a repeated q (not one string) is ignored, as the gårdssalg branch does");
@@ -248,7 +251,7 @@ export function runOpplevelserDiscoverQueryTests(opts: { log?: boolean } = {}): 
       // ── (s) countDiscoverExperiences with textTermsMatched ───────────
       const terms = { text_terms: ["northern", "lights", "cruise", "charge"] };
       assertEq([expStore.countDiscoverExperiences(terms), expStore.countDiscoverExperiences(terms, { textTermsMatched: 3 }), expStore.countDiscoverExperiences(terms, { textTermsMatched: 1 })],
-        [0, 1, 2], "s1: no row has all four words; one has three (Arctic Explorer); of the four with one, two have the activity, northern lights (+ the Aurora camp, not the Orca safari and the Geirangerfjord cruise)");
+        [0, 1, 4], "s1: no row has all four words; one has three (Arctic Explorer); four have one (+ the Orca safari, the Geirangerfjord cruise and the Aurora camp)");
       assertEq(expStore.countDiscoverExperiences({ kommune: "Tromsø" }, { textTermsMatched: 2 }), 7, "s2: without text_terms the option changes nothing");
 
       // ── (p) parity with discover_experiences ─────────────────────────

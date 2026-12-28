@@ -45,6 +45,7 @@ import {
   getPublishedExperienceById,
   // Same slice: bulk-load admission-gate verdict stamp.
   stampExperienceAdmissionVerdict,
+  discoverExperiencesFylkeFirst,
   discoverExperiencesRelaxed,
   countDiscoverExperiences,
   // fix-up round 3 (dev-request 2026-09-11-experiences-discover-filter-
@@ -1417,7 +1418,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
     query: filter,
     count: results.length,
     // The count reads a square around the place, the results a circle.
-    total: read.near && results.length < limit ? results.length : countDiscoverExperiences(appliedFilter, { textTermsMatched }),
+    total: read.near && results.length < limit ? results.length : countDiscoverExperiences(appliedFilter, { textTermsMatched, textTermsMode: relaxed.textTermsMode }),
     query_interpretation: queryInterpretation,
     relaxed_filters: relaxedKeys.length > 0 ? relaxedKeys : undefined,
     note,
@@ -1513,7 +1514,7 @@ router.get("/discover", (req: Request, res: Response) => {
       return;
     }
 
-    const { results, relaxedKeys, appliedFilter } = discoverExperiencesRelaxed(filter, limit);
+    const { results, relaxedKeys, appliedFilter } = discoverExperiencesFylkeFirst(filter, limit);
     const note = buildRelaxationNote(relaxedKeys);
     const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
     // distance_km/geo_precision are only meaningful (and only ever present)

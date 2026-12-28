@@ -179,11 +179,16 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
       [["husky"], 1, ["radius_km", "text_terms"], true], "t6: a word nothing has does not turn dog sledding into something else");
     eq([cheapNear.results.map((r: any) => r.id), cheapNear.total, cheapNear.relaxed_filters], [["padle"], 1, ["text_terms"]], "t7: and the activity near the place comes first");
     eq([cheapTown.results.map((r: any) => r.id), cheapTown.query_interpretation.near?.name], [["rib"], "Jessheim"], "t8: also in a town the gazetteer knows by its fylke");
-    const cheapOslo = await ask("nybegynnere ribtur Oslo");
-    eq([cheapOslo.results.map((r: any) => r.id), cheapOslo.total], [["rib"], 1], "t9: and in a place with experiences: the rows with the activity, not those with the other word");
+    ins.run({ id: "crab", title: "King crab safari", title_no: null, description: null, category: "natur_friluft", fylke: "Finnmark", kommune: "Sør-Varanger", lat: null, lng: null, geo: null, indoor: null, price: 1500, band: null, confidence: "high" });
+    ins.run({ id: "angling", title: "A fishing trip by boat", title_no: null, description: null, category: "natur_friluft", fylke: "Finnmark", kommune: "Alta", lat: null, lng: null, geo: null, indoor: null, price: 1500, band: null, confidence: "high" });
+    const named = await ask("king crab fishing");
+    eq([named.results.map((r: any) => r.id), named.total], [["crab"], 1], "t9: a named thing beside an activity is not lost: «king crab fishing» is the king crab, with two of the words, not every fishing trip");
     eq(idsOf(await agent("billig hundekjøring Sandvika")), ["husky"], "t10: an agent gets the same");
     const [agentTown, agentKommune] = [await agent("ribtur Jessheim"), await agent("Hammerfest")];
-    eq([idsOf(agentTown), idsOf(agentKommune), agentKommune.metadata.relaxed_filters], [["rib"], ["igloo", "snow", "snohotell"], ["kommune→fylke"]], "t11: an agent gets what is near a town, and the rest of the fylke of a kommune with nothing, as REST does");
+    eq([idsOf(agentTown), idsOf(agentKommune), agentKommune.metadata.relaxed_filters], [["rib"], ["angling", "crab", "igloo", "snow", "snohotell"], ["kommune→fylke"]], "t11: an agent gets what is near a town, and the rest of the fylke of a kommune with nothing, as REST does");
+
+    const [rain, dry] = [await agent("ting å gjøre i Sandvika i regnvær"), await agent("ting å gjøre i Sandvika")];
+    eq([idsOf(rain).includes("museum"), idsOf(rain).length < idsOf(dry).length, rain.metadata.filter.weather], [true, true, "rain"], "t12: an agent that asks for rainy weather near a place gets what suits it, not everything near");
 
     // ── A stored point that is another place with the same name ──
     ins.run({ id: "nusfjord", title: "Snorkling i Nusfjord", title_no: null, description: null, category: "natur_friluft", fylke: "Nordland", kommune: "Flakstad", lat: 60.4, lng: 12.4, geo: "kommune", indoor: null, price: null, band: null, confidence: "high" });
@@ -193,6 +198,16 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
     eq(store.runOpplevagentSokTextSearch("snorkling Flisa").rows.length, 0, "f3: nor is it «within 50 km» on the page");
     eq(store.discoverExperiences({ lat: 68.1, lng: 13.35, radius_km: 60, text_terms: ["snorkling"] } as any).map((e) => e.id), ["nusfjord"], "f4: a radius around its kommune has it");
     eq(store.countDiscoverExperiences({ lat: 60.4, lng: 12.4, radius_km: 60, text_terms: ["snorkling"] } as any), 0, "f5: and the count agrees");
+
+    for (const [id, title, kommune, fylke, lat, lng] of [["bo1", "Badeland i Bø", "Midt-Telemark", "Telemark", 59.41, 9.07], ["bo2", "Badeland for barn", "Bø", "Nordland", 59.41, 9.07]] as const) {
+      ins.run({ id, title, title_no: null, description: null, category: "natur_friluft", fylke, kommune, lat, lng, geo: "kommune", indoor: null, price: null, band: null, confidence: "high" });
+    }
+    const pools = () => store.discoverExperiences({ lat: 59.41, lng: 9.07, radius_km: 50, text_terms: ["badeland"] } as any).map((e) => e.id).sort();
+    const before = pools();
+    prov.run({ id: "p-bo", navn: "Badelandet", fylke: "Telemark", kommune: "Midt-Telemark", type: null });
+    db.prepare("UPDATE experience_providers SET brreg_active = 1 WHERE id = 'p-bo'").run();
+    db.prepare("UPDATE experiences SET provider_id = 'p-bo' WHERE id IN ('bo1', 'bo2')").run();
+    eq([before, pools()], [["bo1"], ["bo1", "bo2"]], "f6: a point where another experience of the same provider is at home is right: then the kommune is what is wrong");
 
     // ── Precise words give precise hits, also with æ, ø and å, and also when there are many others ──
     const add = (id: string, title: string, description: string | null = null, more: Record<string, unknown> = {}) =>

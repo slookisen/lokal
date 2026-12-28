@@ -1138,7 +1138,9 @@ const MISPLACED_KM = 50;
  * Where the experiences are whose stored point is another place with the same
  * name: geo_precision 'kommune' says that the point is the kommune's, so when it
  * is more than MISPLACED_KM from the kommune, the register's point is used
- * (55 of 537 on 2026-12-28: Nusfjord in Lofoten was «54 km from Flisa»).
+ * (53 of 537 on 2026-12-28: Nusfjord in Lofoten was «54 km from Flisa»). Not
+ * when another experience of the same provider is at the point: then the kommune
+ * is what is wrong (Bø Sommarland, «Bø, Nordland», stands in Midt-Telemark).
  */
 function misplacedExperiences(): ReadonlyMap<string, { lat: number; lng: number }> {
   return untilChanged("misplaced", (db) => {
@@ -1148,12 +1150,16 @@ function misplacedExperiences(): ReadonlyMap<string, { lat: number; lng: number 
       if (!at.has(key)) at.set(key, placePoint(kommune, placeAreaIn(fylke) ?? { kommunenumre: new Set(), fylker: new Set() }));
       return at.get(key);
     };
-    const rows = db.prepare(`SELECT id, kommune, fylke, loc_lat, loc_lon FROM experiences
-      WHERE geo_precision = 'kommune' AND loc_lat IS NOT NULL AND loc_lon IS NOT NULL AND kommune IS NOT NULL AND fylke IS NOT NULL`)
-      .all() as Array<{ id: string; kommune: string; fylke: string; loc_lat: number; loc_lon: number }>;
+    type Placed = { id: string; provider_id: string | null; kommune: string; fylke: string; loc_lat: number; loc_lon: number };
+    const rows = db.prepare(`SELECT id, provider_id, kommune, fylke, loc_lat, loc_lon FROM experiences
+      WHERE geo_precision = 'kommune' AND loc_lat IS NOT NULL AND loc_lon IS NOT NULL AND kommune IS NOT NULL AND fylke IS NOT NULL`).all() as Placed[];
+    const isAt = (r: Placed, lat: number, lng: number) => haversineDistanceKm(lat, lng, r.loc_lat, r.loc_lon) <= MISPLACED_KM;
+    const atHome = (r: Placed) => { const p = pointOf(r.kommune, r.fylke); return !!p && isAt(r, p.lat, p.lng); };
     return new Map(rows.flatMap((r) => {
       const p = pointOf(r.kommune, r.fylke);
-      return p && haversineDistanceKm(p.lat, p.lng, r.loc_lat, r.loc_lon) > MISPLACED_KM ? [[r.id, { lat: p.lat, lng: p.lng }] as const] : [];
+      if (!p || isAt(r, p.lat, p.lng)) return [];
+      const siblingIsThere = !!r.provider_id && rows.some((o) => o.id !== r.id && o.provider_id === r.provider_id && isAt(o, r.loc_lat, r.loc_lon) && atHome(o));
+      return siblingIsThere ? [] : [[r.id, { lat: p.lat, lng: p.lng }] as const];
     }));
   });
 }
@@ -2360,28 +2366,23 @@ function buildDiscoverWhere(f: DiscoverFilter, textTerms: TextTermsMode = "all",
  * /discover?q=, dev-request 2026-10-16-opplevagent-mcp-fritekst-query S4);
  * without it the total of such a page would be 0.
  */
-export function countDiscoverExperiences(filter: DiscoverFilter = {}, opts: { textTermsMatched?: number } = {}): number {
+export function countDiscoverExperiences(filter: DiscoverFilter = {}, opts: { textTermsMatched?: number; textTermsMode?: "activity" } = {}): number {
   const f = DiscoverFilterSchema.parse(filter);
   const db = getDb(VERTICAL);
   const atLeast = opts.textTermsMatched;
-  const count = (textTerms: TextTermsMode): number => {
-    const { where, params, textMatchedSql } = buildDiscoverWhere(f, textTerms);
-    if (textMatchedSql && atLeast !== undefined) {
-      where.push(`${textMatchedSql} >= @textTermsAtLeast`);
-      params.textTermsAtLeast = atLeast;
-    }
-    const row = db
-      .prepare(
-        `SELECT COUNT(*) AS total FROM experiences e
-         LEFT JOIN experience_providers p ON p.id = e.provider_id
-         WHERE ${where.join(" AND ")}`
-      )
-      .get(params) as { total: number } | undefined;
-    return row?.total ?? 0;
-  };
-  if (atLeast === undefined) return count("all");
-  // As discoverExperiencesRelaxed() reads them: the activity first, when it has rows.
-  return (namesAnActivity(f.text_terms) && count("activity")) || count("any");
+  const { where, params, textMatchedSql } = buildDiscoverWhere(f, atLeast === undefined ? "all" : opts.textTermsMode ?? "any");
+  if (textMatchedSql && atLeast !== undefined) {
+    where.push(`${textMatchedSql} >= @textTermsAtLeast`);
+    params.textTermsAtLeast = atLeast;
+  }
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS total FROM experiences e
+       LEFT JOIN experience_providers p ON p.id = e.provider_id
+       WHERE ${where.join(" AND ")}`
+    )
+    .get(params) as { total: number } | undefined;
+  return row?.total ?? 0;
 }
 
 // How long publishedKommuneSet() reuses its answer. New kommuner appear only
@@ -2667,13 +2668,15 @@ export interface RelaxedDiscoverResult {
    * terms are still in appliedFilter).
    */
   textTermsMatched?: number;
+  /** "activity" when every result has the words that are an activity (nearestOfKind). For countDiscoverExperiences(). */
+  textTermsMode?: "activity";
 }
 
 /**
  * Opt-in limits on the relaxation (dev-request 2026-10-16-opplevagent-mcp-
  * fritekst-query, S2/S3 — used by discover_experiences and, with a free-text
- * `q`, by REST /discover (S4); REST without `q` and A2A pass none and keep the
- * old behaviour).
+ * `q`, by REST /discover (S4); REST without `q` and A2A pass none, see
+ * discoverExperiencesFylkeFirst).
  */
 export interface DiscoverRelaxOptions {
   /** Keys never dropped: the place, so a place search never turns into a nationwide list. */
@@ -2721,8 +2724,7 @@ export function buildTermsMatchedNote(termCount: number, matched: number): strin
  * Several text_terms are relaxed gradually before they are dropped: when no
  * row has all of them, the rows with the most of them (at least one;
  * textTermsMatched), so one word that no row has ("tonight", "credit") does
- * not throw away the others; of an activity and other words («billig
- * badstue»), the rows that have the activity. See DiscoverRelaxOptions for the
+ * not throw away the others. See DiscoverRelaxOptions for the
  * protected-place variant.
  */
 export function discoverExperiencesRelaxed(
@@ -2739,7 +2741,7 @@ export function discoverExperiencesRelaxed(
       if (results.length > 0) return { results, originalFilter: original, appliedFilter: anywhere, relaxedKeys: ["radius_km"] };
     } else {
       const near = queryDiscoverExperiences(original, limit, "activity");
-      if (near.results.length > 0) return { results: near.results, originalFilter: original, appliedFilter: original, relaxedKeys: ["text_terms"], textTermsMatched: near.textTermsMatched };
+      if (near.results.length > 0) return { results: near.results, originalFilter: original, appliedFilter: original, relaxedKeys: ["text_terms"], textTermsMatched: near.textTermsMatched, textTermsMode: "activity" };
       const activity = original.text_terms!.filter(isKnownActivityWord);
       const appliedFilter = { ...anywhere, text_terms: activity };
       const results = discoverExperiences(appliedFilter, limit);
@@ -2766,6 +2768,18 @@ export function discoverExperiencesRelaxed(
   };
 }
 
+/**
+ * For A2A and REST without `q`, which do not protect the place: a kommune with
+ * no experiences («Hammerfest») is answered with the rest of its fylke, and
+ * with the whole country only when the fylke has none either.
+ */
+export function discoverExperiencesFylkeFirst(filter: DiscoverFilter, limit = 20): RelaxedDiscoverResult {
+  const relaxed = discoverExperiencesRelaxed(filter, limit);
+  if (!filter.kommune || !relaxed.relaxedKeys.includes("kommune")) return relaxed;
+  const inFylke = discoverExperiencesRelaxed(filter, limit, { protectKeys: ["kommune", "fylke"], widenKommuneToFylke: true });
+  return inFylke.results.length > 0 ? inFylke : relaxed;
+}
+
 function relaxUntilHits(
   start: DiscoverFilter,
   limit: number,
@@ -2779,11 +2793,9 @@ function relaxUntilHits(
   for (const key of RELAX_ORDER) {
     if (working[key] === undefined || protect.has(key)) continue;
     if (key === "text_terms" && working.text_terms && working.text_terms.length > 1) {
-      for (const mode of ["activity", "any"] as const) {
-        if (mode === "activity" && !namesAnActivity(working.text_terms)) continue;
-        const most = queryDiscoverExperiences(working, limit, mode);
-        if (most.results.length > 0) return { results: most.results, applied: working, relaxedKeys: [...relaxedKeys, key], textTermsMatched: most.textTermsMatched };
-      }
+      // Not "activity" here: «king crab fishing» with no such row is the king crab, not every fishing trip.
+      const most = queryDiscoverExperiences(working, limit, "any");
+      if (most.results.length > 0) return { results: most.results, applied: working, relaxedKeys: [...relaxedKeys, key], textTermsMatched: most.textTermsMatched };
     }
     delete working[key];
     relaxedKeys.push(key);
