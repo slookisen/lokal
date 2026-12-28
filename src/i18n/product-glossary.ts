@@ -292,9 +292,34 @@ export const DELIVERY_TERMS: Record<string, Entry> = {
   "forskudd": { en: "prepayment", sv: "förskott" }, "swish": { en: "Swish", sv: "Swish" }, "paypal": { en: "PayPal", sv: "PayPal" },
 };
 
-/** Exact known delivery/payment term in `lang`; otherwise unchanged. Norwegian: unchanged. */
+/**
+ * The machine's own words for a way to sell or to pay, as some profiles have
+ * them stored («farm-pickup», «card»): nobody wrote them for a reader, so they
+ * are shown as words in every language, Norwegian too. Exact and in lower
+ * case, as they are stored; what a producer has written stays as written.
+ */
+export const DELIVERY_CODES: Record<string, { no: string; en: string; sv: string }> = {
+  "farm-pickup": { no: "Henting på gården", en: "Farm pick-up", sv: "Hämtning på gården" },
+  "pickup": { no: "Henting", en: "Pick-up", sv: "Avhämtning" },
+  "shipping": { no: "Sending", en: "Shipping", sv: "Post" },
+  "delivery": { no: "Levering", en: "Delivery", sv: "Leverans" },
+  "local-delivery": { no: "Levering", en: "Delivery", sv: "Leverans" },
+  "farm-shop": { no: "Gårdsbutikk", en: "Farm shop", sv: "Gårdsbutik" },
+  "bakery-shop": { no: "Bakeri", en: "Bakery", sv: "Bageri" },
+  "local-stores": { no: "Lokale butikker", en: "Local shops", sv: "Lokala butiker" },
+  "market": { no: "Marked", en: "Market", sv: "Marknad" },
+  "vipps": { no: "Vipps", en: "Vipps", sv: "Vipps" },
+  "card": { no: "Kort", en: "Card", sv: "Kort" },
+  "cash": { no: "Kontant", en: "Cash", sv: "Kontant" },
+  "invoice": { no: "Faktura", en: "Invoice", sv: "Faktura" },
+};
+
+/** Exact known delivery/payment term in `lang`; otherwise unchanged. Norwegian: unchanged, but for the codes above. */
 export function translateDeliveryTerm(value: string, lang: Lang): string {
-  if (!value || lang === "no") return value;
+  if (!value) return value;
+  const code = value.trim();
+  if (Object.hasOwn(DELIVERY_CODES, code)) return DELIVERY_CODES[code]![lang];
+  if (lang === "no") return value;
   const t = pick(DELIVERY_TERMS[value.trim().toLowerCase()], lang);
   return t === null ? value : recase(value.trim(), t);
 }

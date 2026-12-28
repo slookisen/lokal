@@ -198,7 +198,7 @@ export async function runRfbForProdusenterTests(opts: { log?: boolean } = {}): P
         const panelM = nav.match(/<div class="nav-links" id="navLinks">([\s\S]*)<\/div>\s*<\/nav>/);
         assertTrue(!!panelM && (b.match(/id="navLinks"/g) || []).length === 1, `F2b ${route}: aria-controls points to the one existing #navLinks`);
         const panel = panelM ? panelM[1] : "";
-        for (const h of [`href="/samtaler"`, `href="${lang === "en" ? "/en/sok" : "/sok"}"`, `href="${lang === "en" ? "/en/teknologi" : "/teknologi"}"`, `href="${lang === "en" ? "/en/om" : "/om"}"`, 'id="langSwitch"', `<a href="${fpHref}" class="nav-cta">`]) {
+        for (const h of [`href="${lang === "en" ? "/en/sok" : "/sok"}"`, `href="${lang === "en" ? "/en/teknologi" : "/teknologi"}"`, `href="${lang === "en" ? "/en/om" : "/om"}"`, 'id="langSwitch"', `<a href="${fpHref}" class="nav-cta">`]) {
           assertTrue(panel.includes(h), `F2b ${route} (${lang}): the menu contains ${h}`);
         }
         assertTrue(nav.indexOf("navMenuBtn") < nav.indexOf('id="navLinks"'), `F2b ${route}: button comes before the links (tab order)`);

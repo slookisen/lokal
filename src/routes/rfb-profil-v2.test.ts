@@ -13,6 +13,9 @@
  *   p6  what the owner hides is nowhere on the page, nor in the data for the script.
  *   p7  a producer that is not on the map has the same page without the light and the neighbours.
  *   p8  the first sentences are cut at a sentence.
+ *   p10 the order (A2A dev-request 2026-12-28-rydding-etter-gjennomgang): what the producer
+ *       is, how to reach it, then the rest; the counts last. The machine's own words are not
+ *       shown, and nobody is sent to contact details that are not there.
  *
  * Exported runRfbProfilV2Tests({log}) -> TestSummary; wired into tests/test.ts.
  * Standalone: npx tsx src/routes/rfb-profil-v2.test.ts
@@ -79,6 +82,7 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
       if (log) console.info(`  ${msg}`);
     }
   };
+  const same = (got: unknown, want: unknown, label: string): void => ok(JSON.stringify(got) === JSON.stringify(want), label, { got, want });
 
   const env = process.env;
   const prevEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, env[k]]));
@@ -213,7 +217,7 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
     ok(JSON.stringify(forMachines(on.no)) === JSON.stringify(forMachines(off.no)) && forMachines(on.no).length > 8, "p5b: title, description, addresses, robots and structured data are the same", forMachines(on.no).filter((x, n) => x !== forMachines(off.no)[n]));
     const seen = read(on.no);
     const facts = ["Storgården", "Nes", "Gardsvegen 12", "2317", "Hamar", "+47 912 34 567", "post@storgarden.example.invalid", "Gården har ligget ved Mjøsa siden 1782.", "Hunden heter Balder.", "Hvit geitost", "Lynghonning", "Jordbær",
-      "10:00", "16:00", "11:30", "14:00", "Ring før du kommer", "Spesialitet-merket", "vipps", "30 km", "300 kr", "Nabogården", "1 km"];
+      "10:00", "16:00", "11:30", "14:00", "Ring før du kommer", "Spesialitet-merket", "Vipps", "Henting", "30 km", "300 kr", "Nabogården", "1 km"];
     ok(facts.every((f) => seen.includes(f)), "p5c: every fact is in the page's own words, without script", facts.filter((f) => !seen.includes(f)));
     const links = ['href="tel:+4791234567"', 'href="mailto:post@storgarden.example.invalid"', "/website", "/vcard", 'src="https://example.invalid/fjoset.jpg"', 'href="/produsent/nabogarden"', 'href="/hamar"'];
     ok(links.every((l) => on.no.includes(l)), "p5d: and so is every way to reach them", links.filter((l) => !on.no.includes(l)));
@@ -323,6 +327,40 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
       ok(/pf2-idag"><dt>Fredag <small>I dag<\/small>/.test(week(4)) && !/pf2-idag"|I dag/.test(week(null)) && read(week(null)).includes("10:00 – 17:00"), "p9f2: without a day for today the week is there, unmarked");
       const together = glued(beside).filter((g) => !/^.\|.$/u.test(g)); // the letters of the months stand close in the other look too
       ok(together.length === 0, "p9g: no two words run together for whoever reads only the text", together.slice(0, 6));
+    }
+
+    // ── p10: the order, the words, and what the first sentence promises ──
+    {
+      const body = on.no.slice(on.no.indexOf('<main class="v3 pf2"'));
+      const order = ['class="pf2-hoved pf2-forst"', 'class="pf2-kontakt"', 'class="pf2-hoved pf2-resten"', 'class="pf2-varer"', 'id="pf2-naboer"', 'class="pf2-papir pf2-etter"'].map((x) => body.indexOf(x));
+      ok(order.every((at, n) => at > 0 && (n === 0 || at > order[n - 1])), "p10a: what it is, how to reach it, the goods and the rest, the neighbours", order);
+      const { renderRfbProfilV2 } = require("./rfb-profil-v2") as typeof import("./rfb-profil-v2");
+      const counted = renderRfbProfilV2({
+        id: "x", name: "A", city: "", crumbs: [], addressLine: "", answer: "", description: null, badges: [], kinds: [], debioApprovalHtml: "", updated: null, actions: [], orderButtonHtml: "", contactHeading: "Kontakt", contactItems: ["<p>Gate 1</p>"], noContact: "",
+        vcardHref: "/v", source: "", disclaimer: "", products: null, hours: null, activity: { heading: "Aktivitet", html: "<p>Søk</p>", tilesHtml: "", alone: false }, parts: [], ownerHtml: "<section><h2>Eier</h2></section>", faqHtml: "<section><h2>Spørsmål</h2></section>",
+        othersHtml: ["<section><h2>Andre</h2></section>"], map: null, allKinds: [], searchButton: "Søk", groundUrl: null, scriptHtml: "",
+      });
+      same([...counted.matchAll(/<h2[^>]*>([^<]*)</g)].map((m) => m[1]), ["Kontakt", "Eier", "Spørsmål", "Andre", "Aktivitet"], "p10b: the counts are the last section on the page; without a description the contact is the first");
+      ok(!counted.includes("pf2-forst") && !counted.includes("pf2-resten"), "p10b2: and no empty column stands beside it");
+      const nothing = await html("/produsent/bygarda");
+      ok(!/finn kontaktinfo under/i.test(nothing) && nothing.includes("Ingen kontaktinfo tilgjengelig ennå") && /finn kontaktinfo under/i.test(on.no), "p10c: the page points to contact details only where there are any", nothing.match(/.{60}kontaktinfo.{30}/gi));
+      const { translateDeliveryTerm, DELIVERY_CODES } = require("../i18n/product-glossary") as typeof import("../i18n/product-glossary");
+      same(["farm-pickup", "shipping", "card", " card "].map((v) => translateDeliveryTerm(v, "no")), ["Henting på gården", "Sending", "Kort", "Kort"], "p10d: a code is shown as words, in Norwegian too");
+      same(["Card", "Henting etter avtale", "REKO", "Shipping to Sweden", "constructor", ""].map((v) => translateDeliveryTerm(v, "no")), ["Card", "Henting etter avtale", "REKO", "Shipping to Sweden", "constructor", ""], "p10e: what somebody wrote stays as written");
+      ok(Object.keys(DELIVERY_CODES).every((c) => (["no", "en", "sv"] as const).every((l) => /^\p{Lu}/u.test(translateDeliveryTerm(c, l)) && !translateDeliveryTerm(c, l).includes("-pickup"))), "p10f: every code has words in the three languages");
+      const nav = on.no.slice(on.no.indexOf('<nav class="nav">'), on.no.indexOf("</nav>"));
+      const foot = on.no.slice(on.no.indexOf('<footer class="ft">'));
+      ok(nav.includes(">Finn mat nær deg</a>") && !nav.includes("/samtaler") && foot.includes('<a href="/samtaler">'), "p10g: the menu starts with the search, and «Samtaler» is at the foot of the page");
+      const { shareImage } = require("./seo") as typeof import("./seo");
+      for (const l of ["no", "en", "sv"] as const) {
+        const s = shareImage(l), file = path.join(__dirname, "..", "public", s.path);
+        const b = fs.readFileSync(file);
+        let size = "";
+        if (s.path.endsWith(".png")) size = `${b.readUInt32BE(16)}×${b.readUInt32BE(20)}`;
+        else for (let i = 2; i + 9 < b.length && b[i] === 0xff; i += 2 + b.readUInt16BE(i + 2)) if (b[i + 1]! >= 0xc0 && b[i + 1]! <= 0xc2) size = `${b.readUInt16BE(i + 7)}×${b.readUInt16BE(i + 5)}`;
+        ok(size === `${s.width}×${s.height}` && b.length < 300_000, `p10h ${l}: the picture of a shared link has the size the page says, and is under 300 kB`, { size, bytes: b.length });
+      }
+      ok(on.no.includes('<meta property="og:image" content="https://rettfrabonden.com/og/rett-fra-bonden.jpg">'), "p10i: and the page names it", on.no.match(/og:image" content="[^"]*"/)?.[0]);
     }
 
     // ── p7: not on the map ──

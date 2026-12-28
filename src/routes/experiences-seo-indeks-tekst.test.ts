@@ -555,7 +555,7 @@ export function runExperiencesSeoIndeksTekstTests(opts: { log?: boolean } = {}):
               'high', 'ib-fjordbryggeriet', 'raw', 'pending_verify', 'test-fixture', 'medium')`,
         ).run();
         const pages = ["/kategori/gardssalg", "/kategori/gardssalg/bryggeri"];
-        const OG_IMAGE = "https://opplevagent.no/og/gardssalg.png";
+        const OG_IMAGE = "https://opplevagent.no/og/bank-paa.jpg";
         for (const p of pages) {
           const r = await callHtmlRoute(router, p);
           const canonical = `https://opplevagent.no${p}`;
@@ -593,8 +593,8 @@ export function runExperiencesSeoIndeksTekstTests(opts: { log?: boolean } = {}):
           assertTrue(metaContent(r.body, "property", "og:image") === OG_IMAGE, `ib-g9: ${p} has the same share card with booking live`);
         }
         setEnv(DISPATCH_ENV, undefined);
-        const png = await callHtmlRoute(router, "/og/gardssalg.png");
-        assertTrue(png.handled && png.status === 200, `ib-g10: the og:image URL is served (GET /og/gardssalg.png → ${png.status})`);
+        const png = await callHtmlRoute(router, "/og/bank-paa.jpg");
+        assertTrue(png.handled && png.status === 200, `ib-g10: the og:image URL is served (GET /og/bank-paa.jpg → ${png.status})`);
       }
 
       // ── (h) SD-12: the approximate-placement card on /opplevelse ───────────
