@@ -231,10 +231,11 @@ import { Router, Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { getDb } from "../database/init";
 import {
-  hasInternalNote, looksLikeCodeArtifact, looksLikeThemeSpam, storableProse,
+  storableProse,
   organicClaimGateEnabled, hasUnverifiedOrganicClaim, logOrganicClaimGate,
   REFUSED_ORGANIC_CLAIM_UNVERIFIED, type OrganicGateAgent,
 } from "../services/description-quality";
+import { CONTENT_CORRECTION_MAX_TEXT, correctionJunk, correctionText } from "../services/profile-text-write-gate";
 import { readDebioVerified } from "../services/debio-approval";
 import { isProductHeader, isProductNoise, parseProductPrice } from "../services/knowledge-service";
 import { normalizeName } from "../services/product-catalog-sync";
@@ -267,7 +268,7 @@ function requireAdmin(req: Request, res: Response): boolean {
 }
 
 export const CONTENT_CORRECTION_MAX_ITEMS = 50;
-export const CONTENT_CORRECTION_MAX_TEXT = 8000;
+export { CONTENT_CORRECTION_MAX_TEXT };
 
 let dbOverrideForTesting: ReturnType<typeof getDb> | null = null;
 export function __setContentCorrectionDbForTesting(db: ReturnType<typeof getDb> | null): void {
@@ -574,10 +575,8 @@ type Invalid = { ok: false; outcome: ItemOutcome; detail: string; agent_id: stri
 
 /** The same content gates as every other description/about door. */
 function junkGate(text: string, agentId: string): Invalid | null {
-  if (looksLikeCodeArtifact(text)) return { ok: false, outcome: "refused_junk_text", detail: "text looks like a code artifact", agent_id: agentId };
-  if (hasInternalNote(text)) return { ok: false, outcome: "refused_junk_text", detail: "text contains an internal pipeline note", agent_id: agentId };
-  // dev-request 2026-09-16-kaprede-produsentdomener-kasino-spam-i-beskrivelser.
-  if (looksLikeThemeSpam(text)) return { ok: false, outcome: "refused_junk_text", detail: "text looks like gambling/theme spam (hijacked domain)", agent_id: agentId };
+  const junk = correctionJunk(text);
+  if (junk) return { ok: false, ...junk, agent_id: agentId };
   return null;
 }
 
@@ -623,16 +622,10 @@ function validateItemFields(raw: unknown): { ok: true; item: ValidItem } | Inval
   const f = r.field;
 
   if (f === "description" || f === "about") {
-    // HTML codes are decoded first: the gates here and the organic one in
-    // plan() judge the text that is stored («&#248;kologisk» is «økologisk»).
-    const text = typeof r.text === "string" ? storableProse(r.text.trim()) : "";
-    if (!text) return { ok: false, outcome: "invalid_item", detail: "text required (non-empty)", agent_id: agentId };
-    if (text.length > CONTENT_CORRECTION_MAX_TEXT) {
-      return { ok: false, outcome: "invalid_item", detail: `text exceeds ${CONTENT_CORRECTION_MAX_TEXT} chars`, agent_id: agentId };
-    }
-    // A correction is never the way junk gets back in.
-    const junk = junkGate(text, agentId);
-    if (junk) return junk;
+    // Judged as stored; the organic gate is in plan().
+    const checked = correctionText(r.text);
+    if (!checked.ok) return { ...checked, agent_id: agentId };
+    const text = checked.text;
     return { ok: true, item: { agent_id: agentId, field: f, text } };
   }
 

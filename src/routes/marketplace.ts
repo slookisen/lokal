@@ -6,7 +6,7 @@ import { countNear, nearFirst } from "../services/rfb-search-widening";
 import { getConfig } from "../config/vertical-config";
 import { AgentRegistrationSchema, AdminRegistrationSchema, DiscoveryQuerySchema } from "../models/marketplace";
 import { interactionLogger } from "../services/interaction-logger";
-import { knowledgeService, parseProductPrice, isProductHeader, isProductNoise, productPriceText, productsWriteError, isSingleEmailAddress, CLAIM_CODE_VALID_HOURS, EMAIL_ADDRESS_MAX_LENGTH, formatClaimTime, parseStoredClaimAssessment, type ClaimReviewReason, type SkippedKnowledgeField, type ClaimRateLimitScope, type ClaimCodeRoute, type ClaimResendRefusal } from "../services/knowledge-service";
+import { knowledgeService, parseProductPrice, isProductHeader, isProductNoise, productPriceText, isSingleEmailAddress, CLAIM_CODE_VALID_HOURS, EMAIL_ADDRESS_MAX_LENGTH, formatClaimTime, parseStoredClaimAssessment, type ClaimReviewReason, type SkippedKnowledgeField, type ClaimRateLimitScope, type ClaimCodeRoute, type ClaimResendRefusal } from "../services/knowledge-service";
 import { isDebioVerifiedValue, isOrganicClaimUmbrella, stripOrganicCategories, dropOrganicSentences } from "../services/organic-claims";
 import { publicAgentText, withheldTextBlocksWrite } from "../services/organic-public";
 import { textEntries } from "../utils/text-entries";
@@ -54,15 +54,16 @@ import {
   canCorrectRoadOnlyAddress,
 } from "../services/street-address-parse";
 import { ADMIN_CORRECTED, adminCorrectedAddressBlocks, adminCorrectedFieldBlocks } from "../services/admin-corrected-address";
-import { adminCorrectedAboutBlocks } from "../services/admin-corrected-about";
 import { adminRemovedPhoneBlocks } from "../services/admin-removed-phone";
 import { randomUUID } from "crypto";
 import {
   isJunkDescription, looksLikeCodeArtifact, hasInternalNote, looksLikeThemeSpam, readableProse, storableName, storableProse,
-  organicClaimGateEnabled, hasValidDebioStatus, gateOrganicFieldsForWrite, logOrganicClaimGate,
-  REFUSED_ORGANIC_CLAIM_UNVERIFIED, STRIPPED_ORGANIC_CLAIM_UNVERIFIED, type OrganicFieldsGate,
+  logOrganicClaimGate, REFUSED_ORGANIC_CLAIM_UNVERIFIED, STRIPPED_ORGANIC_CLAIM_UNVERIFIED,
 } from "../services/description-quality";
-import { readDebioVerified } from "../services/debio-approval";
+import {
+  adminAboutRejectedReason, adminOrganicGate, gateDescriptionWrite, gateKnowledgeWrite, organicRefusalBody,
+  withheldRefusalBody, WITHHELD_ORGANIC_TEXT,
+} from "../services/profile-text-write-gate";
 import { isJunkEmail } from "../services/gardssalg-rfb-enrich";
 // Decision 11=A: the claim response shows the farm address masked, the same
 // helper the Opplevagent claim page uses; per-IP limit on claim requests.
@@ -1577,44 +1578,9 @@ function descriptionWriteGuardError(description: unknown): { status: number; bod
   return null;
 }
 
-// ─── Økologi S3b: organic-claim write gate for the ADMIN lanes ──────────────
-// A2A dev-request 2026-10-28-rfb-okologisk-merking-debio-register-og-
-// tekstrevisjon, S3 punkt 1 (automatic doors). RFB_ORGANIC_CLAIM_GATE on and
-// the producer has no valid Debio status (agents.debio_verified, the S0
-// rule): the gate result for this body, else null (flag off, verified
-// producer → the caller writes the body exactly as before). Only ever called
-// from the X-Admin-Key lane of a route: the owner's own lanes (claim token /
-// agent API key) are a later slice (S3c) and are not gated here.
-// `agentId` null = a net-new agent (registration), which never has a status.
-function adminOrganicGate(agentId: string | null, body: Record<string, unknown>): OrganicFieldsGate | null {
-  if (!organicClaimGateEnabled()) return null;
-  if (agentId !== null && hasValidDebioStatus(readDebioVerified(getDb(), agentId))) return null;
-  return gateOrganicFieldsForWrite(body);
-}
-
-/** The 400 body of a refused free-text write (route's own {success, error} shape + outcome code). */
-function organicRefusalBody(field: string, agentId: string | null): Record<string, unknown> {
-  return {
-    success: false,
-    error: `${field} contains an organic claim for a producer without Debio status — rejected`,
-    outcome: REFUSED_ORGANIC_CLAIM_UNVERIFIED,
-    field,
-    ...(agentId ? { agent_id: agentId } : {}),
-  };
-}
-
-const WITHHELD_ORGANIC_TEXT = "stored_organic_text_withheld";
-
-/** The 409 body of a write that would replace text the public reads withhold. */
-function withheldRefusalBody(field: string, agentId: string): Record<string, unknown> {
-  return {
-    success: false,
-    error: `the stored ${field} has an organic sentence that public reads leave out — not replaced from here; use POST /admin/agents/content-correction`,
-    outcome: WITHHELD_ORGANIC_TEXT,
-    field,
-    agent_id: agentId,
-  };
-}
+// The organic-claim write gate for the ADMIN lanes (økologi S3b) and the text
+// rules of the two PUT routes below live in services/profile-text-write-gate.ts,
+// which the dry run of a customer-service change request also calls.
 
 function logOrganicStripped(door: string, agentId: string, stripped: readonly string[]): void {
   for (const f of stripped) logOrganicClaimGate(door, STRIPPED_ORGANIC_CLAIM_UNVERIFIED, agentId, f);
@@ -2882,27 +2848,19 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
   // producer pasting scraped page text into their own profile is exactly as
   // real a path as the automated enrichment one (see the sibling
   // `/agents/:id/description` gate's own comment for that precedent).
-  // upsertKnowledge() stores about with its HTML codes decoded: every check
-  // from here on, the organic one included, judges that text.
-  if (typeof req.body?.about === "string") req.body.about = storableProse(req.body.about);
-  if (typeof req.body?.about === "string" && looksLikeCodeArtifact(req.body.about)) {
-    res.status(400).json({ success: false, error: "about contains code/script artifacts — rejected" });
+  // The rules (these two, products the write path cannot store, and the
+  // admin-only organic gate) are gateKnowledgeWrite's; they run before the
+  // phone guard fetches anything.
+  const gate = gateKnowledgeWrite(agentId, (req.body ?? {}) as Record<string, unknown>, { admin: isAdmin });
+  if (gate.refusal) {
+    if (gate.refusal.body.outcome === REFUSED_ORGANIC_CLAIM_UNVERIFIED) {
+      logOrganicClaimGate("PUT /agents/:id/knowledge", REFUSED_ORGANIC_CLAIM_UNVERIFIED, agentId, gate.refusal.field);
+    }
+    res.status(gate.refusal.status).json(gate.refusal.body);
     return;
   }
-  if (typeof req.body?.about === "string" && hasInternalNote(req.body.about)) {
-    res.status(400).json({ success: false, error: "about contains an internal pipeline note — rejected" });
-    return;
-  }
-  // Integration test 2026-10-17 (I-G): products the write path cannot store
-  // (text, a null product, a product whose name is not text) used to throw a
-  // TypeError in normalizeProducts, answered below as 400 with the raw
-  // JavaScript text. Refused here with the field's path, before the phone
-  // guard fetches anything; upsertKnowledge applies the same check.
-  const productsError = productsWriteError(req.body?.products);
-  if (productsError) {
-    res.status(400).json({ success: false, error: productsError.message, field: productsError.field });
-    return;
-  }
+  // The owner lanes write req.body: about as it is stored.
+  if (typeof req.body?.about === "string") req.body.about = gate.body.about;
 
   // ── Phone write guard (W40 RFB spot-check, Aalan Gård) ─────────────────
   // ADMIN lane only — the claim-token / API-key lanes are the producer
@@ -2923,24 +2881,10 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
   // A refused phone is dropped and the rest of the body is still written
   // (HTTP 200 + `phone_write` + `phone_rejected_reason`); when the phone was
   // the only field in the body the call is a 422 with the same fields.
-  let body: Record<string, unknown> = (req.body ?? {}) as Record<string, unknown>;
-  // Økologi S3b (RFB_ORGANIC_CLAIM_GATE): ADMIN lane only — the enrichment
-  // routine's most-used write. Free text (about, a product note) with an
-  // organic claim is refused before anything is written; specialties,
-  // certifications and product names lose their organic entries. The claim-
-  // token / API-key lanes (the producer's own edit, S3c) are not gated.
-  if (isAdmin) {
-    const og = adminOrganicGate(agentId, body);
-    if (og && og.refused.length > 0) {
-      logOrganicClaimGate("PUT /agents/:id/knowledge", REFUSED_ORGANIC_CLAIM_UNVERIFIED, agentId, og.refused[0].field);
-      res.status(400).json(organicRefusalBody(og.refused[0].field, agentId));
-      return;
-    }
-    if (og && og.stripped.length > 0) {
-      body = og.data;
-      logOrganicStripped("PUT /agents/:id/knowledge", agentId, og.stripped);
-    }
-  }
+  // Økologi S3b (RFB_ORGANIC_CLAIM_GATE, ADMIN lane only): list fields came
+  // back from the gate without their organic entries.
+  let body: Record<string, unknown> = gate.body;
+  if (gate.stripped.length > 0) logOrganicStripped("PUT /agents/:id/knowledge", agentId, gate.stripped);
   // dev-request 2026-11-08-rfb-adresse-skriveveier-respekterer-admin-retting:
   // ADMIN lane only (the owner lanes always pass). An address a person
   // corrected with POST /admin/agents/content-correction is not replaced by a
@@ -2969,19 +2913,12 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
   // this route replaced one). Dropped, the rest is written as before, and the
   // response carries about_rejected_reason. null is not a write here
   // (upsertKnowledge keeps the stored about), so it is left alone.
+  // The same for an about the public reads withhold (adminAboutRejectedReason).
   let aboutRejectedReason: string | undefined;
-  if (isAdmin && body.about !== undefined && body.about !== null && adminCorrectedAboutBlocks(getDb(), agentId, body.about)) {
-    aboutRejectedReason = ADMIN_CORRECTED;
-    console.log(`[knowledge PUT] admin about write REFUSED for agent ${agentId} — ${ADMIN_CORRECTED}; not written`);
+  if (isAdmin) aboutRejectedReason = adminAboutRejectedReason(agentId, body.about) ?? undefined;
+  if (aboutRejectedReason) {
+    console.log(`[knowledge PUT] admin about write REFUSED for agent ${agentId} — ${aboutRejectedReason}; not written`);
     const { about: _droppedAbout, ...restBody } = body;
-    body = restBody;
-  }
-  // Økologi: the routine reads this about without its organic sentences (or as
-  // empty), so it does not replace it from here (organic-public.ts).
-  if (isAdmin && withheldTextBlocksWrite(getDb(), agentId, "about", body.about)) {
-    aboutRejectedReason = WITHHELD_ORGANIC_TEXT;
-    console.log(`[knowledge PUT] admin about write REFUSED for agent ${agentId} — ${WITHHELD_ORGANIC_TEXT}; not written`);
-    const { about: _withheldAbout, ...restBody } = body;
     body = restBody;
   }
   let phoneWrite: PhoneWriteVerdict | undefined;
@@ -3155,65 +3092,17 @@ router.put("/agents/:id/description", (req: Request, res: Response) => {
     return;
   }
 
-  const updates: { name?: string; description?: string } = {};
-  if (typeof body.name === "string") {
-    const trimmed = body.name.trim();
-    if (trimmed.length < 1 || trimmed.length > 200) {
-      res.status(400).json({ success: false, error: "name må være 1-200 tegn etter trim." });
-      return;
+  // Length, page code and internal notes for every lane; the organic gate and
+  // the withheld-text rule for the admin lane only.
+  const gate = gateDescriptionWrite(agentId, body, { admin: adminLane });
+  if (gate.refusal) {
+    if (gate.refusal.body.outcome === REFUSED_ORGANIC_CLAIM_UNVERIFIED) {
+      logOrganicClaimGate("PUT /agents/:id/description", REFUSED_ORGANIC_CLAIM_UNVERIFIED, agentId, "description");
     }
-    updates.name = trimmed;
-  } else if (body.name !== undefined) {
-    res.status(400).json({ success: false, error: "name må være string." });
+    res.status(gate.refusal.status).json(gate.refusal.body);
     return;
   }
-
-  if (typeof body.description === "string") {
-    // storableProse: the text updateAgent() stores is the one judged here.
-    const trimmed = storableProse(body.description.trim());
-    if (trimmed.length < 1 || trimmed.length > 500) {
-      res.status(400).json({ success: false, error: "description må være 1-500 tegn etter trim." });
-      return;
-    }
-    // dev-request 2026-08-24-produsentbeskrivelser-skrapt-js-opprydding: the
-    // round-2 review found this route unguarded — reachable via
-    // X-Claim-Token (a producer's OWN claim, the most realistic real-world
-    // path for this exact defect: a producer pastes scraped page text in
-    // here themselves), X-Admin-Key, or X-API-Key — and it only validated
-    // length before this. Same detector as the PATCH/PUT siblings; message
-    // text matches theirs exactly, wrapped in this route's own
-    // {success, error} response shape (unchanged from every other
-    // validation branch in this handler). `null` is already rejected above
-    // by the `typeof body.description === "string"` check itself (falls
-    // through to the "må være string" branch below) — no separate null
-    // check needed on this route.
-    if (looksLikeCodeArtifact(trimmed)) {
-      res.status(400).json({ success: false, error: "description contains code/script artifacts — rejected" });
-      return;
-    }
-    if (hasInternalNote(trimmed)) {
-      res.status(400).json({ success: false, error: "description contains an internal pipeline note — rejected" });
-      return;
-    }
-    // Økologi S3b (RFB_ORGANIC_CLAIM_GATE): admin lane only (claim token /
-    // API key = the producer's own edit, S3c).
-    if (adminLane) {
-      const og = adminOrganicGate(agentId, { description: trimmed });
-      if (og && og.refused.length > 0) {
-        logOrganicClaimGate("PUT /agents/:id/description", REFUSED_ORGANIC_CLAIM_UNVERIFIED, agentId, "description");
-        res.status(400).json(organicRefusalBody("description", agentId));
-        return;
-      }
-    }
-    if (adminLane && withheldTextBlocksWrite(getDb(), agentId, "description", trimmed)) {
-      res.status(409).json(withheldRefusalBody("description", agentId));
-      return;
-    }
-    updates.description = trimmed;
-  } else if (body.description !== undefined) {
-    res.status(400).json({ success: false, error: "description må være string." });
-    return;
-  }
+  const updates = gate.updates;
 
   if (updates.name === undefined && updates.description === undefined) {
     res.status(400).json({

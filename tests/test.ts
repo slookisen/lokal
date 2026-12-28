@@ -10030,11 +10030,21 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     handlerSrc.includes('Ikke autorisert'),
     "pr42: handler returns Norwegian 403 message when no auth"
   );
-  // Length bounds — 1..200 for name, 1..500 for description.
-  assertTrue(
-    handlerSrc.includes('200') && handlerSrc.includes('500'),
-    "pr42: name (1-200) and description (1-500) length bounds present"
-  );
+  // Length bounds — 1..200 for name, 1..500 for description. The rules live in
+  // services/profile-text-write-gate.ts (shared with the customer-service dry
+  // run): the handler calls it, and the bounds are checked by running it.
+  {
+    const { gateDescriptionWrite } = require("../src/services/profile-text-write-gate") as
+      typeof import("../src/services/profile-text-write-gate");
+    const refusedAt = (field: "name" | "description", length: number) =>
+      gateDescriptionWrite("pr42-no-such-agent", { [field]: "x".repeat(length) }, { admin: false }).refusal?.status ?? null;
+    assertTrue(
+      handlerSrc.includes("gateDescriptionWrite(agentId, body, { admin: adminLane })") &&
+        JSON.stringify([0, 1, 200, 201].map((n) => refusedAt("name", n))) === "[400,null,null,400]" &&
+        JSON.stringify([0, 1, 500, 501].map((n) => refusedAt("description", n))) === "[400,null,null,400]",
+      "pr42: name (1-200) and description (1-500) length bounds present"
+    );
+  }
   assertTrue(
     handlerSrc.includes('Trenger minst ett av'),
     "pr42: at-least-one-of validation enforced"
