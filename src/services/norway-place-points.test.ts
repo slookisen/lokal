@@ -14,7 +14,7 @@ import * as path from "path";
 import { __clearGeocodeCacheForTesting, __setGeocodingFetchForTesting, geocodingService } from "./geocoding-service";
 import { haversineDistanceKm } from "./geo-distance";
 import { placeAreaIn, placeNameParts, placePoint, settledPlaceIn } from "./norway-place-points";
-import { officialPoststedKommuner } from "./norway-postnummer";
+import { kommuner2024, officialPoststedKommuner } from "./norway-postnummer";
 
 export interface TestSummary {
   passed: number;
@@ -40,6 +40,7 @@ const PLACES: ReadonlyArray<[typed: string, lat: number, lng: number, withinKm: 
   ["Sandvika i Bærum", 59.891, 10.525, 5], ["Sandvika, Baerum, Norway", 59.891, 10.525, 5], ["Sandvika Norway", 59.891, 10.525, 5], ["1337", 59.891, 10.525, 5],
   ["1337 Sandvika", 59.891, 10.525, 5], ["Storgata 1, 1337 Sandvika", 59.891, 10.525, 5], ["Bergen, Norge", 60.39, 5.32, 3],
   ["Herøy, Nordland", 65.98, 12.28, 10], ["Herøy (Møre og Romsdal)", 62.33, 5.66, 10], ["Våler, Østfold", 59.49, 10.86, 10], ["Våler, Innlandet", 60.67, 11.84, 10],
+  ["Frogner, Lillestrøm", 60.02, 11.11, 5], ["Frogner, Akershus", 60.02, 11.11, 5], ["Frogner", 59.92, 10.71, 3], ["2000", 59.95, 11.05, 5],
   ["Os i Østerdalen", 62.49, 11.22, 6], ["Bø, Vesterålen", 68.7, 14.55, 15], ["Grünerløkka, Oslo", 59.92, 10.76, 3], ["Toten", 60.67, 10.8, 1],
 ];
 
@@ -57,9 +58,48 @@ const TEXTS: ReadonlyArray<[text: string, place: [lat: number, lng: number, with
   ["Bjørndal Oppdal", [62.6, 9.68, 6]],
   ["ost Bergen sentrum", [60.39, 5.32, 3]],
   ["brød Torshov Oslo", [59.94, 10.76, 3]],
+  // Review of lokal#2001. Words side by side are no name together, and a word spelled like «Bønes» or «Gålå» is a word.
+  ["kake for de minste i Trondheim", [63.43, 10.4, 5]],
+  ["mat for de minste", null],
+  ["her and there", null],
+  ["beef bones Oslo", [59.91, 10.75, 5]],
+  ["beef bones", null],
+  ["gala apples Oslo", [59.91, 10.75, 5]],
+  ["egg i Gala", [61.51, 9.78, 8]],
+  ["fish tromso", [69.65, 18.96, 5]],
+  ["cheese kabelvag", [68.21, 14.48, 6]],
+  // A price or a year is no postal code; a postal code has its place beside it, or is the whole search.
+  ["kjøttkasse 2000 kr Bergen", [60.39, 5.32, 5]],
+  ["kjøtt under 2000 kr", null],
+  ["2020 årgang sider", null],
+  ["egg 1337 Sandvika", [59.891, 10.525, 5]],
+  ["1337", [59.891, 10.525, 5]],
+  // The text says which of several places with one name, also when the register has only the others.
+  ["egg i Leirvik på Stord", [59.78, 5.5, 5]],
+  ["egg i Leirvik", [59.78, 5.5, 5]],
+  ["Ask i Gjerdrum", [60.07, 11.03, 5]],
+  ["kjøtt Ask Gjerdrum", [60.07, 11.03, 5]],
+  ["ost i Ask, Gjerdrum", [60.07, 11.03, 5]],
+  ["egg i Ask", [60.48, 5.2, 6]],
+  ["Kvam i Gudbrandsdalen", [61.7, 9.7, 8]],
+  ["egg i Frogner i Lillestrøm", [60.02, 11.11, 5]],
+  ["egg på Mo i Rana", [66.31, 14.14, 5]],
+  ["honning i Bergen", [60.39, 5.32, 5]],
+  ["ost Bodø Narvik", [67.28, 14.4, 5]],
+  ["Bodø og Narvik i Nordland", [67.28, 14.4, 5]],
+  ["Bærum, Sandvika", [59.891, 10.525, 5]],
+  // A name with an official name in it, and a farm called what a place is called.
+  ["Ny-Ålesund", [78.92, 11.93, 5]],
+  ["Voll gård Trondheim", [63.43, 10.4, 5]],
+  ["Bakkebygda Gard — Florø", [61.6, 5.03, 5]],
   ["finnes det egg nå", null],
   ["moden ost", null],
   ["sau og lam", null],
+];
+
+/** Settlements Kartverket has and the register lacks: name, kommune, point. */
+const SETTLEMENTS: ReadonlyArray<[name: string, kommunenummer: string, lat: number, lng: number]> = [
+  ["Leirvik", "4614", 59.78, 5.5], ["Ask", "3230", 60.07, 11.03], ["Ny-Ålesund", "2100", 78.92, 11.93],
 ];
 
 /** Kartverket's answer for a name only it knows: a settlement called that, far from everything above. */
@@ -103,7 +143,10 @@ export async function runNorwayPlacePointsTests(opts: { log?: boolean } = {}): P
     const u = new URL(String(url));
     const name = u.searchParams.get("sok") ?? "";
     asked.push(`${u.pathname} ${name} ${u.searchParams.get("knr") ?? ""}`);
-    const body = u.pathname.includes("/sted") && /^(bakkebygda|fjellgrenda)$/i.test(name) && !u.searchParams.get("knr") ? STEDSNAVN_FAR_AWAY(name)
+    const settlement = SETTLEMENTS.find(([n, nr]) => n.toLowerCase() === name.toLowerCase() && [null, nr].includes(u.searchParams.get("knr")));
+    const body = u.pathname.includes("/sted") && settlement
+      ? { navn: [{ navneobjekttype: "Tettsted", representasjonspunkt: { nord: settlement[2], øst: settlement[3] }, stedsnavn: [{ skrivemåte: settlement[0], navnestatus: "hovednavn" }] }] }
+      : u.pathname.includes("/sted") && /^(bakkebygda|fjellgrenda)$/i.test(name) && !u.searchParams.get("knr") ? STEDSNAVN_FAR_AWAY(name)
       : u.pathname.includes("/sted") && name === "Lillevik" && u.searchParams.get("knr") === "3201"
         ? { navn: [{ navneobjekttype: "Grend", representasjonspunkt: { nord: 59.92, øst: 10.5 }, stedsnavn: [{ skrivemåte: name, navnestatus: "hovednavn" }] }] }
         : { navn: [], kommuner: [] };
@@ -135,8 +178,34 @@ export async function runNorwayPlacePointsTests(opts: { log?: boolean } = {}): P
     check(at(small, 59.92, 10.5, 1), `«Lillevik, Bærum» is the Lillevik in Bærum (${shown(small)})`);
     const unknown = await geocodingService.geocode("Ukjentvika, Bærum");
     check(at(unknown, 59.89, 10.53, 3), `«Ukjentvika, Bærum» falls back to Bærum (${shown(unknown)})`);
+    check((await geocodingService.geocode("1337"))?.name === "Sandvika", "a postal code answers with the place's name in lower case");
     check((await geocodingService.geocode("Norge")) === null, "the country is no point");
     check((await geocodingService.geocode("zzqx")) === null, "a name nobody knows is no place");
+
+    // A long text costs no more than its first words.
+    asked.length = 0;
+    const started = Date.now();
+    await geocodingService.extractAndGeocode("Sande Os Nes Herøy Våler ".repeat(1600));
+    check(Date.now() - started < 1500, `40 000 characters of place names are read in ${Date.now() - started} ms`);
+
+    // Kartverket down: a kommune is found by its number, never as a namesake.
+    __setGeocodingFetchForTesting((async () => { throw new Error("down"); }) as unknown as typeof fetch);
+    const prevError = console.error;
+    console.error = () => { /* the lookups log that Kartverket is down */ };
+    const wrong: string[] = [];
+    try {
+      const names = new Map(kommuner2024().map((k) => [k.kommunenummer, k.kommune]));
+      for (const [nr, lat, lng] of data.kommuner) {
+        __clearGeocodeCacheForTesting();
+        const r = await geocodingService.geocodeKommune(names.get(nr), nr);
+        if (!at(r, lat, lng, 50)) wrong.push(`${names.get(nr)} ${nr}: ${shown(r)}`);
+      }
+      __clearGeocodeCacheForTesting();
+      check((await geocodingService.geocodeKommune("Herøy")) === null, "a name two kommuner share is no kommune without its number");
+    } finally {
+      console.error = prevError;
+    }
+    check(wrong.length === 0, `with Kartverket down every kommune is found by its number (${wrong.slice(0, 5).join(" | ")})`);
   } finally {
     __setGeocodingFetchForTesting(undefined);
     __clearGeocodeCacheForTesting();

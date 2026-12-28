@@ -263,9 +263,15 @@ export async function runRfbSkjultAdresseAvstandTests(opts: { log?: boolean } = 
       const visiblePlace = await place("Synligbygda");
       ok(hiddenPlace?.lat === 60.8 && hiddenPlace?.lng === 11.1, "h4a: a place known only from the hidden producer: the coarse position", hiddenPlace);
       ok(visiblePlace?.lat === 60.8003 && visiblePlace?.lng === 11.0901, "h4b: a place known from a visible producer: as before", visiblePlace);
+      const otherSpellings = ["Synligbygda, Norge", "2350 Synligbygda"];
+      for (const name of otherSpellings) ok((await place(encodeURIComponent(name)))?.lat === 60.8003, `h4b: «${name}» too`);
       setOwnerFeatureValue("rfb", visibleId, "contact.address", "place", { actor: "owner" }, { db, registry: live });
       const after = await place("Synligbygda");
       ok(after?.lat === 60.8 && after?.lng === 11.1, "h4c: hidden after it was looked up: the exact position is not remembered", after);
+      for (const name of otherSpellings) {
+        const other = await place(encodeURIComponent(name));
+        ok(other?.lat === 60.8 && other?.lng === 11.1, `h4c: … nor under «${name}»`, other);
+      }
       setOwnerFeatureValue("rfb", visibleId, "contact.address", "address", { actor: "owner" }, { db, registry: live });
     }
 
