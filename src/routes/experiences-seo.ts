@@ -58,6 +58,7 @@ import { isJunkDescription, looksTruncatedMidWord } from "../services/descriptio
 // to the provider's own website carry UTM; booking_url, «Kilde:» and JSON-LD
 // url/sameAs stay as stored.
 import { addUtmParams, OUTBOUND_UTM, withRequestQuery } from "../utils/url-utm";
+import { aboutAsMetaDescription, nameForPlaceSentence } from "../utils/page-meta";
 import { profileLinkHref, profileLinkBeaconAttrs, profileClickBeaconScript, profileLinkRedirectHandler } from "../services/profile-link-clicks";
 const PROVIDER_SITE_UTM = OUTBOUND_UTM.opplevagent.provider_profile;
 const GARDSSALG_SITE_UTM = OUTBOUND_UTM.opplevagent.gardssalg_profile;
@@ -1863,6 +1864,12 @@ export const GARDSSALG_TYPE_PAGES: Record<string, GardssalgTypePageDef> = {
     ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "kombucha-produsent" : "kombucha-produsenter"} på Opplevagent — se hva produsenten tilbyr og hvordan du tar kontakt.`,
   },
 };
+
+/** The page of the kind of drink a producer makes, with its name; null when the kind has none. */
+export function drikkeTypeSide(producerType: string | null | undefined): { navn: string; href: string } | null {
+  const found = Object.entries(GARDSSALG_TYPE_PAGES).find(([, def]) => def.producerTypes.includes(String(producerType ?? "").trim().toLowerCase()));
+  return found ? { navn: found[1].label, href: `/kategori/gardssalg/${found[0]}` } : null;
+}
 
 // Alias slugs → canonical slug, answered with a 301 to the canonical URL so
 // outreach links/typed-in raw producer_type spellings never mint duplicate
@@ -4025,9 +4032,7 @@ function renderOpplevelseDetail(
   // from the row's own facts (unique per page; it replaced one shared
   // template for every page without a description).
   const metaDescRaw = safeExpDescription || buildExperienceFactSentence(displayTitle, pageFacts, factWords);
-  const metaDesc = metaDescRaw.length > META_DESCRIPTION_MAX_LENGTH
-    ? metaDescRaw.slice(0, META_DESCRIPTION_MAX_LENGTH - 3).trim() + "…"
-    : metaDescRaw;
+  const metaDesc = aboutAsMetaDescription(metaDescRaw, META_DESCRIPTION_MAX_LENGTH);
 
   // Badges row.
   // Daniel 2026-08-24: every category-bearing element on this page takes the
@@ -7135,13 +7140,16 @@ router.get(
         target: { "@type": "EntryPoint", urlTemplate: `${url}${bookHref}` },
       };
     }
+    // The page of this kind of drink («Bryggeri») lies between the two, as in the visible breadcrumb of the page in the look of «Bank på».
+    const typeSide = drikkeTypeSide(provider.producer_type);
     const breadcrumb = {
       "@context": "https://schema.org",
       "@type": "BreadcrumbList",
       itemListElement: [
         { "@type": "ListItem", position: 1, name: "Forsiden", item: url },
         { "@type": "ListItem", position: 2, name: "Gårdssalg og smaking", item: `${url}/kategori/gardssalg` },
-        { "@type": "ListItem", position: 3, name: provider.navn, item: canonical },
+        ...(typeSide ? [{ "@type": "ListItem", position: 3, name: typeSide.navn, item: `${url}${typeSide.href}` }] : []),
+        { "@type": "ListItem", position: typeSide ? 4 : 3, name: provider.navn, item: canonical },
       ],
     };
     const ldScripts = [ld, breadcrumb]
@@ -7212,7 +7220,7 @@ router.get(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtml(provider.navn)}${sted ? " – " + escapeHtml(sted) : ""} | Opplevagent</title>
+<title>${escapeHtml(sted ? nameForPlaceSentence(provider.navn, sted) : provider.navn)}${sted ? " – " + escapeHtml(sted) : ""} | Opplevagent</title>
 <meta name="description" content="${escapeHtml(metaDesc)}">
 <meta name="robots" content="${robotsContent}">
 <link rel="canonical" href="${canonical}">${switcherOn && indexableLangs.length ? "\n" + oaHreflangLinks(url, noPath, indexableLangs) : ""}
@@ -7289,7 +7297,7 @@ ${switcherOn ? oaSiteNav({ active: "gardssalg", lang, path: noPath, switcher: tr
 </header>
 <main id="main" class="container">
   <nav class="breadcrumb" aria-label="${L.crumbsGs}">
-    <a href="${localizedPath("/", uiLang) || "/"}">${L.home}</a> · <a href="/kategori/gardssalg">${L.gsCrumb}</a> · ${escapeHtml(provider.navn)}
+    <a href="${localizedPath("/", uiLang) || "/"}">${L.home}</a> · <a href="/kategori/gardssalg">${L.gsCrumb}</a> · ${typeSide ? `<a href="${typeSide.href}">${escapeHtml(typeSide.navn)}</a> · ` : ""}${escapeHtml(provider.navn)}
   </nav>
   ${aiDeliveriesTileFor("experiences", String(provider.id))}
   ${aiClicksTileFor("experiences", String(provider.id))}
@@ -7342,7 +7350,7 @@ ${ownerCtaSwapScript}
       const dorType = dorTypeOf(provider.producer_type);
       const label = gardssalgCardTitleAndSted(provider);
       ny = medNyKropp(html, `${profilHode()}${lat !== null && lon !== null ? `\n<style>${MINI_MAP_CSS}</style>` : ""}`, profilKropp({
-        slug, id: String(provider.id), navn: label.title || provider.navn, sted: sted || "", type: dorType ? BANKPAA_STEDSTYPE[dorType] : "",
+        slug, id: String(provider.id), navn: label.title || provider.navn, sted: sted || "", typeSide, type: dorType ? BANKPAA_STEDSTYPE[dorType] : "",
         tall: aiDeliveriesTileFor("experiences", String(provider.id)) + aiClicksTileFor("experiences", String(provider.id)),
         omTittel: L.gsAbout, om: aboutBody, besokTittel: L.gsVisit, besok: visitBody, praktiskTittel: L.gsPractical,
         fakta: facts, klikkskript: gsId ? profileClickBeaconScript() : "",

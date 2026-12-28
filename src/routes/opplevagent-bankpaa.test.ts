@@ -213,6 +213,11 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     const profile = await ask(profil("apen-dor"));
     const other = await ask(profil("kobberkjelen"));
     ok(front.body.includes('id="bp-data"') && profile.body.includes('id="bp-data"'), "b2a: the new front page and profile");
+    {
+      const inData = [...profile.body.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1])).find((d) => d["@type"] === "BreadcrumbList").itemListElement;
+      const onPage = [.../<nav class="breadcrumb"[^>]*>([\s\S]*?)<\/nav>/.exec(profile.body)![1].matchAll(/<a href="([^"]*)">/g)].map((m) => m[1]);
+      ok(inData.length === 4 && onPage.length === 3 && inData[2].item.endsWith(onPage[2]) && onPage[2] === "/kategori/gardssalg/bryggeri", "b2a: the breadcrumb goes by the page of the kind of drink, on the page and in the structured data", [inData, onPage]);
+    }
     for (const [name, a, b] of [["front page", old.front, front], ["profile", old.profile, profile], ["profile without requests", old.other, other]] as const) {
       ok(headOf(a.body).join("\n") === headOf(b.body).join("\n"), `b2b: the ${name}'s head and JSON-LD are the same`, headOf(b.body).filter((l) => !headOf(a.body).includes(l)));
       ok(["content-type", "cache-control", "link", "x-robots-tag", "vary"].every((h) => String(a.headers[h]) === String(b.headers[h])), `b2b: and the ${name}'s headers`);
