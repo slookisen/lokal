@@ -53,7 +53,7 @@ const GROUPS: ReadonlyArray<readonly [words: string, texts: readonly string[]]> 
   ["dykking dykketur dykkekurs snorkling diving scuba snorkeling snorkelling", [" diving", " dykk", "snorkel", "snorkl"]],
   ["rib ribtur ribbåt ribsafari havrafting", [" rib"]],
   ["båttur båtturer båtturen boat boats", ["cruise", "boat t", "by boat", "båttur", " rib"]],
-  ["fjordcruise fjordtur", ["fjord cruise", "fjordcruise", "fjordtur", "fjord tour", "fjord safari", "fjordsafari"]],
+  ["fjordcruise fjordtur fjordsafari fjordsafarier", ["fjord cruise", "fjordcruise", "fjordtur", "fjord tour", "fjord safari", "fjordsafari"]],
   ["seiltur seiling seile seilbåt sailing sail", ["sailing", " seiltur", " seilbåt", " seile "]],
   ["sykkeltur sykkelturer sykling sykkel elsykkel bike biking bicycle cycling", [" sykkel", " sykl", "sykling", " bike", "fatbike", " cycling"]],
   ["fottur fotturer vandring vandretur fjelltur hike hikes hiking", [" hike", "hiking", "fottur", " vandr", "topptur", "fjelltur"]],
@@ -70,6 +70,13 @@ const GROUPS: ReadonlyArray<readonly [words: string, texts: readonly string[]]> 
   ["stavkirke stavkirken stavkirker stave", ["stave church", "stavkirke"]],
   ["preikestolen pulpit", ["preikestolen", "pulpit rock"]],
   ["glamping", ["glamping", " dome", "igloo"]],
+  ["rafting elverafting elvrafting raftingtur", ["rafting"]],
+  ["ferrata", ["via ferrata"]],
+  ["museum museer museums", ["museum"]],
+  ["badeland vannpark waterpark", ["badeland", "water park", "vannpark"]],
+  ["reinsdyr reindeer", ["reindeer", "reinsdyr", "reindrift"]],
+  ["surfing surfekurs surfe surf", [" surf"]],
+  ["gårdsbesøk gardsbesøk besøksgård", ["gårdsbesøk", "gardsbesøk", "besøksgård", "farm visit"]],
   ["cabin cabins hytte hytter", [" cabin", " hytte", " rorbu"]],
 ];
 
@@ -109,12 +116,19 @@ export function isKnownActivityWord(word: string): boolean {
   return byWord.has(fold(word));
 }
 
+/** A known word of at most three letters stands at the start of a word: «rib» is in «tribunen», «elg» in «helg». */
+export function isWholeWordStart(word: string): boolean {
+  return word.length <= 3 && isKnownActivityWord(word);
+}
+
 /** What else to look for when a visitor writes `word`; also for the spelling without æ, ø and å («hundekjoring»). */
 export function searchWordVariants(word: string): string[] {
   const lower = word.toLocaleLowerCase("nb-NO");
   const known = byWord.get(fold(lower));
   if (known) return [...known];
   if (NO_TOURS.has(lower)) return [];
+  // Farm in bokmål and nynorsk: «gårdsutsalg» and «gardsutsal».
+  if (/^g[åa]rds/.test(lower)) return [`${lower[1] === "å" ? "ga" : "gå"}${lower.slice(2)}`];
   const tail = TAILS.find((t) => lower.endsWith(t) && lower.length - t.length >= MIN_HEAD_LENGTH);
   if (!tail) return [];
   const head = lower.slice(0, -tail.length);

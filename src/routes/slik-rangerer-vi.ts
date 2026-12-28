@@ -650,8 +650,8 @@ export const RANKING_CODE_DOCUMENTED = {
     "marketplace-registry.ts rowToAgent()": "473c1ecd70d09fd1",
     "experience-store.ts listPublishedExperiences()": "9613b962201ff53d",
     "experience-store.ts discoverExperiences()": "aafa75c7e0bea543",
-    "experience-store.ts discoverExperiencesRelaxed()": "471f4afc16b4e8b4",
-    "experience-store.ts queryDiscoverExperiences()": "4710a3d23f064d24",
+    "experience-store.ts discoverExperiencesRelaxed()": "4f45412dd7eca068",
+    "experience-store.ts queryDiscoverExperiences()": "94a2546aec7f5a2b",
     "experience-store.ts listGardssalgProviders()": "1fba596f3cb9c48c"
   },
   /** Per handler that passes a search on: a fingerprint of its lines that filter or cut a list (slik-rangerer-vi.test.ts c-18c). */

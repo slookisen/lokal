@@ -705,9 +705,14 @@ export function interpretDiscoverQueryNearTown(...args: Parameters<typeof interp
   if (!near || !(near.terms || near.category) || near.category === GARDSSALG_CATEGORY) return read;
   try {
     const { discoverExperiences } = experienceStore();
-    if (discoverExperiences({ fylke: read.fylke, category: read.category, text_terms: read.terms }, 1).length > 0) return read;
     const { near: { lat, lng }, category, terms } = near;
-    return discoverExperiences({ lat, lng, radius_km: NEAR_PLACE_RADIUS_KM, category, text_terms: terms }, 1).length > 0 ? near : read;
+    const inFylke = (words?: string[]) => discoverExperiences({ fylke: read.fylke, category, text_terms: words }, 1).length > 0;
+    const near50 = (words?: string[]) => discoverExperiences({ lat, lng, radius_km: NEAR_PLACE_RADIUS_KM, category, text_terms: words }, 1).length > 0;
+    if (inFylke(read.terms)) return read;
+    if (near50(terms)) return near;
+    // «billig badstue Jessheim»: the activity, when nothing has the other word too.
+    const activity = terms?.filter(isKnownActivityWord);
+    return activity?.length && activity.length < terms!.length && near50(activity) ? near : read;
   } catch {
     return read;
   }

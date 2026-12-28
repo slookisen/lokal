@@ -173,6 +173,27 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
     eq([idsOf(byPlace), idsOf(byKind), idsOf(farOff), idsOf(none2)], [["museum", "rib", "carib", "padle"], ["padle"], ["husky"], []], "t4: an agent gets the same: near the place, that activity near it, the nearest one, and an honest zero");
     eq(/Fant 4 .*innen 50 km fra Sandvika/.test(byPlace.artifacts[0].parts[0].text), true, "t5: and is told so");
 
+    // ── One word more, and it is still the activity ──
+    const cheap = await ask("billig hundekjøring Sandvika"), cheapNear = await ask("billig kajakk Sandvika"), cheapTown = await ask("billig ribtur Jessheim");
+    eq([cheap.results.map((r: any) => r.id), cheap.total, cheap.relaxed_filters, /den første \d+ km unna.*inneholder alle 2 søkeordene; disse inneholder 1 av dem/.test(cheap.note)],
+      [["husky"], 1, ["radius_km", "text_terms"], true], "t6: a word nothing has does not turn dog sledding into something else");
+    eq([cheapNear.results.map((r: any) => r.id), cheapNear.total, cheapNear.relaxed_filters], [["padle"], 1, ["text_terms"]], "t7: and the activity near the place comes first");
+    eq([cheapTown.results.map((r: any) => r.id), cheapTown.query_interpretation.near?.name], [["rib"], "Jessheim"], "t8: also in a town the gazetteer knows by its fylke");
+    const cheapOslo = await ask("nybegynnere ribtur Oslo");
+    eq([cheapOslo.results.map((r: any) => r.id), cheapOslo.total], [["rib"], 1], "t9: and in a place with experiences: the rows with the activity, not those with the other word");
+    eq(idsOf(await agent("billig hundekjøring Sandvika")), ["husky"], "t10: an agent gets the same");
+    const [agentTown, agentKommune] = [await agent("ribtur Jessheim"), await agent("Hammerfest")];
+    eq([idsOf(agentTown), idsOf(agentKommune), agentKommune.metadata.relaxed_filters], [["rib"], ["igloo", "snow", "snohotell"], ["kommune→fylke"]], "t11: an agent gets what is near a town, and the rest of the fylke of a kommune with nothing, as REST does");
+
+    // ── A stored point that is another place with the same name ──
+    ins.run({ id: "nusfjord", title: "Snorkling i Nusfjord", title_no: null, description: null, category: "natur_friluft", fylke: "Nordland", kommune: "Flakstad", lat: 60.4, lng: 12.4, geo: "kommune", indoor: null, price: null, band: null, confidence: "high" });
+    const snorkel = await ask("snorkling Flisa"), atHome = await ask("snorkling Stokmarknes");
+    eq([snorkel.results.map((r: any) => r.id), snorkel.results[0].distance_km > 800, snorkel.relaxed_filters], [["nusfjord"], true, ["radius_km"]], "f1: is not «54 km from Flisa»: the distance is from its own kommune");
+    eq([atHome.results[0].distance_km < 150, Math.round(store.discoverExperiences({ lat: 68.1, lng: 13.35, text_terms: ["snorkling"] } as any)[0].loc_lat as number)], [true, 68], "f2: and it is found from there, at that point");
+    eq(store.runOpplevagentSokTextSearch("snorkling Flisa").rows.length, 0, "f3: nor is it «within 50 km» on the page");
+    eq(store.discoverExperiences({ lat: 68.1, lng: 13.35, radius_km: 60, text_terms: ["snorkling"] } as any).map((e) => e.id), ["nusfjord"], "f4: a radius around its kommune has it");
+    eq(store.countDiscoverExperiences({ lat: 60.4, lng: 12.4, radius_km: 60, text_terms: ["snorkling"] } as any), 0, "f5: and the count agrees");
+
     // ── Precise words give precise hits, also with æ, ø and å, and also when there are many others ──
     const add = (id: string, title: string, description: string | null = null, more: Record<string, unknown> = {}) =>
       ins.run({ id, title, title_no: null, description, category: "natur_friluft", fylke: "Agder", kommune: "Lillesand", lat: null, lng: null, geo: null, indoor: null, price: 900, band: null, confidence: "high", ...more });
@@ -193,6 +214,10 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
     eq([has("laksefisking", "fishing"), has("topptur", "walk"), has("isklatring", "climb")], [false, false, false], "b6: a precise word is never made wider: salmon, summits, ice climbing");
     eq([web("taubane"), web("zipline")], [["gondola"], ["wire"]], "b7: a cable car is no zipline");
     eq(web("Norsk Folkemuseum"), ["dagfinn", "dagfinn3", "dagfinn2"], "b8: a name is searched as it is written");
+    add("trib", "Zz kveld på tribunen", "Galleributikken er åpen"); add("natur", "Zz natur"); add("natursafari", "Zz natursafari"); add("fjordsafari", "Zz fjordsafari"); add("gard", "Zz gardsbesøk");
+    eq([ai("rib").includes("trib"), has("RIB-tur", "trib"), has("RIB-tur", "rib")], [false, false, true], "b10: «rib» is the start of a word, not «tribunen» or «galleributikken»");
+    eq([web("natursafari"), web("fjordsafari")], [["natursafari"], ["bergen", "fjordsafari"]], "b11: the first part of a word is not looked for when an experience has the word");
+    eq([web("gårdsbesøk"), ai("gårdsbesøk")], [["gard"], ["gard"]], "b12: «gårds-» and «gards-» are the same");
     eq(web("vintertur"), [], "b9: «vintertur» is not everything in winter");
 
     // ── A word or a surname is no place ──

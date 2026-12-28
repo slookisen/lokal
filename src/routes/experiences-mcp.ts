@@ -65,6 +65,7 @@ import { serveModernMcpRequest } from "../services/mcp-modern-era";
 import {
   discoverExperiencesRelaxed,
   buildNearestNote,
+  buildTermsMatchedNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   formatFilterLabels,
@@ -1945,10 +1946,7 @@ export function registerExperienceTools(
           summary += ` Nye siden ${added_since}, nyeste først. / Published since ${added_since}, newest first.`;
         }
         if (relaxed?.textTermsMatched !== undefined) {
-          const termCount = filter.text_terms?.length ?? 0;
-          summary +=
-            ` Ingen opplevelse inneholder alle ${termCount} søkeordene; disse inneholder ${relaxed.textTermsMatched} av dem. /` +
-            ` No experience contains all ${termCount} search words; these contain ${relaxed.textTermsMatched} of them.`;
+          summary += ` ${buildTermsMatchedNote(filter.text_terms?.length ?? 0, relaxed.textTermsMatched)}`;
         }
 
         const suggestions = buildNarrowingSuggestions(results, relaxedKeys);

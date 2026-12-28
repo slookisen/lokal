@@ -53,6 +53,7 @@ import {
   // never drift from /discover's real (reform-era-bridged) matching.
   buildFylkeInClause,
   buildNearestNote,
+  buildTermsMatchedNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   // dev-request 2026-10-16-opplevagent-mcp-fritekst-query, S4: the zero
@@ -1408,11 +1409,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
     ? buildNearestNote(read.near.name, NEAR_PLACE_RADIUS_KM, results[0].distance_km)
     : buildRelaxationNote(relaxedKeys)) ?? undefined;
   if (textTermsMatched !== undefined) {
-    const termCount = filter.text_terms?.length ?? 0;
-    note =
-      (note ? `${note} ` : "") +
-      `Ingen opplevelse inneholder alle ${termCount} søkeordene; disse inneholder ${textTermsMatched} av dem. / ` +
-      `No experience contains all ${termCount} search words; these contain ${textTermsMatched} of them.`;
+    note = (note ? `${note} ` : "") + buildTermsMatchedNote(filter.text_terms?.length ?? 0, textTermsMatched);
   }
   const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
   return {
