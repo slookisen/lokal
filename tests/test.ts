@@ -31668,7 +31668,7 @@ withFreshModules([
   const breadcrumbGP = ldObjsGP.find((o: any) => o["@type"] === "BreadcrumbList");
   assertTrue(!!breadcrumbGP, "gp-08i: a BreadcrumbList JSON-LD block is present");
   assertEq(breadcrumbGP?.itemListElement?.length, 4, "gp-08j: breadcrumb has 4 items (Forsiden / Gårdssalg og smaking / Sider / provider)");
-  assertEq(breadcrumbGP?.itemListElement?.map((c: any) => c.name).slice(2), ["Sider", "Fjellro Sideri"], "gp-08k: the kind of drink, then the provider name");
+  assertEq(breadcrumbGP?.itemListElement?.map((c: any) => c.name).slice(2).join(" > "), "Sider > Fjellro Sideri", "gp-08k: the kind of drink, then the provider name");
 
   // gp-09: Open Graph + Twitter tags.
   assertTrue(profGP.body.includes('property="og:title" content="Fjellro Sideri | Opplevagent"'),
