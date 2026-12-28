@@ -7297,7 +7297,7 @@ ${switcherOn ? oaSiteNav({ active: "gardssalg", lang, path: noPath, switcher: tr
 </header>
 <main id="main" class="container">
   <nav class="breadcrumb" aria-label="${L.crumbsGs}">
-    <a href="${localizedPath("/", uiLang) || "/"}">${L.home}</a> · <a href="/kategori/gardssalg">${L.gsCrumb}</a> · ${escapeHtml(provider.navn)}
+    <a href="${localizedPath("/", uiLang) || "/"}">${L.home}</a> · <a href="/kategori/gardssalg">${L.gsCrumb}</a> · ${typeSide ? `<a href="${typeSide.href}">${escapeHtml(typeSide.navn)}</a> · ` : ""}${escapeHtml(provider.navn)}
   </nav>
   ${aiDeliveriesTileFor("experiences", String(provider.id))}
   ${aiClicksTileFor("experiences", String(provider.id))}

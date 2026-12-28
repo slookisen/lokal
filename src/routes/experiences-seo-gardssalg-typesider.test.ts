@@ -333,6 +333,17 @@ export function runExperiencesSeoGardssalgTypesiderTests(opts: { log?: boolean }
         && siderCrumbs[2].item === "https://opplevagent.no/kategori/gardssalg/sider" && siderCrumbs.map((c) => c.position).join() === "1,2,3,4",
         `f7: a cider maker's breadcrumb goes by the page of its kind (${JSON.stringify(siderCrumbs)})`);
       assertTrue(crumbsOf("ts-null-1").map((c) => c.name).join(" > ") === "Forsiden > Gårdssalg og smaking > Seterhagen Gard", "f8: without a kind the breadcrumb is as before");
+      const pageOf = (slug: string): string => invokeRoute(router, PRODUCER_ROUTE, { providerSlug: slug }, `/kategori/gardssalg/produsent/${slug}`).body;
+      const shown = (/<nav class="breadcrumb"[^>]*>([\s\S]*?)<\/nav>/.exec(pageOf("ts-cideri-1"))?.[1] ?? "").replace(/<[^>]*>/g, "").split("·").map((w) => w.trim());
+      assertTrue(shown.length === 4 && shown.slice(1).join(" > ") === siderCrumbs.slice(1).map((c) => c.name).join(" > "), `f10: the breadcrumb on the page is the one in the structured data (${shown.join(" > ")})`);
+      const titleOf = (navn: string, kommune: string): string => {
+        const was = db.prepare("SELECT navn, kommune, poststed FROM experience_providers WHERE id = 'ts-cideri-1'").get();
+        db.prepare("UPDATE experience_providers SET navn = ?, kommune = ?, poststed = NULL WHERE id = 'ts-cideri-1'").run(navn, kommune);
+        try { return /<title>([^<]*)<\/title>/.exec(pageOf("ts-cideri-1"))?.[1] ?? ""; }
+        finally { db.prepare("UPDATE experience_providers SET navn = ?, kommune = ?, poststed = ? WHERE id = 'ts-cideri-1'").run(was.navn, was.kommune, was.poststed); }
+      };
+      assertTrue(titleOf("Bryggeriet på Hvaler — Hvaler", "Hvaler") === "Bryggeriet på Hvaler – Hvaler | Opplevagent", `f11: the title names the place once (${titleOf("Bryggeriet på Hvaler — Hvaler", "Hvaler")})`);
+      assertTrue(titleOf("Hagen Cideri", "Hvaler") === "Hagen Cideri – Hvaler | Opplevagent", "f12: a name without its place gets it, as before");
       assertTrue(seo.drikkeTypeSide("Bryggeri")?.href === "/kategori/gardssalg/bryggeri" && seo.drikkeTypeSide("bakeri") === null && seo.drikkeTypeSide(null) === null, "f9: only a kind with a page of its own has one");
 
       // ── (g) chips row: counts + active marking ────────────────────────

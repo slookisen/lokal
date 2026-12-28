@@ -365,6 +365,11 @@ export function runExperiencesSeoKortFortaltTests(opts: { log?: boolean } = {}):
           `kf-d6: the box answers price, length and place (got ${JSON.stringify([...bp])})`);
         assertTrue(bp.get("Tilbyder") === "Lysefjorden Padling AS (Brreg-verifisert)", "kf-d7: the box names the Brreg-verified provider");
         assertTrue(metaDescription(r.body) === DESCRIPTION && ogDescription(r.body) === DESCRIPTION, "kf-d8: a described page keeps its description as meta and og:description");
+        const long = `${"Rolig padletur langs fjellveggen med guide og alt utstyr. ".repeat(2)}Vi stopper på en strand og koker kaffe før turen går tilbake til bryggen igjen.`;
+        db.prepare("UPDATE experiences SET description = ? WHERE slug = ?").run(long, describedSlug);
+        const cut = metaDescription((await callHtmlRoute(router, `/opplevelse/${describedSlug}`)).body);
+        db.prepare("UPDATE experiences SET description = ? WHERE slug = ?").run(DESCRIPTION, describedSlug);
+        assertTrue(cut.length > 60 && cut.length <= 155 && long.startsWith(cut) && cut.endsWith("utstyr."), `kf-d8b: a longer one ends with a sentence, not in the middle of a word (${cut})`);
         const ld = ldBlocks(r.body).find((b) => b["@type"] === "TouristAttraction");
         assertTrue(ld?.description === DESCRIPTION, "kf-d9: … and as JSON-LD description");
         assertTrue(r.body.includes(`<p class="lede">${DESCRIPTION}</p>`), "kf-d10: the lede is unchanged (no new prose next to it)");

@@ -4,6 +4,9 @@
  * the place that is about to be added. Pure.
  */
 
+/** «ved St. Olavs plass», «ca. to timer»: a stop that ends no sentence. */
+const SHORTENED = /(?:^|[\s(])(?:St|Mt|Dr|ca|kl|nr|inkl|evt|min|maks|bl\.a|f\.eks|dvs|approx|incl)\.$/i;
+
 /**
  * A producer's longer text as a page description: whole sentences up to
  * `max` characters, or the first sentence cut at a word when it alone is longer.
@@ -12,7 +15,7 @@ export function aboutAsMetaDescription(about: string, max = 200): string {
   const text = about.replace(/\s+/g, " ").trim();
   if (text.length <= max) return text;
   const head = text.slice(0, max);
-  const end = Math.max(...[". ", "! ", "? "].map((m) => head.lastIndexOf(m)));
+  const end = Math.max(-1, ...[...head.matchAll(/[.!?] /g)].map((m) => m.index).filter((at) => !SHORTENED.test(head.slice(0, at + 1))));
   return end >= 60 ? head.slice(0, end + 1) : `${head.slice(0, head.lastIndexOf(" ")).replace(/[\s,;:–-]+$/, "")}…`;
 }
 
