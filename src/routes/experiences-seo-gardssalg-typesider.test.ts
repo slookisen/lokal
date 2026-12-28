@@ -320,6 +320,21 @@ export function runExperiencesSeoGardssalgTypesiderTests(opts: { log?: boolean }
         "f6: base catalog keeps its own title + canonical (regression)"
       );
 
+      // The producer's own page: its kind lies between it and the catalogue in the
+      // breadcrumb (A2A dev-request 2026-12-28-synlighet-i-google-trygge-rettelser).
+      const PRODUCER_ROUTE = "/kategori/gardssalg/produsent/:providerSlug";
+      const crumbsOf = (slug: string): Array<{ position: number; name: string; item: string }> => {
+        const page = invokeRoute(router, PRODUCER_ROUTE, { providerSlug: slug }, `/kategori/gardssalg/produsent/${slug}`);
+        const found = [...page.body.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1])).find((d) => d["@type"] === "BreadcrumbList");
+        return found?.itemListElement ?? [];
+      };
+      const siderCrumbs = crumbsOf("ts-cideri-1");
+      assertTrue(siderCrumbs.map((c) => c.name).join(" > ") === `Forsiden > Gårdssalg og smaking > ${seo.GARDSSALG_TYPE_PAGES.sider.label} > Hagen Cideri`
+        && siderCrumbs[2].item === "https://opplevagent.no/kategori/gardssalg/sider" && siderCrumbs.map((c) => c.position).join() === "1,2,3,4",
+        `f7: a cider maker's breadcrumb goes by the page of its kind (${JSON.stringify(siderCrumbs)})`);
+      assertTrue(crumbsOf("ts-null-1").map((c) => c.name).join(" > ") === "Forsiden > Gårdssalg og smaking > Seterhagen Gard", "f8: without a kind the breadcrumb is as before");
+      assertTrue(seo.drikkeTypeSide("Bryggeri")?.href === "/kategori/gardssalg/bryggeri" && seo.drikkeTypeSide("bakeri") === null && seo.drikkeTypeSide(null) === null, "f9: only a kind with a page of its own has one");
+
       // ── (g) chips row: counts + active marking ────────────────────────
       const chipsBase = (base.body.match(/<nav class="chips gardssalg-type-chips"[^>]*>([\s\S]*?)<\/nav>/) || ["", ""])[1];
       assertTrue(chipsBase.length > 0, "g1: base catalog renders the type-chips row");

@@ -49,6 +49,8 @@ export interface RfbListeV2Input {
   crumbs: Array<{ name: string; href: string }>;
   here: string;
   headingHtml: string;
+  /** A line over the heading that is no part of it («Marked-nettverk»). */
+  overHeadingHtml?: string;
   /** Finished lines under the heading; the first is the larger one. */
   lines: string[];
   /** The search field with what belongs to it, and what the search has to say about itself. */
@@ -195,7 +197,7 @@ export function renderRfbListeV2(i: RfbListeV2Input): string {
           <section class="li2-topp" id="li2-topp" data-kart>
             <div class="li2-ord" id="li2-ord">
               <div class="li2-sti">${i.crumbs.map((c) => `<a href="${esc(c.href)}">${esc(c.name)}</a><i aria-hidden="true">/</i>`).join("")}<span>${esc(i.here)}</span></div>
-              <h1${plainHeading.length > 44 ? ' class="li2-langt"' : ""}>${i.headingHtml}</h1>
+              ${i.overHeadingHtml ?? ""}<h1${plainHeading.length > 44 ? ' class="li2-langt"' : ""}>${i.headingHtml}</h1>
               ${i.lines.filter(Boolean).map((line, n) => `<p class="${n ? "li2-smatt" : "li2-under"}">${line}</p>`).join("\n              ")}
               ${i.searchHtml ?? ""}
             </div>

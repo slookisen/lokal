@@ -349,7 +349,7 @@ export interface NettverkV2Input {
 /** A market network, or all of them: who is in it on paper, and the country beside. */
 export function renderNettverkV2(i: NettverkV2Input): string {
   return renderRfbListeV2({
-    lang: i.words.lang, crumbs: [{ name: i.words.home, href: adresse("/", i.words.lang) }, ...(i.parent ? [i.parent] : [])], here: i.heading, headingHtml: `${i.kind ? `<small class="nv2-slag">${esc(i.kind)}</small>` : ""}${esc(i.heading)}`,
+    lang: i.words.lang, crumbs: [{ name: i.words.home, href: adresse("/", i.words.lang) }, ...(i.parent ? [i.parent] : [])], here: i.heading, headingHtml: esc(i.heading), overHeadingHtml: i.kind ? `<p class="nv2-slag">${esc(i.kind)}</p>` : "",
     lines: [i.ledeNb ? `<span lang="nb">${esc(i.lede)}</span>` : esc(i.lede)], rows: i.rows ?? [], emptyHtml: i.emptyHtml, afterHtml: i.afterHtml && unstyled(plain(i.afterHtml)),
     beforeHtml: [i.beforeHtml && unstyled(plain(i.beforeHtml)), i.listHeading && `<h2>${esc(i.listHeading)}</h2>`].filter(Boolean).join("\n        "),
     allKinds: i.words.allKinds, searchButton: i.words.searchButton,
@@ -357,7 +357,7 @@ export function renderNettverkV2(i: NettverkV2Input): string {
 }
 
 export const nettverkV2Css = (): string => rfbListerV2Css() + `
-  .li2 h1 .nv2-slag { margin: 0 0 .5em; font-size: 17px; color: var(--glod); letter-spacing: 0; }
+  .li2 .nv2-slag { margin: 0 0 .5em; font-size: 17px; font-weight: 500; line-height: 1.2; color: var(--glod); }
   .li2-papir .v2-actions a { display: inline-flex; align-items: center; min-height: 52px; padding: 0 26px; border-radius: 14px; background: var(--blad); color: #fff; font-weight: 600; text-decoration: none; } .li2-papir .v2-actions a:hover { background: var(--gran); }
   .li2-papir .card { border: 0; border-radius: 0; background: none; box-shadow: none; overflow: visible; } .li2-papir .card-head { padding: 0 0 12px; border: 0; background: none; } .li2-papir .card-head > span { display: none; } .li2-papir .card-head h3 { margin: 0; font-size: clamp(26px, 2.5vw, 38px); font-weight: 600; letter-spacing: -.03em; line-height: 1.05; color: var(--gran); } .li2-papir .card-body { padding: 0; }
   .li2-papir .ct-item { display: block; padding: 11px 0; border-top: 1px solid var(--strek); } .li2-papir .ct-icon { display: none; } .li2-papir .ct-label { font-size: 15px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--dus); } .li2-papir .ct-val { font-size: 18px; overflow-wrap: anywhere; } .li2-papir .ct-val a, .li2-papir .bm-events-list a { display: inline-block; padding-block: 9px; margin-block: -9px; color: var(--blad); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
