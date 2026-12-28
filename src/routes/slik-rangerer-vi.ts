@@ -596,7 +596,7 @@ export const RANKING_CODE_DOCUMENTED = {
     { file: "services/rfb-samtale.ts", start: "async function hitsFor(example: ConversationExample, turn: number): Promise<ConversationHit[]> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
-    { file: "routes/experiences-a2a.ts", start: "function messageNearPlace(text: string, { near, terms, category, season, weather, indoor_outdoor }: ReturnType<typeof interpretDiscoverQuery>) {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-a2a.ts", start: "function messageNearPlace(text: string, { near, terms, category, not_categories, season, weather, indoor_outdoor }: ReturnType<typeof interpretDiscoverQuery>) {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-a2a.ts", start: "function messageAsSearch(text: string, { asked, words, read }: ReturnType<typeof readMessage>): { filter: DiscoverFilter; relaxed?: RelaxedDiscoverResult; note?: string } | null {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-a2a.ts", start: "export function handleExperiencesMessageSend(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/opplevelser.ts", start: "function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: number): Record<string, unknown> {", reorders: [], orderBys: [], paymentWords: [] },

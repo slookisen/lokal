@@ -57,6 +57,7 @@ import {
   buildTermsMatchedNote,
   buildKommuneEmptyNote,
   buildUnusedWordsNote,
+  buildLeftOutNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   // dev-request 2026-10-16-opplevagent-mcp-fritekst-query, S4: the zero
@@ -1315,6 +1316,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
   fill("fylke", read.fylke);
   fill("fylker", read.fylker);
   fill("category", read.category);
+  fill("not_categories", read.not_categories);
   fill("season", read.season);
   fill("weather", read.weather);
   fill("indoor_outdoor", read.indoor_outdoor);
@@ -1354,11 +1356,12 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
   const relaxedKeys = relaxed?.relaxedKeys ?? [];
   if (relaxed && relaxed.results.length === 0 && (placeKeys.length > 0 || read.near)) {
     zeroHitReason = "place_no_match";
-  } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.values(relaxed.appliedFilter).every((v) => v === undefined)) {
+  } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.entries(relaxed.appliedFilter).every(([k, v]) => k === "not_categories" || v === undefined)) {
     termsMatchedNothing = fromQuery.every((k) => k === "text_terms") && explicitKeyCount === 0;
     zeroHitReason = termsMatchedNothing ? "unrecognized_query" : "relaxation_exhausted";
   }
 
+  const leftOutNote = buildLeftOutNote(filter, read.near?.name);
   if (zeroHitReason || !relaxed) {
     let note: string;
     let suggestions: string[] = [];
@@ -1393,6 +1396,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
         `No experiences found for the filters read from the query — not even after relaxing: ${labels}.`;
       suggestions = buildNarrowingSuggestions(relaxed?.results ?? [], relaxedKeys);
     }
+    if (leftOutNote) note += ` ${leftOutNote}`;
     return {
       vertical: "experiences",
       query: filter,
@@ -1420,6 +1424,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
   }
   const unusedNote = buildUnusedWordsNote(unusedSearchWords(queryText, explicit), appliedFilter);
   if (unusedNote) note = (note ? `${note} ` : "") + unusedNote;
+  if (leftOutNote) note = (note ? `${note} ` : "") + leftOutNote;
   const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
   return {
     vertical: "experiences",

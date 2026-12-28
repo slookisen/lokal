@@ -119,11 +119,11 @@ export async function runOpplevagentSokKorteStedsnavnTests(opts: { log?: boolean
     eq(shared.results.every((e: any) => e.fylke === "Nordland" || e.fylke === "Møre og Romsdal"), true, "D5-2d: a name two kommuner share stays in one of their fylker");
     eq(ids(await rest({ q: "hundekjøring i Røst" })), ["alta"], "D5-2e: with an activity it is still the nearest of it");
 
-    // ── D5-3: ordinary words are no places ──
+    // ── D5-3: ordinary words are no places («hol rafting» is the place since D7: opplevagent-sok-stedsnavn-forst.test.ts) ──
     const read = (q: string) => { const { near, kommune, fylke, terms } = intent.interpretDiscoverQuery(q); return { place: near?.name ?? kommune ?? fylke, terms }; };
     for (const [q, want] of [
       ["gå på ski", { terms: ["gå", "ski"] }], ["en time i kajakk", { terms: ["kajakk"] }], ["strand", { terms: ["strand"] }], ["bore strand", { terms: ["bore", "strand"] }],
-      ["hol rafting", { terms: ["hol", "rafting"] }], ["Sigdal", { terms: ["sigdal"] }], ["fjellstue i Sigdal", { terms: ["fjellstue", "sigdal"] }],
+      ["hol rafting", { place: "Buskerud", terms: ["hol", "rafting"] }], ["Sigdal", { terms: ["sigdal"] }], ["fjellstue i Sigdal", { terms: ["fjellstue", "sigdal"] }],
       ["Nes verk", { terms: ["nes", "verk"] }], ["på Nes Verk", { terms: ["nes", "verk"] }], ["nes", { terms: ["nes"] }], ["fisk med stang fra flåte", { terms: ["fisk", "stang", "flåte"] }],
       ["ål", { terms: ["ål"] }],
     ] as const) eq(read(q), want, `D5-3: «${q}» is read as before`);

@@ -68,6 +68,7 @@ import {
   buildTermsMatchedNote,
   buildKommuneEmptyNote,
   buildUnusedWordsNote,
+  buildLeftOutNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   formatFilterLabels,
@@ -1819,6 +1820,7 @@ export function registerExperienceTools(
           fill("fylke", read.fylke);
           fill("fylker", read.fylker);
           fill("category", read.category);
+          fill("not_categories", read.not_categories);
           fill("season", read.season);
           fill("weather", read.weather);
           fill("indoor_outdoor", read.indoor_outdoor);
@@ -1887,10 +1889,11 @@ export function registerExperienceTools(
         const relaxedKeys = relaxed?.relaxedKeys ?? [];
         if (relaxed && results.length === 0 && (placeKeys.length > 0 || near)) {
           zeroHitReason = "place_no_match";
-        } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.entries(relaxed.appliedFilter).every(([k, v]) => k === "added_since" || v === undefined)) {
+        } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.entries(relaxed.appliedFilter).every(([k, v]) => k === "added_since" || k === "not_categories" || v === undefined)) {
           termsMatchedNothing = fromQuery.every((k) => k === "text_terms") && explicitKeyCount === 0;
           zeroHitReason = termsMatchedNothing ? "unrecognized_query" : "relaxation_exhausted";
         }
+        const leftOutNote = buildLeftOutNote(filter, near?.name);
         if (zeroHitReason) {
           let summary: string;
           let suggestions: string[] = [];
@@ -1926,6 +1929,7 @@ export function registerExperienceTools(
               `No experiences found for the filters read from the query — not even after relaxing: ${labels}.`;
             suggestions = buildNarrowingSuggestions(results, relaxedKeys);
           }
+          if (leftOutNote) summary += ` ${leftOutNote}`;
           return finish({
             summary,
             count: 0,
@@ -1959,6 +1963,7 @@ export function registerExperienceTools(
         }
         const unusedNote = relaxed && results.length > 0 ? buildUnusedWordsNote(unusedWords, relaxed.appliedFilter) : null;
         if (unusedNote) summary += ` ${unusedNote}`;
+        if (leftOutNote) summary += ` ${leftOutNote}`;
 
         const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
 
