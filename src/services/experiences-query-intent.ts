@@ -476,6 +476,8 @@ function categoryAsked(word: string): string | undefined {
 
 const NEGATIONS: ReadonlySet<string> = new Set(["uten", "ikke", "ingen", "without", "no", "not"]);
 const AND_OR: ReadonlySet<string> = new Set(["og", "eller", "and", "or"]);
+/** «ikke dyr» is not expensive, not a no to animals: read as before. */
+const NOT_LEFT_OUT: ReadonlySet<string> = new Set(["dyr"]);
 
 /**
  * The categories a text says no to: a category word right after a negation
@@ -488,7 +490,7 @@ export function leftOutCategories(text: string): { categories: string[]; rest: s
   const categories = new Set<string>();
   let rest = text;
   const nextTo = (i: number) => i + 1 < tokens.length && /^\s+$/.test(text.slice(tokens[i].end, tokens[i + 1].start));
-  const categoryAfter = (i: number) => (nextTo(i) ? categoryAsked(tokens[i + 1].lower) : undefined);
+  const categoryAfter = (i: number) => (nextTo(i) && !NOT_LEFT_OUT.has(tokens[i + 1].lower) ? categoryAsked(tokens[i + 1].lower) : undefined);
   for (let i = 0; i < tokens.length; i++) {
     let category = NEGATIONS.has(tokens[i].lower) ? categoryAfter(i) : undefined;
     if (!category) continue;

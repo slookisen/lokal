@@ -164,7 +164,7 @@ export async function runOpplevagentSokStedsnavnForstTests(opts: { log?: boolean
     eq(ids(await rest({ kommune: "Oslo", q: "uten museum" })).sort(), ["oslo-k", "oslo-x"], "D7-3p: beside a place as a parameter it is left out");
 
     // No category is said no to here.
-    for (const q of ["ikke bare museum", "uten bil i Oslo", "Oslo uten transport", "museum uten kø", "ikke. museum", "Is it far? No, museum in Oslo", "no winter"]) {
+    for (const q of ["ikke bare museum", "uten bil i Oslo", "Oslo uten transport", "museum uten kø", "ikke. museum", "Is it far? No, museum in Oslo", "no winter", "ikke dyr tur i Oslo"]) {
       eq([intent.leftOutCategories(q), read(q).not_categories], [{ categories: [], rest: q }, undefined], `D7-3q: «${q}» leaves nothing out`);
     }
     eq(read("ikke bare museum").category, "kultur_historie", "D7-3r: «ikke bare museum» still asks for museums");
