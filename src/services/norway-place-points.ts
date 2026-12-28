@@ -178,13 +178,16 @@ export const isPlaceName = (name: string): boolean => spellingsOf(name).some((s)
 const placesIn = (text: string): PlaceMatch[] =>
   detectPlaces(tokenize(text), rfbPlaceGazetteer(), { notAlone: FILLER_WORDS }).sort((a, b) => a.start - b.start);
 
-function areaOf(matches: readonly PlaceMatch[]): PlaceArea | null {
+/** The kommuner and fylker these places are or lie in. `ownNameOnly`: a town that is no kommune's name is no area («Florø»). */
+function areaOf(matches: readonly PlaceMatch[], ownNameOnly = false): PlaceArea | null {
   const kommunenumre = new Set<string>(), fylker = new Set<string>();
   for (const m of matches) {
     if (m.kind === "fylke") for (const f of mergedFylkeParts(m.name) ?? [m.name]) fylker.add(f);
     else if (m.kind === "landsdel") for (const f of m.values) fylker.add(f);
     else if (m.kind === "kommune" || m.kind === "poststed") {
-      for (const s of spellingsOf(m.phrase)) for (const nr of s.point.kommunenumre) kommunenumre.add(nr);
+      for (const { point } of spellingsOf(m.phrase)) {
+        if (!ownNameOnly || point.kommunenumre.some((nr) => kommuneByNumber.get(nr) === point)) for (const nr of point.kommunenumre) kommunenumre.add(nr);
+      }
     }
   }
   return kommunenumre.size + fylker.size > 0 ? { kommunenumre, fylker } : null;
@@ -206,7 +209,8 @@ export function settledPlaceIn(text: string): PlacePoint | null {
   const matches = placesIn(text).filter((m) => m.length > 1 || !isLooseSpelling(m.phrase, tokens[m.start - 1]));
   const official = matches.filter((m) => m.kind === "poststed" || m.kind === "kommune");
   const settled = official.flatMap((m) => {
-    const area = areaOf(matches.filter((o) => o !== m));
+    // «Førde, Florø, Måløy» are three towns, though two of them lie in the same kommune.
+    const area = areaOf(matches.filter((o) => o !== m), true);
     const point = area && placePoint(m.phrase, area);
     return point ? [point] : [];
   });
@@ -225,8 +229,8 @@ const NAME_IN_AREA_MAX_WORDS = 3;
 /**
  * The names a search text puts in an area the register does not have them in: «egg i Leirvik på Stord» is
  * «Leirvik» in «Stord», «Ask i Gjerdrum» «Ask» in «Gjerdrum». Only a name that stands after a place preposition or is
- * an official place's: «honning i Bergen» is no place in Bergen. `sideBySide`: nothing stands between them («Ask
- * Gjerdrum»), so the text may as well name two places. `isWord`: words that are never a name.
+ * an official place's: «honning i Bergen» is no place in Bergen. `sideBySide`: nothing or only a comma stands between
+ * them («Ask Gjerdrum», «Oslo, Bergen»), so the text may as well name two places. `isWord`: words that are never a name.
  */
 export function namesInAreas(text: string, isWord: (word: string) => boolean): Array<{ name: string; area: string; sideBySide: boolean }> {
   const parts = text.toLowerCase().match(/[\p{L}\p{N}-]+|,/gu) ?? [];
@@ -246,7 +250,7 @@ export function namesInAreas(text: string, isWord: (word: string) => boolean): A
       if (!isPlaceName(name) && !afterPreposition) continue;
       // «Mo i Rana», «Søre Osen»: one name.
       if (isPlaceName(parts.slice(k - n, sideBySide ? k : k + 1).concat(area).join(" "))) break;
-      pairs.push({ name, area, sideBySide });
+      pairs.push({ name, area, sideBySide: sideBySide || parts[k] === "," });
       break;
     }
   }
@@ -270,4 +274,5 @@ export function placeNameParts(typed: string): string[] {
 /** Test seam: true empties the register, so a test reaches the lookups behind it; false reads it again. */
 export function __setPlacePointsEmptyForTesting(empty: boolean): void {
   byName = empty ? new Map() : null;
+  kommuneByNumber = new Map();
 }
