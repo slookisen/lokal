@@ -299,7 +299,7 @@ export const DELIVERY_TERMS: Record<string, Entry> = {
  * case, as they are stored; what a producer has written stays as written.
  */
 export const DELIVERY_CODES: Record<string, { no: string; en: string; sv: string }> = {
-  "farm-pickup": { no: "Henting på gården", en: "Farm pick-up", sv: "Hämtning på gården" },
+  "farm-pickup": { no: "Henting på gården", en: "Farm pickup", sv: "Hämtning på gården" },
   "pickup": { no: "Henting", en: "Pick-up", sv: "Avhämtning" },
   "shipping": { no: "Sending", en: "Shipping", sv: "Post" },
   "delivery": { no: "Levering", en: "Delivery", sv: "Leverans" },

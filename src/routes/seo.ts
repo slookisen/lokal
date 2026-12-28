@@ -8162,8 +8162,8 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     if (k.minOrderValue) deliveryParts.push(`<div class="del-item"><strong>${escapeHtml(t(lang, "producer.min_order"))}</strong> ${escapeHtml(String(k.minOrderValue))} kr</div>`);
     const deliveryOptions = textEntries(k.deliveryOptions);
     const paymentMethods = textEntries(k.paymentMethods);
-    if (deliveryOptions.length) deliveryParts.push(`<div class="del-item"><strong>${escapeHtml(t(lang, "producer.delivery_methods"))}</strong> ${escapeHtml(deliveryOptions.map((v) => translateDeliveryTerm(v, lang)).join(", "))}</div>`);
-    if (paymentMethods.length) deliveryParts.push(`<div class="del-item"><strong>${escapeHtml(t(lang, "producer.payment"))}</strong> ${escapeHtml(paymentMethods.map((v) => translateDeliveryTerm(v, lang)).join(", "))}</div>`);
+    if (deliveryOptions.length) deliveryParts.push(`<div class="del-item"><strong>${escapeHtml(t(lang, "producer.delivery_methods"))}</strong> ${escapeHtml([...new Set(deliveryOptions.map((v) => translateDeliveryTerm(v, lang)))].join(", "))}</div>`);
+    if (paymentMethods.length) deliveryParts.push(`<div class="del-item"><strong>${escapeHtml(t(lang, "producer.payment"))}</strong> ${escapeHtml([...new Set(paymentMethods.map((v) => translateDeliveryTerm(v, lang)))].join(", "))}</div>`);
     const deliveryHtml = deliveryParts.join("");
 
     // ─── Phase 5.11 A2: affiliations card (producer view) ───────────

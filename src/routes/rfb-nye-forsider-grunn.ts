@@ -68,12 +68,13 @@ const GRUNN_CSS = `
   /* Without script the phone menu stands open on the dark bar. */
   @media (max-width: 768px) and (scripting: none) { nav.nav .nav-links > a:not(.nav-cta), nav.nav .lang-switch > button { color: #f6f3ea; } }
   .nav-logo, .nav-links > a { white-space: nowrap; }
-  @media (min-width: 769px) and (max-width: 960px) {
+  @media (min-width: 769px) and (max-width: 1010px) {
     nav.nav { padding-inline: 16px; } .nav-logo { font-size: 1.05rem; } .nav-links { gap: 10px; } .nav-links > a { font-size: .8rem; } .nav-links > a.nav-cta { padding-inline: 12px; }
   }
-  @media (min-width: 769px) and (max-width: 820px) {
+  @media (min-width: 769px) and (max-width: 870px) {
     .nav-logo { font-size: 1rem; } .nav-links { gap: 8px; } .nav-links > a { font-size: .75rem; } .nav-links > a.nav-cta { padding-inline: 9px; } .nav-links .lang-switch { margin-right: 0; } .nav-links .lang-switch > button { padding-inline: 8px; }
   }
+  @media (min-width: 769px) and (max-width: 800px) { .nav-logo .nav-icon { display: none; } } /* the name and the menu need the room */
   .nav a:focus-visible, .nav button:focus-visible { outline: 3px solid #ffb45e; outline-offset: 2px; }
 
   /* One picture behind the first parts of the page. */

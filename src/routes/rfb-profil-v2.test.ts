@@ -151,7 +151,7 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
       products: [{ name: "Hvit geitost", category: "dairy" }, { name: "Lynghonning", category: "honey" }, { name: "Jordbær", category: "berries" }],
       openingHours: [{ day: "mon", open: "10:00", close: "16:00" }, { day: "sat", open: "11:30", close: "14:00" }],
       seasonality: [{ product: "Jordbær", months: [6, 7, 8], note: "Ring før du kommer" }],
-      certifications: ["Spesialitet-merket"], paymentMethods: ["vipps"], deliveryOptions: ["pickup"], deliveryRadius: 30, minOrderValue: 300,
+      certifications: ["Spesialitet-merket"], paymentMethods: ["vipps"], deliveryOptions: ["pickup", "delivery", "local-delivery"], deliveryRadius: 30, minOrderValue: 300,
       images: ["https://example.invalid/fjoset.jpg"],
     });
     mk("Nabogården", "Hamar", [60.8, 11.08], ["eggs"], { address: "Nabovegen 1", phone: "912 00 001" });
@@ -348,6 +348,7 @@ export async function runRfbProfilV2Tests(opts: { log?: boolean } = {}): Promise
       same(["farm-pickup", "shipping", "card", " card "].map((v) => translateDeliveryTerm(v, "no")), ["Henting på gården", "Sending", "Kort", "Kort"], "p10d: a code is shown as words, in Norwegian too");
       same(["Card", "Henting etter avtale", "REKO", "Shipping to Sweden", "constructor", ""].map((v) => translateDeliveryTerm(v, "no")), ["Card", "Henting etter avtale", "REKO", "Shipping to Sweden", "constructor", ""], "p10e: what somebody wrote stays as written");
       ok(Object.keys(DELIVERY_CODES).every((c) => (["no", "en", "sv"] as const).every((l) => /^\p{Lu}/u.test(translateDeliveryTerm(c, l)) && !translateDeliveryTerm(c, l).includes("-pickup"))), "p10f: every code has words in the three languages");
+      ok(seen.includes("Henting, Levering") && !seen.includes("Levering, Levering"), "p10f2: two codes with the same words are said once");
       const nav = on.no.slice(on.no.indexOf('<nav class="nav">'), on.no.indexOf("</nav>"));
       const foot = on.no.slice(on.no.indexOf('<footer class="ft">'));
       ok(nav.includes(">Finn mat nær deg</a>") && !nav.includes("/samtaler") && foot.includes('<a href="/samtaler">'), "p10g: the menu starts with the search, and «Samtaler» is at the foot of the page");

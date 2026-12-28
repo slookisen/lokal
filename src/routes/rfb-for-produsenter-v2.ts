@@ -303,7 +303,7 @@ const P2_CSS = `
     .p2-tre { padding: 32px 16px 72px; } .p2-tre > ul { grid-template-columns: minmax(0, 1fr); }
     .p2-pris { padding-inline: 20px; }
   }
-  @media (min-width: 769px) and (max-width: 1040px) { .nav-links > a.nav-cta { display: none; } } /* it leads here, and «Logg inn» needs the room */
+  @media (min-width: 769px) and (max-width: 1085px) { .nav-links > a.nav-cta { display: none; } } /* it leads here, and «Logg inn» needs the room */
   @media (max-width: 768px) { .nav-menu-btn { margin-left: auto; } .nav-login { margin-left: 14px; } }
   @media (max-width: 389px) { nav.nav { padding-inline: 16px; } .nav-logo { font-size: 1.02rem; } .nav-menu-btn { padding-inline: 10px; } .nav-login { margin-left: 11px; } }
   @media (max-width: 339px) { nav.nav { padding-inline: 11px; } .nav-login { margin-left: 8px; } }

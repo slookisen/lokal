@@ -161,7 +161,7 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
     ...i.parts.map(part),
   ].filter(Boolean).join("\n          ");
   // What the page says of the producer, how to reach it, and then the rest: in this order on a phone. On a wide screen
-  // the contact stands beside both. The counts are last on the page: they are the owner's, not the visitor's.
+  // the contact stands beside both. «Aktivitet» (the counts, and a rating when there is one) is last on the page.
   const paper = `<div class="pf2-papir">
       <div class="pf2-spalter">
         ${about ? `<div class="pf2-hoved pf2-forst">
