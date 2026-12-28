@@ -86,8 +86,8 @@ import { GAA_UT, OPPLEVELSE } from "./opplevagent-gaa-ut-tekster";
 import { publishedDateText, SLIK_RANGERER_VI_OPPDATERT_ENV } from "../services/produsentloftet";
 
 export { SLIK_RANGERER_VI_PATH } from "../services/produsentloftet";
-/** The day the text of each page was last changed (Rett fra Bonden: goods that stand in names, and the markets first, approved by Daniel 2026-12-25; Opplevagent: the list of doors on the front page, «Bank på», approved the same day and on from 2026-12-26; and the order of the lists of other experiences, «Gå ut», approved 2026-12-26 and on from 2026-12-27). */
-export const SLIK_RANGERER_VI_TEXT_DATE = { rfb: "2026-12-25", opplevagent: "2026-12-27" } as const;
+/** The day the text of each page was last changed (Rett fra Bonden: goods that stand in names, and the markets first, approved by Daniel 2026-12-25; Opplevagent: the list of doors on the front page, «Bank på», approved the same day and on from 2026-12-26; and the order of the lists of other experiences, «Gå ut», approved 2026-12-26 and on from 2026-12-27; what the search finds with other words and nearby, A2A dev-request 2026-12-28-titler-og-markedssider). */
+export const SLIK_RANGERER_VI_TEXT_DATE = { rfb: "2026-12-25", opplevagent: "2026-12-28" } as const;
 /** «Sist oppdatert»: the day the flag was turned on when SLIK_RANGERER_VI_OPPDATERT says it, else the day the text was last changed. The later of the two stands. */
 export function slikRangererViLastUpdated(site: keyof typeof SLIK_RANGERER_VI_TEXT_DATE, env: NodeJS.ProcessEnv = process.env): { no: string; en: string } {
   return publishedDateText(SLIK_RANGERER_VI_OPPDATERT_ENV, SLIK_RANGERER_VI_TEXT_DATE[site], env);
@@ -243,7 +243,7 @@ export function renderSlikRangererViOpplevagent(env: NodeJS.ProcessEnv = process
 <h1>Slik rangerer vi</h1>
 <p>Ingen kan betale for plass. Vi selger ikke annonser, og vi tar ikke betalt for å stå oppført.</p>
 <h2 id="sok">Når du søker på nettsiden</h2>
-<p>Søket finner opplevelser der ordene dine står i tittelen, beskrivelsen, kategorien eller stedet. Treffene sorteres ikke etter hvor godt de passer. Opplevelsene vi er sikrest på opplysningene til, kommer først, og deretter sorteres de etter tittel.</p>
+<p>Søket finner opplevelser der ordene dine står i tittelen, beskrivelsen, kategorien eller stedet. Gir ordene dine få treff, leter vi også etter andre ord for det samme. Nevner du et sted vi ikke har noe fra, viser vi det som er innen 50 km. Treffene sorteres ikke etter hvor godt de passer. Opplevelsene vi er sikrest på opplysningene til, kommer først, og deretter sorteres de etter tittel.</p>
 <p>Har du oppgitt et sted, kan du velge å sortere etter avstand. Da kommer de nærmeste først. Søker du bare på et sted, uten ord, kommer også de nærmeste først.</p>
 <p>Søker du fra siden til en kategori eller et fylke, står treffene derfra for seg, foran de andre.</p>
 <h2 id="lister">I lister uten søk</h2>
@@ -252,7 +252,7 @@ export function renderSlikRangererViOpplevagent(env: NodeJS.ProcessEnv = process
 <p>Lista er sortert etter navn. Det samme gjelder når du søker etter en produsent på nettsiden.${nearestOnFrontPage ? ` ${esc(FORSIDE.rangering)}` : ""}</p>
 <h2 id="ai">AI-assistenter</h2>
 <p>AI-assistenter som søker etter opplevelser, får treffene i en annen rekkefølge enn søket på nettsiden. Først kommer treffene som har flest av ordene, og treff i tittelen kommer foran treff i beskrivelsen. Er treffene ellers like, kommer de vi er sikrest på opplysningene til, først. Deretter kommer de som har både pris og lenke til bestilling, så de som har én av delene, og til slutt sorteres de etter tittel.</p>
-<p>Oppgir assistenten en posisjon (koordinater), kommer de nærmeste først. Oppgir den bare navnet på en kommune eller et fylke, får den treffene derfra i rekkefølgen over. Ber den om det som er nytt siden en dato, kommer det nyeste først.</p>
+<p>Oppgir assistenten en posisjon (koordinater), kommer de nærmeste først. Oppgir den bare navnet på en kommune eller et fylke, får den treffene derfra i rekkefølgen over. Har vi ingenting fra stedet, får den treff i nærheten, de nærmeste først, eller treff fra resten av fylket. Ber den om det som er nytt siden en dato, kommer det nyeste først.</p>
 <p>Søker assistenten etter produsenter med gårdssalg, kommer den som heter akkurat det den søkte på, først, og deretter de som har et navn som begynner slik. Resten står etter navn. Oppgir assistenten en posisjon (koordinater), kommer de nærmeste først. Oppgir den bare navnet på en kommune eller et fylke, får den produsentene derfra i rekkefølgen over.</p>
 <p>Hva assistenten velger å vise deg, bestemmer den selv.</p>
 <h2 id="likt">Likt for alle</h2>
