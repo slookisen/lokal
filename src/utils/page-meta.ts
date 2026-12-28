@@ -1,9 +1,34 @@
 /**
  * page-meta.ts — what a page is called in a search result, for both Rett fra
- * Bonden and Opplevagent: a longer text as a description, and a name without
- * the place that is about to be added. Pure.
+ * Bonden and Opplevagent: a longer text as a description, a name without the
+ * place that is about to be added, and a name with the towns it covers. Pure.
  */
 
+/** A search result shows about this much of a title. */
+const TITLE_ROOM = 60;
+
+/**
+ * A market network's name with the towns it holds markets in: «Bondens marked
+ * Trøndelag: Trondheim, Levanger og Steinkjer». People search for the town, and
+ * the network is named after the region. The network's own town comes first,
+ * then the others in the page's order, as many as fit (at most four), and
+ * «m.fl.» when there are more. A name that has its own town already («Bondens
+ * marked Oslo») is left as it is.
+ */
+export function networkNameWithTowns(name: string, ownTown: string, towns: string[]): string {
+  const key = (s: string) => s.normalize("NFKC").toLowerCase().trim();
+  const inName = (t: string) => ` ${key(name).replace(/[^\p{L}\p{N}]+/gu, " ")} `.includes(` ${key(t)} `);
+  const all = [...new Map(towns.filter((t) => t && t.trim()).map((t) => [key(t), t.trim()])).values()];
+  if (!all.length || (ownTown && inName(ownTown)) || all.some(inName)) return name;
+  const own = all.find((t) => key(t) === key(ownTown || ""));
+  const ordered = own ? [own, ...all.filter((t) => t !== own)] : all;
+  const listed = (l: string[]) => (l.length < ordered.length ? `${l.join(", ")} m.fl.` : l.length < 2 ? l[0] : `${l.slice(0, -1).join(", ")} og ${l[l.length - 1]}`);
+  for (let n = Math.min(4, ordered.length); n > 0; n--) {
+    const title = `${name}: ${listed(ordered.slice(0, n))}`;
+    if (title.length <= TITLE_ROOM) return title;
+  }
+  return name;
+}
 /** «ved St. Olavs plass», «ca. to timer»: a stop that ends no sentence. */
 const SHORTENED = /(?:^|[\s(])(?:St|Mt|Dr|ca|kl|nr|inkl|evt|min|maks|bl\.a|f\.eks|dvs|approx|incl)\.$/i;
 

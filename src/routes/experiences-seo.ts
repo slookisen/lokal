@@ -3952,6 +3952,28 @@ export function opplevelseSeoTitle(displayTitle: string, kommune: string | null 
   return seoPageTitle(withPlace.length + BRAND.length <= MAX_TITLE ? withPlace : displayTitle);
 }
 
+/**
+ * The <title> of a provider's page: the name with its place and what the page
+ * shows, «VossVind i Voss – opplevelser». The place is left out when the name
+ * has it already («Høyt & Lavt Trondheim»), the word when the name says it
+ * («Lofoten Opplevelser»), and the additions go one by one when there is no
+ * room for them.
+ */
+export function tilbyderSeoTitle(navn: string, kommune: string | null | undefined): string {
+  const words = (s: string) => ` ${s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+  const sted = (kommune || "").trim();
+  const withPlace = sted && !words(navn).includes(words(sted)) ? `${navn} ${inPlace(sted)}` : navn;
+  for (const t of [/opplevelse/i.test(navn) ? withPlace : `${withPlace} – opplevelser`, withPlace]) if (t.length + BRAND.length <= MAX_TITLE) return `${t}${BRAND}`;
+  return `${navn}${BRAND}`;
+}
+
+/** The description of a kommune or fylke page, `where` being «i Trondheim, Trøndelag». */
+export function thingsToDoDescription(count: number, where: string): string {
+  return count === 1
+    ? `En ting å gjøre ${where}: en opplevelse fra en tilbyder som er verifisert mot Brønnøysundregistrene.`
+    : `${count} ting å gjøre ${where}: opplevelser og aktiviteter fra tilbydere som er verifisert mot Brønnøysundregistrene.`;
+}
+
 function renderOpplevelseDetail(
   exp: ReturnType<typeof getPublishedExperienceBySlug>,
   provider: Record<string, unknown> | null,
@@ -9442,9 +9464,10 @@ router.get("/fylke/:fylke", (req: Request, res: Response, next: NextFunction) =>
 
   const html = renderBrowsePage({
     lang: req.lang,
-    title: `Opplevelser ${inPlace(fylke)} | Opplevagent`,
+    // Oslo is a kommune too, with a page of its own.
+    title: `Opplevelser og aktiviteter ${inPlace(fylke)}${fylke === "Oslo" ? " fylke" : ""} | Opplevagent`,
     h1: `Opplevelser ${inPlace(fylke)}`,
-    metaDesc: `Håndplukkede opplevelser og aktiviteter ${inPlace(fylke)} — verifiserte tilbydere på Opplevagent. ${total} ${total === 1 ? "opplevelse" : "opplevelser"}.`,
+    metaDesc: thingsToDoDescription(total, `${inPlace(fylke)}${fylke === "Oslo" ? " fylke" : ""}`),
     lede: fylkeLede,
     canonicalPath: fylkeCanonicalPath,
     crumbs: [{ name: "Forsiden", href: "/" }, { name: "Alle opplevelser", href: "/opplevelser" }, { name: fylke }],
@@ -9552,9 +9575,9 @@ router.get("/kommune/:kommune", (req: Request, res: Response, next: NextFunction
 
   const html = renderBrowsePage({
     lang: req.lang,
-    title: `Opplevelser ${inPlace(kommune)} | Opplevagent`,
+    title: `Opplevelser og aktiviteter ${inPlace(kommune)} | Opplevagent`,
     h1: `Opplevelser ${inPlace(kommune)}`,
-    metaDesc: `Håndplukkede opplevelser og aktiviteter ${inPlace(kommune)}${fylke ? ", " + fylke : ""} — verifiserte tilbydere på Opplevagent. ${total} ${total === 1 ? "opplevelse" : "opplevelser"}.`,
+    metaDesc: thingsToDoDescription(total, `${inPlace(kommune)}${fylke && fylke !== kommune ? ", " + fylke : ""}`),
     lede: kommuneLede,
     canonicalPath: kommuneCanonicalPath,
     crumbs,
@@ -9839,7 +9862,7 @@ router.get("/tilbyder/:providerSlugOrId", (req: Request, res: Response, next: Ne
 
   const html = renderBrowsePage({
     lang: req.lang,
-    title: `${navn} | Opplevagent`,
+    title: tilbyderSeoTitle(navn, provider.kommune as string | null),
     h1: navn,
     metaDesc: `Opplevelser fra ${navn}${place ? " i " + place : ""} på Opplevagent. ${total} ${total === 1 ? "opplevelse" : "opplevelser"}.${brregVerified ? " Tilbyder verifisert mot Brønnøysundregistrene." : ""}`,
     lede: ledeBits,
