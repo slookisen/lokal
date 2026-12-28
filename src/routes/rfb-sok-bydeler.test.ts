@@ -172,7 +172,7 @@ export async function runRfbSokBydelerTests(opts: { log?: boolean } = {}): Promi
     same(asked, [], "1c: the place register is not asked for any of them");
     const roa = await geo.geocodingService.geocode("Roa");
     same(["kampen", "hoff", "skjold"].filter((w) => geo.townPosition(w)), [], "1e: an ordinary word, or a name a place elsewhere has too, is no part of a town here");
-    same([roa?.lat, isPlaceWord("Røa"), (await geo.geocodingService.geocode("Røa"))?.lat], [60.29093, true, 59.948], "1d: «Roa» is the poststed in Lunner, «Røa» the part of Oslo");
+    same([roa?.lat, isPlaceWord("Røa"), (await geo.geocodingService.geocode("Røa"))?.lat], [60.2896, true, 59.948], "1d: «Roa» is the poststed in Lunner, «Røa» the part of Oslo");
 
     // 2. A search with a part of a town: the producers there, not those with its name far away
     await everywhere("frukt og grønt Grønland", TORGET, ["Aabakken Epler", "Eiker Hjort"], "2a:");

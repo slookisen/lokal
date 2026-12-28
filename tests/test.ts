@@ -58955,3 +58955,22 @@ runSerial(async () => {
     console.log("  legacy-producer-routes: 0 passed, 1 failed");
   }
 });
+
+// A place search uses the official poststed or kommune that has the name, not
+// the first settlement or producer with it (A2A dev-request
+// 2026-12-23-rfb-stedsoppslag-velger-feil-by-ved-like-navn). Swaps the
+// geocoder's fetch and clears its cache (restored in finally), so serial.
+runSerial(async () => {
+  console.log("\n── norway-place-points: a place name is the official place ──");
+  try {
+    const { runNorwayPlacePointsTests } = require("../src/services/norway-place-points.test") as typeof import("../src/services/norway-place-points.test");
+    const r = await runNorwayPlacePointsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("norway-place-points: " + f);
+    console.log(`  norway-place-points: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("norway-place-points: unexpected error: " + String(err?.message || err));
+  }
+});

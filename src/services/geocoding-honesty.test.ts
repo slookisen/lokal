@@ -40,6 +40,7 @@ import {
   __setGeocodingFetchForTesting,
   __clearGeocodeCacheForTesting,
 } from "./geocoding-service";
+import { __setPlacePointsEmptyForTesting } from "./norway-place-points";
 
 export interface TestSummary {
   passed: number;
@@ -310,6 +311,9 @@ export async function runGeocodingHonestyTests(opts: { log?: boolean } = {}): Pr
   }
 
   const { fetchImpl, calls } = makeFakeFetch();
+  // These are the rules of the look-up in Kartverket's place names. The register
+  // of official places in front of it (norway-place-points.ts) has its own test.
+  __setPlacePointsEmptyForTesting(true);
   __setGeocodingFetchForTesting(fetchImpl);
   __clearGeocodeCacheForTesting();
 
@@ -575,6 +579,7 @@ export async function runGeocodingHonestyTests(opts: { log?: boolean } = {}): Pr
         "bbox radius: tiny box clamped up to 10 km");
     }
   } finally {
+    __setPlacePointsEmptyForTesting(false);
     __setGeocodingFetchForTesting();
     __clearGeocodeCacheForTesting();
   }

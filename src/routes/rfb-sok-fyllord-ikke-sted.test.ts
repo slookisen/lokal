@@ -42,6 +42,9 @@
  *   one row to this test.
  *   The searches with one or two near the place were captured again on 2026-12-25:
  *   lokal_search now adds those further out (rfb-search-widening.ts).
+ *   The eight that name Time, Feiring or Nå were captured again on 2026-12-28:
+ *   those are official places now (services/norway-place-points.ts), so the
+ *   distances are from the place itself, not from a producer or a hamlet.
  *
  * Data: the fixtures of I-W, I-W2 and I-W3 plus I_W4_SEEDS, in an in-memory
  * DB with the production schema (restored in finally); for the geocoder's
@@ -59,6 +62,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { __clearGeocodeCacheForTesting, __setGeocodingFetchForTesting, geocodingService } from "../services/geocoding-service";
+import { __setPlacePointsEmptyForTesting } from "../services/norway-place-points";
 import type { Seed, CatalogRow } from "./rfb-kategorietiketter-ikke-tilbud.test";
 import { I_W_SEEDS, enterFixtures, captureTools, textOf, namesIn } from "./rfb-sok-ukjente-ord-bakeri-sted.test";
 import { I_W2_SEEDS } from "./rfb-sok-fyllord-navnekapring.test";
@@ -185,9 +189,11 @@ export async function fyllordStedMainCapture(): Promise<{ lokal_search: Record<s
     }
     const geocoder: Record<string, string[]> = {};
     const rfb = enterRfb();
+    __setPlacePointsEmptyForTesting(true);
     try {
       for (const text of [...iy2GeocodeTexts(), ...W4_GEOCODE_TEXTS]) geocoder[text] = await geocoderUrls(text);
     } finally {
+      __setPlacePointsEmptyForTesting(false);
       rfb.restore();
       __setGeocodingFetchForTesting();
       __clearGeocodeCacheForTesting();
@@ -214,7 +220,7 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
   }
 
   // Slice I-W4's own module, required here so fyllordStedMainCapture runs on main too.
-  const { searchAreaIn } = require("../services/rfb-search-area") as typeof import("../services/rfb-search-area");
+  const { searchAreaIn, searchDistrict } = require("../services/rfb-search-area") as typeof import("../services/rfb-search-area");
   const { COUNTRY_WORDS, FILLER_WORDS, isFillerNoPlaceAt, NO_PRODUCT_WORDS } =
     require("../services/search-intent/rfb-filler-words") as typeof import("../services/search-intent/rfb-filler-words");
   const { PLACE_PREPOSITIONS, QUERY_STOPWORDS } =
@@ -245,6 +251,8 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
     let dropped = 0;
     let droppedFinnes = 0;
     let areas = 0;
+    // Which words are looked up: with the register of official places (norway-place-points.ts) most are no request.
+    __setPlacePointsEmptyForTesting(true);
     try {
       for (const text of Object.keys(main.geocoder)) {
         const was = main.geocoder[text];
@@ -267,6 +275,8 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
           const w = placeAsked(url);
           dropped++;
           if (w === "finnes") droppedFinnes++;
+          // A district («Valdres») is read from the search areas, not asked for (dev-request 2026-12-23-rfb-stedsoppslag-…).
+          if (searchDistrict(w)) continue;
           // ... and each request left out asks a filler word alone, where the search names no place with it
           if (w.includes(" ") || !noPlaceWord(w) || mayBePlace(w)) bad.push(`${JSON.stringify(text)}: left out ${w}`);
         }
@@ -294,6 +304,7 @@ export async function runRfbSokFyllordIkkeStedTests(opts: { log?: boolean } = {}
       assertEq(asksFinnes, surfaces.map(() => [false, true]),
         `${surfaces.join(", ")}: «Finnes det noen bakeri som lager kransekake» does not look «finnes» up as a place, «i Finnes» does`);
     } finally {
+      __setPlacePointsEmptyForTesting(false);
       rfb.restore();
       __setGeocodingFetchForTesting();
       __clearGeocodeCacheForTesting();

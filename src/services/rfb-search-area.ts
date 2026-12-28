@@ -74,6 +74,11 @@ const districtByName: ReadonlyMap<string, RfbSearchDistrict> = new Map(RFB_SEARC
 const districtByKey: ReadonlyMap<string, RfbSearchDistrict> = new Map(
   RFB_SEARCH_DISTRICTS.flatMap((d) => [d.name, ...(d.aliases ?? [])].map((n) => [placeKey(n), d] as const)));
 
+/** The district called `name` («Toten»), or null. For a place field; searchAreaIn() reads a whole search text. */
+export function searchDistrict(name: string): RfbSearchDistrict | null {
+  return districtByKey.get(placeKey(name)) ?? null;
+}
+
 /** The middle of the fylker, and the radius that holds them all. */
 function around(fylker: readonly string[]): { lat: number; lng: number; radiusKm: number } {
   const boxes = fylker.map((f) => FYLKE_BOUNDS[f]);
