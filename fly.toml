@@ -756,7 +756,7 @@ primary_region = 'arn'
   OPPLEVAGENT_GAA_UT_ENABLED = '1'
   OPPLEVAGENT_OPPLEVELSE_V2_ENABLED = '1'
   OPPLEVAGENT_GAMLE_SIDER_VIDERE_ENABLED = '1'
-  # The rest of the old pages of Opplevagent in the look of «Bank på» (A2A
+  # More of the old pages of Opplevagent in the look of «Bank på» (A2A
   # dev-request 2026-12-26-opplevagent-gamle-sider-nytt-design-og-
   # videresending). Daniel said yes to turning them on on 2026-12-28.
   #   OPPLEVAGENT_ENKLE_SIDER_V2_ENABLED    the small pages around a visit (the
@@ -769,11 +769,15 @@ primary_region = 'arn'
   #     (/kategori/gardssalg/bryggeri): the doors, and a title and a
   #     description that no longer speak of tasting. Its nine texts were
   #     approved word for word on 2026-12-26 (routes/opplevagent-typeside.test.ts).
-  # The words of the first two are the ones that stood there. Norwegian only;
-  # /en, the API, MCP and A2A are as before. On for '1' or 'true', read per call
-  # (services/opplevagent-bankpaa-flags.ts). A Fly secret with the same name
-  # overrides a line. Rollback of one: 'false' or remove the line; those pages
-  # are byte for byte as before on the next deploy. No database change.
+  # The words of the first two are the ones that stood there. The pages that
+  # exist in English, the API, MCP and A2A are as before; a page that only
+  # exists in Norwegian has the new look under /en and /sv too. The owner's
+  # pages after signing in keep the look they have. On for '1' or 'true', read
+  # per call (services/opplevagent-bankpaa-flags.ts). A Fly secret with the
+  # same name overrides a line. The pages link to each other, so the three go
+  # together (a test holds them): rollback is all three to 'false' or all three
+  # lines removed, and the pages are as before on the next deploy. No database
+  # change.
   OPPLEVAGENT_ENKLE_SIDER_V2_ENABLED = '1'
   OPPLEVAGENT_LESESIDER_V2_ENABLED = '1'
   OPPLEVAGENT_TYPESIDER_V2_ENABLED = '1'
