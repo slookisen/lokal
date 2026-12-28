@@ -237,6 +237,9 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
     eq([idsOf(stay), stay.metadata.relaxed_filters, /løsnet: kategori/.test(stay.artifacts[0].parts[0].text)], [["sled"], ["category"], true], "t27: the activity goes before the category, and the answer says so");
     eq((await asked("alt unntatt hundekjøring i Alta")).text_terms, undefined, "t28: what is declined is not what is looked for");
     eq((await agent("hundekjøring (C++) [a] i-b $1 ^.*? i Alta")).artifacts[0].parts[0].text.includes("Fant 1 "), true, "t29: signs in a message are only signs");
+    eq([(await asked("hundekjøring i januar")).ids, (await asked("hundekjøring i helga")).ids], [["sled", "husky"], ["sled", "husky"]], "t30: a month and the weekend are no places nobody knows");
+    const summerMuseum = await asked("museum i Nydalen om sommeren");
+    eq([summerMuseum.category, summerMuseum.season, summerMuseum.ids.length === 0 || /Ingen av dem nevner «nydalen»/.test(summerMuseum.text)], ["kultur_historie", "summer", true], "t31: with a season too, the answer keeps the category and names the place nobody knows");
 
     // ── A stored point that is another place with the same name ──
     ins.run({ id: "nusfjord", title: "Snorkling i Nusfjord", title_no: null, description: null, category: "natur_friluft", fylke: "Nordland", kommune: "Flakstad", lat: 60.4, lng: 12.4, geo: "kommune", indoor: null, price: null, band: null, confidence: "high" });

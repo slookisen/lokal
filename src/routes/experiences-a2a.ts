@@ -293,8 +293,17 @@ function aboutTheDestination(text: string): string {
   }
 }
 const inPattern = (word: string) => word.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+/** «nordlys i januar», «kajakk i helga», «padling på fjorden»: when, or where in general, and no place with a name. */
+const NO_NAMES: ReadonlySet<string> = new Set([
+  "januar", "februar", "mars", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "desember",
+  "january", "february", "march", "may", "june", "july", "october", "december",
+  "helg", "helga", "helgen", "helgene", "kveld", "kvelden", "natt", "natten", "ferien", "romjula", "jula", "julen", "julaften", "nyttår", "påske", "påska", "påsken", "pinsen",
+  "weekend", "weekends", "evening", "night", "morning", "christmas", "easter",
+  "fjord", "fjorden", "fjordene", "sjøen", "havet", "vannet", "elva", "elven", "stranda", "stranden", "fjellet", "fjell", "skogen", "vidda", "isen", "snøen",
+]);
 /** The word after one of these is a place, known or not («kajakk i Nydalen»); after «fra» only with a capital («fra Nydalen», not «fra båt»). */
 function standsAsPlace(text: string, word: string): boolean {
+  if (NO_NAMES.has(word)) return false;
   const after = (prepositions: string, by: string, name: string) => new RegExp(`(?<!\\p{L})(?:${prepositions})\\s+${inPattern(name)}(?!\\p{L})`, "u").test(by);
   return after("i|på|ved|nær|rundt|nærheten av|in|at|near|around|on|close to", text.toLowerCase(), word)
     || after("fra|til|utenfor|from|to|outside", text, word.charAt(0).toUpperCase() + word.slice(1));
@@ -389,7 +398,8 @@ function messageAsSearch(text: string, { asked, words, read }: ReturnType<typeof
   const town = readAsNearTown({ hasContent: true, ...where, terms: words });
   if (town && !town.terms && !town.category) return null;
   // A category is not the place: «museum i Nydalen», «Andenes med overnatting» (nothing there, but experiences that name Andenes).
-  if (placeKeys.length === 0 && where.category !== undefined && words.some((t) => !isKnownActivityWord(t))) {
+  // With a season or the weather too, the older reading would answer with everything in it.
+  if (placeKeys.length === 0 && where.category !== undefined && where.season === undefined && where.weather === undefined && where.indoor_outdoor === undefined && words.some((t) => !isKnownActivityWord(t))) {
     if (unknownPlace) return null;
     const names = words.filter((t) => !isKnownActivityWord(t));
     const inIt = (filter: DiscoverFilter) => discoverExperiences({ ...filter, text_terms: words }, 100).some((r) => names.every((t) => says(r, t)));
