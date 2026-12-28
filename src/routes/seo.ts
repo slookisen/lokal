@@ -100,7 +100,8 @@ import { normalizeBmEventTime } from "../utils/bm-event-time";
 import { HIDDEN_CONTACT_NOTE_NB, publicListableSql, isPubliclyListable, isAsPublicView, failsProducerRoleGate, isAgentIdPubliclyVisible, ownerPauseEnabled, ownerVisibilityEnforced, isProfileOwnerHidden, ownerHiddenChoices, ownerHiddenAgentIds, isAwaitingSelfRegisteredReview } from "../services/agent-visibility";
 import { verifyOwnerSession, isVerifiedOwner } from "./owner-portal";
 import { ownerShellLinks } from "../owner-ui/shell";
-import { umbrellaHasContent, indexableUmbrellas, shownUmbrellaType } from "../services/umbrella-indexability";
+import { umbrellaHasContent, indexableUmbrellas, marketPlacesInUse, shownUmbrellaType } from "../services/umbrella-indexability";
+import { lastMarketDay } from "../services/rfb-market-search";
 // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt:
 // rating markup, Offer return/shipping terms, the visible rating text and
 // whether the producer page has Product nodes (S6 del B).
@@ -7088,6 +7089,18 @@ function rfbContactFormItem(slug: string, lang: Lang): string {
     + `</form></div></div></div>`;
 }
 
+/** A market place or network between two seasons: says so, with the last market day we know of. "" while a market is open or ahead, or when none is known. */
+function betweenSeasonsCard(agentId: string): string {
+  const last = lastMarketDay(agentId);
+  if (!last) return "";
+  const day = new Date(`${last}T12:00:00Z`).toLocaleDateString("nb-NO", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  return `
+        <div class="card">
+          <div class="card-head"><span>&#128197;</span><h3>Kommende markedsdager</h3></div>
+          <div class="card-body"><p>Ingen markedsdager er satt opp akkurat nå. Den siste vi kjenner til, var ${escapeHtml(day)}.</p></div>
+        </div>`;
+}
+
 router.get("/produsent/:slug", (req: Request, res: Response) => {
   const lang = req.lang;
   const slug = (req.params.slug as string).toLowerCase();
@@ -7750,20 +7763,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           </div>
         </div>`;
           } else if (lang === "no" && !isNational) {
-            // Between two seasons: say so, with the last market day we know of.
-            const last = umbDb.prepare(`
-              SELECT MAX(e.start_at) AS at FROM bm_market_events e INNER JOIN agents a ON a.id = e.venue_agent_id
-              WHERE (e.venue_agent_id = ? OR (? = 1 AND a.parent_umbrella_id = ?)) AND e.start_at < ?
-                AND (a.umbrella_type != 'bm_venue' OR a.agent_review_status = 'confirmed')
-            `).get(agent.id, isLokallag ? 1 : 0, agent.id, nowIso) as { at: string | null } | undefined;
-            if (last?.at) {
-              const day = new Date(`${last.at.slice(0, 10)}T12:00:00Z`).toLocaleDateString("nb-NO", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-              bmEventsHtml = `
-        <div class="card">
-          <div class="card-head"><span>&#128197;</span><h3>Kommende markedsdager</h3></div>
-          <div class="card-body"><p>Ingen markedsdager er satt opp akkurat nå. Den siste vi kjenner til, var ${escapeHtml(day)}.</p></div>
-        </div>`;
-            }
+            bmEventsHtml = betweenSeasonsCard(agent.id);
           }
         }
       } catch (e) {
@@ -7838,7 +7838,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       // dev-request 2026-10-06-rfb-sitemap-rollesperre-bm-event-og-paraply-canonical
       // (Skive B, option A): the umbrella page is its own canonical (it used
       // to fall through to shell()'s BASE_URL default, i.e. the front page),
-      // and an EMPTY umbrella — no members and no upcoming market days — is
+      // and an EMPTY umbrella — no members and no market day in the last season or ahead — is
       // noindex. Same predicate as the sitemap (umbrella-indexability.ts),
       // so a noindex umbrella is never listed there. null (query failed) =
       // fail-open, indexable as before.
@@ -7857,11 +7857,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
         emptyHtml: sectionLabel ? umbNoMembersHtml : undefined,
         afterHtml: umbVenuesHtml,
       }) : umbContent;
-      // Norwegian page of a market network: the towns of its market places, as
-      // listed on the page. Other languages keep the name alone.
-      const umbTitle = umbType === "market_network" && lang === "no"
-        ? networkNameWithTowns(agent.name, cityName, umbrellaChildren.filter((m) => m.umbrella_type === "venue").map((m) => m.city || ""))
-        : agent.name;
+      // Norwegian page of a market network: the towns of the market places in
+      // use. Other languages keep the name alone.
+      const inUse = umbType === "market_network" && lang === "no" ? marketPlacesInUse(umbDb, agent.id) : null;
+      const umbTitle = inUse ? networkNameWithTowns(agent.name, cityName, umbrellaChildren.filter((m) => inUse.has(m.producer_id)).map((m) => m.city || "")) : agent.name;
       return res.send(shell(
         `${umbTitle} — ${getConfig().display_name}`,
         aboutAsMetaDescription(aboutText || "") || `${umbTypeBadge} på rettfrabonden.com${umbrellaChildren.length ? ` med ${umbrellaChildren.length} medlemsprodusenter` : ""}`,

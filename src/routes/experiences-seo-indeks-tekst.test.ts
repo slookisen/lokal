@@ -648,7 +648,19 @@ export function runExperiencesSeoIndeksTekstTests(opts: { log?: boolean } = {}):
           "ib-i17: a provider's title has the place and what the page shows");
         assertTrue(tb("Høyt & Lavt Trondheim", "Trondheim") === "Høyt & Lavt Trondheim – opplevelser | Opplevagent" && tb("Pirbadet", null) === "Pirbadet – opplevelser | Opplevagent",
           "ib-i18: a name that has its place does not get it twice, and no place is no place");
-        const lang = "Arktiske Naturopplevelser og Friluftsliv Nord-Norge", kort = "Arktisk Naturopplevelse og Friluftsliv";
+        assertTrue(tb("Lofoten Opplevelser", "Vågan") === "Lofoten Opplevelser i Vågan | Opplevagent", "ib-i18b: a name that says «opplevelser» does not get the word twice");
+        const td = seo.thingsToDoDescription;
+        assertTrue(td(1, "i Grue, Innlandet") === "En ting å gjøre i Grue, Innlandet: en opplevelse fra en tilbyder som er verifisert mot Brønnøysundregistrene." && td(2, "i Grue").startsWith("2 ting å gjøre i Grue: opplevelser og aktiviteter fra tilbydere"),
+          "ib-i16b: one experience is described as one");
+        const osloTur = mkExp({ title: "Fjordtur fra byen", category: "natur_friluft", fylke: "Oslo", kommune: "Oslo", providerId: provNatur, description: real("Fjordtur fra byen") });
+        const [osloK, osloF] = [await callHtmlRoute(router, "/kommune/Oslo"), await callHtmlRoute(router, "/fylke/Oslo")];
+        const titleOf = (b: string) => /<title>(.*?)<\/title>/.exec(b)?.[1];
+        assertTrue(titleOf(osloF.body) === "Opplevelser og aktiviteter i Oslo fylke | Opplevagent" && titleOf(osloK.body) === "Opplevelser og aktiviteter i Oslo | Opplevagent"
+          && metaContent(osloF.body, "name", "description") !== metaContent(osloK.body, "name", "description"),
+          `ib-i16c: Oslo as fylke and as kommune are told apart (${titleOf(osloF.body)} / ${titleOf(osloK.body)})`);
+        assertTrue(metaContent(osloK.body, "name", "description") === "En ting å gjøre i Oslo: en opplevelse fra en tilbyder som er verifisert mot Brønnøysundregistrene.", "ib-i16d: and a page with one experience says one");
+        db.prepare("DELETE FROM experiences WHERE id = ?").run(osloTur.id);
+        const lang = "Arktiske Naturadvokater og Friluftsliv i Nord-Norge", kort = "Arktisk Naturferdsel og Friluftsliv Nå";
         assertTrue(tb(lang, "Kautokeino") === `${lang} | Opplevagent` && tb(kort, "Bodø") === `${kort} i Bodø | Opplevagent`,
           "ib-i19: no room: first the word goes, then the place, never the name");
       }

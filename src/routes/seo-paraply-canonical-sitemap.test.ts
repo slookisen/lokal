@@ -82,7 +82,7 @@ export async function runSeoParaplyCanonicalSitemapTests(opts: { log?: boolean }
 
     const future = new Date(Date.now() + 7 * 86400000).toISOString();
     const past = new Date(Date.now() - 7 * 86400000).toISOString();
-    const longAgo = new Date(Date.now() - 400 * 86400000).toISOString();
+    const longAgo = new Date(Date.now() - 430 * 86400000).toISOString();
 
     // Producers
     add({ id: "pc-p1", name: "Paraply Gard En" });
@@ -182,13 +182,18 @@ export async function runSeoParaplyCanonicalSitemapTests(opts: { log?: boolean }
       typeof import("../services/umbrella-indexability");
     assertEq(umbrellaHasContent(testDb, "pc-ven"), true, "predicate: venue with an upcoming event has content");
     assertEq(umbrellaHasContent(testDb, "pc-ven", new Date(Date.now() + 200 * 86400000).toISOString()), true, "predicate: same venue in the winter after its last market day still has content");
-    assertEq(umbrellaHasContent(testDb, "pc-ven", new Date(Date.now() + 400 * 86400000).toISOString()), false, "predicate: same venue a year after its last market day is empty");
+    assertEq(umbrellaHasContent(testDb, "pc-ven", new Date(Date.now() + 375 * 86400000).toISOString()), true, "predicate: a market held once a year keeps its place until the next one is known");
+    assertEq(umbrellaHasContent(testDb, "pc-ven", new Date(Date.now() + 410 * 86400000).toISOString()), false, "predicate: same venue more than a year after its last market day is empty");
     assertEq(umbrellaHasContent(testDb, "pc-vin"), true, "predicate: a market day last week = content");
     {
       const vinter = render("vintertorget").html, gammelt = render("gammelt-torg").html, tom = render("tom-forening").html;
       assertTrue(!isNoindex(vinter), "between seasons: the market place keeps its place in the search engines");
       assertTrue(/Ingen markedsdager er satt opp akkurat nå\. Den siste vi kjenner til, var \d{1,2}\. \p{L}+ \d{4}\./u.test(vinter), "between seasons: the page says so, with the last date");
       assertTrue(!render("vintertorget", "en").html.includes("Ingen markedsdager"), "between seasons: no Norwegian sentence on the English page");
+      const clock = (h: number) => new Date(Date.now() + h * 3600000).toLocaleString("sv-SE", { timeZone: "Europe/Oslo" }).slice(0, 16).replace(" ", "T") + ":00+00:00";
+      testDb.prepare("INSERT INTO bm_market_events (venue_agent_id, event_slug, event_name, start_at, end_at, source_url) VALUES ('pc-vin', 'ev-open', 'Markedsdag', ?, ?, 'https://bondensmarked.no')").run(clock(-2), clock(3));
+      assertTrue(!render("vintertorget").html.includes("Ingen markedsdager er satt opp"), "a market that is open now: the page does not say that there is none");
+      testDb.prepare("DELETE FROM bm_market_events WHERE event_slug = 'ev-open'").run();
       assertTrue(isNoindex(gammelt), "a market place without a market day for a year is noindex");
       assertTrue(!tom.includes("Ingen markedsdager"), "an organisation without markets says nothing about market days");
     }
@@ -207,7 +212,7 @@ export async function runSeoParaplyCanonicalSitemapTests(opts: { log?: boolean }
       const { networkNameWithTowns } = require("../utils/page-meta") as typeof import("../utils/page-meta");
       const title = (html: string) => /<title>(.*?)<\/title>/.exec(html)?.[1];
       assertEq(networkNameWithTowns("Bondens marked Trøndelag", "Trondheim", ["Trondheim", "Levanger", "Steinkjer"]), "Bondens marked Trøndelag: Trondheim, Levanger og Steinkjer", "title: the towns of the network");
-      assertEq(networkNameWithTowns("Bondens marked Innlandet", "Lillehammer", ["Elverum", "Hamar", "Lillehammer", "Brumunddal", "Flisa"]), "Bondens marked Innlandet: Lillehammer, Elverum og Hamar", "title: its own town first, and only as many as fit");
+      assertEq(networkNameWithTowns("Bondens marked Innlandet", "Lillehammer", ["Elverum", "Hamar", "Lillehammer", "Brumunddal", "Flisa"]), "Bondens marked Innlandet: Lillehammer, Elverum, Hamar m.fl.", "title: its own town first, as many as fit, and «m.fl.» for the others");
       assertEq(networkNameWithTowns("Bondens marked Rogaland", "Stavanger", ["Stavanger", "Ålgård", "Stavanger", ""]), "Bondens marked Rogaland: Stavanger og Ålgård", "title: a town once, an empty one not at all");
       assertEq(networkNameWithTowns("Bondens marked Oslo", "Oslo", ["Asker", "Oslo"]), "Bondens marked Oslo", "title: a name with its own town is left as it is");
       assertEq(networkNameWithTowns("Bondens marked Drammen og Hønefoss", "Drammen", ["Hønefoss", "Gran"]), "Bondens marked Drammen og Hønefoss", "title: the same for a name with two towns");
@@ -215,6 +220,8 @@ export async function runSeoParaplyCanonicalSitemapTests(opts: { log?: boolean }
       add({ id: "pc-tro", name: "Bondens marked Prøvelag", umbrella_type: "market_network", parent: "pc-nat" });
       add({ id: "pc-tr1", name: "Prøvetorget", umbrella_type: "venue", parent: "pc-tro" });
       registry.invalidateCache();
+      assertEq(title(render("bondens-marked-provelag").html), "Bondens marked Prøvelag — Rett fra Bonden", "title: a market place that has had no market day is not named");
+      event("pc-tr1", past);
       assertEq(title(render("bondens-marked-provelag").html), "Bondens marked Prøvelag: Oslo — Rett fra Bonden", "title: on the page, from the cities of its market places");
       assertEq(title(render("bondens-marked-provelag", "en").html), "Bondens marked Prøvelag — Rett fra Bonden", "title: the English page keeps the name alone");
       testDb.prepare("UPDATE agents SET is_active = 0 WHERE id IN ('pc-tro','pc-tr1')").run(); registry.invalidateCache();

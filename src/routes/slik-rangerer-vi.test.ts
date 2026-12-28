@@ -294,13 +294,13 @@ function fingerprint(text: string): string {
  */
 const EQUAL_TEXT_FINGERPRINTS = { no: "7478be6d925922b6", en: "9541498c76917c6f", oa: "fb9b75921bd336f5" };
 const META_DESCRIPTION_FINGERPRINTS = { no: "3d200b2347e80eb9", en: "1daef23a29976097", oa: "1198fd160aaf2b5f" };
-const ORDERING_TEXT_FINGERPRINTS = { no: "e707b65142b35b8c", en: "7f3dc8f93dbb4745", oa: "79f9e484c7dc31e6" };
+const ORDERING_TEXT_FINGERPRINTS = { no: "e707b65142b35b8c", en: "7f3dc8f93dbb4745", oa: "fe038864d5add61a" };
 /**
  * Sixth review (2): the whole visible text of each page, from the heading to
  * the date line. The three above hold parts of it; a sentence put anywhere
  * else (in the heading, after the date) changes only this one.
  */
-const WHOLE_TEXT_FINGERPRINTS = { no: "789d3578102654a0", en: "8a6939d13338422b", oa: "797a2080977956f0" };
+const WHOLE_TEXT_FINGERPRINTS = { no: "789d3578102654a0", en: "8a6939d13338422b", oa: "0d9f925e638b4f9e" };
 
 function invokeGet(router: any, routePath: string, lang: "no" | "en" = "no"): { found: boolean; status: number; body: string; nextCalled: boolean } {
   const layer = (router.stack as any[]).find((l: any) => l.route && l.route.methods?.get &&

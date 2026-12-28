@@ -2,7 +2,7 @@
 // dev-request 2026-10-06-rfb-sitemap-rollesperre-bm-event-og-paraply-canonical
 // (Skive B, option A). An umbrella page (/produsent/<slug> for an agent with a
 // non-null umbrella_type: market networks, lokallag, venues, orgs) is "empty"
-// when it shows NO members and has had NO market day in the last year or ahead.
+// when it shows NO members and has had NO market day in the last season (SEASON_MS) or ahead.
 // An empty umbrella page answers 200 but carries robots noindex, and it is left
 // out of the sitemap. The year back (dev-request 2026-12-28-titler-og-
 // markedssider): a market place is as real in January as in May. With upcoming
@@ -15,7 +15,7 @@
 //              publicly listable)
 //            + active agent_affiliations rows whose producer is active and
 //              publicly listable;
-//   events   = bm_market_events with start_at >= a year ago, only for the
+//   events   = bm_market_events since SEASON_MS ago, only for the
 //              Bondens marked tree, like the page's «Kommende markedsdager» card:
 //                venue    -> its own events,
 //                lokallag -> events at its venues (or at itself),
@@ -35,8 +35,9 @@ export function shownUmbrellaType(type: string | null | undefined): string {
   return type === "bm_venue" ? "venue" : type || "";
 }
 
-/** How far back a market day still says that the market place is in use. */
-const SEASON_MS = 365 * 24 * 60 * 60 * 1000;
+/** How far back a market day still says that the market place is in use: a year, and room for a market that is held on the same Saturday every year. */
+const SEASON_MS = 400 * 24 * 60 * 60 * 1000;
+const seasonStart = (nowIso: string): string => new Date(Date.parse(nowIso) - SEASON_MS).toISOString();
 
 type Db = { prepare(sql: string): { all(...params: unknown[]): unknown[] } };
 
@@ -76,7 +77,7 @@ export function umbrellaHasContentSql(withEvents: boolean = true): string {
 function selectWithContent(db: Db, where: string, params: Record<string, unknown>, nowIso: string): Array<{ id: string; name: string }> | null {
   try {
     return db.prepare(`SELECT u.id AS id, u.name AS name FROM agents u WHERE ${where} AND ${umbrellaHasContentSql(true)}`)
-      .all({ ...params, since: new Date(Date.parse(nowIso) - SEASON_MS).toISOString() }) as Array<{ id: string; name: string }>;
+      .all({ ...params, since: seasonStart(nowIso) }) as Array<{ id: string; name: string }>;
   } catch {
     try {
       return db.prepare(`SELECT u.id AS id, u.name AS name FROM agents u WHERE ${where} AND ${umbrellaHasContentSql(false)}`)
@@ -85,6 +86,18 @@ function selectWithContent(db: Db, where: string, params: Record<string, unknown
       console.error("[umbrella-indexability] content query failed:", e);
       return null;
     }
+  }
+}
+
+/** The market places under this network that are in use: a market day in the last season or ahead. */
+export function marketPlacesInUse(db: Db, networkId: string, nowIso: string = new Date().toISOString()): Set<string> {
+  try {
+    const rows = db.prepare(`SELECT DISTINCT e.venue_agent_id AS id FROM bm_market_events e INNER JOIN agents v ON v.id = e.venue_agent_id
+      WHERE v.parent_umbrella_id = @networkId AND e.start_at >= @since AND (v.umbrella_type != 'bm_venue' OR v.agent_review_status = 'confirmed')`)
+      .all({ networkId, since: seasonStart(nowIso) }) as Array<{ id: string }>;
+    return new Set(rows.map((r) => r.id));
+  } catch {
+    return new Set(); // no event table yet
   }
 }
 
