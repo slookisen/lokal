@@ -45,6 +45,7 @@ import {
   discoverExperiencesRelaxed,
   buildNearestNote,
   buildTermsMatchedNote,
+  buildKommuneEmptyNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   formatFilterLabels,
@@ -949,6 +950,7 @@ export function handleExperiencesMessageSend(
         : `Fant ${results.length} opplevelse(r). / Found ${results.length} experience(s).`;
     if (relaxationNote) summaryText += ` ${relaxationNote}`;
     if (textTermsMatched !== undefined) summaryText += ` ${buildTermsMatchedNote(filter.text_terms?.length ?? 0, textTermsMatched)}`;
+    if (searchText && filter.kommune && relaxed.appliedFilter.fylke && relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP)) summaryText += ` ${buildKommuneEmptyNote(filter.kommune, relaxed.appliedFilter.fylke)}`;
     if (searched?.note) summaryText += ` ${searched.note}`;
 
     // distance_km/geo_precision are only meaningful (and only ever present)

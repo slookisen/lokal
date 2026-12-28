@@ -81,6 +81,10 @@
  *       treffvisning) moved the catalog/offers {q: "honning", near: "zzzqqx"}
  *       row, captured again: an unresolvable `near` answers
  *       location_not_found: true and a note (rfb-sok-stedsfeil-tilbud.test.ts).
+ *       D6 (A2A dev-request 2026-12-28-opplevagent-sok-forstaar-sporsmalet)
+ *       moved the discover_experiences {fylke: "Vestland", query: "nordlys"}
+ *       row, captured again: the summary ends by saying that the search is
+ *       not limited to «nordlys» (opplevagent-sok-korte-stedsnavn.test.ts).
  *
  * Data: I-Y's fixtures (own in-memory DBs, restored in finally; geocoding
  * offline), the real handlers: MCP tools through a duck-typed server, the
