@@ -23,7 +23,7 @@
  */
 
 import { MAX_TEXT_TERMS, MAX_TEXT_TERM_LENGTH, type DiscoverFilter } from "./experience-store";
-import { placePoint } from "./norway-place-points";
+import { isLooseSpelling, placePoint } from "./norway-place-points";
 import { COMPANY_WORDS, isKnownActivityWord } from "./opplevagent-search-words";
 import { PLACE_PREPOSITIONS, QUERY_STOPWORDS } from "./search-intent/norwegian-query";
 import {
@@ -631,6 +631,10 @@ function safePublishedKommuneSet(): ReadonlySet<string> | null {
 export const NEAR_PLACE_RADIUS_KM = 50;
 const NEAR_PLACE_MAX_WORDS = 3;
 const NEAR_PLACE_MIN_LENGTH = 4;
+/** A text of place names only: this many are looked at. */
+const NEAR_PLACE_MAX_NAMES = 12;
+/** A place with this many addresses is meant as one also in small letters beside words nobody uses here («moskus dovre»). */
+const NEAR_PLACE_TOWN_ADDRESSES = 1000;
 
 /**
  * An official Norwegian place (norway-place-points.ts) in the text that the
@@ -638,13 +642,18 @@ const NEAR_PLACE_MIN_LENGTH = 4;
  * It used to be a search word without hits. A word some experience has stays
  * a search word («strand», «Sjoa»), and so does every word with a meaning of
  * its own here, a kommune with experiences (publishedOnlyCandidates decided
- * on it), and the start of a longer name («Gran Canaria»). The longest name
- * first, then one after a place preposition.
+ * on it), the start of a longer name («Gran Canaria»), a surname («Kari
+ * Moen»), a place's spelling without æ, ø and å that is a word («bones»), and
+ * one of several words with neither a capital letter nor a preposition
+ * («knapper til bunad»). The longest name first, then one after a place
+ * preposition.
  */
 function nearPlaceIn(tokens: readonly QueryToken[], text: string, published: ReadonlySet<string> | null): { name: string; lat: number; lng: number; at: number; len: number } | null {
   const hasMeaning = (w: string) =>
     QUERY_STOPWORDS.has(w) || WHOLE_COUNTRY_WORDS.has(w) ||
     [CATEGORY_ALIASES, SEASON_WORDS, CONTEXTUAL_SEASON_WORDS, WEATHER_WORDS, INDOOR_OUTDOOR_WORDS].some((t: Readonly<Record<string, unknown>>) => lookup(t, w) !== undefined);
+  const isSaid = (t: QueryToken) => hasMeaning(t.lower) || COMPANY_WORDS.has(t.lower) || isKnownActivityWord(t.lower) || anyExperienceMentions(t.lower);
+  let left = NEAR_PLACE_MAX_NAMES;
   for (let len = Math.min(NEAR_PLACE_MAX_WORDS, tokens.length); len > 0; len--) {
     const starts = tokens.map((_, i) => i).filter((i) => i + len <= tokens.length)
       .sort((a, b) => Number(afterPreposition(tokens, b)) - Number(afterPreposition(tokens, a)) || a - b);
@@ -655,28 +664,58 @@ function nearPlaceIn(tokens: readonly QueryToken[], text: string, published: Rea
       const next = tokens[at + len];
       if (next && isCapitalised(next) && isCapitalised(tokens[at]) && !WHOLE_COUNTRY_WORDS.has(next.lower) && /^[\s-]+$/.test(text.slice(tokens[at + len - 1].end, next.start))) continue;
       const point = placePoint(name);
-      if (point && !(published && isPublishedKommune(name, published)) && !anyExperienceMentions(name)) return { name: point.name, lat: point.lat, lng: point.lng, at, len };
+      if (!point) continue;
+      if (left-- <= 0) return null;
+      const before = tokens[at - 1], placed = afterPreposition(tokens, at);
+      if (len === 1 && isLooseSpelling(name, before?.lower)) continue;
+      if (!placed && len < tokens.length && !isCapitalised(tokens[at]) && point.addresses < NEAR_PLACE_TOWN_ADDRESSES && !tokens.every((t, k) => (k >= at && k < at + len) || isSaid(t))) continue;
+      if (!placed && before && isCapitalised(before) && isCapitalised(tokens[at]) && !isSaid(before)) continue;
+      if (!(published && isPublishedKommune(name, published)) && !anyExperienceMentions(name)) return { name: point.name, lat: point.lat, lng: point.lng, at, len };
     }
   }
   return null;
 }
 
 /**
- * A town the gazetteer reads as its fylke («Jessheim» is Akershus, with the
- * name left as a search word) and no experience mentions: the place itself,
- * and the search words without it. For a search that found nothing as read.
+ * A town or district the gazetteer reads as its fylke, with the name left as a
+ * search word («badstue Jessheim» is Akershus), read as the place itself: what
+ * is near it. For a reading that finds nothing as it is. Null when the text
+ * names none.
  */
-export function townAmongTerms(terms: readonly string[]): { near: { name: string; lat: number; lng: number }; terms: string[] } | null {
-  for (const [i, term] of terms.entries()) {
-    const point = term.length >= NEAR_PLACE_MIN_LENGTH && !isKnownActivityWord(term) ? placePoint(term) : null;
-    if (point && !anyExperienceMentions(term)) return { near: { name: point.name, lat: point.lat, lng: point.lng }, terms: terms.filter((_, k) => k !== i) };
+export function readAsNearTown(read: DiscoverQueryInterpretation): (DiscoverQueryInterpretation & { near: NonNullable<DiscoverQueryInterpretation["near"]> }) | null {
+  const { fylke, ...rest } = read;
+  const town = fylke ? read.terms?.find((t) => cityToFylke(t) === fylke) : undefined;
+  const point = town ? placePoint(town) : null;
+  if (!point) return null;
+  const terms = read.terms?.filter((t) => t !== town);
+  return { ...rest, near: { name: point.name, lat: point.lat, lng: point.lng }, terms: terms?.length ? terms : undefined };
+}
+
+/**
+ * interpretDiscoverQuery() for the AI surfaces: an activity in a town with
+ * nothing of it in the fylke that names the town («badstue Jessheim») is the
+ * activity near the town, when there is any within NEAR_PLACE_RADIUS_KM. With
+ * none, and for a town alone, the fylke stands: a place this module knows is
+ * never left for the rest of the country (dev-request 2026-10-16-opplevagent-
+ * mcp-fritekst-query, AC7).
+ */
+export function interpretDiscoverQueryNearTown(...args: Parameters<typeof interpretDiscoverQuery>): DiscoverQueryInterpretation {
+  const read = interpretDiscoverQuery(...args);
+  const near = readAsNearTown(read);
+  if (!near || !(near.terms || near.category) || near.category === GARDSSALG_CATEGORY) return read;
+  try {
+    const { discoverExperiences } = experienceStore();
+    if (discoverExperiences({ fylke: read.fylke, category: read.category, text_terms: read.terms }, 1).length > 0) return read;
+    const { near: { lat, lng }, category, terms } = near;
+    return discoverExperiences({ lat, lng, radius_km: NEAR_PLACE_RADIUS_KM, category, text_terms: terms }, 1).length > 0 ? near : read;
+  } catch {
+    return read;
   }
-  return null;
 }
 
 function anyExperienceMentions(words: string): boolean {
   try {
-    return experienceStore().discoverExperiences({ text_terms: [words.toLocaleLowerCase("nb-NO")] }, 1).length > 0;
+    return experienceStore().isInPublishedTexts(words);
   } catch {
     return true;
   }
@@ -716,11 +755,12 @@ function anyExperienceMentions(words: string): boolean {
  *
  * `opts.publishedKommuner` replaces the catalogue lookup (tests); null skips
  * the catalogue: no published-kommune check and no catalogue-only kommuner.
+ * `opts.near` false: the page has a place already, so none is looked up.
  */
 export function interpretDiscoverQuery(
   queryText: string,
   explicit: DiscoverQueryExplicitArgs = {},
-  opts: { publishedKommuner?: ReadonlySet<string> | null } = {},
+  opts: { publishedKommuner?: ReadonlySet<string> | null; near?: boolean } = {},
 ): DiscoverQueryInterpretation {
   const tokens = tokenizeQuery(queryText);
   const used = tokens.map(() => false);
@@ -772,7 +812,7 @@ export function interpretDiscoverQuery(
     }
   }
 
-  const near = !placeGiven && !out.hasContent && opts.publishedKommuner !== null
+  const near = !placeGiven && !out.hasContent && opts.near !== false && opts.publishedKommuner !== null
     ? nearPlaceIn(tokens, queryText, opts.publishedKommuner ?? safePublishedKommuneSet()) : null;
   if (near) {
     out.hasContent = true;

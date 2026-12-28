@@ -15,7 +15,7 @@ export interface TestSummary { passed: number; failed: number; failures: string[
 type Row = { id: string; title: string; title_no?: string; description?: string; category: string; fylke: string; kommune: string; lat?: number; lng?: number; confidence?: string; indoor?: string; price?: number; band?: string };
 
 const ROWS: Row[] = [
-  { id: "husky", title: "Husky Adventure in Tamokdalen", title_no: "Hundekjøring i Tamokdalen", category: "vinter_sno", fylke: "Troms", kommune: "Tromsø", description: "Kjør ditt eget spann." },
+  { id: "husky", title: "Husky Adventure in Tamokdalen", title_no: "Hundekjøring i Tamokdalen", category: "vinter_sno", fylke: "Troms", kommune: "Tromsø", lat: 69.26, lng: 19.7, description: "Kjør ditt eget spann." },
   { id: "aurora", title: "Aurora Chase by Minibus", category: "natur_friluft", fylke: "Troms", kommune: "Tromsø", description: "Jakt på lyset med guide." },
   { id: "climb", title: "Guided climbing course, Svolvær", category: "adrenalin_action", fylke: "Nordland", kommune: "Vågan", description: "Kurs for nybegynnere." },
   { id: "kayak", title: "Sea Kayak Tour Reine", category: "natur_friluft", fylke: "Nordland", kommune: "Moskenes" },
@@ -46,7 +46,7 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
   process.env.EXPERIENCES_DB_PATH = ":memory:";
   const restore = (require("../../tests/module-cache") as typeof import("../../tests/module-cache")).swapOutModules([
     require.resolve("../database/db-factory"), require.resolve("./experience-store"), require.resolve("./experiences-query-intent"),
-    require.resolve("../routes/opplevelser"), require.resolve("../routes/experiences-seo"),
+    require.resolve("../routes/opplevelser"), require.resolve("../routes/experiences-a2a"), require.resolve("../routes/experiences-seo"),
   ]);
   let server: http.Server | undefined;
   try {
@@ -125,8 +125,10 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
 
     // ── The page and REST ──
     const app = express();
+    app.use(express.json());
     app.use((req: any, _res, next) => { req.lang = "no"; next(); });
     app.use("/api/opplevelser", (require("../routes/opplevelser") as typeof import("../routes/opplevelser")).default);
+    app.use("/", (require("../routes/experiences-a2a") as typeof import("../routes/experiences-a2a")).default);
     app.use("/", (require("../routes/experiences-seo") as typeof import("../routes/experiences-seo")).default);
     server = http.createServer(app);
     await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
@@ -151,6 +153,65 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
     // More than 60 before it in the list: the filter used to read the first 60 only.
     for (let i = 0; i < 70; i++) ins.run({ id: `a${i}`, title: `A ${String(i).padStart(2, "0")}`, title_no: null, description: null, category: "natur_friluft", fylke: "Agder", kommune: "Arendal", lat: null, lng: null, geo: null, indoor: null, price: 900, band: null, confidence: "high" });
     eq((await page("gratis=1")).includes("Bymuseet"), true, "s8: the tag filter reads every experience");
+
+    // ── An activity with nothing near the place: the nearest one, for AI assistants ──
+    const ask = async (q: string) => JSON.parse(await get("/api/opplevelser/discover?q=" + encodeURIComponent(q)));
+    const far = await ask("hundekjøring Sandvika");
+    eq([far.results.map((r: any) => r.id), far.total, far.relaxed_filters, far.note.startsWith(`Ingen treff innen 50 km fra Sandvika. Her er de nærmeste, den første ${Math.round(far.results[0].distance_km)} km unna.`)],
+      [["husky"], 1, ["radius_km"], true], "t1: an activity with none near the place is the nearest one and how far it is, not what else is near");
+    eq((await ask("hundekjøring på Jessheim")).query_interpretation?.fylke, "Akershus", "t1b: a place the gazetteer knows is never left for the rest of the country");
+    const byTown = await ask("ribtur Jessheim");
+    eq([byTown.results.map((r: any) => r.id), byTown.query_interpretation.near?.name, byTown.relaxed_filters], [["rib"], "Jessheim", undefined], "t2: an activity in a town the gazetteer knows by its fylke, and none in the fylke, is the one near the town");
+    eq((await ask("Jessheim")).query_interpretation?.fylke, "Akershus", "t3: the town alone is its fylke, as before");
+    const agent = async (text: string) => {
+      const r = await fetch(`http://127.0.0.1:${(server!.address() as any).port}/a2a`, { method: "POST", headers: { host: "opplevagent.no", "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "message/send", params: { message: { role: "user", parts: [{ kind: "text", text }] } } }) });
+      return ((await r.json()) as any).result;
+    };
+    const idsOf = (r: any) => r.artifacts[1].parts[0].data.experiences.map((e: any) => e.id);
+    const [byPlace, byKind, farOff, none2] = [await agent("Sandvika"), await agent("kajakk Sandvika"), await agent("hundekjøring Sandvika"), await agent("zzqqx Sandvika")];
+    eq([idsOf(byPlace), idsOf(byKind), idsOf(farOff), idsOf(none2)], [["museum", "rib", "carib", "padle"], ["padle"], ["husky"], []], "t4: an agent gets the same: near the place, that activity near it, the nearest one, and an honest zero");
+    eq(/Fant 4 .*innen 50 km fra Sandvika/.test(byPlace.artifacts[0].parts[0].text), true, "t5: and is told so");
+
+    // ── Precise words give precise hits, also with æ, ø and å, and also when there are many others ──
+    const add = (id: string, title: string, description: string | null = null, more: Record<string, unknown> = {}) =>
+      ins.run({ id, title, title_no: null, description, category: "natur_friluft", fylke: "Agder", kommune: "Lillesand", lat: null, lng: null, geo: null, indoor: null, price: 900, band: null, confidence: "high", ...more });
+    for (let i = 0; i < 70; i++) add(`b${i}`, `B ${String(i).padStart(2, "0")}`, "Tur med gass for barn, start fra en bar i Bergen");
+    add("goose", "Z gård", "Lam og gås fra gården"); add("berry", "Z åker", "Selvplukk av bær"); add("eagle", "Ørnetur", "Se dem på nært hold");
+    eq([web("gås"), web("bær"), web("ørn")], [["goose"], ["berry"], ["eagle"]], "b1: «gås» is no «gass», «bær» no «bar» and «ørn» no «barn»");
+    const ai = (term: string) => store.discoverExperiences({ text_terms: [term] } as any, 100).map((e) => e.id);
+    eq([ai("gås"), ai("bær")], [["goose"], ["berry"]], "b2: nor for AI assistants");
+    eq(store.countDiscoverExperiences({ text_terms: ["gås"] } as any), 1, "b3: and the count agrees");
+    add("last", "Zoologi", "Noe å gjøre i Agder");
+    const many = web("noe å gjøre i Agder");
+    eq([many.length, many.includes("last")], [60, true], "b4: a hit with the visitor's own words is never cut away for the sake of the others");
+
+    for (let i = 0; i < 5; i++) add(`salmon${i}`, `Laksefiske ${i}`);
+    add("fishing", "A fishing trip"); add("summit", "Topptur"); add("walk", "Vandring i byen"); add("wire", "A zip line"); add("gondola", "Cable car to the top");
+    add("dagfinn", "Norsk Folkemuseum"); add("dagfinn2", "Norsk Folkemuseum om vinteren"); add("dagfinn3", "Norsk Folkemuseum for barn"); add("bygde", "Hardanger museum", null, { title_no: "Hardanger, et norsk folkemuseum" });
+    eq(web("laksefiske"), ["salmon0", "salmon1", "salmon2", "salmon3", "salmon4"], "b5: with enough hits for the word itself, no other words are looked for");
+    eq([has("laksefisking", "fishing"), has("topptur", "walk"), has("isklatring", "climb")], [false, false, false], "b6: a precise word is never made wider: salmon, summits, ice climbing");
+    eq([web("taubane"), web("zipline")], [["gondola"], ["wire"]], "b7: a cable car is no zipline");
+    eq(web("Norsk Folkemuseum"), ["dagfinn", "dagfinn3", "dagfinn2"], "b8: a name is searched as it is written");
+    eq(web("vintertur"), [], "b9: «vintertur» is not everything in winter");
+
+    // ── A word or a surname is no place ──
+    eq([interpretDiscoverQuery("Kari Moen").near, interpretDiscoverQuery("knapper til kofte").near, interpretDiscoverQuery("bones").near], [undefined, undefined, undefined], "k1: a surname, a word in a sentence, a word spelled like a place without its ø");
+    eq([interpretDiscoverQuery("kajakk sandvika").near?.name, interpretDiscoverQuery("zzqqx i Høvik").near?.name], ["Sandvika", "Høvik"], "k2: a town in small letters, and a name after a preposition, are places");
+    eq(store.runOpplevagentSokTextSearch("Sandvika", { near: false }).near, undefined, "k3: the place given on the page wins");
+
+    // ── What the page counts ──
+    const paid = await page("q=oslo&gratis=1");
+    eq([/>\s*1 treff/.test(paid), paid.includes("Bymuseet")], [true, true], "c1: with a tag filter, only experiences with the tag are counted");
+    eq(/Ingen treff/.test(beer), false, "c2: producers alone are an answer, not «Ingen treff»");
+    add("free", "Zz gratis tur", null, { kommune: "Arendal", price: null, band: "gratis" });
+    eq((await page("q=Arendal&gratis=1")).includes("Zz gratis tur"), true, "c3: a tag filter reads every hit of the text");
+
+    // ── A text of place names only ──
+    const names = "Sandvika Høvik Jessheim Moss Hamar Gol Voss Lom Stryn Molde Narvik Alta ".repeat(27);
+    const from = Date.now();
+    for (let i = 0; i < 5; i++) web(names);
+    eq(Date.now() - from < 1500, true, "o3: is answered as quickly as any other");
   } finally {
     if (server) await new Promise<void>((r) => { (server as any).closeAllConnections?.(); server!.close(() => r()); });
     restore();

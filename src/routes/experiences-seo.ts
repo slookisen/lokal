@@ -148,6 +148,7 @@ import {
   allPublishedExperienceCards,
   runOpplevagentSokProducerSearch,
   runOpplevagentSokTextSearch,
+  OPPLEVAGENT_SOK_TEXT_LIMIT,
   type OpplevagentSokResult,
   listGardssalgProviders,
   // dev-request 2026-08-01-gardssalg-profilkomplett-og-soekbar-foer-outreach,
@@ -228,7 +229,6 @@ import { buildExperiencesContactFormMail, experiencesContactFormEnabled, isExper
 // duplicating any of that data/logic — see the fallback's own doc comment.
 import { key as fylkeFoldKey, ALIAS_TO_CANONICAL, EQUIVALENCE_CLASSES } from "../services/norway-fylke";
 import { geocodingService } from "../services/geocoding-service";
-import { NEAR_PLACE_RADIUS_KM } from "../services/experiences-query-intent";
 import { isPlausibleNorwayCoord } from "../services/geo-distance";
 // dev-request 2026-07-25-reisesok…, Fase 2c — the /reise corridor page.
 import { corridorSearch, DEFAULT_MAX_DETOUR_KM } from "../services/route-corridor-service";
@@ -10227,16 +10227,19 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
     }
   }
   // The free-text search first: a place in the text that no experience
-  // mentions («kajakk Sandvika») is then the place the page searches from.
+  // mentions («kajakk Sandvika») is then the place the page searches from,
+  // unless the visitor has given one. A tag filter reads every hit.
   let sok: OpplevagentSokResult = { rows: [] };
   if (q) {
     try {
-      sok = runOpplevagentSokTextSearch(q);
+      sok = runOpplevagentSokTextSearch(q, {
+        limit: activeTags.length > 0 ? 1000 : undefined, near: originLat === undefined && !typedPlace, radiusKm: resolveRadiusKm(req.query),
+      });
     } catch {
       sok = { rows: [] };
     }
   }
-  const nearFromText = originLat === undefined && !typedPlace ? sok.near : undefined;
+  const nearFromText = sok.near;
   if (nearFromText) {
     originLat = nearFromText.lat;
     originLng = nearFromText.lng;
@@ -10247,12 +10250,12 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       ? { lat: originLat, lng: originLng }
       : null;
   const hasGeo = geoOrigin !== null;
-  const radiusKm = nearFromText ? NEAR_PLACE_RADIUS_KM : resolveRadiusKm(req.query);
+  const radiusKm = resolveRadiusKm(req.query);
   const sortDistance = hasGeo && String(req.query.sort ?? "") === "distance";
 
   // The tag filters read every experience: they read the first 60 only, so
   // «Gratis» was always empty. A filter no experience has is not offered.
-  let allCards: ExperienceCardRow[] = [];
+  let allCards: readonly ExperienceCardRow[] = [];
   try {
     allCards = allPublishedExperienceCards();
   } catch { /* no filters, and the search itself says what it finds */ }
@@ -10285,9 +10288,10 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   // (a producer hit) never alters `rows`'s own content/order. Only run when
   // there's an actual text query — tag-filter-only and near-me-only browsing
   // are experiences-only concepts today (gårdssalg has neither tags nor a
-  // geocoded near-me query on this page), so producerRows stays empty then.
+  // geocoded near-me query on this page), so producerRows stays empty then,
+  // and with a tag filter beside the text («gratis»): no producer has it.
   let producerRows: GardssalgSearchByQueryRow[] = [];
-  if (q) {
+  if (q && activeTags.length === 0) {
     try {
       producerRows = runOpplevagentSokProducerSearch(q, 30);
     } catch {
@@ -10340,7 +10344,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   }
 
   if (activeTags.length > 0) {
-    rows = rows.filter((r) => activeTags.every((t) => r.tags.includes(t)));
+    rows = rows.filter((r) => activeTags.every((t) => r.tags.includes(t))).slice(0, OPPLEVAGENT_SOK_TEXT_LIMIT);
   }
 
   // Distance-sort toggle (dev-request item 3): opt-in re-sort, only possible
@@ -10425,6 +10429,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
             return renderBoostedResultsHtml(boosted, rest, boostContext as SearchBoostContext, req.lang, distanceMap);
           })()
         : `<div class="grid" role="list">${rows.map((r) => renderCard(r, req.lang, distanceMap.get(r.slug))).join("")}</div>`
+      : producerRows.length > 0
+      ? "" // The producers are the answer.
       : `<div class="empty"><h2>${escapeHtml(emptyTitle)}</h2><p>${escapeHtml(emptyBody)}</p><a class="cta" href="/opplevelser">Se alle opplevelser</a></div>`;
 
   // dev-request 2026-08-01-gardssalg-profilkomplett-og-soekbar-foer-outreach,
@@ -10446,8 +10452,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       ? `<section class="sok-producers" aria-label="Produsenter">
   <h2 class="sok-section-title">Produsenter</h2>
   <div class="grid" role="list">${producerRows.map(renderSokProducerCard).join("")}</div>
-</section>
-<h2 class="sok-section-title">Opplevelser</h2>`
+</section>${rows.length > 0 ? `
+<h2 class="sok-section-title">Opplevelser</h2>` : ""}`
       : "";
 
   const breadcrumbLd = {

@@ -64,6 +64,7 @@ import { serveModernMcpRequest } from "../services/mcp-modern-era";
 
 import {
   discoverExperiencesRelaxed,
+  buildNearestNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   formatFilterLabels,
@@ -206,7 +207,7 @@ import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
 // (S1, moved from this file) and the free-text `query` interpreter (S2).
 import {
   GARDSSALG_CATEGORY,
-  interpretDiscoverQuery,
+  interpretDiscoverQueryNearTown,
   isStockfishPurchase,
   listCategorySlugs,
   NEAR_PLACE_RADIUS_KM,
@@ -1799,7 +1800,7 @@ export function registerExperienceTools(
         let queryHasContent = false;
         let near: DiscoverQueryInterpretation["near"];
         if (queryText) {
-          const read = interpretDiscoverQuery(queryText, { fylke, kommune, lat, lng, category: filter.category, season, weather, indoor_outdoor });
+          const read = interpretDiscoverQueryNearTown(queryText, { fylke, kommune, lat, lng, category: filter.category, season, weather, indoor_outdoor });
           queryHasContent = read.hasContent;
           const fill = <K extends keyof DiscoverFilter>(key: K, value: DiscoverFilter[K] | undefined) => {
             if (value === undefined || filter[key] !== undefined) return;
@@ -1874,7 +1875,7 @@ export function registerExperienceTools(
         const placeKeys = (["kommune", "kommuner", "fylke", "fylker"] as const).filter((k) => filter[k] !== undefined);
         const relaxed = zeroHitReason
           ? null
-          : discoverExperiencesRelaxed(filter, limit ?? 20, { protectKeys: placeKeys, widenKommuneToFylke: true });
+          : discoverExperiencesRelaxed(filter, limit ?? 20, { protectKeys: placeKeys, widenKommuneToFylke: true, nearestOfKind: !!near });
         const results = relaxed?.results ?? [];
         const relaxedKeys = relaxed?.relaxedKeys ?? [];
         if (relaxed && results.length === 0 && (placeKeys.length > 0 || near)) {
@@ -1931,7 +1932,9 @@ export function registerExperienceTools(
           }, []);
         }
 
-        const relaxationNote = buildRelaxationNote(relaxedKeys);
+        const relaxationNote = near && relaxedKeys.includes("radius_km")
+          ? buildNearestNote(near.name, NEAR_PLACE_RADIUS_KM, results[0].distance_km)
+          : buildRelaxationNote(relaxedKeys);
 
         let summary =
           results.length === 0

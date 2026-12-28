@@ -6,9 +6,11 @@
  * The catalogue names one activity in many ways, in Norwegian or English:
  * «Husky Safari», «Hundekjøring», «Dog sledding». Measured 2026-12-28 on the
  * published experiences: «hundesledetur», «snøscooter», «trehytte» and
- * «akvarium» found none or one, although each has several. A word here only
- * adds hits: rows with the word itself still match, and titles with it still
- * come first.
+ * «akvarium» found none or one, although each has several. The texts of a
+ * group are the same activity, not a wider one: salmon fishing is not every
+ * fishing trip, and a cable car is no zipline. For AI assistants a title with
+ * the visitor's own word comes first; the website only looks for these when
+ * the visitor's own words give few hits (runOpplevagentSokTextSearch).
  *
  * Pure: no DB, no network.
  */
@@ -23,7 +25,8 @@ const GROUPS: ReadonlyArray<readonly [words: string, texts: readonly string[]]> 
   ["nordlys nordlyset nordlysjakt nordlystur nordlyssafari aurora northern", ["aurora", "northern lights", "nordlys"]],
   ["lights", ["aurora", "nordlys"]],
   ["watching spotting", ["safari", "whale", "bird", "puffin"]],
-  ["klatring klatre klatretur fjellklatring isklatring climbing climb", ["climb", "klatr"]],
+  ["klatring klatre klatretur fjellklatring climbing climb", ["climb", "klatr"]],
+  ["isklatring", ["isklatring", "ice climb"]],
   ["klatrepark klatreparken", ["climbing park", "klatrepark"]],
   ["kajakk kajak kajakktur padling padletur havpadling kayak kayaking paddling", ["kayak", "kajakk", " padl", "padling"]],
   ["kano kanotur kanopadling canoe canoeing", [" canoe", "kanotur", "kanopadling", " kano "]],
@@ -34,21 +37,27 @@ const GROUPS: ReadonlyArray<readonly [words: string, texts: readonly string[]]> 
   ["lundefugl lunde puffin puffins", ["puffin", "lundefugl", "lundesafari"]],
   ["ridetur rideturer ridning hesteridning hestetur hest hester horse horses horseback riding", ["horse", " hest ", " hester", " ridetur", " rideskole", "hesterygg"]],
   ["brevandring bretur isbre isbreen isbrevandring blåis blåistur glacier glaciers", ["glacier", "brevandring", "breen", "blåis"]],
-  ["skitur skiing skikjøring slalåm slalom alpint skisenter skianlegg skiheis", ["skiing", " ski ", "alpin", "skisenter", " skitur", " skianlegg"]],
+  ["skitur skiing skikjøring", ["skiing", " ski tour", " skitur", "skisenter", "langrenn", "cross-country", "alpinanlegg", "alpinsenter"]],
+  ["slalåm slalom alpint skisenter skianlegg skiheis", ["alpin", "skisenter", " skianlegg", "downhill ski", "ski resort"]],
   ["langrenn", ["langrenn", "cross-country", "cross country"]],
   ["snøscooter snøscootertur snøscootersafari snøskuter snøskutertur scooter scootersafari snowmobile snowmobiles snowmobiling", ["snowmobil", "snøscooter", "snøskuter"]],
   ["truger truge trugetur snowshoe snowshoes snowshoeing", ["snowshoe", " truge"]],
-  ["zipline zip ziplining taubane", [" zip"]],
+  ["zipline zip ziplining", [" zip"]],
+  ["taubane kabelbane gondol gondolbane", ["taubane", "cable car", "cableway", " gondol", "kabelbane"]],
   ["fallskjerm fallskjermhopp fallskjermhopping skydive skydiving tandemhopp", ["skydiv", "fallskjerm"]],
   ["vindtunnel", ["vindtunnel", "wind tunnel", "skydiv"]],
-  ["fisketur fisketurer fisking fiske havfiske laksefiske fishing", ["fishing", " fiske ", "fisketur", "havfiske", "fiskeguid", "fiskeopplevelse"]],
+  ["fisketur fisketurer fisking fiske fishing", ["fishing trip", "fishing tour", "sea fishing", "ice fishing", "go fishing", "fisketur", "havfiske", "isfiske", "laksefiske", "fiskeguid", "fiskeopplevelse"]],
+  ["havfiske", ["havfiske", "sea fishing", "fishing trip", "fishing tour", "go fishing", "fisketur", "fiskeopplevelse"]],
+  ["laksefiske laksefisking", ["laksefiske", "salmon fishing"]],
+  ["isfiske isfisking", ["isfiske", "ice fishing"]],
   ["dykking dykketur dykkekurs snorkling diving scuba snorkeling snorkelling", [" diving", " dykk", "snorkel", "snorkl"]],
   ["rib ribtur ribbåt ribsafari havrafting", [" rib"]],
-  ["båttur båtturer båtturen boat boats", ["cruise", "boat", "båttur", " rib"]],
-  ["fjordcruise fjordtur", ["fjord cruise", "fjordcruise", "fjordtur", "cruise"]],
+  ["båttur båtturer båtturen boat boats", ["cruise", "boat t", "by boat", "båttur", " rib"]],
+  ["fjordcruise fjordtur", ["fjord cruise", "fjordcruise", "fjordtur", "fjord tour", "fjord safari", "fjordsafari"]],
   ["seiltur seiling seile seilbåt sailing sail", ["sailing", " seiltur", " seilbåt", " seile "]],
   ["sykkeltur sykkelturer sykling sykkel elsykkel bike biking bicycle cycling", [" sykkel", " sykl", "sykling", " bike", "fatbike", " cycling"]],
-  ["fottur fotturer vandring vandretur topptur fjelltur hike hikes hiking", [" hike", "hiking", "fottur", " vandr", "topptur", "fjelltur"]],
+  ["fottur fotturer vandring vandretur fjelltur hike hikes hiking", [" hike", "hiking", "fottur", " vandr", "topptur", "fjelltur"]],
+  ["topptur toppturer", ["topptur", "summit"]],
   ["trehytte trehytter tretopphytte treehouse treetop treetops", ["tree-top", "treetop", "tretopp", " trehytte", "treehouse"]],
   ["ishotell snøhotell igloo igloos iglo", ["igloo", " iglo", "snow hotel", "snowhotel", "snøhotell", "ishotell"]],
   ["grotte grotter grottetur cave caves", [" cave", " grotte"]],
@@ -80,18 +89,20 @@ export function drinkWordIn(word: string): string {
   return DRINK_WORDS.get(word.toLocaleLowerCase("nb-NO")) ?? word;
 }
 
-/** Words that say who comes along or why, not what to do, besides the shared QUERY_STOPWORDS («familie», «aktiviteter»). */
+/** Words that say who comes along, why, or nothing about what to do, besides the shared QUERY_STOPWORDS («familie», «aktiviteter»). */
 export const COMPANY_WORDS: ReadonlySet<string> = new Set([
   "familieaktivitet", "familieaktiviteter", "familietur", "familieopplevelse", "familieopplevelser", "familievennlig", "familievennlige",
   "utdrikningslag", "utdrikkingslag", "teambuilding", "vennetur", "venninnetur", "jentetur", "guttetur", "kjærestetur",
+  "nærmeste", "nærmaste", "kva", "kvar", "gjere", "finst",
   "barneaktivitet", "barneaktiviteter", "barnevennlig", "barnevennlige",
 ]);
 
 /** «kajakktur», «alpakkatur», «krabbesafari»: the activity is the first part. */
 const TAILS = ["turer", "turen", "tur", "safarier", "safari"] as const;
 const MIN_HEAD_LENGTH = 5;
-/** Ends in «tur» without being one, with a first part long enough to be read as an activity. */
-const NO_TOURS: ReadonlySet<string> = new Set(["skulptur", "arkitektur", "litteratur", "temperatur", "struktur", "infrastruktur", "karikatur"]);
+/** Ends in «tur» without being one, or a tour whose first part says when, not what («vintertur» is not all of winter). */
+const NO_TOURS: ReadonlySet<string> = new Set(["skulptur", "arkitektur", "litteratur", "temperatur", "struktur", "infrastruktur", "karikatur",
+  "vintertur", "vinterturer", "sommertur", "sommerturer", "høsttur", "dagstur", "dagsturer", "helgetur", "helgeturer", "ukestur", "kveldstur"]);
 
 /** Whether `word` is an activity this list knows («snowmobile» in «snowmobile safari»). */
 export function isKnownActivityWord(word: string): boolean {
