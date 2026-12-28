@@ -59005,6 +59005,24 @@ runSerial(async () => {
   }
 });
 
+// A place name that is also a word, before an activity («Hol rafting»), and a
+// category the text says no to («Oslo uten museum») (same dev-request, D7).
+// Own in-memory database and module copies (restored in finally), so serial.
+runSerial(async () => {
+  console.log("\n── opplevagent-sok-stedsnavn-forst: a place name first, and «uten museum» ──");
+  try {
+    const { runOpplevagentSokStedsnavnForstTests } = require("../src/services/opplevagent-sok-stedsnavn-forst.test") as typeof import("../src/services/opplevagent-sok-stedsnavn-forst.test");
+    const r = await runOpplevagentSokStedsnavnForstTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevagent-sok-stedsnavn-forst: " + f);
+    console.log(`  opplevagent-sok-stedsnavn-forst: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevagent-sok-stedsnavn-forst: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Opplevagent's free-text search answers the question (A2A dev-request
 // 2026-12-28-opplevagent-sok-forstaar-sporsmalet). Own in-memory database and
 // module copies (restored in finally), so serial.

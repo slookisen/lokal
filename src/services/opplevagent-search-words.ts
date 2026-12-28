@@ -99,6 +99,7 @@ export function drinkWordIn(word: string): string {
 /** Words that say who comes along, why, or nothing about what to do, besides the shared QUERY_STOPWORDS («familie», «aktiviteter»). */
 export const COMPANY_WORDS: ReadonlySet<string> = new Set([
   "familieaktivitet", "familieaktiviteter", "familietur", "familieopplevelse", "familieopplevelser", "familievennlig", "familievennlige",
+  "familieferie", "familieferien", "familieferier", "familieferiene",
   "utdrikningslag", "utdrikkingslag", "teambuilding", "vennetur", "venninnetur", "jentetur", "guttetur", "kjærestetur",
   "nærmeste", "nærmaste", "kva", "kvar", "gjere", "finst",
   "barneaktivitet", "barneaktiviteter", "barnevennlig", "barnevennlige",

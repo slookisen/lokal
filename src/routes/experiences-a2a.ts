@@ -46,6 +46,7 @@ import {
   buildNearestNote,
   buildTermsMatchedNote,
   buildKommuneEmptyNote,
+  buildLeftOutNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   formatFilterLabels,
@@ -67,6 +68,7 @@ import {
   interpretDiscoverQuery,
   interpretDiscoverQueryNearTown,
   isStockfishPurchase,
+  leftOutCategories,
   matchesAsWordPrefix,
   parseExperiencesIntent,
   readAsNearTown,
@@ -75,6 +77,7 @@ import {
 } from "../services/experiences-query-intent";
 import { isKnownActivityWord, searchWordVariants } from "../services/opplevagent-search-words";
 import { cityToFylke } from "../services/norway-fylke";
+import { isKommuneName } from "../services/norway-place-points";
 import { foreignPlaceIn } from "../services/outside-norway";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { getExperiencesAgentCard } from "../services/experiences-agent-card";
@@ -242,9 +245,9 @@ function messageSearchTerms(text: string, read = interpretDiscoverQuery(text)): 
  * when only something without the words, the activity, the season, the weather
  * or indoors/outdoors asked for is near.
  */
-function messageNearPlace(text: string, { near, terms, category, season, weather, indoor_outdoor }: ReturnType<typeof interpretDiscoverQuery>) {
+function messageNearPlace(text: string, { near, terms, category, not_categories, season, weather, indoor_outdoor }: ReturnType<typeof interpretDiscoverQuery>) {
   if (!near || foreignPlaceIn(text) || isStockfishPurchase(text) || category === GARDSSALG_CATEGORY) return null;
-  const asked = { category, season, weather, indoor_outdoor, text_terms: terms };
+  const asked = { category, not_categories, season, weather, indoor_outdoor, text_terms: terms };
   const filter = { lat: near.lat, lng: near.lng, radius_km: NEAR_PLACE_RADIUS_KM, ...asked };
   const { results, relaxedKeys, textTermsMatched } = discoverExperiencesRelaxed(filter, 20, { nearestOfKind: true });
   const hasActivity = terms?.some(isKnownActivityWord);
@@ -322,8 +325,17 @@ const NEGATION = /(?<!\p{L})(?:ikke|unntatt|bortsett fra|annet enn|except|other 
  * have; `nearTown` is the reading for messageNearPlace().
  */
 function readMessage(text: string) {
-  const older = parseExperiencesIntent(text);
+  // «uten friluft» is no wish for the outdoors.
+  const { rest: said } = leftOutCategories(text);
+  const older = parseExperiencesIntent(said);
   const { hasContent: _hasContent, terms = [], ...asked } = interpretDiscoverQueryNearTown(text);
+  // «hol rafting», «sola museum»: a kommune without experiences, read as its fylke with the name first, is still the kommune.
+  const first = terms[0];
+  if (asked.fylke && older.kommune && (terms.length > 1 || asked.category) && first === older.kommune.toLowerCase() && EVERYDAY_PLACE_WORDS.has(first) && text.trim().toLowerCase().startsWith(first) && isKommuneName(first) && cityToFylke(first) === asked.fylke) {
+    delete asked.fylke;
+    asked.kommune = older.kommune;
+    terms.shift();
+  }
   const words = terms.filter((t) => !GENERAL_PLACE_WORDS.has(t));
   const read = new Set<string>();
   // An activity («snøscooter», «fallskjerm») is no weather or season.
@@ -338,10 +350,10 @@ function readMessage(text: string) {
     if ((by.length > 0 || alsoWithout) && take(by)) (asked as DiscoverFilter)[key] = older[key];
   };
   constraint("season", false); // «vår» is also «our»
-  constraint("weather", /fint vær/i.test(text));
-  constraint("indoor_outdoor", /friluft/i.test(text)); // also read as a category
+  constraint("weather", /fint vær/i.test(said));
+  constraint("indoor_outdoor", /friluft/i.test(said)); // also read as a category
   // «friluftsliv» is being outdoors, more than the one category with that word in its name.
-  if (asked.category === "natur_friluft" && asked.indoor_outdoor === "outdoor" && /friluft/i.test(text)) delete asked.category;
+  if (asked.category === "natur_friluft" && asked.indoor_outdoor === "outdoor" && /friluft/i.test(said)) delete asked.category;
   const olderPlace = older.kommune ?? older.kommuner?.join() ?? older.fylke;
   if (olderPlace && !asked.near && !PLACE_KEYS.some((k) => asked[k] !== undefined)) {
     const by = words.filter((t) => { const o = parseExperiencesIntent(t); return (o.kommune ?? o.kommuner?.join() ?? o.fylke) === olderPlace; });
@@ -384,17 +396,19 @@ function noneMentions(words: string[], shown: Found[]): string {
  * Only words, and all of them found, is the keyword answer below: an empty filter.
  */
 function messageAsSearch(text: string, { asked, words, read }: ReturnType<typeof readMessage>): { filter: DiscoverFilter; relaxed?: RelaxedDiscoverResult; note?: string } | null {
-  if (foreignPlaceIn(text) || isStockfishPurchase(text) || NEGATION.test(text) || asked.near || asked.category === GARDSSALG_CATEGORY) return null;
+  if (foreignPlaceIn(text) || isStockfishPurchase(text) || NEGATION.test(leftOutCategories(text).rest) || asked.near || asked.category === GARDSSALG_CATEGORY) return null;
   const { near: _near, ...where } = asked;
   const placeKeys = PLACE_KEYS.filter((k) => where[k] !== undefined);
-  const usable = (r: RelaxedDiscoverResult) => r.results.length > 0 && Object.values(r.appliedFilter).some((v) => v !== undefined);
+  // What is left out («uten museum») is no search on its own.
+  const { not_categories } = where;
+  const usable = (r: RelaxedDiscoverResult) => r.results.length > 0 && Object.entries(r.appliedFilter).some(([k, v]) => k !== "not_categories" && v !== undefined);
   const unknownPlace = placeKeys.length === 0 && words.some((t) => !read.has(t) && !isKnownActivityWord(t) && standsAsPlace(text, t));
-  if (Object.keys(where).length === 0) {
-    if (words.length === 0) return null;
-    if (discoverExperiences({ text_terms: words }, 1).length > 0) return { filter: {} };
+  if (Object.keys(where).every((k) => k === "not_categories")) {
+    if (words.length === 0) return not_categories ? { filter: { not_categories } } : null;
+    if (discoverExperiences({ ...where, text_terms: words }, 1).length > 0) return { filter: {} };
     if (!words.some(isKnownActivityWord) || unknownPlace) return null;
-    const relaxed = discoverExperiencesRelaxed({ text_terms: words }, 20);
-    return usable(relaxed) ? { filter: { text_terms: words }, relaxed, note: noneMentions(words, relaxed.results) } : null;
+    const relaxed = discoverExperiencesRelaxed({ ...where, text_terms: words }, 20);
+    return usable(relaxed) ? { filter: { ...where, text_terms: words }, relaxed, note: noneMentions(words, relaxed.results) } : null;
   }
   const town = readAsNearTown({ hasContent: true, ...where, terms: words });
   if (town && !town.terms && !town.category) return null;
@@ -404,7 +418,7 @@ function messageAsSearch(text: string, { asked, words, read }: ReturnType<typeof
     if (unknownPlace) return null;
     const names = words.filter((t) => !isKnownActivityWord(t));
     const inIt = (filter: DiscoverFilter) => discoverExperiences({ ...filter, text_terms: words }, 100).some((r) => names.every((t) => says(r, t)));
-    if (!inIt(where) && inIt({})) return null;
+    if (!inIt(where) && inIt({ not_categories })) return null;
   }
 
   const must = words.filter((t) => !read.has(t) && (isKnownActivityWord(t) || (where.fylke !== undefined && cityToFylke(t) === where.fylke)));
@@ -553,7 +567,7 @@ export function handleExperiencesMessageSend(
   let filter: DiscoverFilter = {};
 
   if (messageText) {
-    filter = parseExperiencesIntent(searchText);
+    filter = parseExperiencesIntent(leftOutCategories(searchText).rest);
   } else if (message && typeof message === "object") {
     // message.data, or the first standard DataPart (I-X, utils/a2a-message.ts).
     const data = a2aMessageData(message);
@@ -663,7 +677,7 @@ export function handleExperiencesMessageSend(
   // BEFORE the generic "Default: discover" fallback, or a query like
   // "hvor kan jeg booke en sidersmaking i Hardanger?" would silently fall
   // through to (and never match) the generic path.
-  const gardssalgIntent = detectGardssalgIntent(lowerText);
+  const gardssalgIntent = detectGardssalgIntent(leftOutCategories(lowerText).rest);
   if (gardssalgIntent.isGardssalg) {
     try {
       // kommune/fylke reuse the exact detectKommune()/FYLKER resolution
@@ -768,13 +782,20 @@ export function handleExperiencesMessageSend(
   }
 
   // Default: discover
+  let leftOut: string[] | undefined; // «uten museum»
+  let nearPoint: { name: string; lat: number; lng: number } | undefined;
+  const leftOutNote = () => {
+    if (!leftOut) return "";
+    const at = nearPoint ? { lat: nearPoint.lat, lng: nearPoint.lng, radius_km: NEAR_PLACE_RADIUS_KM } : filter;
+    return ` ${buildLeftOutNote({ ...at, not_categories: leftOut }, nearPoint?.name)}`;
+  };
   const nearbyAnswer = (nearby: NonNullable<ReturnType<typeof messageNearPlace>>) => {
     try { logExperiencesInteraction({ skill: "opplevelser_discover", queryText: messageText || undefined, ctx }); } catch { /* fail-open: never affects the response */ }
     return rpcOk(id, {
       taskId: `experiences-discover-${Date.now()}`,
       status: { state: "completed", timestamp: new Date().toISOString() },
       artifacts: [
-        { artifactId: "discover-summary", name: "experience-discover-summary", parts: [{ kind: "text", text: nearby.summary }] },
+        { artifactId: "discover-summary", name: "experience-discover-summary", parts: [{ kind: "text", text: nearby.summary + leftOutNote() }] },
         { artifactId: "discover-results", name: "experience-discover-results", parts: [{ kind: "data", data: { count: nearby.results.length, experiences: nearby.results } }] },
       ],
       metadata: { skill: "opplevelser_discover", filter: nearby.filter, parsedFrom: messageText },
@@ -782,6 +803,8 @@ export function handleExperiencesMessageSend(
   };
   try {
     const said = searchText ? readMessage(searchText) : null;
+    leftOut = said?.asked.not_categories;
+    nearPoint = said?.asked.near;
     const near = said?.asked.near ? messageNearPlace(searchText, said.nearTown) : null;
     if (near) return nearbyAnswer(near);
     const searched = said ? messageAsSearch(searchText, said) : null;
@@ -808,7 +831,7 @@ export function handleExperiencesMessageSend(
       const nearby = town && messageNearPlace(searchText, town);
       if (nearby) return nearbyAnswer(nearby);
       const textTerms = messageSearchTerms(searchText);
-      const keywordHits = textTerms ? discoverExperiences({ text_terms: textTerms }, 20) : [];
+      const keywordHits = textTerms ? discoverExperiences({ text_terms: textTerms, not_categories: leftOut }, 20) : [];
       if (textTerms && keywordHits.length > 0) {
         const termList = textTerms.join(", ");
         const keywordSummary =
@@ -826,7 +849,7 @@ export function handleExperiencesMessageSend(
             {
               artifactId: "discover-summary",
               name: "experience-discover-summary",
-              parts: [{ kind: "text", text: keywordSummary }],
+              parts: [{ kind: "text", text: keywordSummary + leftOutNote() }],
             },
             {
               artifactId: "discover-results",
@@ -840,7 +863,7 @@ export function handleExperiencesMessageSend(
           ],
           metadata: {
             skill: "opplevelser_discover",
-            filter: { text_terms: textTerms },
+            filter: { text_terms: textTerms, ...(leftOut ? { not_categories: leftOut } : {}) },
             parsedFrom: messageText,
           },
         });
@@ -866,7 +889,7 @@ export function handleExperiencesMessageSend(
           {
             artifactId: "discover-summary",
             name: "experience-discover-summary",
-            parts: [{ kind: "text", text: summaryText }],
+            parts: [{ kind: "text", text: summaryText + leftOutNote() }],
           },
           {
             artifactId: "discover-results",
@@ -883,6 +906,7 @@ export function handleExperiencesMessageSend(
       });
     }
 
+    if (leftOut) filter = { ...filter, not_categories: leftOut };
     // «Hammerfest»: a kommune without experiences gives the rest of its fylke.
     const relaxed = searched?.relaxed ?? discoverExperiencesFylkeFirst(filter, 20);
     // «Rjukan», «museum Jessheim»: a town read as its fylke, with nothing that has its name. What is near it, as REST answers.
@@ -902,7 +926,7 @@ export function handleExperiencesMessageSend(
     // (relaxedKeys is filter-derived, so this only compares against keys
     // that were actually in the original filter — lat/lng/radius_km/sort are
     // never in RELAX_ORDER and so can never spuriously satisfy this).
-    const originalFilterKeyCount = Object.keys(filter).length;
+    const originalFilterKeyCount = Object.keys(filter).length - (leftOut ? 1 : 0); // what is left out is never relaxed
     const relaxationExhausted =
       originalFilterKeyCount > 0 && relaxedKeys.length === originalFilterKeyCount && !relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP) && textTermsMatched === undefined;
 
@@ -923,7 +947,7 @@ export function handleExperiencesMessageSend(
           {
             artifactId: "discover-summary",
             name: "experience-discover-summary",
-            parts: [{ kind: "text", text: exhaustedSummary }],
+            parts: [{ kind: "text", text: exhaustedSummary + leftOutNote() }],
           },
           {
             artifactId: "discover-results",
@@ -952,6 +976,7 @@ export function handleExperiencesMessageSend(
     if (textTermsMatched !== undefined) summaryText += ` ${buildTermsMatchedNote(filter.text_terms?.length ?? 0, textTermsMatched)}`;
     if (searchText && filter.kommune && relaxed.appliedFilter.fylke && relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP)) summaryText += ` ${buildKommuneEmptyNote(filter.kommune, relaxed.appliedFilter.fylke)}`;
     if (searched?.note) summaryText += ` ${searched.note}`;
+    summaryText += leftOutNote();
 
     // distance_km/geo_precision are only meaningful (and only ever present)
     // when an origin was given — omitting lat/lng must produce byte-identical

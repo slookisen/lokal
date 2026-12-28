@@ -302,6 +302,10 @@ const DiscoverFilterBaseSchema = z.object({
   // `fylke` does. Additive: no transport takes it as an argument.
   fylker: z.array(z.string()).optional(),
   category: z.string().optional(),
+  // The categories a free text says no to («uten museum»), read by
+  // interpretDiscoverQuery(). Never relaxed (not in RELAX_ORDER), and no
+  // transport takes it as an argument. Omitted → byte-identical query.
+  not_categories: z.array(z.string()).optional(),
   indoor_outdoor: IndoorOutdoorSchema.optional(),
   weather: z.enum(["rain", "snow", "clear", "any"]).optional(),
   season: z.string().optional(),               // 'summer' | 'winter' | ...
@@ -1998,6 +2002,8 @@ export function runOpplevagentSokTextSearch(q: string, opts: { limit?: number; n
   if (foreignPlaceIn(q) || intent.isStockfishPurchase(q)) return { rows: written };
   if (written.length >= OPPLEVAGENT_SOK_NAME_HITS && isInPublishedName(q)) return { rows: written };
   const { hasContent, near, terms, category, ...rest } = intent.interpretDiscoverQuery(q, {}, { near: opts.near });
+  // «uten museum»: nor the museums that have those words in their text.
+  if (rest.not_categories) written.splice(0, written.length, ...written.filter((r) => !rest.not_categories!.includes(r.category ?? "")));
   const nearRows = (place: { name: string; lat: number; lng: number }, filter: DiscoverFilter): OpplevagentSokResult => {
     const nearest = discoverExperiences({ ...filter, lat: place.lat, lng: place.lng, radius_km: opts.radiusKm ?? intent.NEAR_PLACE_RADIUS_KM }, limit);
     if (nearest.length === 0) return { rows: written };
@@ -2257,6 +2263,10 @@ function buildDiscoverWhere(f: DiscoverFilter, textTerms: TextTermsMode = "all",
     Object.assign(params, fylkerParams);
   }
   if (f.category) { where.push("e.category = @category"); params.category = f.category; }
+  if (f.not_categories && f.not_categories.length > 0) {
+    where.push("(e.category IS NULL OR e.category NOT IN (SELECT value FROM json_each(@notCategories)))");
+    params.notCategories = JSON.stringify(f.not_categories);
+  }
   if (f.indoor_outdoor) { where.push("e.indoor_outdoor IN (@io, 'both')"); params.io = f.indoor_outdoor; }
   // Rain/snow → prefer indoor + weather-independent.
   if (f.weather === "rain" || f.weather === "snow") {
@@ -2650,6 +2660,7 @@ const FILTER_LABELS: Record<keyof DiscoverFilter, string> = {
   kommuner: "kommuner",
   fylker: "fylker",
   category: "kategori",
+  not_categories: "utelatt kategori",
   indoor_outdoor: "innendørs/utendørs",
   weather: "vær",
   season: "sesong",
@@ -2753,6 +2764,23 @@ export function buildUnusedWordsNote(words: readonly string[], appliedFilter: Di
     some.length > 0 ? `Søket er ikke begrenset til ${some.join(", ")}. / The search is not limited to ${some.join(", ")}.` : "",
   ].filter(Boolean);
   return notes.length > 0 ? notes.join(" ") : null;
+}
+
+/**
+ * Says which categories were left out («uten museum»), and that the place has
+ * nothing else when all it has is in them. `near` names the place when it is
+ * the filter's position. Null when nothing was left out.
+ */
+export function buildLeftOutNote(filter: DiscoverFilter, near?: string): string | null {
+  const { not_categories, kommune, kommuner, fylke, fylker, lat, lng, radius_km } = filter;
+  if (!not_categories || not_categories.length === 0) return null;
+  const names = not_categories.join(", "), one = not_categories.length === 1;
+  const at: DiscoverFilter = near ? { lat, lng, radius_km } : { kommune, kommuner, fylke, fylker };
+  const place = kommune ?? kommuner?.join(", ") ?? fylke ?? fylker?.join(", ");
+  const [no, en] = near ? [`innen ${radius_km} km fra ${near}`, `within ${radius_km} km of ${near}`] : [`i ${place}`, `in ${place}`];
+  const nothingElse = Boolean(near ?? place) && discoverExperiences({ ...at, not_categories }, 1).length === 0 && discoverExperiences(at, 1).length > 0;
+  return `${one ? "Kategorien" : "Kategoriene"} ${names} er utelatt.${nothingElse ? ` Det finnes ikke noe annet ${no}.` : ""} / ` +
+    `${one ? "The category" : "The categories"} ${names} ${one ? "is" : "are"} left out.${nothingElse ? ` There is nothing else ${en}.` : ""}`;
 }
 
 /** What textTermsMatched means for a reader. */
