@@ -224,6 +224,12 @@ export async function runSeoParaplyCanonicalSitemapTests(opts: { log?: boolean }
       event("pc-tr1", past);
       assertEq(title(render("bondens-marked-provelag").html), "Bondens marked Prøvelag: Oslo — Rett fra Bonden", "title: on the page, from the cities of its market places");
       assertEq(title(render("bondens-marked-provelag", "en").html), "Bondens marked Prøvelag — Rett fra Bonden", "title: the English page keeps the name alone");
+      // A day the scraper found no market place for is stored on the network.
+      testDb.prepare("UPDATE agents SET city = 'Trondheim', lat = 63.43, lng = 10.39 WHERE id = 'pc-tro'").run();
+      event("pc-tro", past);
+      registry.invalidateCache();
+      assertEq(title(render("bondens-marked-provelag").html), "Bondens marked Prøvelag: Trondheim og Oslo — Rett fra Bonden", "title: a network's own market day counts for its own town, first");
+      assertEq(title(render("bondens-marked-norge").html), "Bondens marked Norge — Rett fra Bonden", "title: the national page does not name the towns of its networks");
       testDb.prepare("UPDATE agents SET is_active = 0 WHERE id IN ('pc-tro','pc-tr1')").run(); registry.invalidateCache();
     }
     // Missing event table: members still count, events silently dropped (like the page).

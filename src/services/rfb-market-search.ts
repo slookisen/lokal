@@ -109,7 +109,7 @@ export function lastMarketDay(id: string): string | null {
   if (nextMarketDay(id, false)) return null;
   try {
     const row = getDb().prepare(`SELECT MAX(e.start_at) AS at FROM bm_market_events e INNER JOIN agents a ON a.id = e.venue_agent_id
-      WHERE (a.id = ? OR a.parent_umbrella_id = ?) AND ${REVIEWED} AND substr(e.start_at, 1, 16) < ?`).get(id, id, nowInNorway()) as { at: string | null } | undefined;
+      WHERE (a.id = ? OR a.parent_umbrella_id = ?) AND ${REVIEWED} AND ${activeVettedListableSql("a")} AND substr(e.start_at, 1, 16) < ?`).get(id, id, nowInNorway()) as { at: string | null } | undefined;
     return row?.at ? row.at.slice(0, 10) : null;
   } catch {
     return null; // no event table yet

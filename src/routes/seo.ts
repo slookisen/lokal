@@ -7860,7 +7860,10 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       // Norwegian page of a market network: the towns of the market places in
       // use. Other languages keep the name alone.
       const inUse = umbType === "market_network" && lang === "no" ? marketPlacesInUse(umbDb, agent.id) : null;
-      const umbTitle = inUse ? networkNameWithTowns(agent.name, cityName, umbrellaChildren.filter((m) => inUse.has(m.producer_id)).map((m) => m.city || "")) : agent.name;
+      const umbTitle = inUse ? networkNameWithTowns(agent.name, cityName, [
+        ...(inUse.has(agent.id) ? [cityName] : []),
+        ...umbrellaChildren.filter((m) => shownUmbrellaType(m.umbrella_type) === "venue" && inUse.has(m.producer_id)).map((m) => m.city || ""),
+      ]) : agent.name;
       return res.send(shell(
         `${umbTitle} — ${getConfig().display_name}`,
         aboutAsMetaDescription(aboutText || "") || `${umbTypeBadge} på rettfrabonden.com${umbrellaChildren.length ? ` med ${umbrellaChildren.length} medlemsprodusenter` : ""}`,

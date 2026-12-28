@@ -89,11 +89,11 @@ function selectWithContent(db: Db, where: string, params: Record<string, unknown
   }
 }
 
-/** The market places under this network that are in use: a market day in the last season or ahead. */
+/** Those of this network and its market places that are in use: a market day in the last season or ahead. The network itself is one when a day is stored on it (no market place was found for it). */
 export function marketPlacesInUse(db: Db, networkId: string, nowIso: string = new Date().toISOString()): Set<string> {
   try {
     const rows = db.prepare(`SELECT DISTINCT e.venue_agent_id AS id FROM bm_market_events e INNER JOIN agents v ON v.id = e.venue_agent_id
-      WHERE v.parent_umbrella_id = @networkId AND e.start_at >= @since AND (v.umbrella_type != 'bm_venue' OR v.agent_review_status = 'confirmed')`)
+      WHERE (v.id = @networkId OR v.parent_umbrella_id = @networkId) AND e.start_at >= @since AND (v.umbrella_type != 'bm_venue' OR v.agent_review_status = 'confirmed')`)
       .all({ networkId, since: seasonStart(nowIso) }) as Array<{ id: string }>;
     return new Set(rows.map((r) => r.id));
   } catch {
