@@ -20,7 +20,7 @@ const ROWS: Row[] = [
   ["voss", "Gondol på Voss", "Utsikt over hele området", "natur_friluft", "Vestland", "Voss", 60.63, 6.42],
   ["romsdal", "Gondol til Nesaksla", null, "sightseeing_transport", "Møre og Romsdal", "Rauma", 62.57, 7.69],
   ["preik", "Fjordtur fra Stavanger", "Flåte på fjorden, med fiskestangen klar", "sightseeing_transport", "Rogaland", "Stavanger", 58.97, 5.73],
-  ["verk", "Jernverksmuseum på Nes verk", null, "kultur_historie", "Agder", "Tvedestrand", 58.62, 8.93],
+  ["verk", "Jernverksmuseum på Nes verk", "Høyt oppe på åsen", "kultur_historie", "Agder", "Tvedestrand", 58.62, 8.93],
   ["oslo1", "Bymuseet", null, "kultur_historie", "Oslo", "Oslo", 59.92, 10.70],
   ["oslo2", "Kajakk i havna", null, "natur_friluft", "Oslo", "Oslo", 59.91, 10.73],
   ["fred", "Festning med omvisning", null, "kultur_historie", "Østfold", "Fredrikstad", 59.21, 10.95],
@@ -28,6 +28,7 @@ const ROWS: Row[] = [
   ["alta", "Hundekjøring i Alta", null, "vinter_sno", "Finnmark", "Alta", 69.97, 23.27],
   ["whale", "Hvalsafari i Tromsø", null, "dyreliv_safari", "Troms", "Tromsø", 69.65, 18.95],
   ["beito", "Topptur ved Beitostølen", null, "natur_friluft", "Innlandet", "Øystre Slidre", 61.25, 8.91],
+  ["vaga", "Fottur over eggen", "En lang dag i høyfjellet", "natur_friluft", "Innlandet", "Vågå", 61.87, 9.10],
   ["sigdal", "Fjellstue i Sigdal", "Ligger i Sigdal kommune", "overnatting_opplevelse", "Buskerud", "Modum", 59.96, 9.98],
   ["strand", "Bad på Bore strand", null, "natur_friluft", "Rogaland", "Klepp", 58.80, 5.55],
 ];
@@ -98,7 +99,12 @@ export async function runOpplevagentSokKorteStedsnavnTests(opts: { log?: boolean
     }
     eq([ids(await rest({ q: "kajakk i Råde" })), ids(await rest({ q: "Råde kajakk" }))], [["oslo2"], ["oslo2"]], "D5-1b: with an activity, the nearest of that activity");
     const lookedAt = await rest({ q: "opplevelser i Stange" });
-    eq([ids(lookedAt), lookedAt.query.kommune, lookedAt.relaxed_filters], [["beito"], "Stange", ["kommune→fylke"]], "D5-1c: a kommune the gazetteer knows by its fylke is no «fiskestangen»");
+    eq([ids(lookedAt).sort(), lookedAt.query.kommune, lookedAt.relaxed_filters], [["beito", "vaga"], "Stange", ["kommune→fylke"]], "D5-1c: a kommune the gazetteer knows by its fylke is no «fiskestangen»");
+
+    for (const q of ["opplevelser i Ås", "Ås"]) {
+      const [r, m, a] = [await rest({ q }), await mcp.discover({ query: q }), await agent(q)];
+      eq([r.query.radius_km, r.count > 0, ids(m).sort(), a.ids.sort()], [50, true, ids(r).sort(), ids(r).sort()], `D5-1d: «${q}», known by its fylke, is what is near it when something is, on every surface`);
+    }
 
     // ── D5-2: nothing within 50 km: the fylke, and it is said ──
     for (const [place, fylke, want] of [["Røst", "Nordland", ["bodo"]], ["Gamvik", "Finnmark", ["alta"]]] as const) {
@@ -154,6 +160,12 @@ export async function runOpplevagentSokKorteStedsnavnTests(opts: { log?: boolean
       eq(JSON.stringify(with_), JSON.stringify(without), `D6-2: REST «${q}» leaves no word over: the answer is unchanged`);
       eq(JSON.stringify(await mcp.discover({ kommune: "Oslo", query: q })), JSON.stringify(mPlain), `D6-2: MCP «${q}» too`);
     }
+    // A kommune only the catalogue has (in no text here), in small letters or without a preposition: no false «none has it».
+    for (const [params, q] of [[{ fylke: "Innlandet" }, "aktiviteter i vågå"], [{ fylke: "Innlandet" }, "Vågå"], [{ category: "natur_friluft" }, "Vågå fottur"]] as const) {
+      const [r, m] = [await rest({ ...params, q }), await mcp.discover({ ...params, query: q })];
+      eq([ids(r).includes("vaga"), /vågå/i.test(r.note ?? ""), /vågå/i.test(m.summary)], [true, false, false], `D6-4: ${JSON.stringify(params)} «${q}» says nothing of the kommune's name`);
+    }
+    eq(intent.unusedSearchWords("hvalsafari vågå", { fylke: "Innlandet" }), ["hvalsafari"], "D6-4b: the activity beside it is still named");
     const talk = "vi er fire venner som skal feire bryllupsdag og ønsker noe spesielt med god utsikt og hvalsafari";
     eq(intent.unusedSearchWords(talk, { kommune: "Oslo" }), ["hvalsafari"], "D6-3: of a conversation only the activity is named");
     eq([intent.unusedSearchWords("hvalsafari", {}), intent.unusedSearchWords("flying in from London", { kommune: "Oslo" }), intent.unusedSearchWords("Hammerfest", { fylke: "Finnmark" })], [[], [], []], "D6-3b: nothing without a parameter, and no place names");

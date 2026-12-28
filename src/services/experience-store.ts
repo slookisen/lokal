@@ -2746,9 +2746,8 @@ const MAX_UNUSED_WORDS = 5;
  * Null without such words.
  */
 export function buildUnusedWordsNote(words: readonly string[], appliedFilter: DiscoverFilter): string | null {
-  const { text_terms: _terms, ...filter } = appliedFilter;
   const none: string[] = [], some: string[] = [];
-  for (const w of words.slice(0, MAX_UNUSED_WORDS)) (discoverExperiences({ ...filter, text_terms: [w] }, 1).length === 0 ? none : some).push(`«${w}»`);
+  for (const w of words.slice(0, MAX_UNUSED_WORDS)) (discoverExperiences({ ...appliedFilter, text_terms: [w] }, 1).length === 0 ? none : some).push(`«${w}»`);
   const notes = [
     none.length > 0 ? `Ingen av treffene har ${none.join(", ")}. / None of the matches has ${none.join(", ")}.` : "",
     some.length > 0 ? `Søket er ikke begrenset til ${some.join(", ")}. / The search is not limited to ${some.join(", ")}.` : "",

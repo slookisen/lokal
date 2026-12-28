@@ -722,8 +722,9 @@ export function readAsNearTown(read: DiscoverQueryInterpretation): (DiscoverQuer
  *
  * A kommune with nothing in it or within NEAR_PLACE_RADIUS_KM («Røst»), and no
  * activity asked for, is read as `kommune`: the search then answers with the
- * rest of its fylke and says so. So is one the gazetteer knows by its fylke,
- * when the texts have its name only inside other words («Stange»).
+ * rest of its fylke and says so. One the gazetteer knows by its fylke is read
+ * the same way when the texts have its name only inside other words
+ * («Stange»): what is near it, or else the kommune.
  */
 export function interpretDiscoverQueryNearTown(...args: Parameters<typeof interpretDiscoverQuery>): DiscoverQueryInterpretation {
   const read = asKommuneWithNothing(interpretDiscoverQuery(...args));
@@ -759,7 +760,8 @@ function asKommuneWithNothing(read: DiscoverQueryInterpretation): DiscoverQueryI
     const point = !word && inside ? placePoint(only) : null, kommune = point && kommuneAtPoint(point);
     if (!kommune) return read;
     const { fylke: _fylke, terms: _terms, ...rest } = read;
-    return { ...kommune, ...rest };
+    const { name, lat, lng } = point!;
+    return discoverExperiences({ lat, lng, radius_km: NEAR_PLACE_RADIUS_KM }, 1).length > 0 ? { ...rest, near: { name, lat, lng } } : { ...kommune, ...rest };
   } catch {
     return read;
   }
@@ -773,14 +775,18 @@ const UNUSED_WORDS_MAX = 3;
  * the place or the category came as a parameter (`explicit`), for the answer
  * to say so: the activities, and the other words when they are few. Never a
  * filter, and never part of the interpretation. Not a place in the text, nor
- * the words of the given place.
+ * the words of the given place, nor a kommune's name in any spelling («vågå»):
+ * an experience can lie there without its text having the word.
  */
 export function unusedSearchWords(queryText: string, explicit: DiscoverQueryExplicitArgs): string[] {
   const placeGiven = Boolean(explicit.fylke || explicit.kommune) || (typeof explicit.lat === "number" && typeof explicit.lng === "number");
   if (!placeGiven && !explicit.category) return [];
   const read = interpretDiscoverQuery(queryText);
   const given = new Set(tokenizeQuery([explicit.fylke, explicit.kommune].filter(Boolean).join(" ")).map((t) => t.fold));
-  const words = (read.terms ?? []).filter((t) => !given.has(foldPlaceName(t)) && !(read.fylke && cityToFylke(t) === read.fylke));
+  const kommuneWords = new Set([...(safePublishedKommuneSet() ?? [])].flatMap((k) => tokenizeQuery(k).map((t) => t.fold)));
+  const isPlace = (t: string) => given.has(foldPlaceName(t)) || Boolean(read.fylke && cityToFylke(t) === read.fylke) ||
+    (!isKnownActivityWord(t) && (kommuneWords.has(foldPlaceName(t)) || isKommuneName(t)));
+  const words = (read.terms ?? []).filter((t) => !isPlace(t));
   return words.length <= UNUSED_WORDS_MAX && !foreignPlaceIn(queryText) ? words : words.filter(isKnownActivityWord);
 }
 
