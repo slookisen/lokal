@@ -485,7 +485,7 @@ export const RANKING_CODE_DOCUMENTED = {
     storeOrder: [
       "${CARD_ORDER}",
     ],
-    cardOrderUses: 4,
+    cardOrderUses: 7,
     relatedOrder: [
       "ORDER BY CASE e.confidence WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, e.title ASC",
     ],
@@ -493,12 +493,27 @@ export const RANKING_CODE_DOCUMENTED = {
       "ORDER BY navn",
     ],
     pageCalls: [
+      "sok = runOpplevagentSokTextSearch(q, {",
       "const sortDistance = hasGeo && String(req.query.sort ?? \"\") === \"distance\";",
-      "rows = runOpplevagentSokTextSearch(q);",
-      "rows = listPublishedExperiences({}, 60, 0);",
-      // runOpplevagentSokTextSearch() (services/experience-store.ts): /sok's free-text search, moved out of the handler
-      // unchanged and also called by the WebMCP tool's endpoint (A2A dev-request 2026-12-21-webmcp-forsok-…, S3).
-      "return searchPublishedExperiences(q, OPPLEVAGENT_SOK_TEXT_LIMIT);",
+      "allCards = allPublishedExperienceCards();",
+      "rows = sok.rows;",
+      // The tag filters read every experience in the lists' order (A2A dev-request 2026-12-28-opplevagent-sok-forstaar-sporsmalet).
+      "rows = allCards.filter((r) => activeTags.every((t) => r.tags.includes(t))).slice(0, 60);",
+      // runOpplevagentSokTextSearch() (services/experience-store.ts): /sok's free-text search, also called by the WebMCP
+      // tool's endpoint. The rows with the words as written and the rows that answer the question as it is read, in the
+      // lists' order; only a place alone that no experience mentions gives the nearest first, as the page says.
+      "const written = searchPublishedExperiences(q, limit);",
+      "if (foreignPlaceIn(q) || intent.isStockfishPurchase(q)) return { rows: written };",
+      "if (written.length >= OPPLEVAGENT_SOK_NAME_HITS && isInPublishedName(q)) return { rows: written };",
+      "const nearest = discoverExperiences({ ...filter, lat: place.lat, lng: place.lng, radius_km: opts.radiusKm ?? intent.NEAR_PLACE_RADIUS_KM }, limit);",
+      "if (nearest.length === 0) return { rows: written };",
+      "if (Object.values(filter).some((v) => v !== undefined)) return { rows, near: place };",
+      "return { rows: rows.sort((a, b) => (at.get(a.id ?? \"\") ?? 0) - (at.get(b.id ?? \"\") ?? 0)), near: place, nearestFirst: true };",
+      "if (!hasContent || category === intent.GARDSSALG_CATEGORY || (category && written.length > 0)) return { rows: written };",
+      "if (near) return nearRows(near, filter);",
+      "return getDb(VERTICAL)",
+      "if (town) return nearRows(town.near, { ...filter, fylke: undefined, text_terms: town.terms });",
+      "return { rows: rows.map(hydrateCardRow) };",
       "export const OPPLEVAGENT_SOK_TEXT_LIMIT = 60;",
     ],
     pageSorts: [
@@ -581,6 +596,7 @@ export const RANKING_CODE_DOCUMENTED = {
     { file: "services/rfb-samtale.ts", start: "async function hitsFor(example: ConversationExample, turn: number): Promise<ConversationHit[]> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-a2a.ts", start: "function messageNearPlace(text: string, { near, terms, category, season, weather, indoor_outdoor }: ReturnType<typeof interpretDiscoverQuery>) {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-a2a.ts", start: "export function handleExperiencesMessageSend(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/opplevelser.ts", start: "function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: number): Record<string, unknown> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/opplevelser.ts", start: "router.get(\"/discover\")", reorders: [], orderBys: [], paymentWords: [] },
@@ -634,8 +650,8 @@ export const RANKING_CODE_DOCUMENTED = {
     "marketplace-registry.ts rowToAgent()": "473c1ecd70d09fd1",
     "experience-store.ts listPublishedExperiences()": "9613b962201ff53d",
     "experience-store.ts discoverExperiences()": "aafa75c7e0bea543",
-    "experience-store.ts discoverExperiencesRelaxed()": "4b2f56901fb08ba8",
-    "experience-store.ts queryDiscoverExperiences()": "4710a3d23f064d24",
+    "experience-store.ts discoverExperiencesRelaxed()": "74ff27bccb470618",
+    "experience-store.ts queryDiscoverExperiences()": "94a2546aec7f5a2b",
     "experience-store.ts listGardssalgProviders()": "1fba596f3cb9c48c"
   },
   /** Per handler that passes a search on: a fingerprint of its lines that filter or cut a list (slik-rangerer-vi.test.ts c-18c). */
@@ -653,6 +669,8 @@ export const RANKING_CODE_DOCUMENTED = {
     "services/rfb-samtale.ts: async function hitsFor(example: ConversationExample, turn: n: d32e339735e8efa9",
     "routes/experiences-mcp.ts: server.registerTool(: c4a97d6dbe1d7b30",
     "routes/experiences-mcp.ts: server.registerTool(: e3b0c44298fc1c14",
+    // A place no experience mentions: what discoverExperiencesRelaxed() finds near it, nearest first.
+    "routes/experiences-a2a.ts: function messageNearPlace(text: string, { near, terms, categ: e3b0c44298fc1c14",
     "routes/experiences-a2a.ts: export function handleExperiencesMessageSend(: e3b0c44298fc1c14",
     "routes/opplevelser.ts: function discoverFromFreeText(filter: DiscoverFilter, queryT: 45daf832626b4967",
     "routes/opplevelser.ts: router.get(\"/discover\"): 332e321ceede82fb",
@@ -665,7 +683,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "routes/experiences-seo.ts: router.get(\"/kategori/:category/:kommune\"): 6d9b40dac76c93d8",
     "routes/experiences-seo.ts: router.get(\"/tilbyder/:providerSlugOrId\"): 6d9b40dac76c93d8",
     "routes/experiences-seo.ts: function resolvePlaceGeoSort(: e3b0c44298fc1c14",
-    "routes/experiences-seo.ts: router.get(\"/sok\"): ccf1f76027b4cb4c",
+    "routes/experiences-seo.ts: router.get(\"/sok\"): a173618254aac2af",
     "routes/experiences-seo.ts: router.get(\"/for-tilbydere/finn\"): 70f2ff150c71410b",
     "routes/opplevagent-webmcp.ts: export async function opplevagentWebMcpSearch(req: Request, : 82887440d93ba538",
   ],
@@ -731,6 +749,8 @@ export const RANKING_CODE_DOCUMENTED = {
     "services/catalog-offers.ts",
     "services/conversation-service.ts",
     "services/experience-store.ts",
+    // Asks whether any experience mentions a place name; ranks nothing.
+    "services/experiences-query-intent.ts",
     "services/gardssalg-booking-resolve.ts",
     "services/knowledge-service.ts",
     "services/marketplace-registry.ts",

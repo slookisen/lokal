@@ -104,7 +104,7 @@ export async function opplevagentWebMcpSearch(req: Request, res: Response, next:
   const lang = req.query.lang === "en" ? "en" : "no";
 
   try {
-    const rows = runOpplevagentSokTextSearch(q);
+    const { rows } = runOpplevagentSokTextSearch(q);
     const experiences: WebMcpExperience[] = rows.slice(0, limit).map((row) => {
       const place = placeOf(row);
       const out: WebMcpExperience = {

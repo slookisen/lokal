@@ -146,7 +146,11 @@ import {
   // A2A dev-request 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene, S3:
   // /sok's free-text experience search, shared with the WebMCP tool's endpoint
   // (routes/opplevagent-webmcp.ts).
+  allPublishedExperienceCards,
+  runOpplevagentSokProducerSearch,
   runOpplevagentSokTextSearch,
+  OPPLEVAGENT_SOK_TEXT_LIMIT,
+  type OpplevagentSokResult,
   listGardssalgProviders,
   // dev-request 2026-08-01-gardssalg-profilkomplett-og-soekbar-foer-outreach,
   // Steg 1: free-text producer search for /sok (distinct from
@@ -9883,8 +9887,8 @@ function sokFilterUrl(q: string, activeTags: ExperienceTag[], toggle: Experience
   const qs = params.toString();
   return qs ? `/sok?${qs}` : "/sok";
 }
-function renderFilterChips(q: string, activeTags: ExperienceTag[]): string {
-  const chips = EXPERIENCE_TAGS.map((t) => {
+function renderFilterChips(q: string, activeTags: ExperienceTag[], offered: readonly ExperienceTag[]): string {
+  const chips = offered.map((t) => {
     const active = activeTags.includes(t);
     return `<a class="chip${active ? " chip-active" : ""}" href="${sokFilterUrl(q, activeTags, t)}" aria-pressed="${active}">${active ? "✓ " : ""}${escapeHtml(FILTER_TAG_LABELS[t])}</a>`;
   }).join("");
@@ -10215,7 +10219,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   // Slice I-Y2 (FUNN strukturerte-stedsfelt-uten-lengdetak): a place name,
   // cut to MAX_NAME_CHARS at a word boundary (utils/free-text.ts) before the
   // geocoder and the page read it.
-  const typedPlace = capName(String(req.query.sted ?? "").trim());
+  let typedPlace = capName(String(req.query.sted ?? "").trim());
   let placeNotFound = false;
   if ((originLat === undefined || originLng === undefined) && typedPlace) {
     try {
@@ -10230,6 +10234,25 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       placeNotFound = true;
     }
   }
+  // The free-text search first: a place in the text that no experience
+  // mentions («kajakk Sandvika») is then the place the page searches from,
+  // unless the visitor has given one. A tag filter reads every hit.
+  let sok: OpplevagentSokResult = { rows: [] };
+  if (q) {
+    try {
+      sok = runOpplevagentSokTextSearch(q, {
+        limit: activeTags.length > 0 ? 1000 : undefined, near: originLat === undefined && !typedPlace, radiusKm: resolveRadiusKm(req.query),
+      });
+    } catch {
+      sok = { rows: [] };
+    }
+  }
+  const nearFromText = sok.near;
+  if (nearFromText) {
+    originLat = nearFromText.lat;
+    originLng = nearFromText.lng;
+    typedPlace = nearFromText.name;
+  }
   const geoOrigin =
     typeof originLat === "number" && typeof originLng === "number"
       ? { lat: originLat, lng: originLng }
@@ -10237,6 +10260,14 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   const hasGeo = geoOrigin !== null;
   const radiusKm = resolveRadiusKm(req.query);
   const sortDistance = hasGeo && String(req.query.sort ?? "") === "distance";
+
+  // The tag filters read every experience: they read the first 60 only, so
+  // «Gratis» was always empty. A filter no experience has is not offered.
+  let allCards: readonly ExperienceCardRow[] = [];
+  try {
+    allCards = allPublishedExperienceCards();
+  } catch { /* no filters, and the search itself says what it finds */ }
+  const offeredTags = EXPERIENCE_TAGS.filter((t) => activeTags.includes(t) || allCards.some((r) => r.tags.includes(t)));
 
   let rows: ExperienceCardRow[] = [];
   // slug → distance info, from the SAME discoverExperiences() the REST
@@ -10246,9 +10277,9 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
 
   try {
     if (q) {
-      rows = runOpplevagentSokTextSearch(q);
+      rows = sok.rows;
     } else if (activeTags.length > 0) {
-      rows = listPublishedExperiences({}, 60, 0);
+      rows = allCards.filter((r) => activeTags.every((t) => r.tags.includes(t))).slice(0, 60);
     }
   } catch {
     rows = [];
@@ -10265,11 +10296,12 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   // (a producer hit) never alters `rows`'s own content/order. Only run when
   // there's an actual text query — tag-filter-only and near-me-only browsing
   // are experiences-only concepts today (gårdssalg has neither tags nor a
-  // geocoded near-me query on this page), so producerRows stays empty then.
+  // geocoded near-me query on this page), so producerRows stays empty then,
+  // and with a tag filter beside the text («gratis»): no producer has it.
   let producerRows: GardssalgSearchByQueryRow[] = [];
-  if (q) {
+  if (q && activeTags.length === 0) {
     try {
-      producerRows = searchGardssalgProvidersByQuery(q, 30);
+      producerRows = runOpplevagentSokProducerSearch(q, 30);
     } catch {
       producerRows = [];
     }
@@ -10320,7 +10352,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   }
 
   if (activeTags.length > 0) {
-    rows = rows.filter((r) => activeTags.every((t) => r.tags.includes(t)));
+    rows = rows.filter((r) => activeTags.every((t) => r.tags.includes(t))).slice(0, OPPLEVAGENT_SOK_TEXT_LIMIT);
   }
 
   // Distance-sort toggle (dev-request item 3): opt-in re-sort, only possible
@@ -10346,7 +10378,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   if (hasQuery) {
     analyticsService.logWebSearch(req, Date.now() - searchStarted, {
       query: q || filterQueryText({ tags: activeTags.length > 0 ? activeTags : undefined, sted: typedPlace || undefined }) || "[nær meg]",
-      resultCount: rows.length,
+      resultCount: rows.length + producerRows.length,
     });
   }
 
@@ -10380,7 +10412,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   for (const [k, v] of Object.entries(req.query)) {
     if (typeof v === "string") sokQueryForToggle[k] = v;
   }
-  const sortToggle = hasGeo
+  // Nearest first already when the text is a place alone.
+  const sortToggle = hasGeo && !(nearFromText && sok.nearestFirst)
     ? `<p class="sort-toggle">Sorter etter: <a class="${!sortDistance ? "active" : ""}" href="${buildSortToggleUrl(sokQueryForToggle, false)}" aria-current="${!sortDistance ? "true" : "false"}">Relevans</a> · <a class="${sortDistance ? "active" : ""}" href="${buildSortToggleUrl(sokQueryForToggle, true)}" aria-current="${sortDistance ? "true" : "false"}">Avstand</a></p>`
     : "";
 
@@ -10404,6 +10437,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
             return renderBoostedResultsHtml(boosted, rest, boostContext as SearchBoostContext, req.lang, distanceMap);
           })()
         : `<div class="grid" role="list">${rows.map((r) => renderCard(r, req.lang, distanceMap.get(r.slug))).join("")}</div>`
+      : producerRows.length > 0
+      ? "" // The producers are the answer.
       : `<div class="empty"><h2>${escapeHtml(emptyTitle)}</h2><p>${escapeHtml(emptyBody)}</p><a class="cta" href="/opplevelser">Se alle opplevelser</a></div>`;
 
   // dev-request 2026-08-01-gardssalg-profilkomplett-og-soekbar-foer-outreach,
@@ -10425,8 +10460,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       ? `<section class="sok-producers" aria-label="Produsenter">
   <h2 class="sok-section-title">Produsenter</h2>
   <div class="grid" role="list">${producerRows.map(renderSokProducerCard).join("")}</div>
-</section>
-<h2 class="sok-section-title">Opplevelser</h2>`
+</section>${rows.length > 0 ? `
+<h2 class="sok-section-title">Opplevelser</h2>` : ""}`
       : "";
 
   const breadcrumbLd = {
@@ -10484,12 +10519,12 @@ ${oaSiteNav({})}
   <nav class="breadcrumb" aria-label="Brødsmuler"><a href="/">Forsiden</a><span class="sep">/</span><span aria-current="page">Søk</span></nav>
   <header class="head">
     <h1>${escapeHtml(h1)}</h1>
-    ${hasQuery ? `<p class="count">${rows.length} ${rows.length === 1 ? "treff" : "treff"}</p>` : ""}
+    ${hasQuery ? `<p class="count">${rows.length + producerRows.length} treff</p>` : ""}
   </header>
   ${searchBox(q, boostContext)}
   ${renderNearMeBox(q, activeTags, radiusKm)}
   ${geoNote}
-  ${renderFilterChips(q, activeTags)}
+  ${renderFilterChips(q, activeTags, offeredTags)}
   ${sortToggle}
   ${producerSection}
   ${cards}
@@ -10502,7 +10537,7 @@ ${oaSiteFooter({})}
   const delt = splitBoostedRows(rows, hasBoost ? boostContext : undefined);
   res.send(req.lang !== "no" ? html : gaaUtSok(html, {
     h1, q, harSokt: hasQuery, skjult: boostContext ?? {}, radius: radiusKm, linjer: geoNote + sortToggle, tom: cards,
-    merker: EXPERIENCE_TAGS.map((t) => ({ navn: FILTER_TAG_LABELS[t], href: sokFilterUrl(q, activeTags, t), aktiv: activeTags.includes(t) })),
+    merker: offeredTags.map((t) => ({ navn: FILTER_TAG_LABELS[t], href: sokFilterUrl(q, activeTags, t), aktiv: activeTags.includes(t) })),
     medStedet: [...(q ? [["q", q] as [string, string]] : []), ...activeTags.map((t): [string, string] => [t, "1"])],
     produsenter: producerRows.map((p) => ({ navn: p.navn, href: `/kategori/gardssalg/produsent/${encodeURIComponent(p.slug)}`, fakta: [gardssalgPlaceLabel(p), drinkTypeMeta(p.producer_type)?.label].filter((f): f is string => !!f) })),
     grupper: hasBoost

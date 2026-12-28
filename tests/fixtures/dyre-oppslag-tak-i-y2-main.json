@@ -388,16 +388,16 @@
     },
     "oa GET /sok": {
       "{\"q\":\"nordlys\",\"sted\":\"Tromsø\"}": {
-        "sha256": "8226d5d97825d5e86f68c80304bf1383f2297dd9b90b92e90bf8782095c308f1",
-        "chars": 26502
+        "sha256": "14cc676dc4dccec6ffb1645e07f0318461869b4e5efdbb622c400e0ce4aa1263",
+        "chars": 26029
       },
       "{\"q\":\"nordlys\",\"sted\":\"Bergen\"}": {
-        "sha256": "a913338d8d7f0ac31fd62f764af000515ec5e2020c696610a182337b785f6998",
-        "chars": 26492
+        "sha256": "e52439046757f88adae0182db185e755f1109271d2f29e083effa423cfb679e6",
+        "chars": 26019
       },
       "{\"q\":\"hvalsafari\",\"sted\":\"zzzqqx\"}": {
-        "sha256": "26c80cf0154b498c77061a86a094baae550fcd2e7403c6b71cd6366037b7572f",
-        "chars": 25550
+        "sha256": "e24ce41e996c669cf5f7d542252872f85fb6d9d855e35e47f081a4de6625424c",
+        "chars": 25062
       }
     },
     "dental mcp tannlege_search": {
@@ -461,5 +461,5 @@
       }
     }
   },
-  "captured_on": "undefined Slice 4c (2026-10-22, dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel F3): the offers answers (REST + lokal_find_offers) re-captured on purpose: producer_confirmed is now sent for every offer of a producer who takes orders. Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's. Slice D part 2 (2026-12-07, A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning): the REST catalog/offers {q: honning, near: zzzqqx} row re-captured on purpose with --print, only that row: an unresolvable `near` now answers location_not_found: true and a NO / EN note."
+  "captured_on": "undefined Slice 4c (2026-10-22, dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel F3): the offers answers (REST + lokal_find_offers) re-captured on purpose: producer_confirmed is now sent for every offer of a producer who takes orders. Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's. Slice D part 2 (2026-12-07, A2A dev-request 2026-11-06-rfb-sok-mengde-flerord-og-treffvisning): the REST catalog/offers {q: honning, near: zzzqqx} row re-captured on purpose with --print, only that row: an unresolvable `near` now answers location_not_found: true and a NO / EN note. 2026-12-28 (A2A dev-request 2026-12-28-opplevagent-sok-forstaar-sporsmalet): Opplevagent's /sok and discover_experiences answers captured again on purpose, only the rows that changed: the search reads the question (other words for the same thing, the place, the drink), the count holds the producers too, and a filter no experience has is not offered."
 }
