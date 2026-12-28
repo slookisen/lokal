@@ -1853,6 +1853,30 @@ export function initExperiencesSchema(db: Database.Database): void {
     console.error("Migration experience_fylke_2024_migration_audit failed:", err);
   }
 
+  // ─── experience_kommune_point_audit (dev-request
+  // 2026-12-28-opplevagent-sok-forstaar-sporsmalet, D2) ───────────────────
+  // Insert-only log of the geocode job's Step C2
+  // (services/experiences-geocode-worker.ts): one row per kommune point it
+  // replaces, with the old and the new point, so a change can be undone.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS experience_kommune_point_audit (
+        id TEXT PRIMARY KEY,
+        experience_id TEXT NOT NULL,
+        kommune TEXT,
+        fylke TEXT,
+        old_lat REAL,
+        old_lon REAL,
+        new_lat REAL,
+        new_lon REAL,
+        created_at TEXT DEFAULT (datetime('now'))
+      )
+    `);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_exp_kommune_point_audit_experience ON experience_kommune_point_audit(experience_id)`);
+  } catch (err) {
+    console.error("Migration experience_kommune_point_audit failed:", err);
+  }
+
   // ─── experience_outreach_sent_log (dev-request
   // 2026-08-07-outreach-pool-krav123-og-pilot, AC4 — pilot send-mechanic) ──
   // This vertical's OWN persistent send-log/cooldown source for POST

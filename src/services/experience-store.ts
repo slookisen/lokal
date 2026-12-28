@@ -1141,8 +1141,9 @@ const MISPLACED_KM = 50;
  * (53 of 537 on 2026-12-28: Nusfjord in Lofoten was «54 km from Flisa»). Not
  * when another experience of the same provider is at the point: then the kommune
  * is what is wrong (Bø Sommarland, «Bø, Nordland», stands in Midt-Telemark).
+ * The geocode job (experiences-geocode-worker.ts, Step C2) stores the same point.
  */
-function misplacedExperiences(): ReadonlyMap<string, { lat: number; lng: number }> {
+export function misplacedExperiences(): ReadonlyMap<string, { lat: number; lng: number }> {
   return untilChanged("misplaced", (db) => {
     const at = new Map<string, ReturnType<typeof placePoint>>();
     const pointOf = (kommune: string, fylke: string) => {
