@@ -51,6 +51,7 @@ import { normalizeName, parsePriceNok } from "./product-catalog-sync";
 import { PLATFORM_CATEGORIES } from "./search-enrich";
 import { gateOrganicProductsForWrite, hasValidDebioStatus, organicClaimGateEnabled, storableProse } from "./description-quality";
 import { readDebioVerified } from "./debio-approval";
+import { changeTextRefusal } from "./profile-text-write-gate";
 import {
   applyGardssalgSetAddressUnit,
   applyGardssalgSetContentField,
@@ -114,6 +115,16 @@ function rfbKnowledgeValue(field: string, value: string): unknown {
   if (field !== "openingHours") return value;
   const text = value.trim();
   return text ? [text] : [];
+}
+
+/** The field changes as the bodies of the admin routes that write them. */
+function rfbWriteBodies(changes: Record<string, string>): Record<RfbRoute, Record<string, unknown>> {
+  const out: Record<RfbRoute, Record<string, unknown>> = { description: {}, patch: {}, knowledge: {} };
+  for (const [f, v] of Object.entries(changes)) {
+    const m = RFB_FIELDS[f];
+    out[m.route][m.key] = m.route === "knowledge" ? rfbKnowledgeValue(f, v) : v;
+  }
+  return out;
 }
 
 /**
@@ -905,6 +916,13 @@ export function createChangeRequest(input: CreateChangeRequestInput, deps: { env
       const max = (input.vertical === "rfb" ? RFB_FIELDS[k]?.max : EXP_FIELDS[k]?.max) ?? 1000;
       if (typeof changes[k] !== "string" || changes[k].length > max) return { ok: false, status: 400, error: "invalid_value", detail: { field: k, max } };
     }
+    // Rett fra Bonden: a text the server's own write routes would refuse is
+    // refused now, with their reason — not after it was filed.
+    if (input.vertical === "rfb") {
+      const bodies = rfbWriteBodies(changes);
+      const refused = changeTextRefusal(target.id, bodies.description, bodies.knowledge);
+      if (refused) return { ok: false, status: 422, error: "text_refused", detail: refused };
+    }
     // Opplevagent address: one unit (street, postnummer, poststed), checked now
     // so the dry run shows what will be stored. The map point is looked up at
     // execution; a failed lookup fails the request with nothing written.
@@ -1197,6 +1215,52 @@ function okStatus(s: number): boolean {
   return s >= 200 && s < 300;
 }
 
+/** Longest server text kept per failed write. */
+export const SERVER_TEXT_MAX = 300;
+
+/**
+ * A server's answer as it may be stored on a request (steps, status_reason —
+ * shown in the admin panel and mailed by the watchdog): tags out, one line,
+ * nothing that looks like a key, token or password, at most SERVER_TEXT_MAX
+ * characters. Redacted before it is cut, so a cut never leaves half a key.
+ */
+export function cleanServerText(raw: string, env: NodeJS.ProcessEnv = process.env): string {
+  let t = raw.slice(0, 20_000);
+  // The server's own secrets, wherever they stand in the text.
+  for (const [name, value] of Object.entries(env)) {
+    if (value && value.length >= 8 && /KEY|TOKEN|SECRET|PASS/i.test(name)) t = t.split(value).join("[fjernet]");
+  }
+  t = t
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\b(Bearer|Basic)\s+[^\s"',;]+/gi, "$1 [fjernet]")
+    .replace(/((?:authorization|cookie|password|passord|secret|token|api[_-]?key|(?:x-)?admin[_-]?key)["']?\s*[:=]\s*["']?)(?!(?:Bearer|Basic) \[)[^\s"',;&]+/gi, "$1[fjernet]")
+    .replace(/\b(?:(?:sk|rk|pk|xox[abp])[_-]|(?:re|whsec|ghp|gho|ghs)_)[A-Za-z0-9_-]{8,}/g, "[fjernet]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9._-]+/g, "[fjernet]")
+    .replace(/\b(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{32,}\b/g, "[fjernet]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return t.length > SERVER_TEXT_MAX ? `${t.slice(0, SERVER_TEXT_MAX - 1)}…` : t;
+}
+
+/** What the server said when a write was not accepted (non-2xx, or no answer: status 0); null for a 2xx. */
+function serverRefusal(res: HttpResult): { error: string; outcome?: string; field?: string } | null {
+  if (okStatus(res.status)) return null;
+  const j = res.json && typeof res.json === "object" ? res.json : {};
+  const said = j.error ?? j.message ?? res.body ?? "";
+  return {
+    error: cleanServerText(typeof said === "string" ? said : JSON.stringify(said)),
+    ...(typeof j.outcome === "string" ? { outcome: cleanServerText(j.outcome) } : {}),
+    ...(typeof j.field === "string" ? { field: cleanServerText(j.field) } : {}),
+  };
+}
+
+/** serverRefusal for status_reason: « <text> [outcome=…, field=…]», or "" when there is nothing to add. */
+function refusalText(r: ReturnType<typeof serverRefusal>): string {
+  if (!r) return "";
+  const codes = [r.outcome ? `outcome=${r.outcome}` : "", r.field ? `field=${r.field}` : ""].filter(Boolean).join(", ");
+  return `${r.error ? ` ${r.error}` : ""}${codes ? ` [${codes}]` : ""}`;
+}
+
 /**
  * An owner's own value that PUT /agents/:id/knowledge dropped because an admin
  * had corrected or removed the stored one (services/admin-corrected-address.ts,
@@ -1215,8 +1279,11 @@ async function writeOwnerCorrection(call: AdminCall, r: ChangeRequestRow, step: 
   }).catch(FAILED_CALL);
   const outcome = res.json?.results?.[0]?.outcome;
   const stored = okStatus(res.status) && (outcome === "written" || outcome === "skipped_unchanged");
-  addStep(r.id, step, stored, { status: res.status, outcome: outcome ?? null, detail: res.json?.results?.[0]?.detail ?? null }, now);
-  return stored ? "" : ` ${label} avvist (${outcome ?? `HTTP ${res.status}`})`;
+  const refusal = serverRefusal(res);
+  const detail = res.json?.results?.[0]?.detail;
+  const why = typeof detail === "string" ? cleanServerText(detail) : null;
+  addStep(r.id, step, stored, { status: res.status, ...refusal, outcome: outcome ?? refusal?.outcome ?? null, detail: why }, now);
+  return stored ? "" : ` ${label} avvist (${outcome ?? `HTTP ${res.status}`})${why ? `: ${why}` : refusalText(refusal)}`;
 }
 
 /** The owner's own address / postal code, written as one correction. */
@@ -1346,15 +1413,7 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
 
   const failures: string[] = [];
   if (r.vertical === "rfb") {
-    const desc: Record<string, string> = {};
-    const patch: Record<string, string> = {};
-    const know: Record<string, unknown> = {};
-    for (const [f, v] of Object.entries(changes)) {
-      const m = RFB_FIELDS[f];
-      if (m.route === "description") desc[m.key] = v;
-      else if (m.route === "patch") patch[m.key] = v;
-      else know[m.key] = rfbKnowledgeValue(f, v);
-    }
+    const { description: desc, patch, knowledge: know } = rfbWriteBodies(changes);
     if (productsNext) know.products = productsNext;
     if (changes.phone !== undefined) {
       know.owner_relay_evidence = { channel: "email", ref: evidence.messageId ?? r.thread_id ?? r.id, received_at: r.created_at };
@@ -1376,8 +1435,9 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
         if (res.json?.about_rejected_reason) ownerRefused += await writeOwnerCorrection(call, r, "write_owner_about", "om-tekst", { field: "about", text: changes.about }, now);
         ok = !ownerRefused;
       }
-      addStep(r.id, `write_${route}`, ok, { status: res.status, fields: Object.keys(body), skipped: skipped ?? null, phone_write: res.json?.phone_write ?? null }, now);
-      if (!ok) failures.push(`${route}: HTTP ${res.status}${skipped ? ` skipped=${JSON.stringify(skipped)}` : ""}${phoneRefused ? " telefon avvist" : ""}${ownerRefused}`);
+      const refusal = serverRefusal(res);
+      addStep(r.id, `write_${route}`, ok, { status: res.status, fields: Object.keys(body), skipped: skipped ?? null, phone_write: res.json?.phone_write ?? null, ...refusal }, now);
+      if (!ok) failures.push(`${route}: HTTP ${res.status}${refusalText(refusal)}${skipped ? ` skipped=${JSON.stringify(skipped)}` : ""}${phoneRefused ? " telefon avvist" : ""}${ownerRefused}`);
     }
     if (failures.length === 0) {
       for (const f of Object.keys(changes)) {

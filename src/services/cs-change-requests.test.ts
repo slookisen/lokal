@@ -53,6 +53,12 @@
  *              real routes (AK1, AK3), every other lock and every forged or
  *              foreign request refused (AK2), about (AK4), calls without the
  *              new field unchanged (AK5).
+ *   sf1-sf16   dev-request 2026-12-28-cs-endringsforesporsel-lagrer-serverens-
+ *              feiltekst: a text the write routes refuse is refused in the dry
+ *              run and with apply, no row (AK2); the dry run and the REAL
+ *              routes agree on the same texts; a refused write leaves the
+ *              server's text in the step and in status_reason (AK1), without
+ *              secrets.
  *   cse1-cse28 dev-request 2026-11-26-cs-endring-som-eier-opplevagent: the
  *              owner's own request on an owner-claimed Opplevagent profile
  *              (AK1), nothing written without the owner's authority, other
@@ -480,6 +486,15 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
           const correctAbout = (id: string) => realCall("POST", "/admin/agents/content-correction?apply=1", { reason: "test", items: [{ agent_id: id, field: "about", text: "Rettet tekst av admin" }] });
           const step = (row: { steps: string }, name: string) => (JSON.parse(row.steps) as any[]).find((x) => x.step === name);
 
+          // A request already filed with a text the dry run now refuses (filed
+          // before the rule applied to it): the execution must still handle it.
+          const askFiled = async (id: string, changes: Record<string, string>) => {
+            const c = create({ targetId: id, threadId: mkThread("rfb", `post@${id}.no`), requesterEmail: `post@${id}.no`, changes: { ...changes, about: "Eierens tekst" } }) as any;
+            db.prepare("UPDATE cs_change_requests SET changes = ? WHERE id = ?").run(JSON.stringify(changes), c.request.id);
+            await cq.runCsChangeRequests({ adminCall: realCall, publicFetch });
+            return R(c.request.id);
+          };
+
           // AK1: address and postal code, removed and corrected.
           await correct("s2-a", { remove: true, postal_code: "4233" });
           await ask("s2-a", { address: "Eiervegen 1", postalCode: "4234" });
@@ -621,13 +636,13 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
             ["gambling text", "Beste casino på nett med free spins og casino bonus", "refused_junk_text"],
             ["empty text", "", "invalid_item"],
           ] as const) {
-            row = await ask("s2-h", { about: text });
+            row = await askFiled("s2-h", { about: text });
             eq([row.status, String(row.status_reason).includes(`om-tekst avvist (${why})`), aboutOf("s2-h"), locked("s2-h")], ["failed", true, "Rettet tekst av admin", []], `s2-26 (AK4): ${name} → fails with the reason, nothing locked`);
           }
           const prevGate = process.env.RFB_ORGANIC_CLAIM_GATE;
           process.env.RFB_ORGANIC_CLAIM_GATE = "1";
           try {
-            row = await ask("s2-h", { about: "Vi dyrker økologiske grønnsaker" });
+            row = await askFiled("s2-h", { about: "Vi dyrker økologiske grønnsaker" });
             eq([row.status, !!row.status_reason, aboutOf("s2-h"), locked("s2-h")], ["failed", true, "Rettet tekst av admin", []], "s2-27 (AK4): an unverified organic claim → fails, nothing locked");
           } finally {
             if (prevGate === undefined) delete process.env.RFB_ORGANIC_CLAIM_GATE; else process.env.RFB_ORGANIC_CLAIM_GATE = prevGate;
@@ -644,9 +659,9 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
           eq([done(row), place("s2-j").address, aboutOf("s2-j"), locked("s2-j")], [true, "Eiervegen 7", "Eierens tekst", ["about", "address"]], "s2-29: address and about in one request — both stored and locked");
           await correct("s2-k", { remove: true, postal_code: "4233" });
           await correctAbout("s2-k");
-          row = await ask("s2-k", { address: "Eiervegen 7", about: "Beste casino på nett med free spins og casino bonus" });
+          row = await askFiled("s2-k", { address: "Eiervegen 7", about: "Beste casino på nett med free spins og casino bonus" });
           eq([row.status, row.status_reason, step(row, "write_owner_place")?.ok, aboutOf("s2-k"), locked("s2-k")],
-            ["failed", "skriving_feilet: knowledge: HTTP 200 om-tekst avvist (refused_junk_text)", true, "Rettet tekst av admin", []], "s2-30: address stored but about refused → the request fails on the about, nothing locked");
+            ["failed", "skriving_feilet: knowledge: HTTP 200 om-tekst avvist (refused_junk_text): text looks like gambling/theme spam (hijacked domain)", true, "Rettet tekst av admin", []], "s2-30: address stored but about refused → the request fails on the about, nothing locked");
           await correctAbout("s2-l");
           ccDown = true;
           row = await ask("s2-l", { about: "Eierens tekst" });
@@ -654,6 +669,122 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
           eq([row.status, String(row.status_reason).includes("om-tekst avvist (HTTP 503)"), locked("s2-l")], ["failed", true, []], "s2-31 (AK4): content-correction down → fails, nothing locked");
           row = await ask("s2-n", { about: "Tekst på en urørt profil" });
           eq([row.status, aboutOf("s2-n"), step(row, "write_owner_about")], ["verified", "Tekst på en urørt profil", undefined], "s2-32 (AK5): a profile without a correction is written as before");
+          // ── The server's reason for a refused text ──────────────────────
+          // (dev-request 2026-12-28-cs-endringsforesporsel-lagrer-serverens-feiltekst)
+          {
+            const gateBefore = process.env.RFB_ORGANIC_CLAIM_GATE;
+            const gate = (on: boolean) => { if (on) process.env.RFB_ORGANIC_CLAIM_GATE = "1"; else delete process.env.RFB_ORGANIC_CLAIM_GATE; };
+            const mk = (id: string) => {
+              insAgent.run(id, `Gård ${id}`, `post@${id}.no`, `https://${id}.no`, `key-${id}`);
+              db.prepare("INSERT INTO agent_knowledge (agent_id, about, email) VALUES (?, 'Gammel tekst', ?)").run(id, `post@${id}.no`);
+            };
+            const file = (id: string, changes: Record<string, string>, apply: boolean) =>
+              create({ targetId: id, threadId: null, requesterEmail: `post@${id}.no`, changes, apply }) as any;
+            const rows = (id: string) => (db.prepare("SELECT COUNT(*) n FROM cs_change_requests WHERE target_id = ?").get(id) as any).n;
+            const ORGANIC = "Kaffen er økologisk og brennes på gården.";
+            const PLAIN = "Kaffen brennes på gården.";
+            const ORGANIC_REASON = "about contains an organic claim for a producer without Debio status — rejected";
+            try {
+              // AK2.
+              mk("s2-sf");
+              gate(true);
+              const refusal = { ok: false, status: 422, error: "text_refused", detail: { field: "about", reason: ORGANIC_REASON, outcome: "refused_organic_claim_unverified" } };
+              eq(file("s2-sf", { about: ORGANIC }, false), refusal, "sf1 (AK2): organic about without Debio status → the dry run refuses with the server's text");
+              eq([file("s2-sf", { about: ORGANIC }, true), rows("s2-sf")], [refusal, 0], "sf2 (AK2): … and so does apply; no row");
+              eq(file("s2-sf", { about: PLAIN }, false).ok, true, "sf3 (AK2): the same text without the claim passes");
+              db.prepare("UPDATE agents SET debio_verified = 1 WHERE id = 's2-sf'").run();
+              eq(file("s2-sf", { about: ORGANIC }, false).ok, true, "sf4 (AK2): with a valid Debio status the claim passes");
+              db.prepare("UPDATE agents SET debio_verified = 0 WHERE id = 's2-sf'").run();
+              gate(false);
+              eq(file("s2-sf", { about: ORGANIC }, false).ok, true, "sf5 (AK2): gate off → passes");
+              // The admin route hands the detail on.
+              gate(true);
+              const admin = (require("../routes/admin-cs-change-requests") as any).default;
+              const http = await new Promise<any>((resolve) => {
+                const headers: Record<string, string> = { "x-admin-key": "test-admin-key" };
+                const req: any = { method: "POST", url: "/change-requests", originalUrl: "/change-requests", headers, query: {}, params: {}, get: (n: string) => headers[n.toLowerCase()],
+                  body: { vertical: "rfb", targetId: "s2-sf", requesterEmail: "post@s2-sf.no", kind: "profile_update", changes: { about: ORGANIC } } };
+                const res: any = { statusCode: 200, status(c: number) { this.statusCode = c; return this; }, json(b: any) { resolve({ status: this.statusCode, body: b }); return this; } };
+                admin.handle(req, res, (e: any) => resolve({ status: 500, body: String(e) }));
+              });
+              eq(http, { status: 422, body: { error: refusal.error, detail: refusal.detail } }, "sf6: POST /admin/cs/change-requests answers 422 with the field and the reason");
+
+              // Parity: the dry run against what the REAL routes do with the
+              // same value (each write rolled back afterwards).
+              mk("s2-sfc"); await correctAbout("s2-sfc");
+              mk("s2-sfw");
+              db.prepare("UPDATE agent_knowledge SET about = 'Vi har økologiske epler. Åpent hver dag.' WHERE agent_id = 's2-sfw'").run();
+              db.prepare("UPDATE agents SET description = 'Vi har økologiske epler. Åpent hver dag.' WHERE id = 's2-sfw'").run();
+              mk("s2-sfd"); db.prepare("UPDATE agents SET debio_verified = 1 WHERE id = 's2-sfd'").run();
+              const TEXTS = [
+                PLAIN, ORGANIC, "Kaffen er &#248;kologisk.", "Vi er opptatt av økonomi.", "", "   ",
+                "window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);}",
+                "Fin gård. Kontakten er ikke verifisert.", "Beste casino på nett med free spins og casino bonus", "x".repeat(500), "&amp;".repeat(100),
+              ];
+              const real = async (id: string, field: "about" | "description", text: string): Promise<string | null> => {
+                db.exec("SAVEPOINT parity");
+                try {
+                  const w = await realCall("PUT", `/api/marketplace/agents/${id}/${field === "about" ? "knowledge" : "description"}`, field === "about" ? { about: text, dataSource: "owner" } : { description: text });
+                  if (w.status !== 200) return w.json?.error ?? `HTTP ${w.status}`;
+                  if (!w.json?.about_rejected_reason) return null;
+                  const c = (await realCall("POST", "/admin/agents/content-correction?apply=1", { reason: "test", items: [{ agent_id: id, field: "about", text }] })).json.results[0];
+                  return ["written", "skipped_unchanged"].includes(c.outcome) ? null : c.detail;
+                } finally {
+                  db.exec("ROLLBACK TO parity"); db.exec("RELEASE parity");
+                }
+              };
+              const differ: unknown[] = [];
+              const seen = new Set<string>();
+              let throughCorrection = 0;
+              for (const on of [true, false]) {
+                gate(on);
+                for (const id of ["s2-sf", "s2-sfc", "s2-sfw", "s2-sfd"]) for (const field of ["about", "description"] as const) for (const text of TEXTS) {
+                  const dry = file(id, { [field]: text }, false);
+                  const said = dry.ok ? null : dry.detail?.reason ?? dry.error;
+                  const did = await real(id, field, text);
+                  if (said !== did) differ.push({ on, id, field, text: text.slice(0, 40), said, did });
+                  if (did) seen.add(did);
+                  else if (field === "about" && id === "s2-sfc") throughCorrection++;
+                }
+              }
+              eq(differ, [], "sf7: the dry run and the real routes agree on every text, field, profile state and gate setting");
+              ok(["about contains code/script", "about contains an internal", ORGANIC_REASON, "description contains code/script", "description contains an internal", "description contains an organic", "description må være 1-500", "the stored description has", "text required", "gambling/theme spam"].every((x) => [...seen].some((r) => r.includes(x))),
+                `sf8: … and the set reaches every rule (${[...seen].join(" | ")})`);
+              ok(throughCorrection > 0, "sf9: a text that goes through content-correction is not refused by the dry run");
+              eq(rows("s2-sfc") + rows("s2-sfw") + rows("s2-sfd"), 0, "sf10: no dry run stored a request");
+
+              // AK1: the write is refused after all (the gate was turned on in between), through the real route.
+              gate(true);
+              mk("s2-sfx");
+              row = await askFiled("s2-sfx", { about: ORGANIC });
+              eq([row.status, row.status_reason], ["failed", `skriving_feilet: knowledge: HTTP 400 ${ORGANIC_REASON} [outcome=refused_organic_claim_unverified, field=about]`], "sf11 (AK1): the server's text is in status_reason");
+              const st = step(row, "write_knowledge");
+              eq([st?.ok, st?.detail?.status, st?.detail?.error, st?.detail?.outcome, st?.detail?.field, st?.detail?.fields], [false, 400, ORGANIC_REASON, "refused_organic_claim_unverified", "about", ["about"]], "sf12 (AK1): … and in the step");
+
+              // Other answers, from a stub.
+              const answer = async (changes: Record<string, string>, res: () => Promise<any>) => {
+                const c = create({ targetId: "s2-sfx", threadId: mkThread("rfb", "post@s2-sfx.no"), requesterEmail: "post@s2-sfx.no", changes }) as any;
+                await cq.runCsChangeRequests({ adminCall: res, publicFetch });
+                return R(c.request.id);
+              };
+              const html = `<html><body><h1>502 Bad Gateway</h1>\n<p>${"nginx ".repeat(200)}</p></body></html>`;
+              row = await answer({ city: "Oslo" }, async () => ({ status: 502, body: html, json: null, location: null }));
+              eq([row.status, row.status_reason?.startsWith("skriving_feilet: patch: HTTP 502 502 Bad Gateway nginx"), step(row, "write_patch")?.detail?.error?.length, row.status_reason!.length <= 500], ["failed", true, cq.SERVER_TEXT_MAX, true], "sf13: a non-JSON answer → its text, without tags, cut");
+              row = await answer({ about: PLAIN }, async () => { throw new Error("connect ECONNREFUSED 127.0.0.1:3000"); });
+              eq([row.status, row.status_reason, step(row, "write_knowledge")?.detail?.error], ["failed", "skriving_feilet: knowledge: HTTP 0 connect ECONNREFUSED 127.0.0.1:3000", "connect ECONNREFUSED 127.0.0.1:3000"], "sf14: no answer at all → status 0 and the transport error");
+              const leak = "bad call: X-Admin-Key: abc123def Authorization: Bearer qwe.rty-uio {\"token\":\"t0psecret\"} key test-admin-key id sk_live_abcdefgh1234 0123456789abcdef0123456789abcdef";
+              row = await answer({ about: PLAIN }, async () => ({ status: 500, body: "", json: { error: leak }, location: null }));
+              ok(row.status === "failed" && /bad call/.test(row.status_reason ?? "") && !/abc123def|qwe\.rty|t0psecret|test-admin-key|sk_live|0123456789abcdef/.test(row.status_reason + row.steps), `sf15: nothing that looks like a key or token is stored (${row.status_reason})`);
+              // Through content-correction: the answer's own error text when the call itself is refused.
+              await correctAbout("s2-sfx");
+              const c16 = create({ targetId: "s2-sfx", threadId: mkThread("rfb", "post@s2-sfx.no"), requesterEmail: "post@s2-sfx.no", changes: { about: PLAIN } }) as any;
+              await cq.runCsChangeRequests({ publicFetch, adminCall: (m, p, b) => p.startsWith("/admin/agents/content-correction") ? Promise.resolve({ status: 423, body: "", json: { error: "skriving er satt på pause" }, location: null }) : realCall(m, p, b) });
+              row = R(c16.request.id);
+              eq([row.status_reason, step(row, "write_owner_about")?.detail?.error], ["skriving_feilet: knowledge: HTTP 200 om-tekst avvist (HTTP 423) skriving er satt på pause", "skriving er satt på pause"], "sf16: a refused content-correction call → its text in the step and in status_reason");
+            } finally {
+              if (gateBefore === undefined) delete process.env.RFB_ORGANIC_CLAIM_GATE; else process.env.RFB_ORGANIC_CLAIM_GATE = gateBefore;
+            }
+          }
           // These threads and (on purpose) failed requests would fill the watchdog's 40-line alert that cq26 reads.
           const s2Threads = (db.prepare("SELECT DISTINCT thread_id FROM cs_change_requests WHERE target_id LIKE 's2-%'").all() as any[]).map((t) => t.thread_id);
           db.prepare("DELETE FROM cs_change_requests WHERE target_id LIKE 's2-%'").run();
