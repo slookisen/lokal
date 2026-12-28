@@ -486,9 +486,9 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       relatedOrder: orderByClauses(oaRelated),
       producerOrder: orderByClauses(gsWebSearch),
       pageCalls: [
-        ...linesWith(oaSrc, /rows = searchPublishedExperiences\(|rows = runOpplevagentSokTextSearch\(|rows = listPublishedExperiences\(\{\}, 60|const sortDistance =/),
-        // The free-text search of /sok, moved out of the handler unchanged (runOpplevagentSokTextSearch in services/experience-store.ts).
-        ...linesWith(functionBody(store, "export function runOpplevagentSokTextSearch("), /return searchPublishedExperiences\(/),
+        ...linesWith(oaSrc, /rows = searchPublishedExperiences\(|sok = runOpplevagentSokTextSearch\(|rows = sok\.rows|rows = allCards|allCards = |const sortDistance =/),
+        // The free-text search of /sok (runOpplevagentSokTextSearch in services/experience-store.ts): what it reads and what it returns.
+        ...linesWith(functionBody(store, "export function runOpplevagentSokTextSearch("), /searchPublishedExperiences\(|discoverExperiences\(|return /),
         ...linesWith(store, /export const OPPLEVAGENT_SOK_TEXT_LIMIT/),
       ],
       pageSorts: sortStatements(oaSrc),

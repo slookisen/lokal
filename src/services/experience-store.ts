@@ -155,6 +155,8 @@ export {
 import { shouldNoindexExperience, type ProduktByCellStats } from "./experience-indexability";
 import { matDrikkeCategorySql } from "./experience-scope";
 import { NOT_AN_EXPERIENCE } from "./opplevagent-ikke-opplevelse";
+import { drinkWordIn, searchWordVariants } from "./opplevagent-search-words";
+import { foreignPlaceIn } from "./outside-norway";
 
 const VERTICAL = "experiences";
 
@@ -1083,6 +1085,15 @@ export function countPublishedExperienceContact(): import("./kpi-catalog").Conta
 }
 
 /** A page of published experience cards (paginated), optionally filtered. */
+/** Every published experience as a card, in the lists' order: for the tag filters of /sok, which are computed per row and cannot be read in SQL. */
+export function allPublishedExperienceCards(): ExperienceCardRow[] {
+  const { sql, params } = browseWhere({});
+  const rows = getDb(VERTICAL)
+    .prepare(`SELECT ${CARD_COLS} FROM experiences e LEFT JOIN experience_providers p ON p.id = e.provider_id WHERE ${sql} ${CARD_ORDER}`)
+    .all(params) as Record<string, unknown>[];
+  return rows.map(hydrateCardRow);
+}
+
 export function listPublishedExperiences(
   filter: BrowseFilter = {},
   limit = 24,
@@ -1804,6 +1815,48 @@ export function searchPublishedExperiences(query: string, limit = 30): Experienc
   return rows.map(hydrateCardRow);
 }
 
+export interface OpplevagentSokResult {
+  rows: ExperienceCardRow[];
+  /** The place the rows are near, when the text names one no experience mentions. */
+  near?: { name: string; lat: number; lng: number };
+  /** The text is that place alone: the rows are nearest first. */
+  nearestFirst?: boolean;
+}
+
+/**
+ * The «Produsenter» part of Opplevagent's GET /sok: the producers with every
+ * word as it is written (searchGardssalgProvidersByQuery), and with a drink
+ * word in the text also the producers of that kind where it says
+ * («ølsmaking i Bergen», «sideri Hardanger»); «gårdssalg» is every kind. By
+ * name, as before.
+ */
+export function runOpplevagentSokProducerSearch(q: string, limit = 30): GardssalgSearchByQueryRow[] {
+  const written = searchGardssalgProvidersByQuery(q, limit);
+  const intent = require("./experiences-query-intent") as typeof import("./experiences-query-intent");
+  if (foreignPlaceIn(q)) return written;
+  const read = intent.interpretDiscoverQuery(q);
+  const types = new Set<string>(), others: string[] = [];
+  for (const word of read.terms ?? []) {
+    const kind = drinkWordProducerTypes(drinkWordIn(word));
+    if (kind) kind.forEach((t) => types.add(t));
+    else others.push(word);
+  }
+  if (types.size === 0 && read.category !== intent.GARDSSALG_CATEGORY) return written;
+  const places: GardssalgSearchFilter[] =
+    read.near ? [{ lat: read.near.lat, lng: read.near.lng, radius_km: intent.NEAR_PLACE_RADIUS_KM }]
+    : read.kommune ? [{ kommune: read.kommune }]
+    : read.kommuner ? read.kommuner.map((kommune) => ({ kommune }))
+    : read.fylke ? [{ fylke: read.fylke }]
+    : read.fylker ? read.fylker.map((fylke) => ({ fylke })) : [{}];
+  const found = new Map<string, GardssalgSearchByQueryRow>(written.map((r) => [r.id, r]));
+  for (const place of places) {
+    for (const r of searchGardssalgProviders({ ...place, producer_type: types.size > 0 ? [...types] : undefined, q: others.join(" ") || undefined }, 50, { surface: "search" })) {
+      if (r.slug && !found.has(r.id)) found.set(r.id, { id: r.id, navn: r.navn, slug: r.slug, fylke: r.fylke, kommune: r.kommune, poststed: r.poststed, producer_type: r.producer_type });
+    }
+  }
+  return [...found.values()].sort((a, b) => (a.navn < b.navn ? -1 : a.navn > b.navn ? 1 : 0)).slice(0, limit);
+}
+
 /** How many experiences Opplevagent's GET /sok reads for a free-text query (the page shows them all). */
 export const OPPLEVAGENT_SOK_TEXT_LIMIT = 60;
 
@@ -1813,9 +1866,18 @@ export const OPPLEVAGENT_SOK_TEXT_LIMIT = 60;
  * endpoint (routes/opplevagent-webmcp.ts, A2A dev-request
  * 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene, S3) gives the
  * same experiences in the same order as the page for the same words: one door
- * to the same search, not a ranking of its own («Slik rangerer vi» applies
- * unchanged). Moved out of the /sok handler unchanged (it called
- * searchPublishedExperiences(q, 60)). The page's other steps (tag filters,
+ * to the same search, not a ranking of its own («Slik rangerer vi» applies).
+ *
+ * The rows with every word as it is written (searchPublishedExperiences), and
+ * the rows that answer the question as the AI surfaces read it
+ * (interpretDiscoverQuery: «things to do in Oslo» is Oslo, «hundesledetur» is
+ * dog sledding, «Tromso» is Tromsø), in the same order as every list
+ * (CARD_ORDER). A category read from the text («museum») only counts when no
+ * row has the words: it is wider than what was asked for. Nothing is relaxed:
+ * a row that lacks a word of the question is never shown as a hit. A place no
+ * experience mentions («Sandvika») gives what is near it.
+ *
+ * The page's other steps (tag filters,
  * «Nær meg», the category/county grouping, the distance sort and the separate
  * «Produsenter» part of gårdssalg producers) only run with parameters the
  * tool never sends, or are not part of the experience list, and stay in the
@@ -1823,10 +1885,40 @@ export const OPPLEVAGENT_SOK_TEXT_LIMIT = 60;
  * swaps the store out of require.cache gets the page and the endpoint bound
  * to the same database.
  */
-export function runOpplevagentSokTextSearch(q: string): ExperienceCardRow[] {
-  return searchPublishedExperiences(q, OPPLEVAGENT_SOK_TEXT_LIMIT);
-}
+export function runOpplevagentSokTextSearch(q: string): OpplevagentSokResult {
+  const written = searchPublishedExperiences(q, OPPLEVAGENT_SOK_TEXT_LIMIT);
+  // Required here: experiences-query-intent.ts imports this module.
+  const intent = require("./experiences-query-intent") as typeof import("./experiences-query-intent");
+  if (foreignPlaceIn(q) || intent.isStockfishPurchase(q)) return { rows: written };
+  const { hasContent, near, terms, category, ...rest } = intent.interpretDiscoverQuery(q);
+  const nearRows = (place: { name: string; lat: number; lng: number }, filter: DiscoverFilter): OpplevagentSokResult => {
+    const nearest = discoverExperiences({ ...filter, lat: place.lat, lng: place.lng, radius_km: intent.NEAR_PLACE_RADIUS_KM }, OPPLEVAGENT_SOK_TEXT_LIMIT);
+    if (nearest.length === 0) return { rows: written };
+    const rows = (getDb(VERTICAL).prepare(`SELECT ${CARD_COLS} FROM experiences e WHERE e.id IN (SELECT value FROM json_each(?)) ${CARD_ORDER}`)
+      .all(JSON.stringify(nearest.map((e) => e.id))) as Record<string, unknown>[]).map(hydrateCardRow);
+    // The place alone: the nearest first. With words: in the lists' order, and the page offers the order by distance.
+    if (Object.values(filter).some((v) => v !== undefined)) return { rows, near: place };
+    const at = new Map(nearest.map((e, i) => [e.id, i]));
+    return { rows: rows.sort((a, b) => (at.get(a.id ?? "") ?? 0) - (at.get(b.id ?? "") ?? 0)), near: place, nearestFirst: true };
+  };
+  if (!hasContent || category === intent.GARDSSALG_CATEGORY || (category && written.length > 0)) return { rows: written };
 
+  const filter: DiscoverFilter = { ...rest, category, text_terms: terms };
+  if (near) return nearRows(near, filter);
+  const { where, params } = buildDiscoverWhere(DiscoverFilterSchema.parse(filter));
+  const rows = getDb(VERTICAL)
+    .prepare(
+      `SELECT ${CARD_COLS} FROM experiences e
+       LEFT JOIN experience_providers p ON p.id = e.provider_id
+       WHERE (${where.join(" AND ")}) OR e.id IN (SELECT value FROM json_each(@written))
+       ${CARD_ORDER}
+       LIMIT @limit`
+    )
+    .all({ ...params, written: JSON.stringify(written.map((r) => r.id)), limit: OPPLEVAGENT_SOK_TEXT_LIMIT }) as Record<string, unknown>[];
+  const town = rows.length === 0 && rest.fylke ? intent.townAmongTerms(terms ?? []) : null;
+  if (town) return nearRows(town.near, { ...filter, fylke: undefined, text_terms: town.terms.length > 0 ? town.terms : undefined });
+  return { rows: rows.map(hydrateCardRow) };
+}
 
 /**
  * Builds a `<column> IN (@p0, @p1, ...)` fragment + bound params for a fylke
@@ -2056,7 +2148,10 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
   if (f.language) { where.push("(e.languages IS NULL OR e.languages LIKE @lang)"); params.lang = `%"${f.language}"%`; }
 
   // text_terms: AND over the terms, each an OR over its variants
-  // (textTermVariants: stem and SEARCH_SYNONYMS) and the four text columns.
+  // (textTermVariants: stem and SEARCH_SYNONYMS; searchWordVariants: other
+  // words for the same activity, a leading space being the start of a word)
+  // and the four text columns. In the title, the word itself counts before
+  // another word for it.
   // gardssalgLikePattern() escapes LIKE metacharacters and turns æ/ø/å into
   // `_`, because SQLite's lower() folds ASCII only ("Ørnesafari" must still
   // match "ørnesafari"). With textTermsAny, one term is enough and the
@@ -2067,15 +2162,18 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
     const termHits: string[] = [];
     const titleHits: string[] = [];
     f.text_terms.forEach((term, i) => {
-      const keys = textTermVariants(term).map((variant, vi) => {
+      const own = textTermVariants(term);
+      const variants = [...new Set([...own, ...searchWordVariants(term)])];
+      const keys = variants.map((variant, vi) => {
         const k = `tt${i}_${vi}`;
         params[k] = `%${gardssalgLikePattern(variant)}%`;
         return k;
       });
-      const like = (cols: string[]) =>
-        keys.flatMap((k) => cols.map((c) => `lower(COALESCE(${c},'')) LIKE @${k} ESCAPE '\\'`)).join(" OR ");
+      const like = (cols: string[], of = keys) =>
+        of.flatMap((k) => cols.map((c) => `' ' || lower(COALESCE(${c},'')) || ' ' LIKE @${k} ESCAPE '\\'`)).join(" OR ");
       termHits.push(`(${like(["e.title", "e.title_no", "e.description", "e.subcategory"])})`);
-      titleHits.push(`(CASE WHEN ${like(["e.title", "e.title_no"])} THEN 1 ELSE 0 END)`);
+      const inTitle = `CASE WHEN ${like(["e.title", "e.title_no"], keys.slice(0, own.length))} THEN 2`;
+      titleHits.push(variants.length > own.length ? `(${inTitle} WHEN ${like(["e.title", "e.title_no"], keys.slice(own.length))} THEN 1 ELSE 0 END)` : `(${inTitle} ELSE 0 END)`);
     });
     const withheld = withheldExperienceIds(f.text_terms, getDb(VERTICAL));
     if (withheld.length > 0) {

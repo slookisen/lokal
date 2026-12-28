@@ -16,12 +16,15 @@
  *      food-purchase request as discover_experiences.
  *
  * Platform-neutral: imports only norway-fylke (the local gazetteer),
- * experience-store (the catalogue) and search-intent/norwegian-query (the
+ * norway-place-points (every official place), experience-store (the
+ * catalogue), opplevagent-search-words and search-intent/norwegian-query (the
  * shared QUERY_STOPWORDS), never a route, so MCP, REST and A2A can all use
  * it without an import cycle. No outside service is called.
  */
 
 import { MAX_TEXT_TERMS, MAX_TEXT_TERM_LENGTH, type DiscoverFilter } from "./experience-store";
+import { placePoint } from "./norway-place-points";
+import { COMPANY_WORDS, isKnownActivityWord } from "./opplevagent-search-words";
 import { PLACE_PREPOSITIONS, QUERY_STOPWORDS } from "./search-intent/norwegian-query";
 import {
   __FYLKE_INTERNAL,
@@ -207,14 +210,14 @@ export const GARDSSALG_CATEGORY = "gardssalg_smaking";
 // an alias wins; anything still unrecognised is reported back by
 // discover_experiences instead of being silently dropped.
 const CATEGORY_ALIASES: Record<string, string> = {
-  kultur: "kultur_historie", historie: "kultur_historie", culture: "kultur_historie", cultural: "kultur_historie", history: "kultur_historie", museum: "kultur_historie", museums: "kultur_historie",
+  kultur: "kultur_historie", historie: "kultur_historie", culture: "kultur_historie", cultural: "kultur_historie", history: "kultur_historie", museum: "kultur_historie", museums: "kultur_historie", museer: "kultur_historie", museet: "kultur_historie",
   natur: "natur_friluft", friluft: "natur_friluft", friluftsliv: "natur_friluft", nature: "natur_friluft", outdoors: "natur_friluft", outdoor: "natur_friluft",
   adrenalin: "adrenalin_action", adrenaline: "adrenalin_action", action: "adrenalin_action", adventure: "adrenalin_action",
   sightseeing: "sightseeing_transport", transport: "sightseeing_transport",
   overnatting: "overnatting_opplevelse", accommodation: "overnatting_opplevelse", stay: "overnatting_opplevelse", stays: "overnatting_opplevelse",
   dyreliv: "dyreliv_safari", safari: "dyreliv_safari", safaris: "dyreliv_safari", wildlife: "dyreliv_safari", animals: "dyreliv_safari", animal: "dyreliv_safari", dyr: "dyreliv_safari",
   vinter: "vinter_sno", winter: "vinter_sno", "snø": "vinter_sno", sno: "vinter_sno", snow: "vinter_sno",
-  mat: "mat_drikke", drikke: "mat_drikke", food: "mat_drikke", "food_drink": "mat_drikke",
+  mat: "mat_drikke", matopplevelse: "mat_drikke", matopplevelser: "mat_drikke", drikke: "mat_drikke", food: "mat_drikke", "food_drink": "mat_drikke",
   "velvære": "velvaere_spa", velvaere: "velvaere_spa", spa: "velvaere_spa", wellness: "velvaere_spa",
   // Not an experience category: list_experience_categories appends this
   // synthetic entry for the separate discover_gardssalg tool.
@@ -386,6 +389,8 @@ export const GENERIC_CATEGORY_ALIAS_WORDS: ReadonlySet<string> = new Set([
   "stay", "stays", "adventure", "action", "transport",
 ]);
 
+const SAFARI_WORDS: ReadonlySet<string> = new Set(["safari", "safaris"]);
+
 // QUERY_STOPWORDS moved, unchanged, to search-intent/norwegian-query.ts
 // (dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-W), so the RFB
 // search reads the same list without importing Opplevagent code; imported
@@ -415,6 +420,8 @@ export interface DiscoverQueryInterpretation {
   fylke?: string;
   /** The fylker of a landsdel (LANDSDEL_TO_FYLKER). */
   fylker?: string[];
+  /** A Norwegian place no experience mentions («Sandvika»): what is near it, within NEAR_PLACE_RADIUS_KM. */
+  near?: { name: string; lat: number; lng: number };
   /** May be GARDSSALG_CATEGORY: the query asks for gårdssalg, which has its own tool. */
   category?: string;
   season?: QuerySeason;
@@ -620,6 +627,61 @@ function safePublishedKommuneSet(): ReadonlySet<string> | null {
   }
 }
 
+/** How far from DiscoverQueryInterpretation.near a search reaches: the website's «Nær meg» distance. */
+export const NEAR_PLACE_RADIUS_KM = 50;
+const NEAR_PLACE_MAX_WORDS = 3;
+const NEAR_PLACE_MIN_LENGTH = 4;
+
+/**
+ * An official Norwegian place (norway-place-points.ts) in the text that the
+ * gazetteer above lacks and no experience mentions: «Sandvika», «Jessheim».
+ * It used to be a search word without hits. A word some experience has stays
+ * a search word («strand», «Sjoa»), and so does every word with a meaning of
+ * its own here, a kommune with experiences (publishedOnlyCandidates decided
+ * on it), and the start of a longer name («Gran Canaria»). The longest name
+ * first, then one after a place preposition.
+ */
+function nearPlaceIn(tokens: readonly QueryToken[], text: string, published: ReadonlySet<string> | null): { name: string; lat: number; lng: number; at: number; len: number } | null {
+  const hasMeaning = (w: string) =>
+    QUERY_STOPWORDS.has(w) || WHOLE_COUNTRY_WORDS.has(w) ||
+    [CATEGORY_ALIASES, SEASON_WORDS, CONTEXTUAL_SEASON_WORDS, WEATHER_WORDS, INDOOR_OUTDOOR_WORDS].some((t: Readonly<Record<string, unknown>>) => lookup(t, w) !== undefined);
+  for (let len = Math.min(NEAR_PLACE_MAX_WORDS, tokens.length); len > 0; len--) {
+    const starts = tokens.map((_, i) => i).filter((i) => i + len <= tokens.length)
+      .sort((a, b) => Number(afterPreposition(tokens, b)) - Number(afterPreposition(tokens, a)) || a - b);
+    for (const at of starts) {
+      const name = text.slice(tokens[at].start, tokens[at + len - 1].end);
+      if (name.length < NEAR_PLACE_MIN_LENGTH || name.length > MAX_TEXT_TERM_LENGTH) continue;
+      if (hasMeaning(tokens[at].lower) || hasMeaning(tokens[at + len - 1].lower)) continue;
+      const next = tokens[at + len];
+      if (next && isCapitalised(next) && isCapitalised(tokens[at]) && !WHOLE_COUNTRY_WORDS.has(next.lower) && /^[\s-]+$/.test(text.slice(tokens[at + len - 1].end, next.start))) continue;
+      const point = placePoint(name);
+      if (point && !(published && isPublishedKommune(name, published)) && !anyExperienceMentions(name)) return { name: point.name, lat: point.lat, lng: point.lng, at, len };
+    }
+  }
+  return null;
+}
+
+/**
+ * A town the gazetteer reads as its fylke («Jessheim» is Akershus, with the
+ * name left as a search word) and no experience mentions: the place itself,
+ * and the search words without it. For a search that found nothing as read.
+ */
+export function townAmongTerms(terms: readonly string[]): { near: { name: string; lat: number; lng: number }; terms: string[] } | null {
+  for (const [i, term] of terms.entries()) {
+    const point = term.length >= NEAR_PLACE_MIN_LENGTH && !isKnownActivityWord(term) ? placePoint(term) : null;
+    if (point && !anyExperienceMentions(term)) return { near: { name: point.name, lat: point.lat, lng: point.lng }, terms: terms.filter((_, k) => k !== i) };
+  }
+  return null;
+}
+
+function anyExperienceMentions(words: string): boolean {
+  try {
+    return experienceStore().discoverExperiences({ text_terms: [words.toLocaleLowerCase("nb-NO")] }, 1).length > 0;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Read discover_experiences' free-text `query` into filter values.
  *
@@ -640,6 +702,7 @@ function safePublishedKommuneSet(): ReadonlySet<string> | null {
  *   such as Geiranger, or a town the catalogue files under its kommune)
  *   becomes its fylke, and its name a search word. A catalogue-only kommune
  *   that loses to another place stays an ordinary word.
+ *   Without any of these: an official place no experience mentions is `near`.
  * - Season, weather, indoor/outdoor and category from SEASON_WORDS,
  *   WEATHER_WORDS, INDOOR_OUTDOOR_WORDS and CATEGORY_ALIASES. Season words
  *   never set the category vinter_sno.
@@ -709,6 +772,14 @@ export function interpretDiscoverQuery(
     }
   }
 
+  const near = !placeGiven && !out.hasContent && opts.publishedKommuner !== null
+    ? nearPlaceIn(tokens, queryText, opts.publishedKommuner ?? safePublishedKommuneSet()) : null;
+  if (near) {
+    out.hasContent = true;
+    out.near = { name: near.name, lat: near.lat, lng: near.lng };
+    for (let k = 0; k < near.len; k++) used[near.at + k] = true;
+  }
+
   tokens.forEach((t, i) => {
     if (used[i]) return;
     const contextual = lookup(CONTEXTUAL_SEASON_WORDS, t.lower);
@@ -737,12 +808,14 @@ export function interpretDiscoverQuery(
     const category = lookup(CATEGORY_ALIASES, t.lower);
     if (category) {
       used[i] = true;
+      // «snowmobile safari»: the activity says what it is, and it is filed elsewhere than wildlife.
+      if (SAFARI_WORDS.has(t.lower) && tokens.some((o, k) => k !== i && !used[k] && isKnownActivityWord(o.lower))) return;
       if (GENERIC_CATEGORY_ALIAS_WORDS.has(t.lower)) return;
       out.hasContent = true;
       if (!explicit.category && !out.category) out.category = category;
       return;
     }
-    if (WHOLE_COUNTRY_WORDS.has(t.lower) || QUERY_STOPWORDS.has(t.lower)) return;
+    if (WHOLE_COUNTRY_WORDS.has(t.lower) || QUERY_STOPWORDS.has(t.lower) || COMPANY_WORDS.has(t.lower)) return;
     // Single letters, bare numbers ("for 4 people") and over-long tokens are no search words.
     if (t.lower.length < 2 || t.lower.length > MAX_TEXT_TERM_LENGTH || /^\p{N}+$/u.test(t.lower)) return;
     out.hasContent = true;

@@ -1,0 +1,111 @@
+/**
+ * opplevagent-search-words.ts — other words for what a visitor asks for, for
+ * the free-text search of Opplevagent (buildDiscoverWhere() in
+ * experience-store.ts: the website, MCP, REST and A2A).
+ *
+ * The catalogue names one activity in many ways, in Norwegian or English:
+ * «Husky Safari», «Hundekjøring», «Dog sledding». Measured 2026-12-28 on the
+ * published experiences: «hundesledetur», «snøscooter», «trehytte» and
+ * «akvarium» found none or one, although each has several. A word here only
+ * adds hits: rows with the word itself still match, and titles with it still
+ * come first.
+ *
+ * Pure: no DB, no network.
+ */
+
+import { key as fold } from "./norway-fylke";
+
+/** [the words a visitor may write, what to look for in the texts]. A leading space means the start of a word (« rib» is not «Caribbean»). */
+const GROUPS: ReadonlyArray<readonly [words: string, texts: readonly string[]]> = [
+  ["hundekjøring hundekjøringstur hundesledetur hundesledekjøring hundeslede hundespann husky huskytur huskysafari dog dogs sled sledding dogsledding dogsled",
+    ["dog sled", "dogsled", "husky", "hundekjør", "hundeslede", "hundespann"]],
+  ["hval hvaler hvalsafari hvaltur whale whales", ["whale", "hvalsafari", "hvaltur"]],
+  ["nordlys nordlyset nordlysjakt nordlystur nordlyssafari aurora northern", ["aurora", "northern lights", "nordlys"]],
+  ["lights", ["aurora", "nordlys"]],
+  ["watching spotting", ["safari", "whale", "bird", "puffin"]],
+  ["klatring klatre klatretur fjellklatring isklatring climbing climb", ["climb", "klatr"]],
+  ["klatrepark klatreparken", ["climbing park", "klatrepark"]],
+  ["kajakk kajak kajakktur padling padletur havpadling kayak kayaking paddling", ["kayak", "kajakk", " padl", "padling"]],
+  ["kano kanotur kanopadling canoe canoeing", [" canoe", "kanotur", "kanopadling", " kano "]],
+  ["badstue badstu badstuer sauna saunaer", ["sauna", "badstu"]],
+  ["elg elgsafari moose elk", ["moose", " elg ", "elgsafari"]],
+  ["ørnesafari ørn havørn sjøørn sjøørnsafari havørnsafari eagle eagles", ["eagle", "ørnesafari", "sjøørn", "havørn"]],
+  ["fuglesafari fuglekikking fugletitting fugl fugler bird birds birdwatching birding", ["bird", "fuglesafari", "fugleliv", "puffin", "lundefugl", "lundesafari"]],
+  ["lundefugl lunde puffin puffins", ["puffin", "lundefugl", "lundesafari"]],
+  ["ridetur rideturer ridning hesteridning hestetur hest hester horse horses horseback riding", ["horse", " hest ", " hester", " ridetur", " rideskole", "hesterygg"]],
+  ["brevandring bretur isbre isbreen isbrevandring blåis blåistur glacier glaciers", ["glacier", "brevandring", "breen", "blåis"]],
+  ["skitur skiing skikjøring slalåm slalom alpint skisenter skianlegg skiheis", ["skiing", " ski ", "alpin", "skisenter", " skitur", " skianlegg"]],
+  ["langrenn", ["langrenn", "cross-country", "cross country"]],
+  ["snøscooter snøscootertur snøscootersafari snøskuter snøskutertur scooter scootersafari snowmobile snowmobiles snowmobiling", ["snowmobil", "snøscooter", "snøskuter"]],
+  ["truger truge trugetur snowshoe snowshoes snowshoeing", ["snowshoe", " truge"]],
+  ["zipline zip ziplining taubane", [" zip"]],
+  ["fallskjerm fallskjermhopp fallskjermhopping skydive skydiving tandemhopp", ["skydiv", "fallskjerm"]],
+  ["vindtunnel", ["vindtunnel", "wind tunnel", "skydiv"]],
+  ["fisketur fisketurer fisking fiske havfiske laksefiske fishing", ["fishing", " fiske ", "fisketur", "havfiske", "fiskeguid", "fiskeopplevelse"]],
+  ["dykking dykketur dykkekurs snorkling diving scuba snorkeling snorkelling", [" diving", " dykk", "snorkel", "snorkl"]],
+  ["rib ribtur ribbåt ribsafari havrafting", [" rib"]],
+  ["båttur båtturer båtturen boat boats", ["cruise", "boat", "båttur", " rib"]],
+  ["fjordcruise fjordtur", ["fjord cruise", "fjordcruise", "fjordtur", "cruise"]],
+  ["seiltur seiling seile seilbåt sailing sail", ["sailing", " seiltur", " seilbåt", " seile "]],
+  ["sykkeltur sykkelturer sykling sykkel elsykkel bike biking bicycle cycling", [" sykkel", " sykl", "sykling", " bike", "fatbike", " cycling"]],
+  ["fottur fotturer vandring vandretur topptur fjelltur hike hikes hiking", [" hike", "hiking", "fottur", " vandr", "topptur", "fjelltur"]],
+  ["trehytte trehytter tretopphytte treehouse treetop treetops", ["tree-top", "treetop", "tretopp", " trehytte", "treehouse"]],
+  ["ishotell snøhotell igloo igloos iglo", ["igloo", " iglo", "snow hotel", "snowhotel", "snøhotell", "ishotell"]],
+  ["grotte grotter grottetur cave caves", [" cave", " grotte"]],
+  ["akvarium akvariet aquarium", ["aquarium", "akvari"]],
+  ["dyrepark dyreparken dyrehage zoo", ["dyrepark", " zoo"]],
+  ["fornøyelsespark tivoli amusement", ["amusement", "fornøyelsespark", "tivoli"]],
+  ["krigsmuseum krigshistorie krigsminne krigsminner krig war", ["krigshistorie", "krigsmuseum", "krigsminne", "verdenskrig", " krigen", " war "]],
+  ["gruve gruver gruvetur mine mines", ["gruve", " mine "]],
+  ["fyr fyrtårn lighthouse", ["lighthouse", " fyr ", " fyret"]],
+  ["stavkirke stavkirken stavkirker stave", ["stave church", "stavkirke"]],
+  ["preikestolen pulpit", ["preikestolen", "pulpit rock"]],
+  ["glamping", ["glamping", " dome", "igloo"]],
+  ["cabin cabins hytte hytter", [" cabin", " hytte", " rorbu"]],
+];
+
+const byWord: ReadonlyMap<string, readonly string[]> = new Map(
+  GROUPS.flatMap(([words, texts]) => words.split(" ").map((w) => [fold(w), texts] as const)));
+
+const DRINK_WORDS: ReadonlyMap<string, string> = new Map(([
+  ["øl", "ølsmaking ølprøving ølbrygging bryggerier bryggeriet bryggeribesøk bryggeriomvisning brewery breweries beer beers"],
+  ["vin", "vinsmaking vingårder vingården vingårdsbesøk wine wines winery wineries vineyard vineyards"],
+  ["sider", "sidersmaking siderprodusent siderprodusenter siderier siderhus cidery cideries"],
+  ["destilleri", "destillerier destilleriet brenneri brennerier ginsmaking distillery distilleries spirits"],
+  ["mjød", "mjødsmaking mjøderi mead"],
+] as const).flatMap(([drink, words]) => words.split(" ").map((w) => [w, drink] as const)));
+
+/** The drink in «ølsmaking» and «breweries», for drinkWordProducerTypes(); any other word is returned as it is. */
+export function drinkWordIn(word: string): string {
+  return DRINK_WORDS.get(word.toLocaleLowerCase("nb-NO")) ?? word;
+}
+
+/** Words that say who comes along or why, not what to do, besides the shared QUERY_STOPWORDS («familie», «aktiviteter»). */
+export const COMPANY_WORDS: ReadonlySet<string> = new Set([
+  "familieaktivitet", "familieaktiviteter", "familietur", "familieopplevelse", "familieopplevelser", "familievennlig", "familievennlige",
+  "utdrikningslag", "utdrikkingslag", "teambuilding", "vennetur", "venninnetur", "jentetur", "guttetur", "kjærestetur",
+  "barneaktivitet", "barneaktiviteter", "barnevennlig", "barnevennlige",
+]);
+
+/** «kajakktur», «alpakkatur», «krabbesafari»: the activity is the first part. */
+const TAILS = ["turer", "turen", "tur", "safarier", "safari"] as const;
+const MIN_HEAD_LENGTH = 5;
+/** Ends in «tur» without being one, with a first part long enough to be read as an activity. */
+const NO_TOURS: ReadonlySet<string> = new Set(["skulptur", "arkitektur", "litteratur", "temperatur", "struktur", "infrastruktur", "karikatur"]);
+
+/** Whether `word` is an activity this list knows («snowmobile» in «snowmobile safari»). */
+export function isKnownActivityWord(word: string): boolean {
+  return byWord.has(fold(word));
+}
+
+/** What else to look for when a visitor writes `word`; also for the spelling without æ, ø and å («hundekjoring»). */
+export function searchWordVariants(word: string): string[] {
+  const lower = word.toLocaleLowerCase("nb-NO");
+  const known = byWord.get(fold(lower));
+  if (known) return [...known];
+  if (NO_TOURS.has(lower)) return [];
+  const tail = TAILS.find((t) => lower.endsWith(t) && lower.length - t.length >= MIN_HEAD_LENGTH);
+  if (!tail) return [];
+  const head = lower.slice(0, -tail.length);
+  return [head, ...(byWord.get(fold(head)) ?? [])];
+}

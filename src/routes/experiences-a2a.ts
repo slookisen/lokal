@@ -218,7 +218,7 @@ function extractText(msg: unknown): string | null {
 function messageSearchTerms(text: string): string[] | undefined {
   if (foreignPlaceIn(text) || isStockfishPurchase(text)) return undefined;
   const read = interpretDiscoverQuery(text);
-  if (read.kommune || read.kommuner || read.fylke || read.fylker) return undefined;
+  if (read.kommune || read.kommuner || read.fylke || read.fylker || read.near) return undefined;
   return read.terms;
 }
 

@@ -1057,7 +1057,7 @@ import { rfbWdPageReferencesOwnHost } from "./admin-rfb-website-discovery";
 // dev-request 2026-10-16-opplevagent-mcp-fritekst-query, S4: GET /discover
 // reads `q` for experiences with the interpreter discover_experiences (MCP)
 // uses, and answers a place outside Norway and a food purchase like it does.
-import { GARDSSALG_CATEGORY, interpretDiscoverQuery, isStockfishPurchase, listCategorySlugs } from "../services/experiences-query-intent";
+import { GARDSSALG_CATEGORY, interpretDiscoverQuery, isStockfishPurchase, listCategorySlugs, NEAR_PLACE_RADIUS_KM } from "../services/experiences-query-intent";
 import { outsideNorwayPlace } from "../services/outside-norway";
 import { confirmOwnerByEmail, clearOwnerEmailConfirmation } from "../services/gardssalg-owner-email-confirm";
 
@@ -1313,6 +1313,11 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
   fill("weather", read.weather);
   fill("indoor_outdoor", read.indoor_outdoor);
   fill("text_terms", read.terms);
+  if (read.near) {
+    fill("lat", read.near.lat);
+    fill("lng", read.near.lng);
+    fill("radius_km", NEAR_PLACE_RADIUS_KM);
+  }
   const { hasContent, ...readValues } = read;
   const queryInterpretation = fromQuery.length > 0 ? { source: "query", ...readValues } : undefined;
 
@@ -1341,7 +1346,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
     ? null
     : discoverExperiencesRelaxed(filter, limit, { protectKeys: placeKeys, widenKommuneToFylke: true });
   const relaxedKeys = relaxed?.relaxedKeys ?? [];
-  if (relaxed && relaxed.results.length === 0 && placeKeys.length > 0) {
+  if (relaxed && relaxed.results.length === 0 && (placeKeys.length > 0 || read.near)) {
     zeroHitReason = "place_no_match";
   } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.values(relaxed.appliedFilter).every((v) => v === undefined)) {
     termsMatchedNothing = fromQuery.every((k) => k === "text_terms") && explicitKeyCount === 0;
@@ -1352,7 +1357,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
     let note: string;
     let suggestions: string[] = [];
     if (zeroHitReason === "place_no_match") {
-      const place = filter.kommune ?? filter.kommuner?.join(", ") ?? filter.fylke ?? filter.fylker?.join(", ");
+      const place = filter.kommune ?? filter.kommuner?.join(", ") ?? filter.fylke ?? filter.fylker?.join(", ") ?? read.near?.name;
       const widenedTo = relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP) ? relaxed?.appliedFilter.fylke : undefined;
       note =
         `Ingen opplevelser funnet i ${place}${widenedTo ? ` eller ellers i ${widenedTo}` : ""}. ` +
@@ -1361,6 +1366,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
         "Opplevagent does not fall back to results from the rest of the country.";
       // Places that do have experiences for the rest of the request.
       const { kommune: _k, kommuner: _ks, fylke: _f, fylker: _fs, ...rest } = filter;
+      if (read.near) for (const key of ["lat", "lng", "radius_km"] as const) delete rest[key];
       suggestions = buildNarrowingSuggestions(discoverExperiencesRelaxed(rest, limit).results, ["kommune", "fylke"]);
     } else if (termsMatchedNothing) {
       note =
@@ -1410,12 +1416,13 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
     vertical: "experiences",
     query: filter,
     count: results.length,
-    total: countDiscoverExperiences(appliedFilter, { textTermsMatched }),
+    // The count reads a square around the place, the results a circle.
+    total: read.near && results.length < limit ? results.length : countDiscoverExperiences(appliedFilter, { textTermsMatched }),
     query_interpretation: queryInterpretation,
     relaxed_filters: relaxedKeys.length > 0 ? relaxedKeys : undefined,
     note,
     suggestions: suggestions.length > 0 ? suggestions : undefined,
-    results: results.map((e) => discoverResultRow(e, hasGeo)),
+    results: results.map((e) => discoverResultRow(e, hasGeo || !!read.near)),
   };
 }
 

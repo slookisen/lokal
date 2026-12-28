@@ -248,7 +248,7 @@ export function runOpplevelserDiscoverQueryTests(opts: { log?: boolean } = {}): 
       // ── (s) countDiscoverExperiences with textTermsMatched ───────────
       const terms = { text_terms: ["northern", "lights", "cruise", "charge"] };
       assertEq([expStore.countDiscoverExperiences(terms), expStore.countDiscoverExperiences(terms, { textTermsMatched: 3 }), expStore.countDiscoverExperiences(terms, { textTermsMatched: 1 })],
-        [0, 1, 3], "s1: no row has all four words; one has three (Arctic Explorer); three have one (+ the Orca safari and the Geirangerfjord cruise)");
+        [0, 1, 4], "s1: no row has all four words; one has three (Arctic Explorer); four have one (+ the Orca safari, the Geirangerfjord cruise and the Aurora camp)");
       assertEq(expStore.countDiscoverExperiences({ kommune: "Tromsø" }, { textTermsMatched: 2 }), 7, "s2: without text_terms the option changes nothing");
 
       // ── (p) parity with discover_experiences ─────────────────────────
