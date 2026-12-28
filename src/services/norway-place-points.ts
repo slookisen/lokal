@@ -165,6 +165,22 @@ export function kommunePoint(kommunenummer: string | null | undefined, name?: st
   return matches.length === 1 ? kommuneByNumber.get(matches[0].kommunenummer) ?? null : null;
 }
 
+/** Is `name` the name of a kommune, in its own spelling? */
+export const isKommuneName = (name: string): boolean =>
+  spellingsOf(name).some((s) => s.as === "name" && s.point.kommunenumre.some((nr) => kommuneByNumber.get(nr) === s.point));
+
+/** The kommune whose point this is, or null. With its fylke only when another kommune has the same name. */
+export function kommuneAtPoint(point: { lat: number; lng: number }): { kommune: string; fylke?: string } | null {
+  byName ??= load();
+  for (const [nr, p] of kommuneByNumber) {
+    if (p.lat !== point.lat || p.lng !== point.lng) continue;
+    const kommune = kommuner2024().find((k) => k.kommunenummer === nr)?.kommune;
+    if (!kommune) return null;
+    return findKommune2024Matches(kommune).length > 1 ? { kommune, fylke: p.fylker[0] } : { kommune };
+  }
+  return null;
+}
+
 /** Is `word`, where it stands in a search text, only a word that is spelled like a place without its æ, ø or å? «beef bones Oslo» */
 export function isLooseSpelling(word: string, before: string | undefined): boolean {
   if (word.length >= LONG_NAME_LENGTH || (before !== undefined && PLACE_PREPOSITIONS.has(before))) return false;

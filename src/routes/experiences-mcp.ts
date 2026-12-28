@@ -66,6 +66,8 @@ import {
   discoverExperiencesRelaxed,
   buildNearestNote,
   buildTermsMatchedNote,
+  buildKommuneEmptyNote,
+  buildUnusedWordsNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   formatFilterLabels,
@@ -209,6 +211,7 @@ import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
 import {
   GARDSSALG_CATEGORY,
   interpretDiscoverQueryNearTown,
+  unusedSearchWords,
   isStockfishPurchase,
   listCategorySlugs,
   NEAR_PLACE_RADIUS_KM,
@@ -1800,8 +1803,11 @@ export function registerExperienceTools(
         let queryInterpretation: Record<string, unknown> | undefined;
         let queryHasContent = false;
         let near: DiscoverQueryInterpretation["near"];
+        let unusedWords: string[] = [];
         if (queryText) {
-          const read = interpretDiscoverQueryNearTown(queryText, { fylke, kommune, lat, lng, category: filter.category, season, weather, indoor_outdoor });
+          const explicit = { fylke, kommune, lat, lng, category: filter.category, season, weather, indoor_outdoor };
+          unusedWords = unusedSearchWords(queryText, explicit);
+          const read = interpretDiscoverQueryNearTown(queryText, explicit);
           queryHasContent = read.hasContent;
           const fill = <K extends keyof DiscoverFilter>(key: K, value: DiscoverFilter[K] | undefined) => {
             if (value === undefined || filter[key] !== undefined) return;
@@ -1948,6 +1954,11 @@ export function registerExperienceTools(
         if (relaxed?.textTermsMatched !== undefined) {
           summary += ` ${buildTermsMatchedNote(filter.text_terms?.length ?? 0, relaxed.textTermsMatched)}`;
         }
+        if (fromQuery.includes("kommune") && relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP)) {
+          summary += ` ${buildKommuneEmptyNote(filter.kommune!, relaxed!.appliedFilter.fylke!)}`;
+        }
+        const unusedNote = relaxed && results.length > 0 ? buildUnusedWordsNote(unusedWords, relaxed.appliedFilter) : null;
+        if (unusedNote) summary += ` ${unusedNote}`;
 
         const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
 

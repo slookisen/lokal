@@ -1126,6 +1126,25 @@ export function isInPublishedTexts(word: string): boolean {
   return [...textTermVariants(word), ...searchWordVariants(word)].some((v) => all.includes(v.toLowerCase()));
 }
 
+const isLetterOrDigit = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+/**
+ * How the published experiences have a place name: `word`, as a word of its own
+ * («i Nes», «Saltdals»), and `inside`, where a search for it also finds other
+ * words («Råde» in «området», «Vang» in «Stavanger»).
+ */
+export function placeNameInPublishedTexts(name: string): { word: boolean; inside: boolean } {
+  const { all } = publishedTexts(), lower = name.toLowerCase();
+  let word = false, inside = false;
+  for (const v of textTermVariants(name)) {
+    for (let at = all.indexOf(v); at !== -1 && !(word && inside); at = all.indexOf(v, at + 1)) {
+      const end = at + v.length + (all[at + v.length] === "s" ? 1 : 0);
+      if (v === lower && !isLetterOrDigit(all[at - 1]) && (!isLetterOrDigit(all[at + v.length]) || !isLetterOrDigit(all[end]))) word = true;
+      else if (v === lower || !all.startsWith(lower, at)) inside = true; // not the name's own stem in the name
+    }
+  }
+  return { word, inside };
+}
+
 /** Other words for `word`. The first part of a longer word («krabbe» for «krabbetur») only when no experience has the word itself: «natursafari» is not all of nature. */
 function otherWordsFor(word: string): string[] {
   const others = searchWordVariants(word);
@@ -2711,6 +2730,30 @@ export function buildNearestNote(place: string, radiusKm: number, nearestKm: num
   const km = nearestKm === undefined ? null : Math.round(nearestKm);
   return `Ingen treff innen ${radiusKm} km fra ${place}. Her er de nærmeste${km === null ? "" : `, den første ${km} km unna`}. / ` +
     `No matches within ${radiusKm} km of ${place}. These are the nearest${km === null ? "" : `, the first ${km} km away`}.`;
+}
+
+/** What the kommune→fylke widening means for a reader who named the kommune in the text. */
+export function buildKommuneEmptyNote(kommune: string, fylke: string): string {
+  return `Ingen treff i ${kommune}. Her er det som finnes ellers i ${fylke}. / No matches in ${kommune}. These are from the rest of ${fylke}.`;
+}
+
+/** At most this many words are named in buildUnusedWordsNote(). */
+const MAX_UNUSED_WORDS = 5;
+/**
+ * For an answer whose place or category came as a parameter: the search words
+ * of the text beside it (unusedSearchWords()), which narrow nothing. Says of
+ * each that no experience in the whole answer has it, or that it was not used.
+ * Null without such words.
+ */
+export function buildUnusedWordsNote(words: readonly string[], appliedFilter: DiscoverFilter): string | null {
+  const { text_terms: _terms, ...filter } = appliedFilter;
+  const none: string[] = [], some: string[] = [];
+  for (const w of words.slice(0, MAX_UNUSED_WORDS)) (discoverExperiences({ ...filter, text_terms: [w] }, 1).length === 0 ? none : some).push(`«${w}»`);
+  const notes = [
+    none.length > 0 ? `Ingen av treffene har ${none.join(", ")}. / None of the matches has ${none.join(", ")}.` : "",
+    some.length > 0 ? `Søket er ikke begrenset til ${some.join(", ")}. / The search is not limited to ${some.join(", ")}.` : "",
+  ].filter(Boolean);
+  return notes.length > 0 ? notes.join(" ") : null;
 }
 
 /** What textTermsMatched means for a reader. */

@@ -58977,6 +58977,24 @@ runSerial(async () => {
   }
 });
 
+// A kommune in a free-text search is the place, not letters inside other words,
+// and an unused search word is named (same dev-request, D5 and D6). Own
+// in-memory database and module copies (restored in finally), so serial.
+runSerial(async () => {
+  console.log("\n── opplevagent-sok-korte-stedsnavn: short place names and unused words ──");
+  try {
+    const { runOpplevagentSokKorteStedsnavnTests } = require("../src/services/opplevagent-sok-korte-stedsnavn.test") as typeof import("../src/services/opplevagent-sok-korte-stedsnavn.test");
+    const r = await runOpplevagentSokKorteStedsnavnTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevagent-sok-korte-stedsnavn: " + f);
+    console.log(`  opplevagent-sok-korte-stedsnavn: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevagent-sok-korte-stedsnavn: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // Opplevagent's free-text search answers the question (A2A dev-request
 // 2026-12-28-opplevagent-sok-forstaar-sporsmalet). Own in-memory database and
 // module copies (restored in finally), so serial.

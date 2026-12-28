@@ -55,6 +55,8 @@ import {
   buildFylkeInClause,
   buildNearestNote,
   buildTermsMatchedNote,
+  buildKommuneEmptyNote,
+  buildUnusedWordsNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   // dev-request 2026-10-16-opplevagent-mcp-fritekst-query, S4: the zero
@@ -1060,7 +1062,7 @@ import { rfbWdPageReferencesOwnHost } from "./admin-rfb-website-discovery";
 // dev-request 2026-10-16-opplevagent-mcp-fritekst-query, S4: GET /discover
 // reads `q` for experiences with the interpreter discover_experiences (MCP)
 // uses, and answers a place outside Norway and a food purchase like it does.
-import { GARDSSALG_CATEGORY, interpretDiscoverQueryNearTown, isStockfishPurchase, listCategorySlugs, NEAR_PLACE_RADIUS_KM } from "../services/experiences-query-intent";
+import { GARDSSALG_CATEGORY, interpretDiscoverQueryNearTown, isStockfishPurchase, listCategorySlugs, NEAR_PLACE_RADIUS_KM, unusedSearchWords } from "../services/experiences-query-intent";
 import { outsideNorwayPlace } from "../services/outside-norway";
 import { confirmOwnerByEmail, clearOwnerEmailConfirmation } from "../services/gardssalg-owner-email-confirm";
 
@@ -1294,10 +1296,11 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
 
   // The parameters' keys: parseDiscoverQuery() leaves the absent ones undefined.
   const explicitKeyCount = Object.values(filter).filter((v) => v !== undefined).length;
-  const read = interpretDiscoverQueryNearTown(queryText, {
+  const explicit = {
     fylke: filter.fylke, kommune: filter.kommune, lat: filter.lat, lng: filter.lng,
     category: filter.category, season: filter.season, weather: filter.weather, indoor_outdoor: filter.indoor_outdoor,
-  });
+  };
+  const read = interpretDiscoverQueryNearTown(queryText, explicit);
   const fromQuery: Array<keyof DiscoverFilter> = [];
   // As discover_experiences' fill. The `filter[key] !== undefined` half is
   // defensive only: interpretDiscoverQuery() already leaves a given key
@@ -1412,6 +1415,11 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
   if (textTermsMatched !== undefined) {
     note = (note ? `${note} ` : "") + buildTermsMatchedNote(filter.text_terms?.length ?? 0, textTermsMatched);
   }
+  if (fromQuery.includes("kommune") && relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP)) {
+    note = (note ? `${note} ` : "") + buildKommuneEmptyNote(filter.kommune!, appliedFilter.fylke!);
+  }
+  const unusedNote = buildUnusedWordsNote(unusedSearchWords(queryText, explicit), appliedFilter);
+  if (unusedNote) note = (note ? `${note} ` : "") + unusedNote;
   const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
   return {
     vertical: "experiences",

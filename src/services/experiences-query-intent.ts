@@ -17,14 +17,15 @@
  *
  * Platform-neutral: imports only norway-fylke (the local gazetteer),
  * norway-place-points (every official place), experience-store (the
- * catalogue), opplevagent-search-words and search-intent/norwegian-query (the
+ * catalogue), opplevagent-search-words, outside-norway and search-intent/norwegian-query (the
  * shared QUERY_STOPWORDS), never a route, so MCP, REST and A2A can all use
  * it without an import cycle. No outside service is called.
  */
 
 import { MAX_TEXT_TERMS, MAX_TEXT_TERM_LENGTH, type DiscoverFilter } from "./experience-store";
-import { isLooseSpelling, placePoint } from "./norway-place-points";
+import { isKommuneName, isLooseSpelling, kommuneAtPoint, placePoint } from "./norway-place-points";
 import { COMPANY_WORDS, isKnownActivityWord } from "./opplevagent-search-words";
+import { foreignPlaceIn } from "./outside-norway";
 import { PLACE_PREPOSITIONS, QUERY_STOPWORDS } from "./search-intent/norwegian-query";
 import {
   __FYLKE_INTERNAL,
@@ -631,6 +632,8 @@ function safePublishedKommuneSet(): ReadonlySet<string> | null {
 export const NEAR_PLACE_RADIUS_KM = 50;
 const NEAR_PLACE_MAX_WORDS = 3;
 const NEAR_PLACE_MIN_LENGTH = 4;
+/** A kommune written as a place («i Nes») is one from this many letters, with a capital from two («i Ål»). */
+const NEAR_KOMMUNE_MIN_LENGTH = 3;
 /** A text of place names only: this many are looked at. */
 const NEAR_PLACE_MAX_NAMES = 12;
 /** A place with this many addresses is meant as one also in small letters beside words nobody uses here («moskus dovre»). */
@@ -647,19 +650,37 @@ const NEAR_PLACE_TOWN_ADDRESSES = 1000;
  * one of several words with neither a capital letter nor a preposition
  * («knapper til bunad»). The longest name first, then one after a place
  * preposition.
+ *
+ * A kommune written as a place, after a preposition or with nothing beside it
+ * but words with a meaning of their own («opplevelser i Råde», «Nes kommune»),
+ * is read word by word: «Råde» in «området» is no mention of it. Where the
+ * texts have it both as a word and inside others («Nes»), a capital decides.
  */
 function nearPlaceIn(tokens: readonly QueryToken[], text: string, published: ReadonlySet<string> | null): { name: string; lat: number; lng: number; at: number; len: number } | null {
   const hasMeaning = (w: string) =>
     QUERY_STOPWORDS.has(w) || WHOLE_COUNTRY_WORDS.has(w) ||
     [CATEGORY_ALIASES, SEASON_WORDS, CONTEXTUAL_SEASON_WORDS, WEATHER_WORDS, INDOOR_OUTDOOR_WORDS].some((t: Readonly<Record<string, unknown>>) => lookup(t, w) !== undefined);
   const isSaid = (t: QueryToken) => hasMeaning(t.lower) || COMPANY_WORDS.has(t.lower) || isKnownActivityWord(t.lower) || anyExperienceMentions(t.lower);
+  /** The kommune at tokens[at, at+len), when it is written as a place. */
+  const isKommuneAsPlace = (name: string, at: number, len: number) =>
+    (afterPreposition(tokens, at) || ((len === tokens.length || isCapitalised(tokens[at]) || tokens[at + len]?.lower === "kommune") &&
+      tokens.every((t, k) => (k >= at && k < at + len) || hasMeaning(t.lower) || COMPANY_WORDS.has(t.lower) || isKnownActivityWord(t.lower)))) &&
+    !isKnownActivityWord(name) && !cityToFylke(name) && isKommuneName(name); // the gazetteer decided on its own («hol rafting»)
+  const isMentioned = (name: string, at: number, asKommune: boolean) => {
+    if (!anyExperienceMentions(name)) return false;
+    if (!asKommune) return true;
+    const { word, inside } = experienceStore().placeNameInPublishedTexts(name);
+    return word && !(inside && isCapitalised(tokens[at]));
+  };
   let left = NEAR_PLACE_MAX_NAMES;
   for (let len = Math.min(NEAR_PLACE_MAX_WORDS, tokens.length); len > 0; len--) {
     const starts = tokens.map((_, i) => i).filter((i) => i + len <= tokens.length)
       .sort((a, b) => Number(afterPreposition(tokens, b)) - Number(afterPreposition(tokens, a)) || a - b);
     for (const at of starts) {
       const name = text.slice(tokens[at].start, tokens[at + len - 1].end);
-      if (name.length < NEAR_PLACE_MIN_LENGTH || name.length > MAX_TEXT_TERM_LENGTH) continue;
+      if (name.length > MAX_TEXT_TERM_LENGTH) continue;
+      const asKommune = name.length >= (isCapitalised(tokens[at]) ? 2 : NEAR_KOMMUNE_MIN_LENGTH) && isKommuneAsPlace(name, at, len);
+      if (name.length < NEAR_PLACE_MIN_LENGTH && !asKommune) continue;
       if (hasMeaning(tokens[at].lower) || hasMeaning(tokens[at + len - 1].lower)) continue;
       const next = tokens[at + len];
       if (next && isCapitalised(next) && isCapitalised(tokens[at]) && !WHOLE_COUNTRY_WORDS.has(next.lower) && /^[\s-]+$/.test(text.slice(tokens[at + len - 1].end, next.start))) continue;
@@ -670,7 +691,7 @@ function nearPlaceIn(tokens: readonly QueryToken[], text: string, published: Rea
       if (len === 1 && isLooseSpelling(name, before?.lower)) continue;
       if (!placed && len < tokens.length && !isCapitalised(tokens[at]) && point.addresses < NEAR_PLACE_TOWN_ADDRESSES && !tokens.every((t, k) => (k >= at && k < at + len) || isSaid(t))) continue;
       if (!placed && before && isCapitalised(before) && isCapitalised(tokens[at]) && !isSaid(before)) continue;
-      if (!(published && isPublishedKommune(name, published)) && !anyExperienceMentions(name)) return { name: point.name, lat: point.lat, lng: point.lng, at, len };
+      if (!(published && isPublishedKommune(name, published)) && !isMentioned(name, at, asKommune)) return { name: point.name, lat: point.lat, lng: point.lng, at, len };
     }
   }
   return null;
@@ -698,9 +719,14 @@ export function readAsNearTown(read: DiscoverQueryInterpretation): (DiscoverQuer
  * none, and for a town alone, the fylke stands: a place this module knows is
  * never left for the rest of the country (dev-request 2026-10-16-opplevagent-
  * mcp-fritekst-query, AC7).
+ *
+ * A kommune with nothing in it or within NEAR_PLACE_RADIUS_KM («Røst»), and no
+ * activity asked for, is read as `kommune`: the search then answers with the
+ * rest of its fylke and says so. So is one the gazetteer knows by its fylke,
+ * when the texts have its name only inside other words («Stange»).
  */
 export function interpretDiscoverQueryNearTown(...args: Parameters<typeof interpretDiscoverQuery>): DiscoverQueryInterpretation {
-  const read = interpretDiscoverQuery(...args);
+  const read = asKommuneWithNothing(interpretDiscoverQuery(...args));
   const near = readAsNearTown(read);
   if (!near || !(near.terms || near.category) || near.category === GARDSSALG_CATEGORY) return read;
   try {
@@ -716,6 +742,46 @@ export function interpretDiscoverQueryNearTown(...args: Parameters<typeof interp
   } catch {
     return read;
   }
+}
+
+function asKommuneWithNothing(read: DiscoverQueryInterpretation): DiscoverQueryInterpretation {
+  if (read.category) return read;
+  try {
+    const { discoverExperiences, placeNameInPublishedTexts } = experienceStore();
+    if (read.near && !read.terms) {
+      const { near: { lat, lng }, ...rest } = read;
+      const kommune = kommuneAtPoint({ lat, lng });
+      return kommune && discoverExperiences({ lat, lng, radius_km: NEAR_PLACE_RADIUS_KM }, 1).length === 0 ? { ...kommune, ...rest } : read;
+    }
+    const only = read.fylke && read.terms?.length === 1 ? read.terms[0] : undefined;
+    if (!only || cityToFylke(only) !== read.fylke || !isKommuneName(only)) return read;
+    const { word, inside } = placeNameInPublishedTexts(only);
+    const point = !word && inside ? placePoint(only) : null, kommune = point && kommuneAtPoint(point);
+    if (!kommune) return read;
+    const { fylke: _fylke, terms: _terms, ...rest } = read;
+    return { ...kommune, ...rest };
+  } catch {
+    return read;
+  }
+}
+
+/** With more search words than this beside a structured place or category, the text is a conversation. */
+const UNUSED_WORDS_MAX = 3;
+
+/**
+ * The search words of a text that interpretDiscoverQuery() leaves out because
+ * the place or the category came as a parameter (`explicit`), for the answer
+ * to say so: the activities, and the other words when they are few. Never a
+ * filter, and never part of the interpretation. Not a place in the text, nor
+ * the words of the given place.
+ */
+export function unusedSearchWords(queryText: string, explicit: DiscoverQueryExplicitArgs): string[] {
+  const placeGiven = Boolean(explicit.fylke || explicit.kommune) || (typeof explicit.lat === "number" && typeof explicit.lng === "number");
+  if (!placeGiven && !explicit.category) return [];
+  const read = interpretDiscoverQuery(queryText);
+  const given = new Set(tokenizeQuery([explicit.fylke, explicit.kommune].filter(Boolean).join(" ")).map((t) => t.fold));
+  const words = (read.terms ?? []).filter((t) => !given.has(foldPlaceName(t)) && !(read.fylke && cityToFylke(t) === read.fylke));
+  return words.length <= UNUSED_WORDS_MAX && !foreignPlaceIn(queryText) ? words : words.filter(isKnownActivityWord);
 }
 
 function anyExperienceMentions(words: string): boolean {
