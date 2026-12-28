@@ -597,7 +597,8 @@ export const RANKING_CODE_DOCUMENTED = {
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-a2a.ts", start: "function messageNearPlace(text: string, { near, terms, category, season, weather, indoor_outdoor }: ReturnType<typeof interpretDiscoverQuery>) {", reorders: [], orderBys: [], paymentWords: [] },
-    { file: "routes/experiences-a2a.ts", start: "function messageAsSearch(text: string) {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-a2a.ts", start: "function noneMentions(words: string[], filter: DiscoverFilter, shown: RelaxedDiscoverResult[\"results\"]): string {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-a2a.ts", start: "function messageAsSearch(text: string, { asked, words, read }: ReturnType<typeof readMessage>): { filter: DiscoverFilter; relaxed?: RelaxedDiscoverResult; note?: string } | null {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-a2a.ts", start: "export function handleExperiencesMessageSend(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/opplevelser.ts", start: "function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: number): Record<string, unknown> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/opplevelser.ts", start: "router.get(\"/discover\")", reorders: [], orderBys: [], paymentWords: [] },
@@ -672,8 +673,11 @@ export const RANKING_CODE_DOCUMENTED = {
     "routes/experiences-mcp.ts: server.registerTool(: e3b0c44298fc1c14",
     // A place no experience mentions: what discoverExperiencesRelaxed() finds near it, nearest first.
     "routes/experiences-a2a.ts: function messageNearPlace(text: string, { near, terms, categ: e3b0c44298fc1c14",
-    // The place and the activity of a message, searched as REST /discover?q= does it; its one such line picks the filter keys that are a place, no hits.
-    "routes/experiences-a2a.ts: function messageAsSearch(text: string) {: 6b89c71c70514692",
+    // Which words of the message none of the shown experiences has, for the answer's text; it changes no list.
+    "routes/experiences-a2a.ts: function noneMentions(words: string[], filter: DiscoverFilte: 131177592d0f593f",
+    // The place and the activity of a message, searched as REST /discover?q= does it. Its lines pick words and filter keys, and put the
+    // hits with the most of the words first (as the page says for AI assistants), each hit once and at most 20.
+    "routes/experiences-a2a.ts: function messageAsSearch(text: string, { asked, words, read : d3a225ca60aaffcc",
     "routes/experiences-a2a.ts: export function handleExperiencesMessageSend(: e3b0c44298fc1c14",
     "routes/opplevelser.ts: function discoverFromFreeText(filter: DiscoverFilter, queryT: 45daf832626b4967",
     "routes/opplevelser.ts: router.get(\"/discover\"): 332e321ceede82fb",
