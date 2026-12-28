@@ -650,7 +650,7 @@ export const RANKING_CODE_DOCUMENTED = {
     "marketplace-registry.ts rowToAgent()": "473c1ecd70d09fd1",
     "experience-store.ts listPublishedExperiences()": "9613b962201ff53d",
     "experience-store.ts discoverExperiences()": "aafa75c7e0bea543",
-    "experience-store.ts discoverExperiencesRelaxed()": "d9e3b9dde477d80d",
+    "experience-store.ts discoverExperiencesRelaxed()": "74ff27bccb470618",
     "experience-store.ts queryDiscoverExperiences()": "94a2546aec7f5a2b",
     "experience-store.ts listGardssalgProviders()": "1fba596f3cb9c48c"
   },

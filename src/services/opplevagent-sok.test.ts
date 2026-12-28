@@ -187,8 +187,15 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
     const [agentTown, agentKommune] = [await agent("ribtur Jessheim"), await agent("Hammerfest")];
     eq([idsOf(agentTown), idsOf(agentKommune), agentKommune.metadata.relaxed_filters], [["rib"], ["angling", "crab", "igloo", "snow", "snohotell"], ["kommune→fylke"]], "t11: an agent gets what is near a town, and the rest of the fylke of a kommune with nothing, as REST does");
 
-    const [rain, dry] = [await agent("ting å gjøre i Sandvika i regnvær"), await agent("ting å gjøre i Sandvika")];
-    eq([idsOf(rain).includes("museum"), idsOf(rain).length < idsOf(dry).length, rain.metadata.filter.weather], [true, true, "rain"], "t12: an agent that asks for rainy weather near a place gets what suits it, not everything near");
+    for (const place of ["Sandvika", "Jessheim"]) {
+      const [rain, dry] = [await agent(`ting å gjøre i ${place} i regnvær`), await agent(`ting å gjøre i ${place}`)];
+      eq([rain.metadata.filter.near?.name, idsOf(rain).includes("museum"), idsOf(rain).length < idsOf(dry).length, rain.metadata.filter.weather], [place, true, true, "rain"], `t12: an agent that asks for rainy weather near ${place} gets what is near and suits it, not everything near and not the whole country`);
+    }
+
+    const small = store.discoverExperiencesFylkeFirst({ kommune: "Røst" } as any);
+    eq([small.relaxedKeys[0], small.results.length > 0 && small.results.every((r) => r.fylke === "Nordland")], [store.KOMMUNE_TO_FYLKE_STEP, true], "t13: every kommune is known by its fylke, also one with 500 inhabitants");
+    const withPoint = { kommune: "Asker", lat: 59.83, lng: 10.43, radius_km: 50 } as any;
+    eq(store.discoverExperiencesFylkeFirst(withPoint).results.map((r) => r.id), store.discoverExperiencesRelaxed(withPoint).results.map((r) => r.id), "t14: with a position, what is nearest is the answer, also outside the fylke");
 
     // ── A stored point that is another place with the same name ──
     ins.run({ id: "nusfjord", title: "Snorkling i Nusfjord", title_no: null, description: null, category: "natur_friluft", fylke: "Nordland", kommune: "Flakstad", lat: 60.4, lng: 12.4, geo: "kommune", indoor: null, price: null, band: null, confidence: "high" });

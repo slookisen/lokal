@@ -156,7 +156,7 @@ import { shouldNoindexExperience, type ProduktByCellStats } from "./experience-i
 import { matDrikkeCategorySql } from "./experience-scope";
 import { NOT_AN_EXPERIENCE } from "./opplevagent-ikke-opplevelse";
 import { drinkWordIn, isKnownActivityWord, isWholeWordStart, searchWordVariants } from "./opplevagent-search-words";
-import { placeAreaIn, placePoint } from "./norway-place-points";
+import { kommunePoint, placeAreaIn, placePoint } from "./norway-place-points";
 import { foreignPlaceIn } from "./outside-norway";
 
 const VERTICAL = "experiences";
@@ -2684,7 +2684,8 @@ export interface DiscoverRelaxOptions {
   /**
    * When a kommune finds nothing even with every other relaxable filter
    * dropped, search once more with its fylke instead (from the caller's fylke,
-   * or the kommune's fylke via normaliseFylke / CITY_TO_FYLKE_RAW), keeping
+   * or the kommune's fylke: normaliseFylke / CITY_TO_FYLKE_RAW, which knows some
+   * towns too, then the register, which knows every kommune), keeping
    * the fylke too. relaxedKeys then starts with KOMMUNE_TO_FYLKE_STEP.
    */
   widenKommuneToFylke?: boolean;
@@ -2752,7 +2753,7 @@ export function discoverExperiencesRelaxed(
   }
   const first = relaxUntilHits(original, limit, protect);
   const fylke = opts.widenKommuneToFylke && original.kommune && first.results.length === 0
-    ? original.fylke ?? normaliseFylke(original.kommune)
+    ? original.fylke ?? normaliseFylke(original.kommune) ?? kommunePoint(null, original.kommune)?.fylker[0]
     : null;
   if (!fylke) {
     return { results: first.results, originalFilter: original, appliedFilter: first.applied, relaxedKeys: first.relaxedKeys, textTermsMatched: first.textTermsMatched };
@@ -2771,11 +2772,12 @@ export function discoverExperiencesRelaxed(
 /**
  * For A2A and REST without `q`, which do not protect the place: a kommune with
  * no experiences («Hammerfest») is answered with the rest of its fylke, and
- * with the whole country only when the fylke has none either.
+ * with the whole country only when the fylke has none either. Not with a
+ * position: then what is nearest is the answer, also across the fylke border.
  */
 export function discoverExperiencesFylkeFirst(filter: DiscoverFilter, limit = 20): RelaxedDiscoverResult {
   const relaxed = discoverExperiencesRelaxed(filter, limit);
-  if (!filter.kommune || !relaxed.relaxedKeys.includes("kommune")) return relaxed;
+  if (!filter.kommune || filter.lat !== undefined || !relaxed.relaxedKeys.includes("kommune")) return relaxed;
   const inFylke = discoverExperiencesRelaxed(filter, limit, { protectKeys: ["kommune", "fylke"], widenKommuneToFylke: true });
   return inFylke.results.length > 0 ? inFylke : relaxed;
 }

@@ -684,7 +684,9 @@ export function handleExperiencesMessageSend(
     // «Hammerfest»: a kommune without experiences gives the rest of its fylke.
     const relaxed = discoverExperiencesFylkeFirst(filter, 20);
     // «Rjukan», «museum Jessheim»: a town read as its fylke, with nothing that has its name. What is near it, as REST answers.
-    const town = relaxed.relaxedKeys.length > 0 && messageText ? readAsNearTown(interpretDiscoverQuery(messageText)) : null;
+    // «Sandvika i regnvær»: no kommune or fylke is read, only the weather.
+    const read = messageText ? interpretDiscoverQuery(messageText) : null;
+    const town = read?.near && !filter.kommune && !filter.fylke ? read : read && relaxed.relaxedKeys.length > 0 ? readAsNearTown(read) : null;
     const nearTown = town && messageText ? messageNearPlace(messageText, town) : null;
     if (nearTown) return nearbyAnswer(nearTown);
     const { results, relaxedKeys } = relaxed;
