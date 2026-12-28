@@ -240,6 +240,12 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
     eq([(await asked("hundekjøring i januar")).ids, (await asked("hundekjøring i helga")).ids], [["sled", "husky"], ["sled", "husky"]], "t30: a month and the weekend are no places nobody knows");
     const summerMuseum = await asked("museum i Nydalen om sommeren");
     eq([summerMuseum.category, summerMuseum.season, summerMuseum.ids.length === 0 || /Ingen av dem nevner «nydalen»/.test(summerMuseum.text)], ["kultur_historie", "summer", true], "t31: with a season too, the answer keeps the category and names the place nobody knows");
+    // «tog i Rauma»: the search looks in the subcategory too, and Raumabanen has «tog» only there.
+    db.prepare("UPDATE experiences SET subcategory = 'tog' WHERE id = 'snow'").run();
+    const train = await asked("med tog i Alta"), bus = await asked("med buss i Alta");
+    eq([train.ids, /Den første har flest av ordene/.test(train.text), /Ingen av dem nevner/.test(train.text)], [["snow", "angling", "sled", "igloo"], true, false], "t32: a word that stands only in the subcategory puts the row first, and is not said to be missing");
+    eq([bus.ids, /Ingen av dem nevner «buss»/.test(bus.text)], [["angling", "sled", "igloo", "snow"], true], "t33: a word that none of them has is still named");
+    db.prepare("UPDATE experiences SET subcategory = NULL WHERE id = 'snow'").run();
 
     // ── A stored point that is another place with the same name ──
     ins.run({ id: "nusfjord", title: "Snorkling i Nusfjord", title_no: null, description: null, category: "natur_friluft", fylke: "Nordland", kommune: "Flakstad", lat: 60.4, lng: 12.4, geo: "kommune", indoor: null, price: null, band: null, confidence: "high" });

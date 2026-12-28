@@ -364,15 +364,17 @@ function readMessage(text: string) {
 }
 
 type Found = RelaxedDiscoverResult["results"][number];
+/** Where the search looks for a word (text_terms), the subcategory too: Raumabanen has «tog» only there. */
+const searchedTexts = (row: Found) => [row.title, row.title_no, row.description, row.subcategory];
 /** Whether a row says `word`, or another word for an activity: at the start of one of its words, but for the ending («clear skies» is not «huskies», «Andenes» not «Hestmanden»). */
 function says(row: Found, word: string): boolean {
   const starts = [word.length >= 6 ? word.slice(0, -2) : word, ...(isKnownActivityWord(word) ? searchWordVariants(word) : [])];
-  return new RegExp(`(?<!\\p{L})(?:${starts.map(inPattern).join("|")})`, "iu").test([row.title, row.title_no, row.description, row.kommune, ...row.tags].join(" "));
+  return new RegExp(`(?<!\\p{L})(?:${starts.map(inPattern).join("|")})`, "iu").test([...searchedTexts(row), row.kommune, ...row.tags].join(" "));
 }
 
 /** «Ingen av dem nevner «nydalen»»: the words that no experience in the answer has, also not as the last part of a longer word («fjellhytte»). */
 function noneMentions(words: string[], shown: Found[]): string {
-  const texts = shown.map((r) => [r.title, r.title_no, r.description].join(" ")).join(" ");
+  const texts = shown.flatMap(searchedTexts).join(" ");
   const missing = words.slice(0, 10).filter((t) => !shown.some((r) => says(r, t)) && !new RegExp(`\\p{L}{3}${inPattern(t)}(?!\\p{L})`, "iu").test(texts));
   if (missing.length === 0) return "";
   const named = missing.map((t) => `«${t}»`).join(", ");
