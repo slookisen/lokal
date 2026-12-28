@@ -1,6 +1,6 @@
 /**
  * mcp-discovery-texts.test.ts — the public discovery texts of Opplevagent and
- * Finn-tannlege follow the MCP 2026-07-28 switch (A2A dev-request
+ * Finn-tannlege, and Rett fra Bonden's privacy page, follow the MCP 2026-07-28 switch (A2A dev-request
  * 2026-07-13-mcp-2026-spec-server-card).
  *
  *   off  No text names the new version, and each text is the switched-on one
@@ -9,7 +9,8 @@
  *   hs   The handshake examples show the SDK's newest handshake version, and
  *        a client that sends it is answered with it.
  *   f    What the Opplevagent texts say about headers, error codes and limits
- *        is what the endpoint answers.
+ *        is what the endpoint answers; so is what the privacy page says about
+ *        how Rett fra Bonden's own limiter counts.
  *
  * The three routers over real HTTP on a loopback port, databases in memory.
  * Standalone: npx tsx src/services/mcp-discovery-texts.test.ts
@@ -47,6 +48,8 @@ const ADDED: Record<string, string[]> = {
     `Forespørsler i MCP ${NEW} har ingen økt og telles per IP på /mcp (med gyldig nøkkel per nøkkel). `,
     ` Requests of MCP ${NEW} have no session and are counted per IP on /mcp (per key with a valid key).`,
   ],
+  "rettfrabonden /personvern": [`; forespørsler i MCP ${NEW} har ingen økt og telles per IP-adresse uten nøkkel`],
+  "rettfrabonden /en/personvern": [`; requests of MCP ${NEW} have no session and are counted per IP address without a key`],
 };
 
 export async function runMcpDiscoveryTextsTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
@@ -66,6 +69,7 @@ export async function runMcpDiscoveryTextsTests(opts: { log?: boolean } = {}): P
     app.use("/oa/mcp", express.json(), (require("../routes/experiences-mcp") as any).default);
     app.use("/oa", (require("../routes/experiences-seo") as any).default);
     app.use("/ft", (require("../routes/dental-seo") as any).default);
+    for (const lang of ["no", "en"] as const) app.use(`/rfb-${lang}`, (req, _res, next) => { req.lang = lang; next(); }, (require("../routes/seo") as any).default);
     server = await new Promise<http.Server>((resolve) => { const x = app.listen(0, "127.0.0.1", () => resolve(x)); });
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const { getDentalAgentCard } = require("./dental-agent-card") as typeof import("./dental-agent-card");
@@ -88,6 +92,8 @@ export async function runMcpDiscoveryTextsTests(opts: { log?: boolean } = {}): P
         "finn-tannlege agents.txt": await get("/ft/agents.txt"),
         "finn-tannlege agent card": keyText(getDentalAgentCard(100)),
         "opplevagent agent card": keyText(getExperiencesAgentCard(100)),
+        "rettfrabonden /personvern": await get("/rfb-no/personvern"),
+        "rettfrabonden /en/personvern": await get("/rfb-en/personvern"),
       };
     };
 
@@ -143,6 +149,12 @@ export async function runMcpDiscoveryTextsTests(opts: { log?: boolean } = {}): P
     ok(read.status === 400 && read.code === -32020, `f: resources/read without Mcp-Name is 400 / -32020 (got ${read.status} / ${read.code})`);
     const named = await call({ "MCP-Protocol-Version": NEW, "Mcp-Method": "resources/read", "Mcp-Name": "finnes://ikke" }, meta, "resources/read", { uri: "finnes://ikke" });
     ok(named.code !== -32020, `f: with Mcp-Name = the uri, resources/read passes the header check (got ${named.status} / ${named.code})`);
+
+    // The privacy page: Rett fra Bonden's limiter, asked with the same kind of request.
+    const { mcpPrimaryKey } = require("../middleware/mcp-rate-limit") as typeof import("../middleware/mcp-rate-limit");
+    const keyOf = (extra: object): string => mcpPrimaryKey({ headers: { "mcp-protocol-version": NEW }, body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lokal_search", _meta: meta } }, ip: "203.0.113.7", socket: {}, ...extra } as any);
+    ok(keyOf({}) === "modern:203.0.113.7", `f: a ${NEW} request without a key is counted per IP address (got ${keyOf({})})`);
+    ok(keyOf({ consumerKeyId: 7 }) === "key:7", `f: with a recognized key it is counted per key (got ${keyOf({ consumerKeyId: 7 })})`);
   } catch (err: any) {
     s.failed++;
     s.failures.push(`✗ unexpected error — ${err?.stack || err}`);

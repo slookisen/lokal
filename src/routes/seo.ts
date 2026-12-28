@@ -258,6 +258,7 @@ function escapeHtml(text: string): string {
 import { safeMetaDescription, TRAILING_REPLACEMENT_CHAR_REGEX } from "../utils/meta-description";
 export { safeMetaDescription, TRAILING_REPLACEMENT_CHAR_REGEX };
 import { formatAddressLine } from "../utils/address-format";
+import { mcpModernEraText } from "../services/mcp-protocol-version";
 import { isOwnerSessionSlidingEnabled, ownerSessionIdleDays, ownerSessionMaxDays } from "../services/owner-session-sliding";
 export { formatAddressLine };
 // dev-request 2026-07-25-reisesok…, Fase 2c — the /reise corridor page.
@@ -4384,7 +4385,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>Content Security Policy (CSP) and other security headers are active</li>
       <li>All database queries are parameterised (protection against SQL injection)</li>
       <li>IP addresses for page visits and searches are stored only as a salted SHA-256 hash (pseudonymisation \u2014 not recoverable without our server-side secret salt, which we never publish). MCP/A2A tool-call logs additionally store the caller's full browser/client string (User-Agent) as-is, to show which AI clients use the service \u2014 see \u201cMCP/A2A tool calls\u201d above</li>
-      <li>Rate limiting on sensitive endpoints, including the MCP endpoint (per-session/API-key quota, plus a stricter quota on cart-related tools)</li>
+      <li>Rate limiting on sensitive endpoints, including the MCP endpoint (per-session/API-key quota${mcpModernEraText("; requests of MCP 2026-07-28 have no session and are counted per IP address without a key")}, plus a stricter quota on cart-related tools)</li>
     </ul>
 
     <h2>Changes to this policy</h2>
@@ -4585,7 +4586,7 @@ ${pp ? `        ${pp.legalBasisRow}\n` : ""}      </tbody>
       <li>Content Security Policy (CSP) og andre sikkerhetsheadere er aktive</li>
       <li>Alle databasespørringer er parameterisert (beskyttelse mot SQL-injeksjon)</li>
       <li>IP-adresser for sidebesøk og søk lagres kun som en saltet SHA-256-hash (pseudonymisering — ikke gjenkjennelig til IP-adresse uten vår hemmelige salt-verdi, som kun finnes server-side og aldri publiseres). MCP/A2A-verktøykall lagrer i tillegg den kallende klientens fulle nettleser-/klient-streng (User-Agent) i klartekst, for å kunne vise hvilke AI-klienter som bruker tjenesten — se «MCP/A2A-verktøykall» over</li>
-      <li>Rate limiting på sensitive endepunkter, inkludert MCP-endepunktet (kvote per økt/API-nøkkel, pluss en strengere kvote for handlekurv-relaterte verktøy)</li>
+      <li>Rate limiting på sensitive endepunkter, inkludert MCP-endepunktet (kvote per økt/API-nøkkel${mcpModernEraText("; forespørsler i MCP 2026-07-28 har ingen økt og telles per IP-adresse uten nøkkel")}, pluss en strengere kvote for handlekurv-relaterte verktøy)</li>
     </ul>
 
     <h2>Endringer i denne policyen</h2>
