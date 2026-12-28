@@ -245,6 +245,10 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
     const train = await asked("med tog i Alta"), bus = await asked("med buss i Alta");
     eq([train.ids, /Den første har flest av ordene/.test(train.text), /Ingen av dem nevner/.test(train.text)], [["snow", "angling", "sled", "igloo"], true, false], "t32: a word that stands only in the subcategory puts the row first, and is not said to be missing");
     eq([bus.ids, /Ingen av dem nevner «buss»/.test(bus.text)], [["angling", "sled", "igloo", "snow"], true], "t33: a word that none of them has is still named");
+    db.prepare("UPDATE experiences SET subcategory = 'veterantog' WHERE id = 'snow'").run();
+    eq(/Ingen av dem nevner/.test((await asked("med tog i Alta")).text), false, "t34: nor is the last part of a longer word there");
+    const stayTrain = await asked("overnatting med veterantog");
+    eq([stayTrain.category, stayTrain.ids.sort(), /Ingen av dem nevner «veterantog»/.test(stayTrain.text)], ["overnatting_opplevelse", ["igloo", "snohotell"], true], "t35: a subcategory elsewhere does not turn places to stay into something else");
     db.prepare("UPDATE experiences SET subcategory = NULL WHERE id = 'snow'").run();
 
     // ── A stored point that is another place with the same name ──
