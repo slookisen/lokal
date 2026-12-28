@@ -5,9 +5,10 @@
  *   POST /api/opplevelser/admin/experiences-data-corrections/revert
  *
  * (source-backed factual corrections of kommune / fylke / title / season /
- * duration / price_from / homepage_url / provider / source_page_url on
- * opplevagent rows, plus `visibility` hide/unhide of a whole row, with an
- * audit table and a revert route). dc-r18 also proves a hidden row is gone
+ * duration / price_from / homepage_url / provider / source_page_url /
+ * booking_url on opplevagent rows, `description` clear, plus `visibility`
+ * hide/unhide of a whole row, with an audit table and a revert route).
+ * dc-r19 covers booking_url and description. dc-r18 also proves a hidden row is gone
  * from every public read (store, routes, MCP tools, description queue,
  * requarantine reconstruction).
  *
@@ -1245,6 +1246,136 @@ export function runOpplevelserExperienceDataCorrectionsTests(
           assertEq([clear.results[0].result, rowOf(id).price_unit], ["applied", null], "adult-unit: supported unit clearable");
         }
       }
+      // ── dc-r19: booking_url (correct/clear) and description (clear). ─
+      {
+        const newProv = (navn: string, hjemmeside: string): string =>
+          expStore.createProvider({ navn, hjemmeside, brreg_verified: 1, brreg_active: 1, verification_status: "verified" } as any);
+        const prov = newProv("Bestill Tilbyder AS", "https://egen.example");
+        const setCol = (id: string, column: string, v: unknown) =>
+          expDb.prepare(`UPDATE experiences SET ${column} = ? WHERE id = ?`).run(v, id);
+        const auditOf = (id: string): any => expDb.prepare("SELECT * FROM experience_data_corrections WHERE id = ?").get(id);
+        const attempts = (): string => JSON.stringify(expDb.prepare("SELECT * FROM experience_description_attempts ORDER BY experience_id").all());
+        const snap = (): string => dumpAll() + attempts();
+
+        // K1: correct on either allowed host, clear, audit, revert.
+        const OLD = "https://booking.tredjepart.example/Side";
+        const id = seed("dc-bk", { provider_id: prov, booking_url: OLD });
+        const before = snap();
+        const dry = await post("/admin/experiences-data-corrections", { items: [item(id, "booking_url", OLD, "https://www.egen.example/")] });
+        assertEq([dry.body.dry_run, dry.body.results[0].result], [true, "would_apply"], "dc-r19a: provider host, root path: would_apply");
+        assertEq(snap(), before, "dc-r19a2: dry run writes nothing");
+        const w = await apply([item(id, "booking_url", OLD, " https://www.egen.example/ ")]);
+        assertEq([w.results[0].result, rowOf(id).booking_url], ["applied", "https://www.egen.example/"], "dc-r19b: corrected (trimmed)");
+        const aud = auditOf(w.results[0].correction_id);
+        assertEq([aud.field, aud.action, aud.expected_current, aud.source_url], ["booking_url", "correct", OLD, SRC], "dc-r19c: audit row");
+        assertTrue(JSON.parse(aud.column_changes).some((c: any) => c.column === "booking_url" && c.old === OLD && c.new === "https://www.egen.example/"), "dc-r19c2: column_changes old/new");
+        assertEq(JSON.parse(rowOf(id).content_field_evidence).booking_url, SRC, "dc-r19c3: evidence");
+        assertEq([revert({ correction_ids: [w.results[0].correction_id] }).results[0].result, rowOf(id).booking_url], ["reverted", OLD], "dc-r19d: revert restores the old link");
+        const same = await apply([item(id, "booking_url", OLD, "https://booking.tredjepart.example/ny")]);
+        assertEq(same.results[0].result, "applied", "dc-r19e: the current link's host is allowed");
+        const cleared = await apply([clearItem(id, "booking_url", "https://booking.tredjepart.example/ny")]);
+        assertEq([cleared.results[0].result, rowOf(id).booking_url], ["applied", null], "dc-r19f: cleared");
+        assertEq((await preview([clearItem(id, "booking_url", null)])).results[0].reason, "no_op", "dc-r19f2: clearing an empty link is no_op");
+        revert({ correction_ids: [cleared.results[0].correction_id] });
+        assertEq(rowOf(id).booking_url, "https://booking.tredjepart.example/ny", "dc-r19f3: revert of clear");
+        setCol(id, "booking_url", OLD);
+
+        // K2: rejected values and stale guard.
+        const kept = snap();
+        for (const bad of [
+          "https://fremmed.example/x", "https://sub.egen.example/x", "javascript:alert(1)", "ftp://egen.example/x",
+          "https://u:p@egen.example/x", "https://egen.example:8443/x", "https://fremmed.example\\@egen.example/x",
+          "http:egen.example", "egen.example/x",
+        ]) {
+          assertEq((await apply([item(id, "booking_url", OLD, bad)])).results[0].reason, "invalid_value", `dc-r19g: ${bad}`);
+        }
+        const foreign = await preview([item(id, "booking_url", OLD, "https://fremmed.example/x")]);
+        assertTrue(["fremmed.example", "egen.example", "booking.tredjepart.example"].every((h) => foreign.results[0].detail.includes(h)), "dc-r19g2: detail names the hosts");
+        assertEq((await apply([item(id, "booking_url", "https://egen.example/annet", "https://egen.example/")])).results[0].reason, "stale_expected_current", "dc-r19h: stale");
+        assertEq((await apply([item(id, "booking_url", OLD, OLD)])).results[0].reason, "no_op", "dc-r19i: unchanged is no_op");
+        assertEq(snap(), kept, "dc-r19j: nothing written by rejected items");
+        assertEq((await preview([item(id, "booking_url", OLD, "https://booking.tredjepart.example/side")])).results[0].result, "would_apply", "dc-r19k: a case-only path fix is a change");
+        assertEq((await preview([item(id, "booking_url", OLD, OLD + "/")])).results[0].result, "would_apply", "dc-r19k2: a trailing-slash fix is a change");
+
+        // Provider dependency; a row without a provider.
+        const dep = await preview([item(id, "provider", "Bestill Tilbyder AS", "Finnes Ikke AS"), clearItem(id, "booking_url", OLD)]);
+        assertEq(dep.results.map((r: any) => r.reason), ["provider_needs_orgnr", "depends_on_rejected_provider"], "dc-r19l: rejected relink rejects booking_url");
+        newProv("Ny Bestill AS", "https://ny-bestill.example");
+        const relink = await preview([item(id, "booking_url", OLD, "https://ny-bestill.example/book"), item(id, "provider", "Bestill Tilbyder AS", "Ny Bestill AS")]);
+        assertEq(relink.results.map((r: any) => r.result), ["would_apply", "would_apply"], "dc-r19l2: judged against the new provider's host");
+        const solo = seed("dc-bk-noprov", { provider_id: null, booking_url: OLD });
+        assertEq((await preview([item(solo, "booking_url", OLD, "https://egen.example/")])).results[0].reason, "invalid_value", "dc-r19m: no provider, foreign host");
+        assertEq((await preview([item(solo, "booking_url", OLD, "https://booking.tredjepart.example/b")])).results[0].result, "would_apply", "dc-r19m2: no provider, current host");
+        assertEq((await apply([clearItem(solo, "booking_url", OLD)])).results[0].result, "applied", "dc-r19m3: no provider, clear");
+
+        // K3: description clear.
+        const TEXT = "Padletur på fjorden med erfaren guide. ".repeat(40).trim();
+        const SOURCE_TEXT = JSON.stringify({ title: "https://kilde.example/t", description: "generated:claude-code" });
+        const d = seed("dc-desc", { provider_id: prov });
+        setCol(d, "description", TEXT);
+        setCol(d, "content_field_evidence", SOURCE_TEXT);
+        expDb.prepare(
+          `INSERT INTO experience_description_attempts (experience_id, attempted_at, outcome, reason, facts_fingerprint)
+             VALUES (?, datetime('now'), 'judge_rejected', 'nei', ?)`,
+        ).run(d, fpOf(d));
+        const inQueue = () => opp.selectExperienceDescriptionQueue(expDb as any, null).eligibleRows.some((r) => r.id === d);
+        assertEq(inQueue(), false, "dc-r19n: a described row is not in the queue");
+        assertTrue(TEXT.length > 500, "dc-r19n2: fixture is longer than the default cap");
+        for (const nv of ["Ny tekst.", undefined]) {
+          assertEq((await apply([item(d, "description", TEXT, nv)])).results[0].reason, "invalid_value", "dc-r19o: correct is rejected");
+        }
+        assertEq((await apply([clearItem(d, "description", TEXT + " Endret.")])).results[0].reason, "stale_expected_current", "dc-r19p: changed text is stale");
+        assertEq((await apply([clearItem(d, "description", TEXT.slice(0, 500))])).results[0].reason, "stale_expected_current", "dc-r19p2: a prefix is stale");
+        assertEq((await preview([clearItem(d, "description", "x".repeat(20_001))])).results[0].reason, "invalid_item", "dc-r19p3: description cap");
+        assertEq((await preview([clearItem(d, "booking_url", "x".repeat(501))])).results[0].reason, "invalid_item", "dc-r19p4: other fields keep 500");
+        const beforeDesc = snap();
+        const dryDesc = await post("/admin/experiences-data-corrections", { items: [clearItem(d, "description", TEXT)] });
+        assertEq(dryDesc.body.results[0].result, "would_apply", "dc-r19q: dry run");
+        assertEq(snap(), beforeDesc, "dc-r19q2: dry run keeps text, evidence, attempt and audit");
+        const c = await apply([clearItem(d, "description", TEXT)]);
+        assertEq([c.results[0].result, rowOf(d).description], ["applied", null], "dc-r19r: cleared");
+        assertEq(JSON.parse(rowOf(d).content_field_evidence), { title: "https://kilde.example/t" }, "dc-r19r2: evidence key removed, not set to the source");
+        const changes = JSON.parse(auditOf(c.results[0].correction_id).column_changes) as any[];
+        assertEq(changes.filter((x) => x.json_key === "description").map((x) => [x.old, x.new]), [["generated:claude-code", null]], "dc-r19r3: json_key change with new: null");
+        assertEq(expStore.getPublishedExperienceById(d)?.description_kind ?? null, null, "dc-r19r4: still published, no description_kind");
+        assertEq(inQueue(), true, "dc-r19s: in the description queue despite the earlier attempt");
+        assertEq((await preview([clearItem(d, "description", null)])).results[0].reason, "no_op", "dc-r19s2: no_op when empty");
+        assertEq(revert({ correction_ids: [c.results[0].correction_id] }, true).results[0].result, "would_revert", "dc-r19t: dry-run revert");
+        assertEq(rowOf(d).description, null, "dc-r19t2: dry-run revert writes nothing");
+        assertEq(revert({ correction_ids: [c.results[0].correction_id] }).results[0].result, "reverted", "dc-r19u: reverted");
+        assertEq([rowOf(d).description, rowOf(d).content_field_evidence], [TEXT, SOURCE_TEXT], "dc-r19u2: text and evidence back byte for byte");
+
+        // The evidence key as the only key, and another writer in between.
+        const ONLY = JSON.stringify({ description: "https://egen.example/om" });
+        setCol(d, "content_field_evidence", ONLY);
+        const c2 = await apply([clearItem(d, "description", TEXT)]);
+        assertEq(rowOf(d).content_field_evidence, "{}", "dc-r19v: only key removed");
+        assertEq([revert({ correction_ids: [c2.results[0].correction_id] }).results[0].result, rowOf(d).content_field_evidence], ["reverted", ONLY], "dc-r19v2: only key restored");
+        const c3 = await apply([clearItem(d, "description", TEXT)]);
+        setCol(d, "content_field_evidence", JSON.stringify({ season: SRC }));
+        assertEq(revert({ correction_ids: [c3.results[0].correction_id] }).results[0].result, "reverted", "dc-r19w: revert after another key changed");
+        assertEq(JSON.parse(rowOf(d).content_field_evidence), { season: SRC, description: "https://egen.example/om" }, "dc-r19w2: merged key by key");
+        const c4 = await apply([clearItem(d, "description", TEXT)]);
+        setCol(d, "description", "Ny tekst fra køen.");
+        assertEq(revert({ correction_ids: [c4.results[0].correction_id] }).results[0].reason, "changed_since", "dc-r19w3: a new text is never overwritten");
+
+        // K4: owner-managed rows, both fields.
+        const manualProv = newProv("Manuell Tilbyder AS", "https://manuell.example");
+        expDb.prepare("UPDATE experience_providers SET content_source = 'manual' WHERE id = ?").run(manualProv);
+        const owned = [
+          seed("dc-own-row", { content_source: "claim", booking_url: OLD }),
+          seed("dc-own-claimed", { provider_id: provClaimed, booking_url: OLD }),
+          seed("dc-own-manualprov", { provider_id: manualProv, booking_url: OLD }),
+        ];
+        for (const o of owned) setCol(o, "description", TEXT);
+        const beforeOwned = snap();
+        for (const o of owned) {
+          const r = await apply([clearItem(o, "booking_url", OLD), clearItem(o, "description", TEXT)]);
+          assertEq(r.results.map((x: any) => x.reason), ["owner_managed", "owner_managed"], `dc-r19x: ${o}`);
+        }
+        assertEq(snap(), beforeOwned, "dc-r19x2: nothing written on owner-managed rows");
+      }
+
       assertEq(anthropicRequests, 0, "dc-r14b: ZERO requests to api.anthropic.com");
       assertEq(networkCalls, 0, "dc-r14: ZERO network requests across every path above");
       dbFactory.__resetDbFactoryForTesting();

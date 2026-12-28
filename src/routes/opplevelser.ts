@@ -39795,6 +39795,13 @@ router.post("/admin/experiences-description-write", requireAdmin, async (req: Re
 //                   catalog (the never-unpublish rule below exempts exactly
 //                   visibility:hide). Never calls Brreg, never touches a
 //                   provider; applied after every other item of the request.
+//   booking_url  -> experiences.booking_url (correct or clear). A new value
+//                   must sit on the provider's hjemmeside host or on the host
+//                   of the link the row has now.
+//   description  -> experiences.description = NULL (clear ONLY). The key
+//                   `description` is removed from content_field_evidence and
+//                   the row's description attempt is forgotten, so the
+//                   description queue writes a new text from today's facts.
 //
 // `expected_current` is a stale-guard: the client says what it believes the
 // field shows now, and the item is rejected (`stale_expected_current`) unless
@@ -39823,6 +39830,8 @@ export const EXP_DATA_CORRECTION_FIELDS = [
   "provider",
   "source_page_url",
   "visibility",
+  "booking_url",
+  "description",
 ] as const;
 export type ExpDataCorrectionField = (typeof EXP_DATA_CORRECTION_FIELDS)[number];
 /** Reason codes a `visibility` / `hide` item may give (its new_value),
@@ -39838,10 +39847,14 @@ export const EXP_DC_HIDE_REASONS = [
 ] as const;
 const EXP_DC_MAX_ITEMS = 50;
 const EXP_DC_REVERT_MAX_IDS = 500;
+/** expected_current cap for `description`, which is the whole stored text
+ *  (the description writers stop at EXP_DESC_MAX_CHARS = 12000; harvested
+ *  texts have no cap of their own). */
+const EXP_DC_MAX_DESCRIPTION_CHARS = 20_000;
 /** Fields an item may `clear` (set to NULL). The rest are either NOT NULL
  *  (title), structural (provider) or location fields a page should never
  *  lose outright. */
-const EXP_DC_CLEARABLE_FIELDS: ReadonlySet<string> = new Set(["season", "duration", "price_from", "price_unit", "homepage_url", "source_page_url"]);
+const EXP_DC_CLEARABLE_FIELDS: ReadonlySet<string> = new Set(["season", "duration", "price_from", "price_unit", "homepage_url", "source_page_url", "booking_url", "description"]);
 /** Fields whose OLD value is looked for in the row's description text
  *  (warning `description_mentions_old_value`). */
 const EXP_DC_DESCRIPTION_CHECK_FIELDS: ReadonlySet<string> = new Set(["title", "kommune", "price_from", "provider"]);
@@ -39850,7 +39863,7 @@ const EXP_DC_DESCRIPTION_CHECK_FIELDS: ReadonlySet<string> = new Set(["title", "
 const EXP_DC_EXPERIENCE_COLUMNS: ReadonlySet<string> = new Set([
   "kommune", "fylke", "title", "title_no", "season", "duration_min", "duration_max",
   "price_from", "price_unit", "provider_id", "provider_match_status", "content_field_evidence", "source_page_url",
-  "catalog_hidden", "hidden_reason", "hidden_at",
+  "catalog_hidden", "hidden_reason", "hidden_at", "booking_url", "description",
 ]);
 const EXP_DC_PROVIDER_COLUMNS: ReadonlySet<string> = new Set(["hjemmeside", "field_provenance"]);
 
@@ -40171,6 +40184,10 @@ function expDcCurrentForms(field: ExpDataCorrectionField, row: ExpDcRow): string
       return [row.provider_hjemmeside ?? ""];
     case "source_page_url":
       return [row.source_page_url ?? ""];
+    case "booking_url":
+      return [row.booking_url ?? ""];
+    case "description":
+      return [row.description ?? ""];
     case "provider":
       return [row.provider_navn ?? "", expDcFact(row, "Tilbyder") ?? ""];
     case "visibility":
@@ -40190,7 +40207,7 @@ export function expDcExpectedMatches(field: ExpDataCorrectionField, row: ExpDcRo
       }
     }
   }
-  if (field === "homepage_url" || field === "source_page_url") {
+  if (field === "homepage_url" || field === "source_page_url" || field === "booking_url") {
     return forms.some((f) => expDcUrlNormalise(f) === expDcUrlNormalise(expected));
   }
   const e = expDcNormalise(expected);
@@ -40221,7 +40238,8 @@ function expDcStaticReject(it: ExpDcItem): { reason: string; detail?: string } |
   // Length caps FIRST, before any regex/URL parse sees the input.
   const over = (v: unknown, max: number) => typeof v === "string" && v.length > max;
   if (over(it.new_value, 500)) return { reason: "invalid_item", detail: "new_value longer than 500 characters" };
-  if (over(it.expected_current, 500)) return { reason: "invalid_item", detail: "expected_current longer than 500 characters" };
+  const maxExpected = it.field === "description" ? EXP_DC_MAX_DESCRIPTION_CHARS : 500;
+  if (over(it.expected_current, maxExpected)) return { reason: "invalid_item", detail: `expected_current longer than ${maxExpected} characters` };
   if (over(it.quote, 2000)) return { reason: "invalid_item", detail: "quote longer than 2000 characters" };
   if (over(it.source_url, 2048)) return { reason: "invalid_item", detail: "source_url longer than 2048 characters" };
   if (!(EXP_DATA_CORRECTION_FIELDS as readonly string[]).includes(it.field)) return { reason: "unknown_field", detail: it.field };
@@ -40260,6 +40278,7 @@ function expDcStaticReject(it: ExpDcItem): { reason: string; detail?: string } |
     return { reason: "invalid_value", detail: `clear is not supported for ${it.field}` };
   }
   if (it.action === "correct") {
+    if (it.field === "description") return { reason: "invalid_value", detail: "description can only be cleared" };
     const nv = it.new_value;
     if ((typeof nv !== "string" || nv.trim() === "") && typeof nv !== "number") {
       return { reason: "invalid_value", detail: "new_value must be a non-empty string or a number" };
@@ -40324,6 +40343,8 @@ const EXP_DC_EVIDENCE_KEYS: Record<string, string[]> = {
   provider: ["provider_id"],
   source_page_url: ["source_page_url"],
   visibility: ["catalog_hidden"],
+  booking_url: ["booking_url"],
+  description: ["description"], // removed on clear, not set to the source
 };
 
 /**
@@ -40527,7 +40548,9 @@ export async function applyExperienceDataCorrections(
       // changed it — e.g. a provider relink before a homepage_url item).
       const row = loadRow(it.id)!;
       const providerScoped = field === "homepage_url" || field === "source_page_url";
-      if (providerScoped) {
+      // booking_url is judged against that provider too, but a row without
+      // one may still clear or fix its link.
+      if (providerScoped || field === "booking_url") {
         // These fields act on the provider the row points to NOW; if this
         // request tried to relink the row and that failed, the item was
         // written for a provider the row does not have.
@@ -40741,6 +40764,40 @@ export async function applyExperienceDataCorrections(
           expWrites.push(["source_page_url", page]);
           break;
         }
+        case "booking_url": {
+          const prov = row.provider_id ? getProvider(row.provider_id) : undefined;
+          if (providerIsOwnerManaged(prov)) { rejected = { reason: "owner_managed", detail: "provider is owner-claimed/managed" }; break; }
+          let url: string | null = null;
+          if (it.action === "correct") {
+            if (!expDcIsHttpUrl(nv)) { rejected = { reason: "invalid_value", detail: "booking_url must be an http(s) URL" }; break; }
+            url = String(nv).trim();
+            const host = expDcUrlHost(url);
+            if (!host) { rejected = { reason: "invalid_value", detail: "booking_url must not contain a backslash, user info or a non-default port" }; break; }
+            const hjHost = expDcUrlHost(prov?.hjemmeside);
+            const curHost = expDcUrlHost(row.booking_url);
+            if (host !== hjHost && host !== curHost) {
+              rejected = { reason: "invalid_value", detail: `booking_url host ${host} is neither the provider hjemmeside host ${hjHost ?? "(none)"} nor the current booking_url host ${curHost ?? "(none)"}` };
+              break;
+            }
+          }
+          // Exact comparison: fixing the case or a trailing slash of a path is
+          // a real change.
+          if ((row.booking_url ?? "").trim() === (url ?? "")) { rejected = { reason: "no_op" }; break; }
+          expWrites.push(["booking_url", url]);
+          break;
+        }
+        case "description": {
+          if (providerIsOwnerManaged(row.provider_id ? getProvider(row.provider_id) : undefined)) {
+            rejected = { reason: "owner_managed", detail: "provider is owner-claimed/managed" };
+            break;
+          }
+          if ((row.description ?? "").trim() === "") { rejected = { reason: "no_op" }; break; }
+          expWrites.push(["description", null]);
+          // A failed attempt on the same facts would keep the row out of the
+          // queue for up to 30 days. Not restored by revert.
+          db.prepare(EXP_DESC_ATTEMPT_DELETE_SQL).run(it.id);
+          break;
+        }
         case "provider": {
           const cur = row.provider_id ? getProvider(row.provider_id) : undefined;
           if (providerIsOwnerManaged(cur)) { rejected = { reason: "owner_managed", detail: "current provider is owner-claimed/managed" }; break; }
@@ -40899,13 +40956,20 @@ export async function applyExperienceDataCorrections(
         } else {
           const evChanges: ExpDcColumnChange[] = [];
           for (const k of evidenceKeys) {
-            const oldK = Object.prototype.hasOwnProperty.call(ev, k) ? ev[k] : null;
-            ev[k] = sourceUrl;
-            evChanges.push({ table: "experiences", row_id: it.id, column: "content_field_evidence", json_key: k, old: oldK, new: sourceUrl });
+            const has = Object.prototype.hasOwnProperty.call(ev, k);
+            const oldK = has ? ev[k] : null;
+            // A cleared description has no source any more.
+            const newK = field === "description" ? null : sourceUrl;
+            if (newK !== null) ev[k] = newK;
+            else if (has) delete ev[k];
+            else continue;
+            evChanges.push({ table: "experiences", row_id: it.id, column: "content_field_evidence", json_key: k, old: oldK, new: newK });
           }
-          const evNewRaw = JSON.stringify(ev);
-          for (const c of evChanges) changes.push({ ...c, old_raw: evRaw, new_raw: evNewRaw } as ExpDcColumnChange);
-          setExperienceColumn(it.id, "content_field_evidence", evNewRaw);
+          if (evChanges.length > 0) {
+            const evNewRaw = JSON.stringify(ev);
+            for (const c of evChanges) changes.push({ ...c, old_raw: evRaw, new_raw: evNewRaw } as ExpDcColumnChange);
+            setExperienceColumn(it.id, "content_field_evidence", evNewRaw);
+          }
         }
       }
       // Touch updated_at even for a provider-only write (homepage_url), so
