@@ -6,9 +6,9 @@
  * Umbrella pages (/produsent/<slug> for umbrella_type != NULL):
  *   - canonical (and og:url) is the page's own URL (NO and /en), no longer
  *     the front page; a non-empty umbrella has no noindex;
- *   - an umbrella with 0 members and 0 upcoming market days is noindex and
- *     absent from the sitemap (members-only, events-only and past-event
- *     variants; a hidden producer is not a member);
+ *   - an umbrella with 0 members and no market day in the last year or ahead is
+ *     noindex and absent from the sitemap (members-only, events-only and
+ *     past-event variants; a hidden producer is not a member);
  *   - the sitemap lists non-empty umbrellas (NO + EN, hreflang alternates)
  *     and never one that fails the route's gates (unvetted, catalog_hidden,
  *     non-RFB vertical, inactive);
@@ -82,6 +82,7 @@ export async function runSeoParaplyCanonicalSitemapTests(opts: { log?: boolean }
 
     const future = new Date(Date.now() + 7 * 86400000).toISOString();
     const past = new Date(Date.now() - 7 * 86400000).toISOString();
+    const longAgo = new Date(Date.now() - 400 * 86400000).toISOString();
 
     // Producers
     add({ id: "pc-p1", name: "Paraply Gard En" });
@@ -98,7 +99,9 @@ export async function runSeoParaplyCanonicalSitemapTests(opts: { log?: boolean }
     // Umbrellas — empty
     add({ id: "pc-e1", name: "Tom Forening", umbrella_type: "industry_org" });
     add({ id: "pc-e2", name: "Gammelt Torg", umbrella_type: "venue" });
-    event("pc-e2", past); // only a PAST market day
+    event("pc-e2", longAgo); // only a market day more than a year ago
+    add({ id: "pc-vin", name: "Vintertorget", umbrella_type: "venue", parent: "pc-osl" });
+    event("pc-vin", past); // between two seasons: a market day last week, none ahead
     add({ id: "pc-e3", name: "Ventende Forening", umbrella_type: "cooperative" });
     aff.run("pc-p1", "pc-e3", "pending_confirmation"); // not an active member
     add({ id: "pc-e4", name: "Skjult Medlem Forening", umbrella_type: "industry_org" });
@@ -178,17 +181,44 @@ export async function runSeoParaplyCanonicalSitemapTests(opts: { log?: boolean }
     const { umbrellaHasContent, indexableUmbrellas } = require("../services/umbrella-indexability") as
       typeof import("../services/umbrella-indexability");
     assertEq(umbrellaHasContent(testDb, "pc-ven"), true, "predicate: venue with an upcoming event has content");
-    assertEq(umbrellaHasContent(testDb, "pc-ven", new Date(Date.now() + 30 * 86400000).toISOString()), false, "predicate: same venue after its last event is empty");
+    assertEq(umbrellaHasContent(testDb, "pc-ven", new Date(Date.now() + 200 * 86400000).toISOString()), true, "predicate: same venue in the winter after its last market day still has content");
+    assertEq(umbrellaHasContent(testDb, "pc-ven", new Date(Date.now() + 400 * 86400000).toISOString()), false, "predicate: same venue a year after its last market day is empty");
+    assertEq(umbrellaHasContent(testDb, "pc-vin"), true, "predicate: a market day last week = content");
+    {
+      const vinter = render("vintertorget").html, gammelt = render("gammelt-torg").html, tom = render("tom-forening").html;
+      assertTrue(!isNoindex(vinter), "between seasons: the market place keeps its place in the search engines");
+      assertTrue(/Ingen markedsdager er satt opp akkurat nå\. Den siste vi kjenner til, var \d{1,2}\. \p{L}+ \d{4}\./u.test(vinter), "between seasons: the page says so, with the last date");
+      assertTrue(!render("vintertorget", "en").html.includes("Ingen markedsdager"), "between seasons: no Norwegian sentence on the English page");
+      assertTrue(isNoindex(gammelt), "a market place without a market day for a year is noindex");
+      assertTrue(!tom.includes("Ingen markedsdager"), "an organisation without markets says nothing about market days");
+    }
     assertEq(umbrellaHasContent(testDb, "pc-org"), true, "predicate: active affiliation = member");
     assertEq(umbrellaHasContent(testDb, "pc-e1"), false, "predicate: no members, no events = empty");
-    assertEq(umbrellaHasContent(testDb, "pc-e2"), false, "predicate: past event only = empty");
+    assertEq(umbrellaHasContent(testDb, "pc-e2"), false, "predicate: only a market day more than a year ago = empty");
     assertEq(umbrellaHasContent(testDb, "pc-e3"), false, "predicate: pending affiliation is not a member");
     assertEq(umbrellaHasContent(testDb, "pc-e4"), false, "predicate: hidden producer is not a member");
     assertEq(
       (indexableUmbrellas(testDb) || []).map((r) => r.id).sort(),
-      ["pc-nat", "pc-org", "pc-osl", "pc-ven"],
+      ["pc-nat", "pc-org", "pc-osl", "pc-ven", "pc-vin"],
       "predicate: batch list = exactly the gated, non-empty umbrellas",
     );
+    // The title of a market network: the towns people search for.
+    {
+      const { networkNameWithTowns } = require("../utils/page-meta") as typeof import("../utils/page-meta");
+      const title = (html: string) => /<title>(.*?)<\/title>/.exec(html)?.[1];
+      assertEq(networkNameWithTowns("Bondens marked Trøndelag", "Trondheim", ["Trondheim", "Levanger", "Steinkjer"]), "Bondens marked Trøndelag: Trondheim, Levanger og Steinkjer", "title: the towns of the network");
+      assertEq(networkNameWithTowns("Bondens marked Innlandet", "Lillehammer", ["Elverum", "Hamar", "Lillehammer", "Brumunddal", "Flisa"]), "Bondens marked Innlandet: Lillehammer, Elverum og Hamar", "title: its own town first, and only as many as fit");
+      assertEq(networkNameWithTowns("Bondens marked Rogaland", "Stavanger", ["Stavanger", "Ålgård", "Stavanger", ""]), "Bondens marked Rogaland: Stavanger og Ålgård", "title: a town once, an empty one not at all");
+      assertEq(networkNameWithTowns("Bondens marked Oslo", "Oslo", ["Asker", "Oslo"]), "Bondens marked Oslo", "title: a name with its own town is left as it is");
+      assertEq(networkNameWithTowns("Bondens marked Drammen og Hønefoss", "Drammen", ["Hønefoss", "Gran"]), "Bondens marked Drammen og Hønefoss", "title: the same for a name with two towns");
+      assertEq(networkNameWithTowns("Bondens marked Arktis", "Tromsø", []), "Bondens marked Arktis", "title: no market places, no towns");
+      add({ id: "pc-tro", name: "Bondens marked Prøvelag", umbrella_type: "market_network", parent: "pc-nat" });
+      add({ id: "pc-tr1", name: "Prøvetorget", umbrella_type: "venue", parent: "pc-tro" });
+      registry.invalidateCache();
+      assertEq(title(render("bondens-marked-provelag").html), "Bondens marked Prøvelag: Oslo — Rett fra Bonden", "title: on the page, from the cities of its market places");
+      assertEq(title(render("bondens-marked-provelag", "en").html), "Bondens marked Prøvelag — Rett fra Bonden", "title: the English page keeps the name alone");
+      testDb.prepare("UPDATE agents SET is_active = 0 WHERE id IN ('pc-tro','pc-tr1')").run(); registry.invalidateCache();
+    }
     // Missing event table: members still count, events silently dropped (like the page).
     const noEv = new Database(":memory:");
     noEv.exec("CREATE TABLE agents (id TEXT, name TEXT, umbrella_type TEXT, parent_umbrella_id TEXT, is_active INTEGER, is_vetted INTEGER, catalog_hidden INTEGER, vertical_id TEXT, agent_review_status TEXT)");

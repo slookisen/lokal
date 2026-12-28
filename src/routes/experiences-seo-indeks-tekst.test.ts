@@ -611,9 +611,9 @@ export function runExperiencesSeoIndeksTekstTests(opts: { log?: boolean } = {}):
         const visible = sval.body.replace(/<script[\s\S]*?<\/script>/g, "");
         assertTrue(sval.status === 200 && !/\bi Svalbard\b/.test(sval.body),
           `ib-i5 (SD-13): /fylke/Svalbard never says «i Svalbard» (${(sval.body.match(/.{0,40}\bi Svalbard\b.{0,20}/g) || []).join(" | ")})`);
-        assertTrue(visible.includes("<title>Opplevelser på Svalbard | Opplevagent</title>") && visible.includes("<h1>Opplevelser på Svalbard</h1>"),
+        assertTrue(visible.includes("<title>Opplevelser og aktiviteter på Svalbard | Opplevagent</title>") && visible.includes("<h1>Opplevelser på Svalbard</h1>"),
           "ib-i6: title and h1 say «på Svalbard»");
-        assertTrue((metaContent(sval.body, "name", "description") || "").startsWith("Håndplukkede opplevelser og aktiviteter på Svalbard"),
+        assertTrue(metaContent(sval.body, "name", "description") === "2 ting å gjøre på Svalbard: opplevelser og aktiviteter fra tilbydere som er verifisert mot Brønnøysundregistrene.",
           "ib-i7: the meta description says «på Svalbard»");
         assertTrue(visible.includes('aria-label="Kommuner på Svalbard"'), "ib-i8: the kommune chip row's aria-label says «på Svalbard»");
         assertTrue(visible.includes('<h2 id="fylke-map-h">Kart over opplevelser på Svalbard</h2>') && visible.includes('aria-label="Kart over 1 opplevelse på Svalbard"'),
@@ -640,6 +640,17 @@ export function runExperiencesSeoIndeksTekstTests(opts: { log?: boolean } = {}):
         const bergen = await callHtmlRoute(router, "/kommune/Bergen");
         assertTrue(bergen.body.includes("<h1>Opplevelser i Bergen</h1>") && bergen.body.includes('aria-label="Kategorier i Bergen"'),
           "ib-i15: /kommune/Bergen keeps «i Bergen» (regression)");
+        assertTrue(bergen.body.includes("<title>Opplevelser og aktiviteter i Bergen | Opplevagent</title>")
+          && /^\d+ ting å gjøre i Bergen, Vestland: opplevelser og aktiviteter fra tilbydere som er verifisert mot Brønnøysundregistrene\.$/.test(metaContent(bergen.body, "name", "description") || ""),
+          `ib-i16: /kommune/Bergen: title and description in the words people search with (${metaContent(bergen.body, "name", "description")})`);
+        const tb = seo.tilbyderSeoTitle;
+        assertTrue(tb("VossVind", "Voss") === "VossVind i Voss – opplevelser | Opplevagent" && tb("Basecamp Explorer", "Svalbard") === "Basecamp Explorer på Svalbard – opplevelser | Opplevagent",
+          "ib-i17: a provider's title has the place and what the page shows");
+        assertTrue(tb("Høyt & Lavt Trondheim", "Trondheim") === "Høyt & Lavt Trondheim – opplevelser | Opplevagent" && tb("Pirbadet", null) === "Pirbadet – opplevelser | Opplevagent",
+          "ib-i18: a name that has its place does not get it twice, and no place is no place");
+        const lang = "Arktiske Naturopplevelser og Friluftsliv Nord-Norge", kort = "Arktisk Naturopplevelse og Friluftsliv";
+        assertTrue(tb(lang, "Kautokeino") === `${lang} | Opplevagent` && tb(kort, "Bodø") === `${kort} i Bodø | Opplevagent`,
+          "ib-i19: no room: first the word goes, then the place, never the name");
       }
 
       // ── (j) «fra 0 kr» on a category page ──────────────────────────────────
