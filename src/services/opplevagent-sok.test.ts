@@ -197,6 +197,17 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
     const withPoint = { kommune: "Asker", lat: 59.83, lng: 10.43, radius_km: 50 } as any;
     eq(store.discoverExperiencesFylkeFirst(withPoint).results.map((r) => r.id), store.discoverExperiencesRelaxed(withPoint).results.map((r) => r.id), "t14: with a position, what is nearest is the answer, also outside the fylke");
 
+    // ── An agent that names a place and an activity gets the activity there (it got everything in the place, and nothing said so) ──
+    ins.run({ id: "sled", title: "Dog sledding by Alta", title_no: "Hundekjøring ved Alta", description: null, category: "natur_friluft", fylke: "Finnmark", kommune: "Alta", lat: null, lng: null, geo: null, indoor: null, price: 1500, band: null, confidence: "high" });
+    ins.run({ id: "scooter", title: "Snøscootertur på vidda", title_no: null, description: null, category: "natur_friluft", fylke: "Finnmark", kommune: "Kautokeino", lat: null, lng: null, geo: null, indoor: null, price: 1500, band: null, confidence: "high" });
+    const [sledding, inLand, scooter, sameAsRest] = [await agent("hundesledetur i Alta"), await agent("hundekjøring i Finnmark"), await agent("snøscooter"), await ask("hundesledetur i Alta")];
+    eq([idsOf(sledding), sameAsRest.results.map((r: any) => r.id), sledding.metadata.filter, sledding.metadata.relaxed_filters], [["sled"], ["sled"], { kommune: "Alta", text_terms: ["hundesledetur"] }, undefined], "t15: «hundesledetur i Alta» is the dog sledding in Alta, for an agent as for REST");
+    eq([idsOf(inLand), idsOf(scooter)], [["sled"], ["scooter", "snow"]], "t16: also in a fylke; and «snøscooter» is the snowmobile, not everything that suits snow");
+    const notThere = await agent("rafting i Alta");
+    eq([idsOf(notThere), notThere.metadata.relaxed_filters, /løsnet: fritekst/.test(notThere.artifacts[0].parts[0].text)], [["angling", "sled", "igloo", "snow"], ["text_terms"], true], "t17: an activity the place does not have: what the place has, and the answer says that the word is let go of");
+    eq(idsOf(await agent("king crab fishing")), ["crab"], "t18: a word that no experience has beside an activity: the ones with most of the words, as REST does");
+    eq([idsOf(await agent("zzqqx yyxxq")), idsOf(await agent("rafting i Paris"))], [[], []], "t19: nonsense and a place abroad are still nothing");
+
     // ── A stored point that is another place with the same name ──
     ins.run({ id: "nusfjord", title: "Snorkling i Nusfjord", title_no: null, description: null, category: "natur_friluft", fylke: "Nordland", kommune: "Flakstad", lat: 60.4, lng: 12.4, geo: "kommune", indoor: null, price: null, band: null, confidence: "high" });
     const snorkel = await ask("snorkling Flisa"), atHome = await ask("snorkling Stokmarknes");

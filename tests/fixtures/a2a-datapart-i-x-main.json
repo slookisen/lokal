@@ -579,13 +579,16 @@
       }
     },
     "experiences {\"message\":{\"text\":\"nordlys i Tromsø\"}}": {
-      "sha256": "819bbf5ca002b982ee88b458ff72c9cb26381b08d68f0cae721f067cb976bb4c",
+      "sha256": "d9ca06175cc93e9d06d5a8da618361250b11bc254896f51fe925a5e99004d5a4",
       "summary": {
         "skill": "opplevelser_discover",
         "filter": {
-          "kommune": "Tromsø"
+          "kommune": "Tromsø",
+          "text_terms": [
+            "nordlys"
+          ]
         },
-        "count": 2,
+        "count": 1,
         "countable": true
       }
     },
@@ -705,13 +708,16 @@
       }
     },
     "experiences {\"message\":{\"parts\":[{\"kind\":\"text\",\"text\":\"nordlys i Tromsø\"},{\"kind\":\"data\",\"data\":{\"kommune\":\"Bergen\"}}]}}": {
-      "sha256": "819bbf5ca002b982ee88b458ff72c9cb26381b08d68f0cae721f067cb976bb4c",
+      "sha256": "d9ca06175cc93e9d06d5a8da618361250b11bc254896f51fe925a5e99004d5a4",
       "summary": {
         "skill": "opplevelser_discover",
         "filter": {
-          "kommune": "Tromsø"
+          "kommune": "Tromsø",
+          "text_terms": [
+            "nordlys"
+          ]
         },
-        "count": 2,
+        "count": 1,
         "countable": true
       }
     },

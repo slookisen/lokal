@@ -597,6 +597,7 @@ export const RANKING_CODE_DOCUMENTED = {
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-mcp.ts", start: "server.registerTool(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-a2a.ts", start: "function messageNearPlace(text: string, { near, terms, category, season, weather, indoor_outdoor }: ReturnType<typeof interpretDiscoverQuery>) {", reorders: [], orderBys: [], paymentWords: [] },
+    { file: "routes/experiences-a2a.ts", start: "function messageAsSearch(text: string) {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/experiences-a2a.ts", start: "export function handleExperiencesMessageSend(", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/opplevelser.ts", start: "function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: number): Record<string, unknown> {", reorders: [], orderBys: [], paymentWords: [] },
     { file: "routes/opplevelser.ts", start: "router.get(\"/discover\")", reorders: [], orderBys: [], paymentWords: [] },
@@ -671,6 +672,8 @@ export const RANKING_CODE_DOCUMENTED = {
     "routes/experiences-mcp.ts: server.registerTool(: e3b0c44298fc1c14",
     // A place no experience mentions: what discoverExperiencesRelaxed() finds near it, nearest first.
     "routes/experiences-a2a.ts: function messageNearPlace(text: string, { near, terms, categ: e3b0c44298fc1c14",
+    // The place and the activity of a message, searched as REST /discover?q= does it; its one such line picks the filter keys that are a place, no hits.
+    "routes/experiences-a2a.ts: function messageAsSearch(text: string) {: 6b89c71c70514692",
     "routes/experiences-a2a.ts: export function handleExperiencesMessageSend(: e3b0c44298fc1c14",
     "routes/opplevelser.ts: function discoverFromFreeText(filter: DiscoverFilter, queryT: 45daf832626b4967",
     "routes/opplevelser.ts: router.get(\"/discover\"): 332e321ceede82fb",
