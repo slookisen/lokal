@@ -364,15 +364,18 @@ function readMessage(text: string) {
 }
 
 type Found = RelaxedDiscoverResult["results"][number];
+const ownTexts = (row: Found) => [row.title, row.title_no, row.description];
+/** Where the search looks for a word (text_terms), the subcategory too: Raumabanen has «tog» only there. */
+const searchedTexts = (row: Found) => [...ownTexts(row), row.subcategory];
 /** Whether a row says `word`, or another word for an activity: at the start of one of its words, but for the ending («clear skies» is not «huskies», «Andenes» not «Hestmanden»). */
-function says(row: Found, word: string): boolean {
+function says(row: Found, word: string, textsOf = searchedTexts): boolean {
   const starts = [word.length >= 6 ? word.slice(0, -2) : word, ...(isKnownActivityWord(word) ? searchWordVariants(word) : [])];
-  return new RegExp(`(?<!\\p{L})(?:${starts.map(inPattern).join("|")})`, "iu").test([row.title, row.title_no, row.description, row.kommune, ...row.tags].join(" "));
+  return new RegExp(`(?<!\\p{L})(?:${starts.map(inPattern).join("|")})`, "iu").test([...textsOf(row), row.kommune, ...row.tags].join(" "));
 }
 
 /** «Ingen av dem nevner «nydalen»»: the words that no experience in the answer has, also not as the last part of a longer word («fjellhytte»). */
 function noneMentions(words: string[], shown: Found[]): string {
-  const texts = shown.map((r) => [r.title, r.title_no, r.description].join(" ")).join(" ");
+  const texts = shown.flatMap(searchedTexts).join(" ");
   const missing = words.slice(0, 10).filter((t) => !shown.some((r) => says(r, t)) && !new RegExp(`\\p{L}{3}${inPattern(t)}(?!\\p{L})`, "iu").test(texts));
   if (missing.length === 0) return "";
   const named = missing.map((t) => `«${t}»`).join(", ");
@@ -417,8 +420,9 @@ function messageAsSearch(text: string, { asked, words, read }: ReturnType<typeof
   if (placeKeys.length === 0 && where.category !== undefined && where.season === undefined && where.weather === undefined && where.indoor_outdoor === undefined && words.some((t) => !isKnownActivityWord(t))) {
     if (unknownPlace) return null;
     const names = words.filter((t) => !isKnownActivityWord(t));
-    const inIt = (filter: DiscoverFilter) => discoverExperiences({ ...filter, text_terms: words }, 100).some((r) => names.every((t) => says(r, t)));
-    if (!inIt(where) && inIt({ not_categories })) return null;
+    const inIt = (filter: DiscoverFilter, textsOf = searchedTexts) => discoverExperiences({ ...filter, text_terms: words }, 100).some((r) => names.every((t) => says(r, t, textsOf)));
+    // A subcategory elsewhere is no reason to let go of the category: «overnatting og mattur» stays places to stay.
+    if (!inIt(where) && inIt({ not_categories }, ownTexts)) return null;
   }
 
   const must = words.filter((t) => !read.has(t) && (isKnownActivityWord(t) || (where.fylke !== undefined && cityToFylke(t) === where.fylke)));
