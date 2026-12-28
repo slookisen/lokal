@@ -46,6 +46,19 @@ const PLACES: ReadonlyArray<[typed: string, lat: number, lng: number, withinKm: 
 
 /** A search text and the place it is read as: a point, or null for no place. */
 const TEXTS: ReadonlyArray<[text: string, place: [lat: number, lng: number, withinKm: number] | null]> = [
+  // A comma lists places or goods: the first town stands.
+  ["farm shops in Oslo, Bergen, Trondheim", [59.91, 10.75, 8]],
+  ["egg i Førde, Florø, Måløy", [61.45, 5.85, 8]],
+  ["lam i Trondheim, sylte og ribbe", [63.43, 10.4, 8]],
+  ["fisk i Bergen, torsken må være fersk", [60.39, 5.32, 8]],
+  ["lamb in Oslo, bones for broth", [59.91, 10.75, 8]],
+  // A town with a farm word behind it gives way only to a larger one.
+  ["Trondheim gårdsbutikk sylte og ribbe", [63.43, 10.4, 8]],
+  ["Førde gårdsutsalg torsken", [61.45, 5.85, 8]],
+  // A village with «i» before it stands, unless another place has it too.
+  ["egg i Fjellgrenda og sylte", [70.1, 28.5, 1]],
+  ["egg i Fjellgrenda sender til Oslo", [70.1, 28.5, 1]],
+  ["egg fra Fjellgrenda i Oslo", [59.91, 10.75, 8]],
   ["egg Sandvika", [59.891, 10.525, 5]],
   ["egg i Sandvika, Bærum", [59.891, 10.525, 5]],
   ["gårdsbutikk Bærum Sandvika", [59.891, 10.525, 5]],

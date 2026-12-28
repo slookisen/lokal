@@ -14,6 +14,7 @@ import { getDb } from "../database/init";
 import { publicPositionsOn, withPublicPositions } from "../owner-features/hidden-position";
 import { MAX_NAME_CHARS } from "../utils/free-text";
 import { COUNTRY_WORDS, FILLER_WORDS, isFillerNoPlaceAt } from "./search-intent/rfb-filler-words";
+import { PLACE_PREPOSITIONS } from "./search-intent/norwegian-query";
 import { isOnlyTownPart, officialPlacesIn, searchAreaIn, searchDistrict } from "./rfb-search-area";
 import { isSharedKommuneName } from "./fylke-2024-migration";
 import {
@@ -874,13 +875,20 @@ class GeocodingService {
     // where to search only when the text names no official place far from it:
     // «Bjørndal Oppdal» is Oppdal, «Solsiden Oslo» Oslo, «Fjellgård Sandvika» Sandvika.
     // The name's own words are no other place: «Ny-Ålesund» is not Ålesund, «Ytre Sula» not Sula.
+    // A place with «i» before it gives way only to another one with it: «egg i Dale, sender til Oslo» is Dale. And a
+    // farm only to a larger place than its name is: «Færøy Gard Florø» is Florø, «Trondheim gårdsbutikk sylte» Trondheim.
     const spaced = (s: string) => ` ${s.replace(/[\s-]+/g, " ")} `;
     const isPartOf = (name: string, phrase: string) => spaced(phrase) !== spaced(name) && spaced(phrase).includes(spaced(name));
     const isLooseAt = (name: string) => isLooseSpelling(name, tokens[tokens.indexOf(name) - 1]);
+    const isAfterPreposition = (name: string) => PLACE_PREPOSITIONS.has(tokens[tokens.indexOf(name.split(" ")[0]) - 1] ?? "");
+    const addressesOf = (name: string) => placePoint(name)?.addresses ?? 0;
     const unlessElsewhere = async (phrase: string, part: GeoResult): Promise<GeoResult> => {
       const isFarm = FARM_WORDS.has(tokens[tokens.indexOf(phrase.split(" ").pop()!) + 1]);
-      if (!isOnlyTownPart(phrase) && !isFarm && part.source !== "kartverket" && part.source !== "database") return part;
-      for (const name of officialPlacesIn(tokens.slice(0, MAX_GEOCODE_WORDS).join(" ")).filter((n) => !n.split(" ").every((w) => skipWords.has(w)) && !isPartOf(n, phrase) && !isLooseAt(n)).slice(0, 3)) {
+      const isTownPart = isOnlyTownPart(phrase), isOfficial = part.source !== "kartverket" && part.source !== "database";
+      if (!isTownPart && !isFarm && isOfficial) return part;
+      const givesWayTo = (name: string) => isTownPart
+        || ((!isFarm || !isOfficial || addressesOf(name) > addressesOf(phrase)) && (isFarm || !isAfterPreposition(phrase) || isAfterPreposition(name)));
+      for (const name of officialPlacesIn(tokens.slice(0, MAX_GEOCODE_WORDS).join(" ")).filter((n) => !n.split(" ").every((w) => skipWords.has(w)) && !isPartOf(n, phrase) && !isLooseAt(n) && givesWayTo(n)).slice(0, 3)) {
         const town = await this.geocode(name);
         if (town && haversineDistanceKm(part.lat, part.lng, town.lat, town.lng) > OTHER_TOWN_KM) return town;
       }

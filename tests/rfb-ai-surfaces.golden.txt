@@ -930,7 +930,7 @@ content-type: text/yaml; charset=utf-8
 cache-control: public, max-age=0
 link: <http://rettfrabonden.localhost:3100/.well-known/agent-card.json>; rel="https://a2a.ai/spec/agent-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/spec/server-card"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/agent-skills/index.json>; rel="https://agentskills.io/spec/index"; type="application/json", <http://rettfrabonden.localhost:3100/.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json", <http://rettfrabonden.localhost:3100/openapi.yaml>; rel="service-desc"; type="application/yaml", <http://rettfrabonden.localhost:3100/sitemap.xml>; rel="sitemap"; type="application/xml", <http://rettfrabonden.localhost:3100/teknologi>; rel="service-doc"; type="text/html"
 vary: Origin
-sha256 db4d0f7e366580e43eae04c38afb50a2dadee51af2868c41ff6146c1924d6dd8
+sha256 17d8e31255d0aba5e2586fbad602ad3a4f0059080c6e6fe2a09d374a0cde56c3
 
 === GET /webmcp.js
 status 200
