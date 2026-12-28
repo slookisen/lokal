@@ -212,6 +212,14 @@ export async function runRfbSiderV2Tests(opts: { log?: boolean } = {}): Promise<
     const net = await afresh(db, async () => middle((await get("/markedsnettverk")).html) + middle((await get("/produsent/mat-b-drikke-b")).html));
     rename.run("Mjøsmat", network);
     ok(!/&amp;(?:amp|quot|lt|gt|#)/.test(net) && net.includes("Mat &amp; &lt;b&gt;Drikke"), "s3o: nor the name of a network", net.match(/&amp;.{0,40}/g));
+    // A2A dev-request 2026-12-28-synlighet-i-google-trygge-rettelser: what a search engine reads of a network.
+    const heading = /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(on["/produsent/mjosmat"].html)?.[1] ?? "";
+    ok(heading === "Mjøsmat" && /<p class="nv2-slag">[^<]+<\/p><h1/.test(on["/produsent/mjosmat"].html), "s3q: a network's heading is its name, with the kind of network over it", heading);
+    const long = `Mjøsmat er et nettverk for gårder ved Mjøsa. ${"Her står det mye mer om hvem som er med og hvor de holder til. ".repeat(12)}`;
+    (knowledgeService as any).upsertKnowledge(network, { about: long });
+    const said1 = await afresh(db, async () => /<meta name="description" content="([^"]*)"/.exec((await get("/produsent/mjosmat")).html)?.[1] ?? "");
+    (knowledgeService as any).upsertKnowledge(network, { about: "" });
+    ok(said1.length > 60 && said1.length <= 200 && said1.startsWith("Mjøsmat er et nettverk") && said1.endsWith("."), "s3r: a network's long text is a page description of whole sentences", said1);
     ok(/@media \(min-width: 900px\) \{ \.sd2-skjema \.sd2-knapper \{ position: absolute;[^}]*\} \.sd2-skjema \.sd2-knapper > button \{ position: sticky;/.test(on["/kontakt"].html), "s3m: a form taller than the window does not take the button that stops the motion out of sight");
     const kontakt = on["/kontakt"].html;
     ok(kontakt.indexOf("form.reportValidity();\n      return;") > 0 && kontakt.indexOf("form.reportValidity();") < kontakt.indexOf("fetch('/api/contact'") && kontakt.includes("form.scrollIntoView({ block: 'center' })"), "s3n: an empty field is pointed out before anything is sent, and the answer is where one sees it");

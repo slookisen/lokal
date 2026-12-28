@@ -100,7 +100,8 @@ import { normalizeBmEventTime } from "../utils/bm-event-time";
 import { HIDDEN_CONTACT_NOTE_NB, publicListableSql, isPubliclyListable, isAsPublicView, failsProducerRoleGate, isAgentIdPubliclyVisible, ownerPauseEnabled, ownerVisibilityEnforced, isProfileOwnerHidden, ownerHiddenChoices, ownerHiddenAgentIds, isAwaitingSelfRegisteredReview } from "../services/agent-visibility";
 import { verifyOwnerSession, isVerifiedOwner } from "./owner-portal";
 import { ownerShellLinks } from "../owner-ui/shell";
-import { umbrellaHasContent, indexableUmbrellas, shownUmbrellaType } from "../services/umbrella-indexability";
+import { umbrellaHasContent, indexableUmbrellas, marketPlacesInUse, shownUmbrellaType } from "../services/umbrella-indexability";
+import { lastMarketDay } from "../services/rfb-market-search";
 // dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt:
 // rating markup, Offer return/shipping terms, the visible rating text and
 // whether the producer page has Product nodes (S6 del B).
@@ -258,6 +259,8 @@ function escapeHtml(text: string): string {
 import { safeMetaDescription, TRAILING_REPLACEMENT_CHAR_REGEX } from "../utils/meta-description";
 export { safeMetaDescription, TRAILING_REPLACEMENT_CHAR_REGEX };
 import { formatAddressLine } from "../utils/address-format";
+import { aboutAsMetaDescription, nameForPlaceSentence, networkNameWithTowns } from "../utils/page-meta";
+export { aboutAsMetaDescription, nameForPlaceSentence };
 import { isOwnerSessionSlidingEnabled, ownerSessionIdleDays, ownerSessionMaxDays } from "../services/owner-session-sliding";
 export { formatAddressLine };
 // dev-request 2026-07-25-reisesok…, Fase 2c — the /reise corridor page.
@@ -6514,78 +6517,6 @@ export const RELATED_PRODUCERS_CSS = `
   }
 `;
 
-// ─── dev-request 2026-10-27-produsentside-sted-dobbelt-i-navn-og-tekst ─────
-// Producer names deliberately carry a « — Sted» suffix to tell same-named
-// producers apart (dev-request 2026-09-03-rfb-korrigering-navn-sted-
-// kategorier; the geocoder also reads it), so the NAME must not change. The
-// sentence builders below, however, append « i {sted}» themselves, which gave
-// «Tverås Gårdsmat — Malm i Malm» (~600 pages, 2026-10-27). This helper drops
-// the place only where the sentence is about to add it again:
-//   - the suffix after the LAST « — » / « – » (spaced dash) is compared,
-//     normalised (NFKC, lower-case, inner whitespace collapsed);
-//   - a trailing «(…)» qualifier is ignored only when one side lacks it
-//     («Drøbak (Akershus)» matches «Drøbak»); when both sides carry one, the
-//     qualifiers must be equal («Herøy (Nordland)» ≠ «Herøy (Møre og
-//     Romsdal)»);
-//   - the whole suffix is dropped when it equals cityName, or when the part
-//     before one of its «,» / «/» / « i » separators does («Nes, Hedmark»,
-//     «Kabelvåg/Lofoten» in Kabelvåg, «Husøy i Senja» in Husøy, «Mo i Rana,
-//     Nordland» in Mo i Rana);
-//   - otherwise, when the part after its LAST «,» / «/» / « i » separator
-//     equals cityName, only that «{sep}{city}» tail is dropped and the rest is
-//     kept, mirroring how the geocoder reads these suffixes
-//     (agents-geocode-worker.ts placeSuffixCandidates): «— Svelvik, Drammen»
-//     → «— Svelvik», «— Husøy i Senja» → «— Husøy», so the sentence reads
-//     «… — Husøy i Senja»;
-//   - anything else is left alone («— Gårdsis», «— Agder» in Arendal,
-//     «— Fisketorget Bergen», «— Kafé og Bakeri, Telemark» in Sauherad): the
-//     name is returned unchanged, so a name without a place suffix renders
-//     byte-identically to before.
-// The helper can only shorten the name; it never adds text.
-// Used only where a sentence or title suffix adds the place; h1, JSON-LD
-// `name`, slug and sitemap keep the full name.
-function splitPlaceToken(s: string): { base: string; qualifier: string | null } {
-  const norm = s.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
-  const q = /^(.*?)\s*\(([^()]*)\)$/.exec(norm);
-  if (q && q[1]) return { base: q[1].trim(), qualifier: q[2].trim() };
-  return { base: norm, qualifier: null };
-}
-
-function samePlace(a: string, b: string): boolean {
-  const x = splitPlaceToken(a);
-  const y = splitPlaceToken(b);
-  if (!x.base || x.base !== y.base) return false;
-  return x.qualifier === null || y.qualifier === null || x.qualifier === y.qualifier;
-}
-
-export function nameForPlaceSentence(name: string, cityName: string): string {
-  if (!name || !cityName || !cityName.trim()) return name;
-  const m = /^(.*\S)(\s+[—–]\s+)(\S.*)$/.exec(name);
-  if (!m) return name;
-  const base = m[1];
-  const separator = m[2];
-  const rawSuffix = m[3];
-  if (samePlace(rawSuffix, cityName)) return base;
-  const seps = [...rawSuffix.matchAll(/\s*[,/]\s*|\s+i\s+/g)];
-  // Head rule: try the separators left-to-right; when everything before one
-  // of them is the city («Mo i Rana, Nordland» in Mo i Rana, «Husøy i Senja»
-  // in Husøy), the whole suffix goes.
-  for (const sep of seps) {
-    const at = sep.index ?? -1;
-    if (at > 0 && samePlace(rawSuffix.slice(0, at), cityName)) return base;
-  }
-  // Tail rule: try the separators right-to-left; drop «{sep}{city}» only.
-  for (let i = seps.length - 1; i >= 0; i--) {
-    const sep = seps[i];
-    const at = sep.index ?? -1;
-    if (at <= 0) continue;
-    const tail = rawSuffix.slice(at + sep[0].length);
-    if (!samePlace(tail, cityName)) continue;
-    const kept = rawSuffix.slice(0, at).trim();
-    if (kept) return `${base}${separator}${kept}`;
-  }
-  return name;
-}
 
 // GEO: FAQPage JSON-LD for producer pages (dev-request 2026-06-30-geo-content-structured-data).
 // Answers are built strictly from catalog fields already on the profile — never fabricated.
@@ -6904,17 +6835,6 @@ export function buildProducerPageTitle(
   return `${titleName}${suffix}${titleFreshnessSuffix(updatedAtDate, now, 30, lang)}`;
 }
 
-/**
- * A producer's longer text as a page description: whole sentences up to about
- * 200 characters, or the first sentence cut at a word when it alone is longer.
- */
-export function aboutAsMetaDescription(about: string): string {
-  const text = about.replace(/\s+/g, " ").trim();
-  if (text.length <= 200) return text;
-  const head = text.slice(0, 200);
-  const end = Math.max(...[". ", "! ", "? "].map((m) => head.lastIndexOf(m)));
-  return end >= 60 ? head.slice(0, end + 1) : `${head.slice(0, head.lastIndexOf(" ")).replace(/[\s,;:–-]+$/, "")}…`;
-}
 
 /**
  * Producer-page <meta name="description">. NB output is built from the raw NB
@@ -7181,6 +7101,18 @@ function rfbContactFormItem(slug: string, lang: Lang): string {
     + `<p style="font-size:.82rem;color:var(--g500);margin:0 0 10px">${escapeHtml(c.note)}</p>`
     + `<button type="submit" style="background:var(--green-700,#15803d);color:#fff;padding:9px 20px;border:none;border-radius:6px;font-weight:600;cursor:pointer">${escapeHtml(c.send)}</button>`
     + `</form></div></div></div>`;
+}
+
+/** A market place or network between two seasons: says so, with the last market day we know of. "" while a market is open or ahead, or when none is known. */
+function betweenSeasonsCard(agentId: string): string {
+  const last = lastMarketDay(agentId);
+  if (!last) return "";
+  const day = new Date(`${last}T12:00:00Z`).toLocaleDateString("nb-NO", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  return `
+        <div class="card">
+          <div class="card-head"><span>&#128197;</span><h3>Kommende markedsdager</h3></div>
+          <div class="card-body"><p>Ingen markedsdager er satt opp akkurat nå. Den siste vi kjenner til, var ${escapeHtml(day)}.</p></div>
+        </div>`;
 }
 
 router.get("/produsent/:slug", (req: Request, res: Response) => {
@@ -7844,6 +7776,8 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
             <ul class="bm-events-list">${items}</ul>
           </div>
         </div>`;
+          } else if (lang === "no" && !isNational) {
+            bmEventsHtml = betweenSeasonsCard(agent.id);
           }
         }
       } catch (e) {
@@ -7918,7 +7852,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       // dev-request 2026-10-06-rfb-sitemap-rollesperre-bm-event-og-paraply-canonical
       // (Skive B, option A): the umbrella page is its own canonical (it used
       // to fall through to shell()'s BASE_URL default, i.e. the front page),
-      // and an EMPTY umbrella — no members and no upcoming market days — is
+      // and an EMPTY umbrella — no members and no market day in the last season or ahead — is
       // noindex. Same predicate as the sitemap (umbrella-indexability.ts),
       // so a noindex umbrella is never listed there. null (query failed) =
       // fail-open, indexable as before.
@@ -7937,9 +7871,16 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
         emptyHtml: sectionLabel ? umbNoMembersHtml : undefined,
         afterHtml: umbVenuesHtml,
       }) : umbContent;
+      // Norwegian page of a market network: the towns of the market places in
+      // use. Other languages keep the name alone.
+      const inUse = umbType === "market_network" && lang === "no" ? marketPlacesInUse(umbDb, agent.id) : null;
+      const umbTitle = inUse ? networkNameWithTowns(agent.name, cityName, [
+        ...(inUse.has(agent.id) ? [cityName] : []),
+        ...umbrellaChildren.filter((m) => shownUmbrellaType(m.umbrella_type) === "venue" && inUse.has(m.producer_id)).map((m) => m.city || ""),
+      ]) : agent.name;
       return res.send(shell(
-        `${agent.name} — ${getConfig().display_name}`,
-        aboutText || `${umbTypeBadge} på rettfrabonden.com${umbrellaChildren.length ? ` med ${umbrellaChildren.length} medlemsprodusenter` : ""}`,
+        `${umbTitle} — ${getConfig().display_name}`,
+        aboutAsMetaDescription(aboutText || "") || `${umbTypeBadge} på rettfrabonden.com${umbrellaChildren.length ? ` med ${umbrellaChildren.length} medlemsprodusenter` : ""}`,
         // S-A4: the hidden trap link, only while the switch is on.
         umbPage + (emailView === null ? "" : emailTrapLinkFor("rfb")),
         {

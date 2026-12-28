@@ -21282,8 +21282,10 @@ withFreshModules([
   // regardless of whether any badge/chip actually rendered — i.e. it can
   // never fail. Every assertion below anchors to the literal rendered
   // `class="..."` (or full element) string instead of a bare substring.
-  assertTrue(/class="filter-chips"/.test(sokEmptyP2.body) && /Sesongbasert/.test(sokEmptyP2.body) && /Familievennlig/.test(sokEmptyP2.body),
-    "p2-05k: /sok always renders the filter-chip toggle row (all 6 tag labels present)");
+  // Only the tags an experience has: a chip that always gives 0 hits is not
+  // offered (A2A dev-request 2026-12-28-opplevagent-sok-forstaar-sporsmalet).
+  assertTrue(/class="filter-chips"/.test(sokEmptyP2.body) && /Sesongbasert/.test(sokEmptyP2.body) && !/Familievennlig/.test(sokEmptyP2.body),
+    "p2-05k: /sok always renders the filter-chip toggle row, with the tags an experience has and no others");
   // p2-05l: card-badge check anchored to the exact rendered element — NOT a
   // bare "tag-filter"/"Sesongbasert" substring test, both of which are
   // vacuously true on every /sok page (the CSS rule .tag-filter{...} is
@@ -31667,8 +31669,8 @@ withFreshModules([
     "gp-08h2: … and no potentialAction (ReserveAction) while booking is paused");
   const breadcrumbGP = ldObjsGP.find((o: any) => o["@type"] === "BreadcrumbList");
   assertTrue(!!breadcrumbGP, "gp-08i: a BreadcrumbList JSON-LD block is present");
-  assertEq(breadcrumbGP?.itemListElement?.length, 3, "gp-08j: breadcrumb has 3 items (Forsiden / Gårdssalg og smaking / provider)");
-  assertEq(breadcrumbGP?.itemListElement?.[2]?.name, "Fjellro Sideri", "gp-08k: last breadcrumb item is the provider name");
+  assertEq(breadcrumbGP?.itemListElement?.length, 4, "gp-08j: breadcrumb has 4 items (Forsiden / Gårdssalg og smaking / Sider / provider)");
+  assertEq(breadcrumbGP?.itemListElement?.map((c: any) => c.name).slice(2).join(" > "), "Sider > Fjellro Sideri", "gp-08k: the kind of drink, then the provider name");
 
   // gp-09: Open Graph + Twitter tags.
   assertTrue(profGP.body.includes('property="og:title" content="Fjellro Sideri | Opplevagent"'),
@@ -58972,5 +58974,23 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("norway-place-points: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Opplevagent's free-text search answers the question (A2A dev-request
+// 2026-12-28-opplevagent-sok-forstaar-sporsmalet). Own in-memory database and
+// module copies (restored in finally), so serial.
+runSerial(async () => {
+  console.log("\n── opplevagent-sok: the search answers the question ──");
+  try {
+    const { runOpplevagentSokTests } = require("../src/services/opplevagent-sok.test") as typeof import("../src/services/opplevagent-sok.test");
+    const r = await runOpplevagentSokTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevagent-sok: " + f);
+    console.log(`  opplevagent-sok: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevagent-sok: unexpected error: " + String(err?.message || err));
   }
 });

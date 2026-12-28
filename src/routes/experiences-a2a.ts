@@ -41,10 +41,14 @@ import { Router, Request, Response } from "express";
 import { z } from "zod";
 import {
   discoverExperiences,
+  discoverExperiencesFylkeFirst,
   discoverExperiencesRelaxed,
+  buildNearestNote,
+  buildTermsMatchedNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   formatFilterLabels,
+  KOMMUNE_TO_FYLKE_STEP,
   // dev-request 2026-06-23-experiences-richer-profiles, faithfulness-
   // inflow slice (2026-08-25): the single-experience-by-UUID intent reads
   // through the PUBLISH-GATED by-id variant — same PUBLISH_GATE_SQL as the
@@ -61,7 +65,11 @@ import {
   isStockfishPurchase,
   matchesAsWordPrefix,
   parseExperiencesIntent,
+  readAsNearTown,
+  GARDSSALG_CATEGORY,
+  NEAR_PLACE_RADIUS_KM,
 } from "../services/experiences-query-intent";
+import { isKnownActivityWord } from "../services/opplevagent-search-words";
 import { foreignPlaceIn } from "../services/outside-norway";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { getExperiencesAgentCard } from "../services/experiences-agent-card";
@@ -215,11 +223,32 @@ function extractText(msg: unknown): string | null {
  *     words are no search words there, so the rest alone would answer a place
  *     question with rows from the whole country.
  */
-function messageSearchTerms(text: string): string[] | undefined {
+function messageSearchTerms(text: string, read = interpretDiscoverQuery(text)): string[] | undefined {
   if (foreignPlaceIn(text) || isStockfishPurchase(text)) return undefined;
-  const read = interpretDiscoverQuery(text);
-  if (read.kommune || read.kommuner || read.fylke || read.fylker) return undefined;
+  if (read.kommune || read.kommuner || read.fylke || read.fylker || read.near) return undefined;
   return read.terms;
+}
+
+/**
+ * A message with a Norwegian place no experience mentions («Sandvika»,
+ * «badstue i Høvik»): what is near it, or the nearest that has the words, as
+ * discover_experiences and REST answer it. Null for any other message, and
+ * when only something without the words, the activity, the season, the weather
+ * or indoors/outdoors asked for is near.
+ */
+function messageNearPlace(text: string, { near, terms, category, season, weather, indoor_outdoor }: ReturnType<typeof interpretDiscoverQuery>) {
+  if (!near || foreignPlaceIn(text) || isStockfishPurchase(text) || category === GARDSSALG_CATEGORY) return null;
+  const asked = { category, season, weather, indoor_outdoor, text_terms: terms };
+  const filter = { lat: near.lat, lng: near.lng, radius_km: NEAR_PLACE_RADIUS_KM, ...asked };
+  const { results, relaxedKeys, textTermsMatched } = discoverExperiencesRelaxed(filter, 20, { nearestOfKind: true });
+  const hasActivity = terms?.some(isKnownActivityWord);
+  if (results.length === 0 || relaxedKeys.some((k) => k !== "radius_km" && !(k === "text_terms" && hasActivity))) return null;
+  const summary = (relaxedKeys.includes("radius_km")
+    ? buildNearestNote(near.name, NEAR_PLACE_RADIUS_KM, results[0].distance_km)
+    : `Fant ${results.length} opplevelse(r) innen ${NEAR_PLACE_RADIUS_KM} km fra ${near.name}, de nærmeste først. / ` +
+      `Found ${results.length} experience(s) within ${NEAR_PLACE_RADIUS_KM} km of ${near.name}, nearest first.`) +
+    (textTermsMatched !== undefined ? ` ${buildTermsMatchedNote(terms?.length ?? 0, textTermsMatched)}` : "");
+  return { results, summary, filter: { near, radius_km: NEAR_PLACE_RADIUS_KM, ...asked } };
 }
 
 // ─── Gårdssalg intent detection (dev-request 2026-07-25-gardssalg-a2a-nl-
@@ -544,6 +573,18 @@ export function handleExperiencesMessageSend(
   }
 
   // Default: discover
+  const nearbyAnswer = (nearby: NonNullable<ReturnType<typeof messageNearPlace>>) => {
+    try { logExperiencesInteraction({ skill: "opplevelser_discover", queryText: messageText || undefined, ctx }); } catch { /* fail-open: never affects the response */ }
+    return rpcOk(id, {
+      taskId: `experiences-discover-${Date.now()}`,
+      status: { state: "completed", timestamp: new Date().toISOString() },
+      artifacts: [
+        { artifactId: "discover-summary", name: "experience-discover-summary", parts: [{ kind: "text", text: nearby.summary }] },
+        { artifactId: "discover-results", name: "experience-discover-results", parts: [{ kind: "data", data: { count: nearby.results.length, experiences: nearby.results } }] },
+      ],
+      metadata: { skill: "opplevelser_discover", filter: nearby.filter, parsedFrom: messageText },
+    });
+  };
   try {
     // dev-request 2026-09-06-opplevagent-discovery-nulltreff-standardliste:
     // an unrecognised NL query (real text, but parseExperiencesIntent() found
@@ -561,7 +602,10 @@ export function handleExperiencesMessageSend(
       // the row (discoverExperiences, not the relaxed search): dropping words
       // until something matches would turn "zzzqqq ingen treff xyzzy" into
       // the rows that happen to say "ingen".
-      const textTerms = messageSearchTerms(messageText);
+      const read = interpretDiscoverQuery(messageText);
+      const nearby = messageNearPlace(messageText, read);
+      if (nearby) return nearbyAnswer(nearby);
+      const textTerms = messageSearchTerms(messageText, read);
       const keywordHits = textTerms ? discoverExperiences({ text_terms: textTerms }, 20) : [];
       if (textTerms && keywordHits.length > 0) {
         const termList = textTerms.join(", ");
@@ -637,7 +681,15 @@ export function handleExperiencesMessageSend(
       });
     }
 
-    const { results, relaxedKeys } = discoverExperiencesRelaxed(filter, 20);
+    // «Hammerfest»: a kommune without experiences gives the rest of its fylke.
+    const relaxed = discoverExperiencesFylkeFirst(filter, 20);
+    // «Rjukan», «museum Jessheim»: a town read as its fylke, with nothing that has its name. What is near it, as REST answers.
+    // «Sandvika i regnvær»: no kommune or fylke is read, only the weather.
+    const read = messageText ? interpretDiscoverQuery(messageText) : null;
+    const town = read?.near && !filter.kommune && !filter.fylke ? read : read && relaxed.relaxedKeys.length > 0 ? readAsNearTown(read) : null;
+    const nearTown = town && messageText ? messageNearPlace(messageText, town) : null;
+    if (nearTown) return nearbyAnswer(nearTown);
+    const { results, relaxedKeys } = relaxed;
     const relaxationNote = buildRelaxationNote(relaxedKeys);
 
     // Second path to the same "unfiltered standard list" symptom: the
@@ -650,7 +702,7 @@ export function handleExperiencesMessageSend(
     // never in RELAX_ORDER and so can never spuriously satisfy this).
     const originalFilterKeyCount = Object.keys(filter).length;
     const relaxationExhausted =
-      originalFilterKeyCount > 0 && relaxedKeys.length === originalFilterKeyCount;
+      originalFilterKeyCount > 0 && relaxedKeys.length === originalFilterKeyCount && !relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP);
 
     const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
 

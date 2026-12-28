@@ -155,6 +155,9 @@ export {
 import { shouldNoindexExperience, type ProduktByCellStats } from "./experience-indexability";
 import { matDrikkeCategorySql } from "./experience-scope";
 import { NOT_AN_EXPERIENCE } from "./opplevagent-ikke-opplevelse";
+import { drinkWordIn, isKnownActivityWord, isWholeWordStart, searchWordVariants } from "./opplevagent-search-words";
+import { kommunePoint, placeAreaIn, placePoint } from "./norway-place-points";
+import { foreignPlaceIn } from "./outside-norway";
 
 const VERTICAL = "experiences";
 
@@ -1082,6 +1085,91 @@ export function countPublishedExperienceContact(): import("./kpi-catalog").Conta
   ).get(params) as import("./kpi-catalog").ContactCounts;
 }
 
+const readOnce = new Map<string, { db: unknown; version: string; value: unknown }>();
+/** `read()`, remembered until anything in the database has changed. The value is shared: do not change it. */
+function untilChanged<T>(name: string, read: (db: ReturnType<typeof getDb>) => T): T {
+  const db = getDb(VERTICAL);
+  const { c } = db.prepare("SELECT total_changes() AS c").get() as { c: number };
+  const version = `${c}:${db.pragma("data_version", { simple: true })}`;
+  const kept = readOnce.get(name);
+  if (kept && kept.db === db && kept.version === version) return kept.value as T;
+  const value = read(db);
+  readOnce.set(name, { db, version, value });
+  return value;
+}
+
+/** Every published experience as a card, in the lists' order: for the tag filters of /sok, which are computed per row and cannot be read in SQL. */
+export function allPublishedExperienceCards(): readonly ExperienceCardRow[] {
+  return untilChanged("cards", (db) => {
+    const { sql, params } = browseWhere({});
+    const rows = db
+      .prepare(`SELECT ${CARD_COLS} FROM experiences e LEFT JOIN experience_providers p ON p.id = e.provider_id WHERE ${sql} ${CARD_ORDER}`)
+      .all(params) as Record<string, unknown>[];
+    return rows.map(hydrateCardRow);
+  });
+}
+
+/** What the published experiences say, in lower case: the four columns text_terms are looked for in, and the names (titles and providers). */
+function publishedTexts(): { all: string; names: string } {
+  return untilChanged("texts", (db) => {
+    const { sql, params } = browseWhere({});
+    const rows = db.prepare(`SELECT e.title AS title, e.title_no AS title_no, e.description AS description, e.subcategory AS subcategory, p.navn AS navn
+      FROM experiences e LEFT JOIN experience_providers p ON p.id = e.provider_id WHERE ${sql}`).all(params) as Array<Record<string, string | null>>;
+    const joined = (cols: string[]) => rows.flatMap((r) => cols.map((c) => r[c])).filter(Boolean).map((t) => ` ${t} `).join("\n").toLowerCase();
+    return { all: joined(["title", "title_no", "description", "subcategory"]), names: joined(["title", "title_no", "navn"]) };
+  });
+}
+
+/** Does any published experience have this word, or another word for it (as text_terms finds them)? */
+export function isInPublishedTexts(word: string): boolean {
+  const { all } = publishedTexts();
+  return [...textTermVariants(word), ...searchWordVariants(word)].some((v) => all.includes(v.toLowerCase()));
+}
+
+/** Other words for `word`. The first part of a longer word («krabbe» for «krabbetur») only when no experience has the word itself: «natursafari» is not all of nature. */
+function otherWordsFor(word: string): string[] {
+  const others = searchWordVariants(word);
+  return others.length === 0 || isKnownActivityWord(word) || !publishedTexts().all.includes(word.toLowerCase()) ? others : [];
+}
+
+/** So far from its own kommune, a point that is said to be the kommune's is another place's. */
+const MISPLACED_KM = 50;
+/**
+ * Where the experiences are whose stored point is another place with the same
+ * name: geo_precision 'kommune' says that the point is the kommune's, so when it
+ * is more than MISPLACED_KM from the kommune, the register's point is used
+ * (53 of 537 on 2026-12-28: Nusfjord in Lofoten was «54 km from Flisa»). Not
+ * when another experience of the same provider is at the point: then the kommune
+ * is what is wrong (Bø Sommarland, «Bø, Nordland», stands in Midt-Telemark).
+ */
+function misplacedExperiences(): ReadonlyMap<string, { lat: number; lng: number }> {
+  return untilChanged("misplaced", (db) => {
+    const at = new Map<string, ReturnType<typeof placePoint>>();
+    const pointOf = (kommune: string, fylke: string) => {
+      const key = `${kommune}|${fylke}`;
+      if (!at.has(key)) at.set(key, placePoint(kommune, placeAreaIn(fylke) ?? { kommunenumre: new Set(), fylker: new Set() }));
+      return at.get(key);
+    };
+    type Placed = { id: string; provider_id: string | null; kommune: string; fylke: string; loc_lat: number; loc_lon: number };
+    const rows = db.prepare(`SELECT id, provider_id, kommune, fylke, loc_lat, loc_lon FROM experiences
+      WHERE geo_precision = 'kommune' AND loc_lat IS NOT NULL AND loc_lon IS NOT NULL AND kommune IS NOT NULL AND fylke IS NOT NULL`).all() as Placed[];
+    const isAt = (r: Placed, lat: number, lng: number) => haversineDistanceKm(lat, lng, r.loc_lat, r.loc_lon) <= MISPLACED_KM;
+    const atHome = (r: Placed) => { const p = pointOf(r.kommune, r.fylke); return !!p && isAt(r, p.lat, p.lng); };
+    return new Map(rows.flatMap((r) => {
+      const p = pointOf(r.kommune, r.fylke);
+      if (!p || isAt(r, p.lat, p.lng)) return [];
+      const siblingIsThere = !!r.provider_id && rows.some((o) => o.id !== r.id && o.provider_id === r.provider_id && isAt(o, r.loc_lat, r.loc_lon) && atHome(o));
+      return siblingIsThere ? [] : [[r.id, { lat: p.lat, lng: p.lng }] as const];
+    }));
+  });
+}
+
+/** Are these words, two or more, together in the name of an experience or its provider? */
+function isInPublishedName(words: string): boolean {
+  const name = words.trim().replace(/\s+/g, " ").toLowerCase();
+  return name.includes(" ") && publishedTexts().names.includes(name);
+}
+
 /** A page of published experience cards (paginated), optionally filtered. */
 export function listPublishedExperiences(
   filter: BrowseFilter = {},
@@ -1773,7 +1861,7 @@ export function searchPublishedExperiences(query: string, limit = 30): Experienc
   const terms = q.split(/\s+/).filter((t) => t.length > 0).slice(0, 8);
   if (terms.length === 0) return [];
   const db = getDb(VERTICAL);
-  const params: Record<string, unknown> = { limit: Math.max(1, Math.min(100, limit)), withheld: JSON.stringify(withheldExperienceIds(terms, db)) };
+  const params: Record<string, unknown> = { limit: Math.max(1, Math.min(1000, limit)), withheld: JSON.stringify(withheldExperienceIds(terms, db)) };
   const termClauses = terms.map((t, i) => {
     // Expand Norwegian term into [original, ...english_synonyms]
     const expanded = expandSearchTerm(t);
@@ -1804,8 +1892,54 @@ export function searchPublishedExperiences(query: string, limit = 30): Experienc
   return rows.map(hydrateCardRow);
 }
 
+export interface OpplevagentSokResult {
+  rows: ExperienceCardRow[];
+  /** The place the rows are near, when the text names one no experience mentions. */
+  near?: { name: string; lat: number; lng: number };
+  /** The text is that place alone: the rows are nearest first. */
+  nearestFirst?: boolean;
+}
+
+/**
+ * The «Produsenter» part of Opplevagent's GET /sok: the producers with every
+ * word as it is written (searchGardssalgProvidersByQuery), and with a drink
+ * word in the text also the producers of that kind where it says
+ * («ølsmaking i Bergen», «sideri Hardanger»); «gårdssalg» is every kind. By
+ * name, as before.
+ */
+export function runOpplevagentSokProducerSearch(q: string, limit = 30): GardssalgSearchByQueryRow[] {
+  const written = searchGardssalgProvidersByQuery(q, limit);
+  const intent = require("./experiences-query-intent") as typeof import("./experiences-query-intent");
+  if (foreignPlaceIn(q)) return written;
+  const read = intent.interpretDiscoverQuery(q);
+  const types = new Set<string>(), others: string[] = [];
+  for (const word of read.terms ?? []) {
+    const kind = drinkWordProducerTypes(drinkWordIn(word));
+    if (kind) kind.forEach((t) => types.add(t));
+    else others.push(word);
+  }
+  if (types.size === 0 && read.category !== intent.GARDSSALG_CATEGORY) return written;
+  const places: GardssalgSearchFilter[] =
+    read.near ? [{ lat: read.near.lat, lng: read.near.lng, radius_km: intent.NEAR_PLACE_RADIUS_KM }]
+    : read.kommune ? [{ kommune: read.kommune }]
+    : read.kommuner ? read.kommuner.map((kommune) => ({ kommune }))
+    : read.fylke ? [{ fylke: read.fylke }]
+    : read.fylker ? read.fylker.map((fylke) => ({ fylke })) : [{}];
+  const found = new Map<string, GardssalgSearchByQueryRow>(written.map((r) => [r.id, r]));
+  for (const place of places) {
+    for (const r of searchGardssalgProviders({ ...place, producer_type: types.size > 0 ? [...types] : undefined, q: others.join(" ") || undefined }, 50, { surface: "search" })) {
+      if (r.slug && !found.has(r.id)) found.set(r.id, { id: r.id, navn: r.navn, slug: r.slug, fylke: r.fylke, kommune: r.kommune, poststed: r.poststed, producer_type: r.producer_type });
+    }
+  }
+  return [...found.values()].sort((a, b) => (a.navn < b.navn ? -1 : a.navn > b.navn ? 1 : 0)).slice(0, limit);
+}
+
 /** How many experiences Opplevagent's GET /sok reads for a free-text query (the page shows them all). */
 export const OPPLEVAGENT_SOK_TEXT_LIMIT = 60;
+/** With fewer hits than this for the visitor's own words, /sok also looks for other words for the same. */
+const OPPLEVAGENT_SOK_FEW = 5;
+/** With this many hits for a text that is part of a name, the name is what was asked for. */
+const OPPLEVAGENT_SOK_NAME_HITS = 3;
 
 /**
  * The experience search of Opplevagent's GET /sok for a free-text query
@@ -1813,20 +1947,74 @@ export const OPPLEVAGENT_SOK_TEXT_LIMIT = 60;
  * endpoint (routes/opplevagent-webmcp.ts, A2A dev-request
  * 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene, S3) gives the
  * same experiences in the same order as the page for the same words: one door
- * to the same search, not a ranking of its own («Slik rangerer vi» applies
- * unchanged). Moved out of the /sok handler unchanged (it called
- * searchPublishedExperiences(q, 60)). The page's other steps (tag filters,
+ * to the same search, not a ranking of its own («Slik rangerer vi» applies).
+ *
+ * The rows with every word as it is written (searchPublishedExperiences), and
+ * the rows that answer the question as the AI surfaces read it
+ * (interpretDiscoverQuery: «things to do in Oslo» is Oslo, «Tromso» is
+ * Tromsø), in the same order as every list (CARD_ORDER). That order says
+ * nothing about how well a row fits, so nothing wide is let in beside the
+ * right hits: other words for the same («hundesledetur» is dog sledding) only
+ * when the visitor's own give few, a category read from the text («museum»)
+ * only when no row has the words, and a name («Norsk Folkemuseum») is searched
+ * as it is written. The limit cuts the read rows first. Nothing is relaxed: a
+ * row that lacks a word of the question is never shown as a hit. A place no
+ * experience mentions («Sandvika») gives what is near it, unless the page has
+ * a place already (`opts.near` false).
+ *
+ * The page's other steps (tag filters,
  * «Nær meg», the category/county grouping, the distance sort and the separate
  * «Produsenter» part of gårdssalg producers) only run with parameters the
  * tool never sends, or are not part of the experience list, and stay in the
- * handler. Lives in this module (not a module of its own) so a test that
+ * route. Called through this module, not a direct import, so a test that
  * swaps the store out of require.cache gets the page and the endpoint bound
  * to the same database.
  */
-export function runOpplevagentSokTextSearch(q: string): ExperienceCardRow[] {
-  return searchPublishedExperiences(q, OPPLEVAGENT_SOK_TEXT_LIMIT);
-}
+export function runOpplevagentSokTextSearch(q: string, opts: { limit?: number; near?: boolean; radiusKm?: number } = {}): OpplevagentSokResult {
+  const limit = opts.limit ?? OPPLEVAGENT_SOK_TEXT_LIMIT;
+  const written = searchPublishedExperiences(q, limit);
+  // Required here: experiences-query-intent.ts imports this module.
+  const intent = require("./experiences-query-intent") as typeof import("./experiences-query-intent");
+  if (foreignPlaceIn(q) || intent.isStockfishPurchase(q)) return { rows: written };
+  if (written.length >= OPPLEVAGENT_SOK_NAME_HITS && isInPublishedName(q)) return { rows: written };
+  const { hasContent, near, terms, category, ...rest } = intent.interpretDiscoverQuery(q, {}, { near: opts.near });
+  const nearRows = (place: { name: string; lat: number; lng: number }, filter: DiscoverFilter): OpplevagentSokResult => {
+    const nearest = discoverExperiences({ ...filter, lat: place.lat, lng: place.lng, radius_km: opts.radiusKm ?? intent.NEAR_PLACE_RADIUS_KM }, limit);
+    if (nearest.length === 0) return { rows: written };
+    const rows = (getDb(VERTICAL).prepare(`SELECT ${CARD_COLS} FROM experiences e WHERE e.slug IS NOT NULL AND e.id IN (SELECT value FROM json_each(?)) ${CARD_ORDER}`)
+      .all(JSON.stringify(nearest.map((e) => e.id))) as Record<string, unknown>[]).map(hydrateCardRow);
+    // The place alone: the nearest first. With words: in the lists' order, and the page offers the order by distance.
+    if (Object.values(filter).some((v) => v !== undefined)) return { rows, near: place };
+    const at = new Map(nearest.map((e, i) => [e.id, i]));
+    return { rows: rows.sort((a, b) => (at.get(a.id ?? "") ?? 0) - (at.get(b.id ?? "") ?? 0)), near: place, nearestFirst: true };
+  };
+  if (!hasContent || category === intent.GARDSSALG_CATEGORY || (category && written.length > 0)) return { rows: written };
 
+  const filter: DiscoverFilter = { ...rest, category, text_terms: terms };
+  if (near) return nearRows(near, filter);
+  const asWritten = JSON.stringify(written.map((r) => r.id));
+  const asRead = (otherWords: boolean): Record<string, unknown>[] => {
+    const { where, params } = buildDiscoverWhere(DiscoverFilterSchema.parse(filter), "all", otherWords);
+    return getDb(VERTICAL)
+      .prepare(
+        `SELECT ${CARD_COLS} FROM experiences e
+         LEFT JOIN experience_providers p ON p.id = e.provider_id
+         WHERE e.slug IS NOT NULL AND ((${where.join(" AND ")}) OR e.id IN (SELECT value FROM json_each(@written)))
+         ${CARD_ORDER}`
+      )
+      .all({ ...params, written: asWritten }) as Record<string, unknown>[];
+  };
+  let rows = asRead(false);
+  if (rows.length < OPPLEVAGENT_SOK_FEW && terms?.some((t) => searchWordVariants(t).length > 0)) rows = asRead(true);
+  const town = rows.length === 0 && opts.near !== false ? intent.readAsNearTown({ hasContent, ...rest, terms }) : null;
+  if (town) return nearRows(town.near, { ...filter, fylke: undefined, text_terms: town.terms });
+  if (rows.length > limit) {
+    const own = new Set<unknown>(written.map((r) => r.id));
+    let room = limit - own.size;
+    rows = rows.filter((r) => own.has(r.id) || room-- > 0);
+  }
+  return { rows: rows.map(hydrateCardRow) };
+}
 
 /**
  * Builds a `<column> IN (@p0, @p1, ...)` fragment + bound params for a fylke
@@ -1944,6 +2132,14 @@ export function seasonFilterSpellings(season: string): string[] {
   return group ? [...group] : [s];
 }
 
+const hasNbLower = new WeakSet<object>();
+/** nb_lower(text) in SQL: lower case also for Æ, Ø and Å (as in database/init-dental.ts). */
+function withNbLower(db: ReturnType<typeof getDb>): void {
+  if (hasNbLower.has(db)) return;
+  db.function("nb_lower", { deterministic: true }, (value: unknown) => (typeof value === "string" ? value.toLowerCase() : value));
+  hasNbLower.add(db);
+}
+
 /**
  * Builds the WHERE-clause fragments + bound params shared by
  * discoverExperiences() and countDiscoverExperiences() — factored out so the
@@ -1951,13 +2147,15 @@ export function seasonFilterSpellings(season: string): string[] {
  * why that guarantee matters). `f` must already be DiscoverFilterSchema-parsed.
  * No LIMIT/params.limit (that's caller-specific: a page query needs it, a
  * COUNT(*) doesn't). Reads the DB only for a text term that is an organic word
- * (withheldExperienceIds).
+ * (withheldExperienceIds), for a radius (misplacedExperiences) and for a text
+ * term that has other words (otherWordsFor).
  *
- * `textTermsAny` (discoverExperiencesRelaxed only): a row needs at least one
- * of several f.text_terms instead of all of them; textMatchedSql then counts
- * how many it has.
+ * `textTerms` (discoverExperiencesRelaxed only): with "any" or "activity" a row
+ * needs only some of several f.text_terms (TextTermsMode); textMatchedSql then
+ * counts how many it has. `otherWords` false: only the words themselves, not
+ * searchWordVariants().
  */
-function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
+function buildDiscoverWhere(f: DiscoverFilter, textTerms: TextTermsMode = "all", otherWords = true): {
   where: string[];
   params: Record<string, unknown>;
   hasGeo: boolean;
@@ -1965,9 +2163,9 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
   originLng: number | undefined;
   /** ORDER BY prefix for text_terms (rows with more of the terms, then more in the title, first), and for added_since (newest first); "" without either. */
   textOrderSql: string;
-  /** True with added_since: the ORDER BY puts the newest created_at first (after the matched-term count with textTermsAny). */
+  /** True with added_since: the ORDER BY puts the newest created_at first (after the matched-term count, when there is one). */
   newestFirst: boolean;
-  /** With textTermsAny: the SQL expression for how many of f.text_terms a row has. */
+  /** Unless `textTerms` is "all": the SQL expression for how many of f.text_terms a row has. */
   textMatchedSql?: string;
 } {
   // The publish gate is PUBLISH_GATE_SQL itself — verified + confidence
@@ -1998,11 +2196,19 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
       // is computed in JS on the (small) surviving set below.
       const latDelta = f.radius_km / 111.0; // ~111km per degree latitude
       const lngDelta = f.radius_km / (111.0 * Math.cos((originLat * Math.PI) / 180));
-      where.push("e.loc_lat BETWEEN @geoLatMin AND @geoLatMax AND e.loc_lon BETWEEN @geoLngMin AND @geoLngMax");
+      const box = "e.loc_lat BETWEEN @geoLatMin AND @geoLatMax AND e.loc_lon BETWEEN @geoLngMin AND @geoLngMax";
       params.geoLatMin = originLat - latDelta;
       params.geoLatMax = originLat + latDelta;
       params.geoLngMin = originLng - lngDelta;
       params.geoLngMax = originLng + lngDelta;
+      const misplaced = misplacedExperiences();
+      if (misplaced.size === 0) where.push(box);
+      else {
+        // These are in the box when their kommune is, not when the stored point is.
+        where.push("((" + box + " AND e.id NOT IN (SELECT value FROM json_each(@geoMisplaced))) OR e.id IN (SELECT value FROM json_each(@geoMovedIn)))");
+        params.geoMisplaced = JSON.stringify([...misplaced.keys()]);
+        params.geoMovedIn = JSON.stringify([...misplaced].filter(([, p]) => Math.abs(p.lat - originLat) <= latDelta && Math.abs(p.lng - originLng) <= lngDelta).map(([id]) => id));
+      }
     }
   }
 
@@ -2056,10 +2262,15 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
   if (f.language) { where.push("(e.languages IS NULL OR e.languages LIKE @lang)"); params.lang = `%"${f.language}"%`; }
 
   // text_terms: AND over the terms, each an OR over its variants
-  // (textTermVariants: stem and SEARCH_SYNONYMS) and the four text columns.
+  // (textTermVariants: stem and SEARCH_SYNONYMS; searchWordVariants: other
+  // words for the same activity, a leading space being the start of a word)
+  // and the four text columns. In the title, the word itself counts before
+  // another word for it.
   // gardssalgLikePattern() escapes LIKE metacharacters and turns æ/ø/å into
   // `_`, because SQLite's lower() folds ASCII only ("Ørnesafari" must still
-  // match "ørnesafari"). With textTermsAny, one term is enough and the
+  // match "ørnesafari"). A row that passes is then read with the letters
+  // themselves (nb_lower), or «bær» would be «Bergen» and «gås» «gass».
+  // Unless `textTerms` is "all", some of the terms are enough and the
   // per-term matches are counted.
   let textOrderSql = "";
   let textMatchedSql: string | undefined;
@@ -2067,15 +2278,24 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
     const termHits: string[] = [];
     const titleHits: string[] = [];
     f.text_terms.forEach((term, i) => {
-      const keys = textTermVariants(term).map((variant, vi) => {
-        const k = `tt${i}_${vi}`;
-        params[k] = `%${gardssalgLikePattern(variant)}%`;
-        return k;
+      // «rib» stands at the start of a word, or it is «tribunen» and «galleributikken».
+      const own = isWholeWordStart(term) ? [` ${term}`] : textTermVariants(term);
+      const variants = [...new Set([...own, ...(otherWords ? otherWordsFor(term) : [])])];
+      const keys = variants.map((variant, vi) => {
+        const k = `tt${i}_${vi}`, pattern = gardssalgLikePattern(variant);
+        params[k] = `%${pattern}%`;
+        const letters = variant.toLowerCase().replace(/[\\%_]/g, "\\$&");
+        if (letters === pattern) return { k };
+        params[`${k}l`] = `%${letters}%`;
+        return { k, letters: `${k}l` };
       });
-      const like = (cols: string[]) =>
-        keys.flatMap((k) => cols.map((c) => `lower(COALESCE(${c},'')) LIKE @${k} ESCAPE '\\'`)).join(" OR ");
+      if (keys.some((key) => key.letters)) withNbLower(getDb(VERTICAL));
+      const has = (fn: string, c: string, k: string) => `' ' || ${fn}(COALESCE(${c},'')) || ' ' LIKE @${k} ESCAPE '\\'`;
+      const like = (cols: string[], of = keys) =>
+        of.flatMap(({ k, letters }) => cols.map((c) => (letters ? `(${has("lower", c, k)} AND ${has("nb_lower", c, letters)})` : has("lower", c, k)))).join(" OR ");
       termHits.push(`(${like(["e.title", "e.title_no", "e.description", "e.subcategory"])})`);
-      titleHits.push(`(CASE WHEN ${like(["e.title", "e.title_no"])} THEN 1 ELSE 0 END)`);
+      const inTitle = `CASE WHEN ${like(["e.title", "e.title_no"], keys.slice(0, own.length))} THEN 2`;
+      titleHits.push(variants.length > own.length ? `(${inTitle} WHEN ${like(["e.title", "e.title_no"], keys.slice(own.length))} THEN 1 ELSE 0 END)` : `(${inTitle} ELSE 0 END)`);
     });
     const withheld = withheldExperienceIds(f.text_terms, getDb(VERTICAL));
     if (withheld.length > 0) {
@@ -2083,9 +2303,10 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
       params.withheld = JSON.stringify(withheld);
     }
     const titleRank = `(${titleHits.join(" + ")}) DESC, `;
-    if (textTermsAny && termHits.length > 1) {
+    if (textTerms !== "all" && termHits.length > 1) {
       textMatchedSql = `(${termHits.map((h) => `(CASE WHEN ${h} THEN 1 ELSE 0 END)`).join(" + ")})`;
-      where.push(`(${termHits.join(" OR ")})`);
+      if (textTerms === "activity") where.push(...termHits.filter((_, i) => isKnownActivityWord(f.text_terms![i])));
+      else where.push(`(${termHits.join(" OR ")})`);
       textOrderSql = `${textMatchedSql} DESC, ${titleRank}`;
     } else {
       where.push(...termHits);
@@ -2098,7 +2319,7 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
   // "YYYY-MM-DD HH:MM:SS" UTC, and ISO with `Z`); a NULL or unreadable
   // created_at gives NULL and the row is left out. Only narrows: the publish
   // gate above is untouched.
-  // Newest first; with textTermsAny the matched-term count still comes first,
+  // Newest first; the matched-term count, when there is one, still comes first,
   // so the SQL LIMIT keeps the rows with the most terms (the top count is the
   // only one kept, so the answer is newest first all the same).
   const newestFirst = !!f.added_since;
@@ -2145,11 +2366,11 @@ function buildDiscoverWhere(f: DiscoverFilter, textTermsAny = false): {
  * /discover?q=, dev-request 2026-10-16-opplevagent-mcp-fritekst-query S4);
  * without it the total of such a page would be 0.
  */
-export function countDiscoverExperiences(filter: DiscoverFilter = {}, opts: { textTermsMatched?: number } = {}): number {
+export function countDiscoverExperiences(filter: DiscoverFilter = {}, opts: { textTermsMatched?: number; textTermsMode?: "activity" } = {}): number {
   const f = DiscoverFilterSchema.parse(filter);
   const db = getDb(VERTICAL);
   const atLeast = opts.textTermsMatched;
-  const { where, params, textMatchedSql } = buildDiscoverWhere(f, atLeast !== undefined);
+  const { where, params, textMatchedSql } = buildDiscoverWhere(f, atLeast === undefined ? "all" : opts.textTermsMode ?? "any");
   if (textMatchedSql && atLeast !== undefined) {
     where.push(`${textMatchedSql} >= @textTermsAtLeast`);
     params.textTermsAtLeast = atLeast;
@@ -2270,20 +2491,32 @@ function createdAtJulianMs(createdAt: unknown): number {
 }
 
 /**
+ * How a row meets several text_terms: it has all of them, at least one of them
+ * ("any"), or at least the ones that are an activity ("activity",
+ * isKnownActivityWord: «badstue» in «billig badstue»).
+ */
+type TextTermsMode = "all" | "any" | "activity";
+
+/** Do these words name an activity, and say something else too? */
+function namesAnActivity(terms: readonly string[] | undefined): boolean {
+  return !!terms?.some(isKnownActivityWord) && !terms.every(isKnownActivityWord);
+}
+
+/**
  * discoverExperiences(), plus the text_terms step of
- * discoverExperiencesRelaxed() with `textTermsAny`: the rows with the most
+ * discoverExperiencesRelaxed() with `textTerms` "any" or "activity": the rows with the most
  * of several f.text_terms (at least one), and how many that is. One query,
  * where trying "all but one, all but two, …" took up to n-1 scans.
  */
 function queryDiscoverExperiences(
   filter: DiscoverFilter,
   limit: number,
-  textTermsAny = false
+  textTerms: TextTermsMode = "all"
 ): { results: Array<Experience & { id: string; tags: ExperienceTag[]; distance_km?: number }>; textTermsMatched?: number } {
   const f = DiscoverFilterSchema.parse(filter);
   const db = getDb(VERTICAL);
 
-  const { where, params, hasGeo, originLat, originLng, textOrderSql, newestFirst, textMatchedSql } = buildDiscoverWhere(f, textTermsAny);
+  const { where, params, hasGeo, originLat, originLng, textOrderSql, newestFirst, textMatchedSql } = buildDiscoverWhere(f, textTerms);
 
   // When a geo origin is given, the true top-N-by-distance can't be decided
   // in SQL (no haversine there), so the SQL LIMIT is widened to a generous
@@ -2303,7 +2536,7 @@ function queryDiscoverExperiences(
   const rows = db.prepare(sql).all(params) as Array<Record<string, unknown>>;
   const hydrated = rows.map(hydrateExperience);
 
-  // textTermsAny: keep the rows with the most terms. SQL orders by that
+  // Not "all": keep the rows with the most terms. SQL orders by that
   // count, but the radius cut below can remove the first rows, so the top
   // is taken from what is left.
   const matchedById = textMatchedSql ? new Map(rows.map((r) => [r.id as string, Number(r.text_terms_matched)])) : null;
@@ -2319,10 +2552,11 @@ function queryDiscoverExperiences(
   // WHERE clause above already guarantees loc_lat/loc_lon/geo_precision are
   // non-null for every row reaching here, so distance_km is always a real
   // number (never fabricated for an ungeocoded row).
-  let withDistance = hydrated.map((e) => ({
-    ...e,
-    distance_km: Math.round(haversineDistanceKm(originLat, originLng, e.loc_lat as number, e.loc_lon as number) * 10) / 10,
-  }));
+  const misplaced = misplacedExperiences();
+  let withDistance = hydrated.map((e) => {
+    const at = misplaced.get(e.id) ?? { lat: e.loc_lat as number, lng: e.loc_lon as number };
+    return { ...e, loc_lat: at.lat, loc_lon: at.lng, distance_km: Math.round(haversineDistanceKm(originLat, originLng, at.lat, at.lng) * 10) / 10 };
+  });
   if (typeof f.radius_km === "number") {
     const radiusKm = f.radius_km;
     withDistance = withDistance.filter((e) => e.distance_km <= radiusKm);
@@ -2434,13 +2668,15 @@ export interface RelaxedDiscoverResult {
    * terms are still in appliedFilter).
    */
   textTermsMatched?: number;
+  /** "activity" when every result has the words that are an activity (nearestOfKind). For countDiscoverExperiences(). */
+  textTermsMode?: "activity";
 }
 
 /**
  * Opt-in limits on the relaxation (dev-request 2026-10-16-opplevagent-mcp-
  * fritekst-query, S2/S3 — used by discover_experiences and, with a free-text
- * `q`, by REST /discover (S4); REST without `q` and A2A pass none and keep the
- * old behaviour).
+ * `q`, by REST /discover (S4); REST without `q` and A2A pass none, see
+ * discoverExperiencesFylkeFirst).
  */
 export interface DiscoverRelaxOptions {
   /** Keys never dropped: the place, so a place search never turns into a nationwide list. */
@@ -2448,10 +2684,37 @@ export interface DiscoverRelaxOptions {
   /**
    * When a kommune finds nothing even with every other relaxable filter
    * dropped, search once more with its fylke instead (from the caller's fylke,
-   * or the kommune's fylke via normaliseFylke / CITY_TO_FYLKE_RAW), keeping
+   * or the kommune's fylke: normaliseFylke / CITY_TO_FYLKE_RAW, which knows some
+   * towns too, then the register, which knows every kommune), keeping
    * the fylke too. relaxedKeys then starts with KOMMUNE_TO_FYLKE_STEP.
    */
   widenKommuneToFylke?: boolean;
+  /**
+   * The place is one no experience mentions (interpretDiscoverQuery's `near`).
+   * With search words or a category and none of it inside radius_km: the
+   * nearest that has them, however far, before they are dropped («hvalsafari
+   * Stokmarknes» is a whale safari, not the museum next door). relaxedKeys is then
+   * ["radius_km"], and each row has its distance_km. With an activity and other
+   * words («guidet rafting Sandvika»), it is the activity: near the place, and
+   * then the nearest, not the one far away that has the other word too.
+   */
+  nearestOfKind?: boolean;
+}
+
+/** As far as DiscoverFilter.radius_km goes: the whole country. */
+const ANY_DISTANCE_KM = 5000;
+
+/** What discoverExperiencesRelaxed's nearestOfKind step means for a reader. */
+export function buildNearestNote(place: string, radiusKm: number, nearestKm: number | undefined): string {
+  const km = nearestKm === undefined ? null : Math.round(nearestKm);
+  return `Ingen treff innen ${radiusKm} km fra ${place}. Her er de nærmeste${km === null ? "" : `, den første ${km} km unna`}. / ` +
+    `No matches within ${radiusKm} km of ${place}. These are the nearest${km === null ? "" : `, the first ${km} km away`}.`;
+}
+
+/** What textTermsMatched means for a reader. */
+export function buildTermsMatchedNote(termCount: number, matched: number): string {
+  return `Ingen opplevelse inneholder alle ${termCount} søkeordene; disse inneholder ${matched} av dem. / ` +
+    `No experience contains all ${termCount} search words; these contain ${matched} of them.`;
 }
 
 /**
@@ -2472,9 +2735,25 @@ export function discoverExperiencesRelaxed(
 ): RelaxedDiscoverResult {
   const original = DiscoverFilterSchema.parse(filter);
   const protect = new Set<keyof DiscoverFilter>(opts.protectKeys ?? []);
+  if (opts.nearestOfKind && (original.text_terms || original.category) && original.radius_km !== undefined && discoverExperiences(original, 1).length === 0) {
+    const anywhere = { ...original, radius_km: ANY_DISTANCE_KM };
+    if (!namesAnActivity(original.text_terms)) {
+      const results = discoverExperiences(anywhere, limit);
+      if (results.length > 0) return { results, originalFilter: original, appliedFilter: anywhere, relaxedKeys: ["radius_km"] };
+    } else {
+      const near = queryDiscoverExperiences(original, limit, "activity");
+      if (near.results.length > 0) return { results: near.results, originalFilter: original, appliedFilter: original, relaxedKeys: ["text_terms"], textTermsMatched: near.textTermsMatched, textTermsMode: "activity" };
+      const activity = original.text_terms!.filter(isKnownActivityWord);
+      const appliedFilter = { ...anywhere, text_terms: activity };
+      const results = discoverExperiences(appliedFilter, limit);
+      // Only when no experience has every word is that said; one far away may.
+      const textTermsMatched = discoverExperiences(anywhere, 1).length === 0 ? activity.length : undefined;
+      if (results.length > 0) return { results, originalFilter: original, appliedFilter, relaxedKeys: ["radius_km", "text_terms"], textTermsMatched };
+    }
+  }
   const first = relaxUntilHits(original, limit, protect);
   const fylke = opts.widenKommuneToFylke && original.kommune && first.results.length === 0
-    ? original.fylke ?? normaliseFylke(original.kommune)
+    ? original.fylke ?? normaliseFylke(original.kommune) ?? kommunePoint(null, original.kommune)?.fylker[0]
     : null;
   if (!fylke) {
     return { results: first.results, originalFilter: original, appliedFilter: first.applied, relaxedKeys: first.relaxedKeys, textTermsMatched: first.textTermsMatched };
@@ -2490,6 +2769,19 @@ export function discoverExperiencesRelaxed(
   };
 }
 
+/**
+ * For A2A and REST without `q`, which do not protect the place: a kommune with
+ * no experiences («Hammerfest») is answered with the rest of its fylke, and
+ * with the whole country only when the fylke has none either. Not with a
+ * position: then what is nearest is the answer, also across the fylke border.
+ */
+export function discoverExperiencesFylkeFirst(filter: DiscoverFilter, limit = 20): RelaxedDiscoverResult {
+  const relaxed = discoverExperiencesRelaxed(filter, limit);
+  if (!filter.kommune || filter.lat !== undefined || !relaxed.relaxedKeys.includes("kommune")) return relaxed;
+  const inFylke = discoverExperiencesRelaxed(filter, limit, { protectKeys: ["kommune", "fylke"], widenKommuneToFylke: true });
+  return inFylke.results.length > 0 ? inFylke : relaxed;
+}
+
 function relaxUntilHits(
   start: DiscoverFilter,
   limit: number,
@@ -2503,7 +2795,8 @@ function relaxUntilHits(
   for (const key of RELAX_ORDER) {
     if (working[key] === undefined || protect.has(key)) continue;
     if (key === "text_terms" && working.text_terms && working.text_terms.length > 1) {
-      const most = queryDiscoverExperiences(working, limit, true);
+      // Not "activity" here: «king crab fishing» with no such row is the king crab, not every fishing trip.
+      const most = queryDiscoverExperiences(working, limit, "any");
       if (most.results.length > 0) return { results: most.results, applied: working, relaxedKeys: [...relaxedKeys, key], textTermsMatched: most.textTermsMatched };
     }
     delete working[key];

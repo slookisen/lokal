@@ -45,6 +45,7 @@ import {
   getPublishedExperienceById,
   // Same slice: bulk-load admission-gate verdict stamp.
   stampExperienceAdmissionVerdict,
+  discoverExperiencesFylkeFirst,
   discoverExperiencesRelaxed,
   countDiscoverExperiences,
   // fix-up round 3 (dev-request 2026-09-11-experiences-discover-filter-
@@ -52,6 +53,8 @@ import {
   // the admin verification-status-breakdown diagnostic's fylke filter can
   // never drift from /discover's real (reform-era-bridged) matching.
   buildFylkeInClause,
+  buildNearestNote,
+  buildTermsMatchedNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   // dev-request 2026-10-16-opplevagent-mcp-fritekst-query, S4: the zero
@@ -1057,7 +1060,7 @@ import { rfbWdPageReferencesOwnHost } from "./admin-rfb-website-discovery";
 // dev-request 2026-10-16-opplevagent-mcp-fritekst-query, S4: GET /discover
 // reads `q` for experiences with the interpreter discover_experiences (MCP)
 // uses, and answers a place outside Norway and a food purchase like it does.
-import { GARDSSALG_CATEGORY, interpretDiscoverQuery, isStockfishPurchase, listCategorySlugs } from "../services/experiences-query-intent";
+import { GARDSSALG_CATEGORY, interpretDiscoverQueryNearTown, isStockfishPurchase, listCategorySlugs, NEAR_PLACE_RADIUS_KM } from "../services/experiences-query-intent";
 import { outsideNorwayPlace } from "../services/outside-norway";
 import { confirmOwnerByEmail, clearOwnerEmailConfirmation } from "../services/gardssalg-owner-email-confirm";
 
@@ -1291,7 +1294,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
 
   // The parameters' keys: parseDiscoverQuery() leaves the absent ones undefined.
   const explicitKeyCount = Object.values(filter).filter((v) => v !== undefined).length;
-  const read = interpretDiscoverQuery(queryText, {
+  const read = interpretDiscoverQueryNearTown(queryText, {
     fylke: filter.fylke, kommune: filter.kommune, lat: filter.lat, lng: filter.lng,
     category: filter.category, season: filter.season, weather: filter.weather, indoor_outdoor: filter.indoor_outdoor,
   });
@@ -1313,6 +1316,11 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
   fill("weather", read.weather);
   fill("indoor_outdoor", read.indoor_outdoor);
   fill("text_terms", read.terms);
+  if (read.near) {
+    fill("lat", read.near.lat);
+    fill("lng", read.near.lng);
+    fill("radius_km", NEAR_PLACE_RADIUS_KM);
+  }
   const { hasContent, ...readValues } = read;
   const queryInterpretation = fromQuery.length > 0 ? { source: "query", ...readValues } : undefined;
 
@@ -1339,9 +1347,9 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
   const placeKeys = (["kommune", "kommuner", "fylke", "fylker"] as const).filter((k) => filter[k] !== undefined);
   const relaxed = zeroHitReason
     ? null
-    : discoverExperiencesRelaxed(filter, limit, { protectKeys: placeKeys, widenKommuneToFylke: true });
+    : discoverExperiencesRelaxed(filter, limit, { protectKeys: placeKeys, widenKommuneToFylke: true, nearestOfKind: !!read.near });
   const relaxedKeys = relaxed?.relaxedKeys ?? [];
-  if (relaxed && relaxed.results.length === 0 && placeKeys.length > 0) {
+  if (relaxed && relaxed.results.length === 0 && (placeKeys.length > 0 || read.near)) {
     zeroHitReason = "place_no_match";
   } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.values(relaxed.appliedFilter).every((v) => v === undefined)) {
     termsMatchedNothing = fromQuery.every((k) => k === "text_terms") && explicitKeyCount === 0;
@@ -1352,7 +1360,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
     let note: string;
     let suggestions: string[] = [];
     if (zeroHitReason === "place_no_match") {
-      const place = filter.kommune ?? filter.kommuner?.join(", ") ?? filter.fylke ?? filter.fylker?.join(", ");
+      const place = filter.kommune ?? filter.kommuner?.join(", ") ?? filter.fylke ?? filter.fylker?.join(", ") ?? read.near?.name;
       const widenedTo = relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP) ? relaxed?.appliedFilter.fylke : undefined;
       note =
         `Ingen opplevelser funnet i ${place}${widenedTo ? ` eller ellers i ${widenedTo}` : ""}. ` +
@@ -1361,6 +1369,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
         "Opplevagent does not fall back to results from the rest of the country.";
       // Places that do have experiences for the rest of the request.
       const { kommune: _k, kommuner: _ks, fylke: _f, fylker: _fs, ...rest } = filter;
+      if (read.near) for (const key of ["lat", "lng", "radius_km"] as const) delete rest[key];
       suggestions = buildNarrowingSuggestions(discoverExperiencesRelaxed(rest, limit).results, ["kommune", "fylke"]);
     } else if (termsMatchedNothing) {
       note =
@@ -1397,25 +1406,24 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
   }
 
   const { results, appliedFilter, textTermsMatched } = relaxed;
-  let note = buildRelaxationNote(relaxedKeys) ?? undefined;
+  let note = (read.near && relaxedKeys.includes("radius_km")
+    ? buildNearestNote(read.near.name, NEAR_PLACE_RADIUS_KM, results[0].distance_km)
+    : buildRelaxationNote(relaxedKeys)) ?? undefined;
   if (textTermsMatched !== undefined) {
-    const termCount = filter.text_terms?.length ?? 0;
-    note =
-      (note ? `${note} ` : "") +
-      `Ingen opplevelse inneholder alle ${termCount} søkeordene; disse inneholder ${textTermsMatched} av dem. / ` +
-      `No experience contains all ${termCount} search words; these contain ${textTermsMatched} of them.`;
+    note = (note ? `${note} ` : "") + buildTermsMatchedNote(filter.text_terms?.length ?? 0, textTermsMatched);
   }
   const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
   return {
     vertical: "experiences",
     query: filter,
     count: results.length,
-    total: countDiscoverExperiences(appliedFilter, { textTermsMatched }),
+    // The count reads a square around the place, the results a circle.
+    total: read.near && results.length < limit ? results.length : countDiscoverExperiences(appliedFilter, { textTermsMatched, textTermsMode: relaxed.textTermsMode }),
     query_interpretation: queryInterpretation,
     relaxed_filters: relaxedKeys.length > 0 ? relaxedKeys : undefined,
     note,
     suggestions: suggestions.length > 0 ? suggestions : undefined,
-    results: results.map((e) => discoverResultRow(e, hasGeo)),
+    results: results.map((e) => discoverResultRow(e, hasGeo || !!read.near)),
   };
 }
 
@@ -1506,7 +1514,7 @@ router.get("/discover", (req: Request, res: Response) => {
       return;
     }
 
-    const { results, relaxedKeys, appliedFilter } = discoverExperiencesRelaxed(filter, limit);
+    const { results, relaxedKeys, appliedFilter } = discoverExperiencesFylkeFirst(filter, limit);
     const note = buildRelaxationNote(relaxedKeys);
     const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
     // distance_km/geo_precision are only meaningful (and only ever present)

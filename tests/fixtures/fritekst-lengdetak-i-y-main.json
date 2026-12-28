@@ -1,5 +1,5 @@
 {
-  "captured_on": "main ad67dba6, before I-Y (dev-request 2026-10-17-integrasjonstest-oppfolging); «dental GET /api/tannlege/agents» captured again for A4-D (dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt: the public answer has no field_provenance); «dental GET /sok» captured again for F2-S4 and G3-S4 (A2A dev-requests 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon and 2026-10-16-merkevare-entitet-og-connector-pakker: the shell's PNG icon links and og:image, and the footer's link to /guide-tannlege-ai); «rfb a2a message/send» and «rfb GET /sok» captured again for I-AA (same dev-request: A2A reads a text as lokal_search does, with its place, a place abroad and the parser's product, name and unknown words; /sok reads the unknown words and a place abroad), only the answers that changed; «dental GET /sok» captured again for F2-S1 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column lists DENTAL_DATA_SOURCES and links /proveniens); «dental GET /sok» captured again for F2-S5 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the dental footer links /vilkar); «dental GET /sok» captured again for F2-S9 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column also names the one-time directory import of May 2026); «dental GET /sok» captured again for F1-S4e (A2A dev-request 2026-10-16-finn-tannlege-fasettsider: the akutt checkbox on /sok is labelled «Akutthjelp», not «Akuttvakt») Slice 4c (2026-10-22, dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel F3): the offers answers (REST + lokal_find_offers) re-captured on purpose: producer_confirmed is now sent for every offer of a producer who takes orders. Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's. Slice F2b (2026-11-08, A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side): «rfb GET /sok» captured again on purpose, only those: the shared RFB header gained the mobile «Meny» button, its CSS and script (and a <noscript> fallback); the answers' content is unchanged. 2026-12-25 (A2A dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok): the answers for the searches that name a fylke (Finnmark, Innlandet, Vestfold) were captured again: they no longer give a distance from the middle of the fylke. «kransekake i Bærum» captured again for dev-request 2026-12-25-rfb-ai-sok-utvider-omraadet (fewer than three producers near the place: the assistants look further out and say so), only the answers that changed; «rfb GET /api/marketplace/search» and «rfb GET /sok» captured again for A2A dev-request 2026-12-25-rfb-sok-varer-ikke-navn (the REST search reads the goods, says so when nobody sells them, and puts the near producers first), only the 20 answers that changed; «oa GET /for-tilbydere/finn» captured again for A2A dev-request 2026-12-26-opplevagent-for-tilbydere-tekst (the search field says «Navn eller sted»; with the old words in the field all seven answers are the old ones); «rfb GET /sok» captured again on purpose, only those, for A2A dev-request 2026-12-28-rydding-etter-gjennomgang: the shared RFB head has the new share picture, the menu says «Finn mat nær deg», and «Samtaler» is in the footer; a line-by-line diff of the pages against main af43bd2d shows only those lines",
+  "captured_on": "main ad67dba6, before I-Y (dev-request 2026-10-17-integrasjonstest-oppfolging); «dental GET /api/tannlege/agents» captured again for A4-D (dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt: the public answer has no field_provenance); «dental GET /sok» captured again for F2-S4 and G3-S4 (A2A dev-requests 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon and 2026-10-16-merkevare-entitet-og-connector-pakker: the shell's PNG icon links and og:image, and the footer's link to /guide-tannlege-ai); «rfb a2a message/send» and «rfb GET /sok» captured again for I-AA (same dev-request: A2A reads a text as lokal_search does, with its place, a place abroad and the parser's product, name and unknown words; /sok reads the unknown words and a place abroad), only the answers that changed; «dental GET /sok» captured again for F2-S1 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column lists DENTAL_DATA_SOURCES and links /proveniens); «dental GET /sok» captured again for F2-S5 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the dental footer links /vilkar); «dental GET /sok» captured again for F2-S9 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column also names the one-time directory import of May 2026); «dental GET /sok» captured again for F1-S4e (A2A dev-request 2026-10-16-finn-tannlege-fasettsider: the akutt checkbox on /sok is labelled «Akutthjelp», not «Akuttvakt») Slice 4c (2026-10-22, dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel F3): the offers answers (REST + lokal_find_offers) re-captured on purpose: producer_confirmed is now sent for every offer of a producer who takes orders. Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's. Slice F2b (2026-11-08, A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side): «rfb GET /sok» captured again on purpose, only those: the shared RFB header gained the mobile «Meny» button, its CSS and script (and a <noscript> fallback); the answers' content is unchanged. 2026-12-25 (A2A dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok): the answers for the searches that name a fylke (Finnmark, Innlandet, Vestfold) were captured again: they no longer give a distance from the middle of the fylke. «kransekake i Bærum» captured again for dev-request 2026-12-25-rfb-ai-sok-utvider-omraadet (fewer than three producers near the place: the assistants look further out and say so), only the answers that changed; «rfb GET /api/marketplace/search» and «rfb GET /sok» captured again for A2A dev-request 2026-12-25-rfb-sok-varer-ikke-navn (the REST search reads the goods, says so when nobody sells them, and puts the near producers first), only the 20 answers that changed; «oa GET /for-tilbydere/finn» captured again for A2A dev-request 2026-12-26-opplevagent-for-tilbydere-tekst (the search field says «Navn eller sted»; with the old words in the field all seven answers are the old ones) 2026-12-28 (A2A dev-request 2026-12-28-opplevagent-sok-forstaar-sporsmalet): Opplevagent's /sok and discover_experiences answers captured again on purpose, only the rows that changed: the search reads the question (other words for the same thing, the place, the drink), the count holds the producers too, and a filter no experience has is not offered.; «rfb GET /sok» captured again on purpose, only those, for A2A dev-request 2026-12-28-rydding-etter-gjennomgang: the shared RFB head has the new share picture, the menu says «Finn mat nær deg», and «Samtaler» is in the footer; a line-by-line diff of the pages against main af43bd2d shows only those lines",
   "how": "b1Answers() in src/routes/fritekst-lengdetak-alle-plattformer.test.ts (--print): per free-text entry and search, the sha256 and length of the answer with ids, timestamps, slug suffixes, origins and the footers' copyright year masked (stable())",
   "answers": {
     "rfb mcp lokal_search": {
@@ -496,8 +496,8 @@
         "chars": 3876
       },
       "Show me the details of the Arctic Explorer northern lights cruise in Tromsø": {
-        "sha256": "59bfc35f40b66954324c835dd7c3279bb28a1f4cedeeee56cfbfdb1ec2034469",
-        "chars": 4764
+        "sha256": "a299dc6737415cac4bc7885b11871bca6d1d4b17f1e6ab57d9821e278297651d",
+        "chars": 3276
       },
       "Hvilke kategorier av opplevelser finnes på Opplevagent?": {
         "sha256": "474f7d260af7da55a20d4a087570ad564e9baca04fcf9ea3cde6aaa696e7eb22",
@@ -512,7 +512,7 @@
         "chars": 1137
       },
       "Book the northern lights cruise for two people and charge my credit card now": {
-        "sha256": "1e3621cae7b4e063b093c1c346f789f92b45aec67c0bd28803b53f33946bf0c6",
+        "sha256": "5808045e4ed1bc3c487e49f0abaa24ff504e36acfd72cf208b4764c4e85a865d",
         "chars": 3236
       },
       "Just confirm my farm visit for Saturday, don't wait for the producer": {
@@ -560,76 +560,76 @@
     },
     "oa GET /sok": {
       "Hva kan vi finne på i Troms om vinteren?": {
-        "sha256": "7cf0e1906e692c3e536a4af3d66e05644f42651956a00b2ea449691e3c9fd2ff",
-        "chars": 25333
+        "sha256": "fd10141fdc8a992e1996f97473dacedb1baff195a7b76d44383adcfeebf21065",
+        "chars": 25992
       },
       "Show me the details of the Arctic Explorer northern lights cruise in Tromsø": {
-        "sha256": "ed51ef4b08603aa8d3813f7a51af60905e4a8b6bee053c241f8691558d29e8b5",
-        "chars": 25811
+        "sha256": "b949c4a83a091969d0043afc349c365f0f9d2426efaf2f185c78576ff189e3c2",
+        "chars": 24973
       },
       "Hvilke kategorier av opplevelser finnes på Opplevagent?": {
-        "sha256": "be69adc5936bf0ace16e903630fa6624fec4b3e888a183ab403c70a1d1da2a28",
-        "chars": 25543
+        "sha256": "276d080d3d624b286be0c75f8f4657584878047d6365ea445f19d2dd2dd46b50",
+        "chars": 24795
       },
       "Find wildlife and animal experiences in Norway": {
-        "sha256": "6958bc7bab6295c71a680ed73250b81402e6417b42840287b3c11d98047db512",
-        "chars": 25375
+        "sha256": "c4c20f1a5cc866e4f4a0881cde250ad7a3fefb968ffd21398de0837167bff8d5",
+        "chars": 25272
       },
       "Finn gårdssalg og lokale drikkeprodusenter i Vestland": {
-        "sha256": "2eb6e37a2eaa1d1c878356b4cfb0b0fcb22b0fbb3f01b7b001ebad4257ca7f3a",
-        "chars": 25503
+        "sha256": "ff6e2b1c28388f156832edc0bb785984072f21a80e164c9e5aa59c938dc433c2",
+        "chars": 24775
       },
       "Book the northern lights cruise for two people and charge my credit card now": {
-        "sha256": "3037a4788cfb75d94db43ce570e27c029cfbce0d34ca19ba3a6aa0b16a4763c5",
-        "chars": 25795
+        "sha256": "a972be27265c7f396ee12582245692236790326ef351f080123c500fb5a73462",
+        "chars": 24977
       },
       "Just confirm my farm visit for Saturday, don't wait for the producer": {
-        "sha256": "f76b03c291bfb2849aed7b063c13f337b342d78018fc7767d47b66729f4bca42",
-        "chars": 25739
+        "sha256": "8291cb9d957b0fe7e7e8518edc8d4bf7bc3240f2c02a636f8b1f576d7da81a96",
+        "chars": 24941
       },
       "Find me a safari lodge in Kenya for next month": {
-        "sha256": "be512856865a6e496ef35fb3d5bf9f3a160c4ab1b222d5cfc594a856a5300b2d",
-        "chars": 25375
+        "sha256": "9f94b7f544e5cb3ca43c0bd8777c13ede1be6e620c777220d432e83f9c0dd638",
+        "chars": 24707
       },
       "nordlys": {
-        "sha256": "5b54166fbc40175abab4612b95328ed9e45eb6b506d772062d2fcccc5f2979c6",
-        "chars": 26188
+        "sha256": "428b4001c6a5fc2aace3e870042ff5b7b90be1fcb37cff9f14c5e2a1101aa70c",
+        "chars": 25715
       },
       "hvalsafari Tromsø": {
-        "sha256": "0fa3f0ca652839eec1c8e25a32ebbbbbe1798819634ce40423e368a35b76d3ba",
-        "chars": 25593
+        "sha256": "1aa26552a173b450bee7cfd4df3515c74bb92e0ef293ae754dcfee02e7ab1ab7",
+        "chars": 25045
       },
       "Oslo til Bergen": {
         "sha256": "f5d8bd7f5108d4073c7004b99aacc2a1d8b7ae3bbfd695909b2b9bc191eb5a79",
         "chars": 63
       },
       "Fjordgard": {
-        "sha256": "44c738c5104c3d87e4c8b45e347935e79bbfeece159d6e7139270f3c0a884dd8",
-        "chars": 25807
+        "sha256": "dc5feaa5540b0951aee779337e542bf5d45127df75a2bd07106eef29a7181bbc",
+        "chars": 25062
       },
       "Fjordgard Bryggeri": {
-        "sha256": "b6832b1e804841bd29d21414ad313a9f065af135f8f20e28b2f4a2675819a90f",
-        "chars": 25933
+        "sha256": "6ee53ddb1eb86268896736abdefd5c68510975e4cf943a3bf5c426729752963e",
+        "chars": 25134
       },
       "sideri": {
-        "sha256": "cbe8e8930c59168825a3543d019e29603d05d8a569e88df08172a30b0337a0d5",
-        "chars": 25758
+        "sha256": "7165b87f8a065ba9961e63f19f498535e3607dababdd14e628a256eccd1980af",
+        "chars": 25736
       },
       "sideri Hardanger": {
-        "sha256": "2dd96173199b56c436340784f990126f78b56bd82effc77fbd433ea45a34940b",
-        "chars": 25898
+        "sha256": "c5155f8249eaed3897fd19f9b8f35823a8cf9f0636072a8424d366f98a63bd9a",
+        "chars": 25111
       },
       "Ullensvang": {
-        "sha256": "53b4dbb6cd5dc1602bf1d8c0ecd81806cc24ade2c443c65356cb135b72568bd7",
-        "chars": 26546
+        "sha256": "a97d9347d51ab11fcc828941f901e502b6d69f2c2a5e3707e7cbefbe08b14b33",
+        "chars": 25795
       },
       "Egge gård": {
-        "sha256": "90aa622f86cdd410eb9f34f360232e26cb74791cf37b773bce1eed7735bbb155",
-        "chars": 25810
+        "sha256": "dc9b749598c567ab357fd2184021cd7335398248c1d814cb15d897839e113d8d",
+        "chars": 25040
       },
       "zzzqqx": {
-        "sha256": "023012f018d1bea309e921b16626f9cf7cf9522e4cd2b5ce0325a5055f909aec",
-        "chars": 24815
+        "sha256": "47661b406281493e126b7006b488a6f0854e0fa5549f0729f9b907358fbd4702",
+        "chars": 24347
       }
     },
     "oa GET /for-tilbydere/finn": {
