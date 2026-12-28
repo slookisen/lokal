@@ -13,7 +13,7 @@
  *       And with the switches production has on.
  *   l5  every class the content uses is drawn by the page's own styles, or needs
  *       no drawing.
- *   l6  the switch is not in fly.toml.
+ *   l6  the three switches for the old pages are on or off together in fly.toml.
  *   l7  the secret preview shows them to one browser while the switch is off.
  *
  * Own :memory: databases, files packed into a folder of its own, a loopback
@@ -202,7 +202,9 @@ export async function runOpplevagentLesesiderTests(opts: { log?: boolean } = {})
     ok(!nytt((await ask("/en/kontakt", { cookie })).body), "l7: not the English one");
 
     // ── l6 ──
-    ok(!fs.readFileSync(path.join(__dirname, "../../fly.toml"), "utf8").includes(FLAG), "l6: the switch is not in fly.toml");
+    // Their pages link to each other: with one of them off, a visitor goes from the new look to the old and back.
+    const three = [FLAG, "OPPLEVAGENT_ENKLE_SIDER_V2_ENABLED", "OPPLEVAGENT_TYPESIDER_V2_ENABLED"].map((k) => new RegExp(`^\\s*${k} = '(?:1|true)'`, "m").test(fly));
+    ok(three.every((x) => x === three[0]), "l6: the switches for the old pages are on or off together in fly.toml", three);
   } catch (err) {
     ok(false, "the tests threw", (err as Error).stack);
   } finally {
