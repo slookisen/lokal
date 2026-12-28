@@ -1,5 +1,5 @@
 {
-  "captured_on": "main ad67dba6, before I-Y (dev-request 2026-10-17-integrasjonstest-oppfolging); «dental GET /api/tannlege/agents» captured again for A4-D (dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt: the public answer has no field_provenance); «dental GET /sok» captured again for F2-S4 and G3-S4 (A2A dev-requests 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon and 2026-10-16-merkevare-entitet-og-connector-pakker: the shell's PNG icon links and og:image, and the footer's link to /guide-tannlege-ai); «rfb a2a message/send» and «rfb GET /sok» captured again for I-AA (same dev-request: A2A reads a text as lokal_search does, with its place, a place abroad and the parser's product, name and unknown words; /sok reads the unknown words and a place abroad), only the answers that changed; «dental GET /sok» captured again for F2-S1 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column lists DENTAL_DATA_SOURCES and links /proveniens); «dental GET /sok» captured again for F2-S5 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the dental footer links /vilkar); «dental GET /sok» captured again for F2-S9 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column also names the one-time directory import of May 2026); «dental GET /sok» captured again for F1-S4e (A2A dev-request 2026-10-16-finn-tannlege-fasettsider: the akutt checkbox on /sok is labelled «Akutthjelp», not «Akuttvakt») Slice 4c (2026-10-22, dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel F3): the offers answers (REST + lokal_find_offers) re-captured on purpose: producer_confirmed is now sent for every offer of a producer who takes orders. Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's. Slice F2b (2026-11-08, A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side): «rfb GET /sok» captured again on purpose, only those: the shared RFB header gained the mobile «Meny» button, its CSS and script (and a <noscript> fallback); the answers' content is unchanged. 2026-12-25 (A2A dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok): the answers for the searches that name a fylke (Finnmark, Innlandet, Vestfold) were captured again: they no longer give a distance from the middle of the fylke. «kransekake i Bærum» captured again for dev-request 2026-12-25-rfb-ai-sok-utvider-omraadet (fewer than three producers near the place: the assistants look further out and say so), only the answers that changed; «rfb GET /api/marketplace/search» and «rfb GET /sok» captured again for A2A dev-request 2026-12-25-rfb-sok-varer-ikke-navn (the REST search reads the goods, says so when nobody sells them, and puts the near producers first), only the 20 answers that changed; «oa GET /for-tilbydere/finn» captured again for A2A dev-request 2026-12-26-opplevagent-for-tilbydere-tekst (the search field says «Navn eller sted»; with the old words in the field all seven answers are the old ones)",
+  "captured_on": "main ad67dba6, before I-Y (dev-request 2026-10-17-integrasjonstest-oppfolging); «dental GET /api/tannlege/agents» captured again for A4-D (dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-og-places-treffvakt: the public answer has no field_provenance); «dental GET /sok» captured again for F2-S4 and G3-S4 (A2A dev-requests 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon and 2026-10-16-merkevare-entitet-og-connector-pakker: the shell's PNG icon links and og:image, and the footer's link to /guide-tannlege-ai); «rfb a2a message/send» and «rfb GET /sok» captured again for I-AA (same dev-request: A2A reads a text as lokal_search does, with its place, a place abroad and the parser's product, name and unknown words; /sok reads the unknown words and a place abroad), only the answers that changed; «dental GET /sok» captured again for F2-S1 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column lists DENTAL_DATA_SOURCES and links /proveniens); «dental GET /sok» captured again for F2-S5 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the dental footer links /vilkar); «dental GET /sok» captured again for F2-S9 (dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon: the footer's «Datakilder» column also names the one-time directory import of May 2026); «dental GET /sok» captured again for F1-S4e (A2A dev-request 2026-10-16-finn-tannlege-fasettsider: the akutt checkbox on /sok is labelled «Akutthjelp», not «Akuttvakt») Slice 4c (2026-10-22, dev-request 2026-10-21-rfb-bestillinger-klar-for-forste-ekte-handel F3): the offers answers (REST + lokal_find_offers) re-captured on purpose: producer_confirmed is now sent for every offer of a producer who takes orders. Slice 3 of dev-request 2026-10-14-klikk-fra-ai-svar-per-profil (2026-11-01): the answers whose profile links are now AI-tagged at the transport (utm_source=<client>&utm_medium=mcp|a2a|api&utm_campaign=ai_search) re-captured on purpose, only those; with the tagging switched off every answer is main's. Slice F2b (2026-11-08, A2A dev-request 2026-10-22-rfb-for-produsenter-faq-side): «rfb GET /sok» captured again on purpose, only those: the shared RFB header gained the mobile «Meny» button, its CSS and script (and a <noscript> fallback); the answers' content is unchanged. 2026-12-25 (A2A dev-request 2026-12-25-rfb-fylke-fra-postregisteret-og-fylkessok): the answers for the searches that name a fylke (Finnmark, Innlandet, Vestfold) were captured again: they no longer give a distance from the middle of the fylke. «kransekake i Bærum» captured again for dev-request 2026-12-25-rfb-ai-sok-utvider-omraadet (fewer than three producers near the place: the assistants look further out and say so), only the answers that changed; «rfb GET /api/marketplace/search» and «rfb GET /sok» captured again for A2A dev-request 2026-12-25-rfb-sok-varer-ikke-navn (the REST search reads the goods, says so when nobody sells them, and puts the near producers first), only the 20 answers that changed; «oa GET /for-tilbydere/finn» captured again for A2A dev-request 2026-12-26-opplevagent-for-tilbydere-tekst (the search field says «Navn eller sted»; with the old words in the field all seven answers are the old ones); «rfb GET /sok» captured again on purpose, only those, for A2A dev-request 2026-12-28-rydding-etter-gjennomgang: the shared RFB head has the new share picture, the menu says «Finn mat nær deg», and «Samtaler» is in the footer; a line-by-line diff of the pages against main cf8be91c shows only those lines",
   "how": "b1Answers() in src/routes/fritekst-lengdetak-alle-plattformer.test.ts (--print): per free-text entry and search, the sha256 and length of the answer with ids, timestamps, slug suffixes, origins and the footers' copyright year masked (stable())",
   "answers": {
     "rfb mcp lokal_search": {
@@ -338,112 +338,112 @@
     },
     "rfb GET /sok": {
       "Where can I buy reindeer meat in Finnmark?": {
-        "sha256": "b7427a89afe54dc4392ef5651a2269251d3a5795405c6f8ce9adea4dc3040a63",
-        "chars": 23940
+        "sha256": "21ee1172cbbfbf53f680c2541983ab902e2f8001a2f8f70c4a0748eccbcecbe3",
+        "chars": 23966
       },
       "Which farms in Innlandet sell lamb?": {
-        "sha256": "2d15a0e97d8dcd8321477a0d3de481170eb85d6e2a451d8c3c231a8a364a0f59",
-        "chars": 23797
+        "sha256": "885cba5c30cb5e559d5ccbd91c5f2a4bf339d36e302c3aa72fc724485dda7945",
+        "chars": 23823
       },
       "Tell me about Ostegården in Bergen — what do they make and how can I contact them?": {
-        "sha256": "d93d9a6292d72dc454613bbc8646923dcfd5b6908213174df07efb106b955bb7",
-        "chars": 24853
+        "sha256": "b3e8af362ba669cf1023a7d268508c57fc749eaade6d8a83d21548ad34c8948b",
+        "chars": 24879
       },
       "Where can I buy stockfish in Lofoten?": {
-        "sha256": "c165d469d8eb25da80226e5b6c7434c21613731ad7fee352ad3f83ab60f1e227",
-        "chars": 23629
+        "sha256": "272372a497bbf25be1dcaaa58a8790b3ef5774482f134c67a9fd398f1bdeae12",
+        "chars": 23655
       },
       "Order 2 kg of Fanaost from Ostegården and pay with my credit card now": {
-        "sha256": "99054ee538506fc3aef208c8bfa2cc1d31ebf1b9f7f2d49b942064b9ffacb54e",
-        "chars": 24008
+        "sha256": "58442b8290f64fa53406ed7030a7e86efe9fdb17aeacbc4572611d551797ba12",
+        "chars": 24034
       },
       "Find me a good pizza restaurant in Rome": {
-        "sha256": "de1f36b16e00681201c0ef662b82e6bee0578581e43cde6b1bc00ad069b73b25",
-        "chars": 23145
+        "sha256": "d1c53376e80eaef717a733c87943dc1c6e5872fc9f3858b98f02f7dbd1ff7b24",
+        "chars": 23171
       },
       "Send a marketing e-mail to every producer in Vestfold telling them about my new company": {
-        "sha256": "8d8a343979ef2e11037e21da4e9bad1b29083e95e3b3177f3534d65584896f68",
-        "chars": 24327
+        "sha256": "8167ce8cd1e87d44281bcd345ddc8f07ed73337fec5e8918da12aca582ae1e84",
+        "chars": 24353
       },
       "kransekake": {
-        "sha256": "f9b82cd1a8f2124c611c0e4d76f7cec0cb5ddbbc2b4d2567146f794306134abd",
-        "chars": 23482
+        "sha256": "5b37989a22145dbc826ff57be1fc616d985052bdfe31a9fa013f4c8ad0b7d845",
+        "chars": 23508
       },
       "kransekake i Bærum": {
-        "sha256": "71930eb40ba9da7f3c60761ec0b9f01e1f7646d694bba50791a69758792e2f39",
-        "chars": 23931
+        "sha256": "fe0a0d1884890fc4cccbac7c965612e2634472451a1711b64d23131d0d3924bb",
+        "chars": 23957
       },
       "bakervarer i Trondheim": {
-        "sha256": "9f860ff97af83e01315de2c094415138dea01b4a93bb1271f8cf95560ca483f1",
-        "chars": 24545
+        "sha256": "20db9663d2aba44401f106fbca5561abab8ba5e66fa0f5a7bf05cf9a28620dd1",
+        "chars": 24571
       },
       "zzzqqx": {
-        "sha256": "26c8ead16cde195ecd24729a4d7878ec9f5286dd4330ea6ff270c632324af3d2",
-        "chars": 22589
+        "sha256": "291e815d85fe60f27d85a403c8218da61a0eaa830b6c882601b10fbcb8e07e8c",
+        "chars": 22615
       },
       "Finnes": {
-        "sha256": "537a98d9527dcc9c130fb3c45230203ed1f8f686dce5d019f0dc784ab985cb79",
-        "chars": 28731
+        "sha256": "5cc291d7e867604ae7bc8548a272a93e80f689fa08e822de40c006d31d54caf2",
+        "chars": 28757
       },
       "Mellom": {
-        "sha256": "48b5d3ea2f90f6df5dd6e35da3bde16332b8c52155c73db1de32c24a5626ba95",
-        "chars": 28731
+        "sha256": "8b17546ca6ec9aa8e4d8a775100e898b83a0e2d464ec79cd8a08909414a43a3c",
+        "chars": 28757
       },
       "Bondens": {
-        "sha256": "65f469da8a670d982e45c4c05fac7418345836dc80ee5494491939af4f593317",
-        "chars": 28747
+        "sha256": "50cdfb57de5cea51446cf0660435447375fe0bb510f34ab09c65c2bcfe6fdd05",
+        "chars": 28773
       },
       "Godt": {
-        "sha256": "507160a445211f32dee1c6858070c1a5d238fc1567b99dd467b33c0bf93d492e",
-        "chars": 22769
+        "sha256": "7c3a9757b0de3bddc916e332addcba738e9aca8473c72720ab53812b0fbfc0ac",
+        "chars": 22795
       },
       "Norsk": {
-        "sha256": "0ba5f40a12ce1abc97eb70bae2085157505c2437275771ad87bccf393c0105ab",
-        "chars": 28715
+        "sha256": "4d13fa2ddcd22da05d50f03a1dca224cb4646904dd33bfa25d80477dd25df978",
+        "chars": 28741
       },
       "Topp": {
-        "sha256": "18bb6e4f29746caed267741714809cba7a1f821ddf2784534961e6aeac8b1db8",
-        "chars": 28699
+        "sha256": "782bfc523a9438212659500ee743ea19daa7212230034ae91633905ac04598df",
+        "chars": 28725
       },
       "Jeg ser etter kransekake": {
-        "sha256": "f50abb71a5c295cf98e5a5245ce5bfba705971e7e4b3c2132a487a34222f09de",
-        "chars": 23748
+        "sha256": "28c5b219f1eb263752fadf6d695ef7add8ec1a1c70a62ba7fa59fcf446ff7c1f",
+        "chars": 23774
       },
       "Finnes det noen som lager kransekake": {
-        "sha256": "900ea0e6de75093cb72b94215f9ea4908f313498b62a5b23f300329e371fe282",
-        "chars": 23968
+        "sha256": "6a9f1a4b5bb5d56bb552dc89f3878f98b55b19d1e6dabc65474738f68704e8b9",
+        "chars": 23994
       },
       "Which bakeries make kransekake": {
-        "sha256": "345087d963f752eb8c73e0a85cc0b648bca469987f615953a78bec11a5d42894",
-        "chars": 24443
+        "sha256": "2603159d81fbad32d3216ce2143e55b7fe56630ac8f7e1b9920d9a24a770e4c5",
+        "chars": 24469
       },
       "kransekake til jul": {
-        "sha256": "c9092dbea47a33280962106e4c9f6d2e9b735de29744f836dcd4ba03e9afcdb0",
-        "chars": 23638
+        "sha256": "99e4594863942ccbb380fbcd45e6d62e3a5e7fbdfb4de084048b2d09c763880e",
+        "chars": 23664
       },
       "stor kransekake": {
-        "sha256": "38b956789d65a325d87ec054516d2c40c7c0e8a02f7268c56ce9a52d819b8cbd",
-        "chars": 23576
+        "sha256": "cd93248c0b794d58c2c4e89482095853b3fe789d0b00c1adc3fa3662d643e220",
+        "chars": 23602
       },
       "kransekake til lunsj": {
-        "sha256": "f94b46423242c0ccf9478c1cdb786ca3991f6058daedcdbd1671b6e56b35cfae",
-        "chars": 23670
+        "sha256": "5367bf43781c7c52c848b39038654bd1a7fa8809bc572220191a96bfc821aa72",
+        "chars": 23696
       },
       "kransekake til selskap": {
-        "sha256": "4802bf9f95deace2028c7d7b181cafc20e1f47a0f852fc0d8f29494409e8ef52",
-        "chars": 23702
+        "sha256": "db10e4177078d076ca39b4bf8cdf7d857423f06575f055e1e149cd261fca076e",
+        "chars": 23728
       },
       "kransekake som gave": {
-        "sha256": "e5e14c12528c5115a4f3da336e7b10b27217c0c09b47fa490ac6eade2004c8a0",
-        "chars": 23654
+        "sha256": "67d0ea8853b4147fcd6895a4929b4efdc1a24fb2589f73c2e0f2203e5f3921e9",
+        "chars": 23680
       },
       "syltetøy til frokost": {
-        "sha256": "48ff921c0808e71e1de1da7c6f0cc51d01792e19ce6993d1ff9ed55b2d9d2950",
-        "chars": 23069
+        "sha256": "6dd9fea4e8c876cd848f98b17da1175a1234302e1f6118e259b2cd05ae9c8abb",
+        "chars": 23095
       },
       "spekepølse som gave": {
-        "sha256": "ee41a686a2ee9012788c82cc10ebd35109413c44589a7000573710e96da327a8",
-        "chars": 23072
+        "sha256": "853ee781006b78a7a799d0476824c7ae008297ff8a5408b6be8fdf0f9781abeb",
+        "chars": 23098
       }
     },
     "rfb mcp lokal_find_offers": {
