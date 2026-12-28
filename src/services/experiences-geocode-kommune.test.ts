@@ -17,6 +17,9 @@
  * same setup as experiences-seo-sok-geo.test.ts). The Kartverket/Kommuneinfo
  * HTTP seam is injected with verbatim 2026-07-25 captures — no network.
  *
+ * D2 (dev-request 2026-12-28-opplevagent-sok-forstaar-sporsmalet): points that
+ * are already stored wrong are replaced by Step C2 (D2-1..D2-5 below).
+ *
  * Exported runExperiencesGeocodeKommuneTests({log}) -> TestSummary; wired into
  * tests/test.ts. Standalone: npx tsx src/services/experiences-geocode-kommune.test.ts
  */
@@ -191,6 +194,85 @@ export function runExperiencesGeocodeKommuneTests(opts: { log?: boolean } = {}):
       assertTrue(!!wideHit, "0a: a 900 km search DOES find the Lofoten provider");
       assertTrue(!!wideHit && (wideHit.distance_km ?? 0) > 700,
         `0a: …and reports the real ~790 km, not 26.2 km (got ${wideHit?.distance_km})`);
+
+      // ── D2: a wrong point that is already stored ───────────────────
+      const FLISA = { lat: 60.61, lon: 12.01 };
+      const MIDT_TELEMARK = { lat: 59.44, lon: 9.06 };
+      const addRow = (title: string, kommune: string, fylke: string, at: { lat: number; lon: number },
+        precision = "kommune", providerId?: string): string => {
+        const id = expStore.createExperience({
+          title, provider_id: providerId, provider_match_status: providerId ? "matched" : "unmatched",
+          kommune, fylke, verification_status: "verified", confidence: "high",
+        });
+        db.prepare("UPDATE experiences SET loc_lat = ?, loc_lon = ?, geo_precision = ? WHERE id = ?")
+          .run(at.lat, at.lon, precision, id);
+        return id;
+      };
+      const stored = (id: string) => db
+        .prepare("SELECT loc_lat, loc_lon, geo_precision, kommune, fylke FROM experiences WHERE id = ?")
+        .get(id) as { loc_lat: number; loc_lon: number; geo_precision: string; kommune: string; fylke: string };
+      const isAt = (id: string, at: { lat: number; lon: number }) =>
+        stored(id).loc_lat === at.lat && stored(id).loc_lon === at.lon;
+      type Audit = { experience_id: string; kommune: string; fylke: string; old_lat: number; old_lon: number; new_lat: number; new_lon: number };
+      const audit = () => db.prepare("SELECT * FROM experience_kommune_point_audit").all() as Audit[];
+
+      assertTrue(audit().length === 0, "D2: the first tick's own kommune points are not replaced");
+
+      const nusfjord = (db.prepare("SELECT id FROM experiences WHERE title = 'Rorbuopphold i Nusfjord'").get() as { id: string }).id;
+      db.prepare("UPDATE experiences SET loc_lat = ?, loc_lon = ? WHERE id = ?").run(FLISA.lat, FLISA.lon, nusfjord);
+
+      // Right point, wrong fylke: a sibling of the same provider stands there.
+      const sommarland = expStore.createProvider({
+        navn: "Bø Sommarland", fylke: "Telemark", kommune: "Midt-Telemark",
+        brreg_verified: 1, brreg_active: 1, verification_status: "verified",
+      });
+      const wrongKommune = addRow("Badeland", "Bø", "Nordland", MIDT_TELEMARK, "kommune", sommarland);
+      const sibling = addRow("Klatrepark", "Midt-Telemark", "Telemark", MIDT_TELEMARK, "kommune", sommarland);
+
+      const atAddress = addRow("Adresserad", "Flakstad", "Nordland", FLISA, "address");
+      const atSted = addRow("Stedsrad", "Flakstad", "Nordland", FLISA, "sted");
+      const NEAR_FLAKSTAD = { lat: 68.2, lon: 13.5 };
+      const near = addRow("Nær kommunen", "Flakstad", "Nordland", NEAR_FLAKSTAD);
+
+      const first = await experiencesGeocodeTick(50);
+      const moved = stored(nusfjord);
+      assertTrue(Math.abs(moved.loc_lat - 68.1) < 0.2 && Math.abs(moved.loc_lon - 13.3) < 0.4,
+        `D2-1: Nusfjord's point at Flisa is now Flakstad's (got ${moved.loc_lat}, ${moved.loc_lon})`);
+      assertTrue(moved.geo_precision === "kommune" && moved.kommune === "Flakstad" && moved.fylke === "Nordland",
+        "D2-1: …still geo_precision='kommune', kommune and fylke unchanged");
+      const rows = audit();
+      assertTrue(first.experiences_kommune_point_repaired === 1 && rows.length === 1 && first.errors === 0,
+        `D2-1: one point replaced, one audit row (got ${first.experiences_kommune_point_repaired}, ${rows.length}, errors ${first.errors})`);
+      assertTrue(rows[0]?.experience_id === nusfjord && rows[0].kommune === "Flakstad" && rows[0].fylke === "Nordland" &&
+        rows[0].old_lat === FLISA.lat && rows[0].old_lon === FLISA.lon &&
+        rows[0].new_lat === moved.loc_lat && rows[0].new_lon === moved.loc_lon,
+        "D2-1: …holding the old and the new point");
+      assertTrue(isAt(wrongKommune, MIDT_TELEMARK) && isAt(sibling, MIDT_TELEMARK),
+        "D2-2: Bø Sommarland (wrong fylke, right point, sibling there) is not touched");
+      assertTrue(isAt(atAddress, FLISA) && isAt(atSted, FLISA), "D2-3: address and sted rows are not touched");
+      assertTrue(isAt(near, NEAR_FLAKSTAD), "D2-3: a point within 50 km is not touched");
+
+      const second = await experiencesGeocodeTick(50);
+      assertTrue(second.experiences_kommune_point_repaired === 0 && audit().length === 1 &&
+        stored(nusfjord).loc_lat === moved.loc_lat && stored(nusfjord).loc_lon === moved.loc_lon,
+        "D2-4: a second tick changes nothing and writes no audit row");
+
+      // The audit insert fails: the point stays, and the later steps still run.
+      const failing = addRow("Feiler", "Flakstad", "Nordland", FLISA);
+      const street = expStore.createProvider({
+        navn: "Gateadresse AS", fylke: "Innlandet", kommune: "Elverum",
+        brreg_verified: 1, brreg_active: 1, verification_status: "verified",
+      });
+      db.prepare("UPDATE experience_providers SET lat = 60.88, lon = 11.56, geocode_confidence = 'high' WHERE id = ?").run(street);
+      const upgradable = addRow("Løftes i steg E", "Elverum", "Innlandet", { lat: 60.9, lon: 11.6 }, "kommune", street);
+      db.exec(`CREATE TRIGGER d2_audit_fails BEFORE INSERT ON experience_kommune_point_audit
+               BEGIN SELECT RAISE(ABORT, 'audit write fails'); END`);
+      const broken = await experiencesGeocodeTick(50);
+      assertTrue(broken.errors === 1 && broken.experiences_kommune_point_repaired === 0 && isAt(failing, FLISA),
+        `D2-5: a failed audit write leaves the point as it was (errors ${broken.errors})`);
+      assertTrue(broken.experiences_upgraded_to_address === 1 && stored(upgradable).geo_precision === "address",
+        "D2-5: …and the later steps still run");
+      db.exec("DROP TRIGGER d2_audit_fails");
     } catch (err: any) {
       failed++;
       failures.push("experiences-geocode-kommune: unexpected error: " + String(err?.message || err));

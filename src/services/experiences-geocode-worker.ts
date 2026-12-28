@@ -41,12 +41,18 @@
 //            hits the Kartverket Stedsnavn API (not the adresse API), which
 //            geocodingService already caches in-memory — cheap, and the
 //            kommune namespace is small (~360) so it converges fast.
+//   Step C2 — a stored kommune point that is another place with the same name
+//            is replaced by the register's point (misplacedExperiences(), the
+//            rule the distance search uses). Old and new point are logged in
+//            experience_kommune_point_audit.
 //
 // Disable via env var RFB_DISABLE_EXPERIENCES_GEOCODE=1 (used in tests / dev).
 // Gated in src/index.ts by ENABLE_EXPERIENCES=1 as well (no point ticking
 // against a DB handle that isn't open).
 
+import { randomUUID } from "node:crypto";
 import { getDb } from "../database/db-factory";
+import { misplacedExperiences } from "./experience-store";
 import {
   geocodeOne,
   type GeocodeDeps,
@@ -775,6 +781,8 @@ export type ExperiencesGeocodeResult = {
   experiences_address_precision: number;
   experiences_kommune_precision: number;
   experiences_unresolved: number;
+  /** Step C2 — kommune points that were another place's, now the register's. */
+  experiences_kommune_point_repaired: number;
   /** Fase 1b — kommune-precision rows lifted to address precision this tick. */
   experiences_upgraded_to_address: number;
   /** Fase 1b — …of which came from a parseable `meeting_point`. */
@@ -824,6 +832,7 @@ export async function experiencesGeocodeTick(
     experiences_address_precision: 0,
     experiences_kommune_precision: 0,
     experiences_unresolved: 0,
+    experiences_kommune_point_repaired: 0,
     experiences_upgraded_to_address: 0,
     experiences_upgraded_from_meeting_point: 0,
     meeting_point_not_addresslike: 0,
@@ -1194,6 +1203,43 @@ export async function experiencesGeocodeTick(
       stats.errors++;
       console.error(`[experiences-geocode] kommune fallback failed for ${row.id}:`, err);
     }
+  }
+
+  // ─── Step C2 — repair kommune points that are another place's ──────
+  // Step C only fills rows without a point, so a point once taken from a place
+  // with the same name stayed. Which rows, and which point, is the distance
+  // search's rule. Each change and its audit row are one transaction.
+  try {
+    // A copy: the map is shared, and it is read anew once a row is written.
+    const misplaced = [...misplacedExperiences()];
+    const readPoint = db.prepare("SELECT kommune, fylke, loc_lat, loc_lon FROM experiences WHERE id = ?");
+    const writePoint = db.prepare(
+      `UPDATE experiences
+          SET loc_lat = ?, loc_lon = ?, updated_at = datetime('now')
+        WHERE id = ? AND geo_precision = 'kommune' AND loc_lat IS ? AND loc_lon IS ?`
+    );
+    const logPoint = db.prepare(
+      `INSERT INTO experience_kommune_point_audit
+         (id, experience_id, kommune, fylke, old_lat, old_lon, new_lat, new_lon)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const repair = db.transaction((id: string, lat: number, lng: number): boolean => {
+      const row = readPoint.get(id) as
+        { kommune: string | null; fylke: string | null; loc_lat: number | null; loc_lon: number | null } | undefined;
+      if (!row || writePoint.run(lat, lng, id, row.loc_lat, row.loc_lon).changes === 0) return false;
+      logPoint.run(randomUUID(), id, row.kommune, row.fylke, row.loc_lat, row.loc_lon, lat, lng);
+      return true;
+    });
+    for (const [id, point] of misplaced) {
+      if (!isPlausibleNorwayCoord(point.lat, point.lng)) continue;
+      if (repair(id, point.lat, point.lng)) stats.experiences_kommune_point_repaired++;
+    }
+  } catch (err) {
+    stats.errors++;
+    console.error("[experiences-geocode] Step C2 (kommune point repair) failed:", err);
+  }
+  if (stats.experiences_kommune_point_repaired > 0) {
+    console.log(`[experiences-geocode] replaced ${stats.experiences_kommune_point_repaired} kommune point(s) that were another place's`);
   }
 
   // ─── Step E — kommune-precision → address-precision UPGRADE ────────
