@@ -1624,11 +1624,16 @@ export function opplevagentOgPngCards(): Array<{ key: string; svg: string }> {
   ];
 }
 
-/** og:image URL for a page: its category's card, or the default card for no,
- *  an unknown or a legacy category. Served by GET /og/:cat.png below. */
+/** The share picture of the site and of those who make drink: our own door, «Bank på.» and no number that grows old.
+ *  A finished picture (src/public/og/opplevagent/bank-paa.jpg), not one of the drawn cards. */
+export const OG_BANK_PAA_PATH = "/og/bank-paa.jpg";
+
+/** og:image URL for a page: its category's card (GET /og/:cat.png below), or
+ *  the door for no, an unknown or a legacy category and for gårdssalg. The
+ *  drawn cards for those two are still served: links already shared name them. */
 export function ogImageUrl(url: string, cat?: string | null): string {
-  const key = cat && Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, cat) ? cat : OG_PNG_DEFAULT_KEY;
-  return `${url}/og/${key}.png`;
+  const own = cat && cat !== "gardssalg" && Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, cat);
+  return own ? `${url}/og/${cat}.png` : url + OG_BANK_PAA_PATH;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -10769,6 +10774,7 @@ const OG_PNG_HANDLERS = new Map(
     serveOpplevagentPublicFile(`${OG_PNG_PUBLIC_DIR}/${key}.png`, "image/png"),
   ]),
 );
+router.get(OG_BANK_PAA_PATH, serveOpplevagentPublicFile(`${OG_PNG_PUBLIC_DIR}/bank-paa.jpg`, "image/jpeg"));
 router.get("/og/:cat.png", (req: Request, res: Response, next: NextFunction) => {
   const serve = OG_PNG_HANDLERS.get(String(req.params.cat));
   if (!serve) return next();

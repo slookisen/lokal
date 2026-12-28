@@ -155,21 +155,27 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
     </section>`;
 
   const activity = i.activity ? `<section class="pf2-aktivitet${i.activity.alone ? " pf2-venter" : ""}"><h2>${esc(i.activity.heading)}</h2>${plain(i.activity.html)}${i.activity.tilesHtml ? `<div class="pf-stats">${i.activity.tilesHtml}</div>` : ""}</section>` : "";
+  const rest = [
+    i.products ? `<section class="pf2-varer"><h2>${esc(P.produkter)}</h2>${i.products.dateLineHtml}<div class="prod-grid${i.products.count > 5 ? " pf2-to" : ""}">${plain(i.products.html)}</div></section>` : "",
+    i.hours ? hours(i.hours, lang) : "",
+    ...i.parts.map(part),
+  ].filter(Boolean).join("\n          ");
+  // What the page says of the producer, how to reach it, and then the rest: in this order on a phone. On a wide screen
+  // the contact stands beside both. «Aktivitet» (the counts, and a rating when there is one) is last on the page.
   const paper = `<div class="pf2-papir">
       <div class="pf2-spalter">
-        <div class="pf2-hoved">
+        ${about ? `<div class="pf2-hoved pf2-forst">
           ${about}
-          ${i.products ? `<section class="pf2-varer"><h2>${esc(P.produkter)}</h2>${i.products.dateLineHtml}<div class="prod-grid${i.products.count > 5 ? " pf2-to" : ""}">${plain(i.products.html)}</div></section>` : ""}
-          ${i.hours ? hours(i.hours, lang) : ""}
-          ${i.parts.map(part).join("\n          ")}
-          ${activity}
-        </div>
+        </div>` : ""}
         <aside class="pf2-kontakt" aria-labelledby="pf2-kontakt-t"><h2 id="pf2-kontakt-t">${esc(i.contactHeading)}</h2>
           ${i.contactItems.join("") || `<p>${esc(i.noContact)}</p>`}
           <a class="pf2-knapp pf2-lys" href="${esc(i.vcardHref)}">${esc(P.kontaktkort)}</a>
           <p class="pf2-kilde">${esc(i.source)}${i.updated ? `<br><time datetime="${esc(i.updated.iso)}" class="updated-at">${esc(i.updated.text)}</time>` : ""}</p>
           ${i.disclaimer ? `<p class="pf2-kilde">${esc(i.disclaimer)}</p>` : ""}
         </aside>
+        ${rest ? `<div class="pf2-hoved pf2-resten">
+          ${rest}
+        </div>` : ""}
       </div>
     </div>`;
 
@@ -196,6 +202,7 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
       ${i.ownerHtml}
       ${i.faqHtml}
       ${i.othersHtml.map(plain).join("\n      ")}
+      ${activity}
       <p class="pf2-kilde">${esc(K.K25)}.${i.groundUrl ? ` ${esc(P.bakken)}.` : ""}</p>
     </div>
     <script type="application/json" id="pf2-data">${serializeJsonForScript(forScript)}</script>
@@ -238,9 +245,10 @@ const PROFIL_CSS = `
   .pf2-papir :focus-visible { outline-color: var(--blad); }
   .pf2-papir h2 { color: var(--gran); font-size: clamp(28px, 3vw, 44px); font-weight: 600; letter-spacing: -.03em; line-height: 1.02; text-align: left; }
   .pf2-papir a:not([class]), .pf2-kontakt .ct-val a { color: var(--blad); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
-  .pf2-spalter { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: clamp(36px, 6vw, 96px); align-items: start; }
-  .pf2-hoved { display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(44px, 5vw, 72px); }
-  .pf2-hoved > section > h2 + * { margin-top: 20px; }
+  .pf2-spalter { --rad: clamp(44px, 5vw, 72px); display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: auto 1fr; column-gap: clamp(36px, 6vw, 96px); align-items: start; }
+  .pf2-hoved { grid-column: 1; } .pf2-forst + .pf2-kontakt + .pf2-resten { margin-top: var(--rad); } .pf2-kontakt { grid-column: 2; grid-row: 1 / span 2; }
+  .pf2-hoved { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--rad); }
+  .pf2-hoved > section > h2 + *, .pf2-aktivitet > h2 + * { margin-top: 20px; }
   .pf2-om p + p { margin-top: 14px; } .pf2-om p { font-size: 18px; line-height: 1.6; max-width: 40em; } .pf2-om .pf2-stor { font-size: clamp(21px, 2vw, 29px); line-height: 1.36; letter-spacing: -.015em; max-width: none; }
   .pf2-om .pf-debio { margin-top: 16px; font-size: 16px; } .pf2-om .pf-debio a { color: var(--blad); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
   .pf2 .pf2-merker { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
@@ -320,7 +328,7 @@ const PROFIL_CSS = `
     .pf2-nummer { display: none; }
     .pf2 .pf2-note { top: 112px; bottom: auto; right: 20px; max-width: 11em; }
     .pf2-topp .v3-stans { bottom: 44px; } .pf2-topp .kl-knapp { bottom: 44px; }
-    .pf2-papir { border-radius: 24px 24px 0 0; } .pf2-spalter { grid-template-columns: minmax(0, 1fr); } .pf2-kontakt { position: static; padding: 22px 20px; }
+    .pf2-papir { border-radius: 24px 24px 0 0; } .pf2-spalter { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; } .pf2-kontakt { grid-column: 1; grid-row: auto; position: static; padding: 22px 20px; } .pf2-kontakt:not(:first-child), .pf2-resten { margin-top: var(--rad); }
     .pf2 .pf2-to { columns: 1; }
     .pf2-uke { grid-template-columns: minmax(0, 1fr); gap: 0; border-top: 2px solid var(--gran); } .pf2-uke > div { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; min-height: 0; padding: 11px 0; border-bottom: 1px solid var(--strek); border-radius: 0; background: none; text-align: left; } .pf2-uke dt, .pf2-uke dd { font-size: 17px; } .pf2-uke dd { margin: 0; text-align: right; } .pf2-uke dt small { display: inline; margin-left: 9px; font-size: 15px; } .pf2-uke .pf2-uten, .pf2-uke .pf2-idag { box-shadow: none; } .pf2-uke .pf2-uten { display: none; }
     .pf2 .img-grid { grid-template-columns: 1fr 1fr; } .pf2 .season-row { grid-template-columns: minmax(0, 1fr); } .pf2 .season-bar { justify-content: space-between; } .pf2 .season-bar span { width: 24px; }

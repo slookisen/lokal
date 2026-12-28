@@ -1110,6 +1110,17 @@ export const rfbProfileRequestPage: RequestPageRenderer = (o) =>
     robots: "noindex, nofollow",
   });
 
+/**
+ * The picture a shared link shows: the site's own table with food on it and
+ * the front page's own heading. The words stand in the picture, so there is
+ * one per language (Swedish has the logo), and no number that grows old. The
+ * files are in src/public/og/.
+ */
+export function shareImage(lang: Lang): { path: string; width: number; height: number } {
+  if (lang === "sv") return { path: "/logo-512.png", width: 512, height: 512 };
+  return { path: `/og/rett-fra-bonden${lang === "en" ? "-en" : ""}.jpg`, width: 1200, height: 630 };
+}
+
 export function shell(
   title: string,
   description: string,
@@ -1131,6 +1142,7 @@ export function shell(
     side?: SideV2 }
 ): string {
   const lang: Lang = extra?.lang || "no";
+  const share = shareImage(lang);
   // The rest of the pages in the look of the new ones: the same words, moved. See routes/rfb-sider-v2.ts.
   const moved = inNewLook(lang, isRfbSiderV2Enabled()) ? rfbSideV2(extra?.pathForAlternate, content, sideWords(sideLang(lang)), extra?.side) : null;
   if (moved !== null) {
@@ -1243,14 +1255,14 @@ export function shell(
   <meta property="og:type" content="website">
   <meta property="og:locale" content="${ogLocale(lang)}">
   <meta property="og:site_name" content="${getConfig().display_name}">
-  <meta property="og:image" content="${BASE_URL}/logo-512.png">
-  <meta property="og:image:width" content="512">
-  <meta property="og:image:height" content="512">
+  <meta property="og:image" content="${BASE_URL}${share.path}">
+  <meta property="og:image:width" content="${share.width}">
+  <meta property="og:image:height" content="${share.height}">
   <meta property="og:image:alt" content="${getConfig().display_name} — lokal mat rett fra bonden i Norge">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${escapeHtml(title)}">
   <meta name="twitter:description" content="${escapeHtml(description)}">
-  <meta name="twitter:image" content="${BASE_URL}/logo-512.png">
+  <meta name="twitter:image" content="${BASE_URL}${share.path}">
   <meta name="twitter:image:alt" content="${getConfig().display_name} — lokal mat rett fra bonden i Norge">
   <meta name="robots" content="${extra?.robots || "index, follow, max-snippet:-1, max-image-preview:large"}">
   <link rel="alternate" hreflang="nb" href="${noUrl}">
@@ -1268,7 +1280,6 @@ export function shell(
     <a href="${localizedPath("/", lang)}" class="nav-logo"><div class="nav-icon">🌱</div> <span translate="no">${getConfig().display_name}</span></a>
     <button type="button" class="nav-menu-btn" id="navMenuBtn" aria-expanded="false" aria-controls="navLinks"><span class="nav-menu-icon" aria-hidden="true"></span><span>${escapeHtml(t(lang, "nav.menu"))}</span></button>
     <div class="nav-links" id="navLinks">
-      <a href="/samtaler">${escapeHtml(t(lang, "nav.conversations"))}</a>
       <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "nav.search"))}</a>
       <a href="${localizedPath(isRfbForsideV2Enabled() ? HVORDAN_DET_FUNGERER_PATH : "/teknologi", lang)}">${escapeHtml(t(lang, "nav.how_it_works"))}</a>
       <a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "nav.about"))}</a>${rfbFrontFaqNavLink(lang)}
@@ -1286,7 +1297,7 @@ export function shell(
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.platform"))}</h4>
-        <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "footer.search_producers"))}</a><a href="${localizedPath("/reise", lang)}">${lang === "en" ? "Along your route" : "Langs ruten"}</a><a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a><a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a><a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "footer.about_link"))}</a><a href="${localizedPath("/personvern", lang)}">${escapeHtml(t(lang, "footer.privacy"))}</a><a href="${localizedPath(KJOPSVILKAR_PATH, lang)}">${escapeHtml(t(lang, "footer.terms_of_purchase"))}</a>${slikRangererViFooterLink(lang)}<a href="${localizedPath("/kontakt", lang)}">${lang === "en" ? "Contact us" : "Kontakt oss"}</a>${rfbFrontFaqFooterLink(lang)}
+        <a href="${localizedPath("/sok", lang)}">${escapeHtml(t(lang, "footer.search_producers"))}</a><a href="${localizedPath("/reise", lang)}">${lang === "en" ? "Along your route" : "Langs ruten"}</a><a href="${localizedPath("/kategori", lang)}">${lang === "en" ? "Sales channels" : "Salgskanaler"}</a><a href="${localizedPath("/teknologi", lang)}">${escapeHtml(t(lang, "footer.how_it_works"))}</a><a href="${localizedPath("/om", lang)}">${escapeHtml(t(lang, "footer.about_link"))}</a><a href="${localizedPath("/personvern", lang)}">${escapeHtml(t(lang, "footer.privacy"))}</a><a href="${localizedPath(KJOPSVILKAR_PATH, lang)}">${escapeHtml(t(lang, "footer.terms_of_purchase"))}</a>${slikRangererViFooterLink(lang)}<a href="/samtaler">${escapeHtml(t(lang, "nav.conversations"))}</a><a href="${localizedPath("/kontakt", lang)}">${lang === "en" ? "Contact us" : "Kontakt oss"}</a>${rfbFrontFaqFooterLink(lang)}
       </div>
       <div class="ft-col">
         <h4>${escapeHtml(t(lang, "footer.for_producers"))}</h4>
@@ -6627,6 +6638,8 @@ export function buildProducerAnswerFirstOpening(params: {
   hasDirectSaleSignal?: boolean;
   /** Økologi S3e: the producer has a valid Debio status (info.agent.debioVerified) — organic words may be translated. Default false. */
   organicAllowed?: boolean;
+  /** The page has an address, a number, an e-mail, a form or a website to show. Without any the sentence does not send the reader to them. Default true. */
+  hasContactInfo?: boolean;
 }): string | null {
   const lang: Lang = params.lang || "no";
   const productsAreSourced = params.productsAreSourced ?? false;
@@ -6655,15 +6668,16 @@ export function buildProducerAnswerFirstOpening(params: {
   // dev-request 2026-10-08-malsetning-bestill-direkte-ordlyd-produsentside (Daniel, alt. C):
   // the closing clause no longer urges "bestill direkte" on any page, also with a confirmed
   // sale signal (a producer owner objected). The signal still picks the verb ("selger").
-  const closingNo = "finn kontaktinfo under";
-  const closingEn = "find contact details below";
+  const hasContactInfo = params.hasContactInfo ?? true;
+  const closingNo = hasContactInfo ? " \u2014 finn kontaktinfo under" : "";
+  const closingEn = hasContactInfo ? " \u2014 find contact details below" : "";
 
   if (lang === "en") {
     const whatPartEn = sellItems.slice(0, 3).join(", ") + (sellItems.length > 3 ? " and more" : "");
-    return `${nameForPlaceSentence(params.name, params.cityName)} in ${params.cityName} ${verbEn} ${whatPartEn} — ${closingEn}.`;
+    return `${nameForPlaceSentence(params.name, params.cityName)} in ${params.cityName} ${verbEn} ${whatPartEn}${closingEn}.`;
   }
   const whatPart = sellItems.slice(0, 3).join(", ") + (sellItems.length > 3 ? " med mer" : "");
-  return `${nameForPlaceSentence(params.name, params.cityName)} i ${params.cityName} ${verbNo} ${whatPart} — ${closingNo}.`;
+  return `${nameForPlaceSentence(params.name, params.cityName)} i ${params.cityName} ${verbNo} ${whatPart}${closingNo}.`;
 }
 
 // GEO: FAQPage JSON-LD for city pages (dev-request 2026-06-30-geo-content-structured-data,
@@ -8089,8 +8103,8 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     if (k.minOrderValue) deliveryParts.push(`<div class="del-item"><strong>${escapeHtml(t(lang, "producer.min_order"))}</strong> ${escapeHtml(String(k.minOrderValue))} kr</div>`);
     const deliveryOptions = textEntries(k.deliveryOptions);
     const paymentMethods = textEntries(k.paymentMethods);
-    if (deliveryOptions.length) deliveryParts.push(`<div class="del-item"><strong>${escapeHtml(t(lang, "producer.delivery_methods"))}</strong> ${escapeHtml(deliveryOptions.map((v) => translateDeliveryTerm(v, lang)).join(", "))}</div>`);
-    if (paymentMethods.length) deliveryParts.push(`<div class="del-item"><strong>${escapeHtml(t(lang, "producer.payment"))}</strong> ${escapeHtml(paymentMethods.map((v) => translateDeliveryTerm(v, lang)).join(", "))}</div>`);
+    if (deliveryOptions.length) deliveryParts.push(`<div class="del-item"><strong>${escapeHtml(t(lang, "producer.delivery_methods"))}</strong> ${escapeHtml([...new Set(deliveryOptions.map((v) => translateDeliveryTerm(v, lang)))].join(", "))}</div>`);
+    if (paymentMethods.length) deliveryParts.push(`<div class="del-item"><strong>${escapeHtml(t(lang, "producer.payment"))}</strong> ${escapeHtml([...new Set(paymentMethods.map((v) => translateDeliveryTerm(v, lang)))].join(", "))}</div>`);
     const deliveryHtml = deliveryParts.join("");
 
     // ─── Phase 5.11 A2: affiliations card (producer view) ───────────
@@ -8490,6 +8504,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
         hasDirectSaleSignal,
         lang,
         organicAllowed: productOrganicOpts.organicAllowed,
+        hasContactInfo: contactItems.length > 1, // the last one is the link to the map, which every profile has
       });
       if (!answerFirstOpening) {
         console.log(`[seo] /produsent/${slug}: answer-first opening skipped (insufficient real facts) — falling back to existing description block`);

@@ -1470,14 +1470,14 @@ meta og:url: http://rettfrabonden.localhost:3100
 meta og:type: website
 meta og:locale: nb_NO
 meta og:site_name: Rett fra Bonden
-meta og:image: http://rettfrabonden.localhost:3100/logo-512.png
-meta og:image:width: 512
-meta og:image:height: 512
+meta og:image: http://rettfrabonden.localhost:3100/og/rett-fra-bonden.jpg
+meta og:image:width: 1200
+meta og:image:height: 630
 meta og:image:alt: Rett fra Bonden — lokal mat rett fra bonden i Norge
 meta twitter:card: summary_large_image
 meta twitter:title: Rett fra Bonden — Finn lokalprodusert mat i Norge
 meta twitter:description: Søk blant 9 lokale matprodusenter i Norge. Gårder, markeder, gårdsbutikker med kontaktinfo og åpningstider.
-meta twitter:image: http://rettfrabonden.localhost:3100/logo-512.png
+meta twitter:image: http://rettfrabonden.localhost:3100/og/rett-fra-bonden.jpg
 meta twitter:image:alt: Rett fra Bonden — lokal mat rett fra bonden i Norge
 meta robots: index, follow, max-snippet:-1, max-image-preview:large
 link canonical href="http://rettfrabonden.localhost:3100"
@@ -1519,14 +1519,14 @@ meta og:url: http://rettfrabonden.localhost:3100/en
 meta og:type: website
 meta og:locale: en_US
 meta og:site_name: Rett fra Bonden
-meta og:image: http://rettfrabonden.localhost:3100/logo-512.png
-meta og:image:width: 512
-meta og:image:height: 512
+meta og:image: http://rettfrabonden.localhost:3100/og/rett-fra-bonden-en.jpg
+meta og:image:width: 1200
+meta og:image:height: 630
 meta og:image:alt: Rett fra Bonden — lokal mat rett fra bonden i Norge
 meta twitter:card: summary_large_image
 meta twitter:title: Rett fra Bonden — Find local food in Norway
 meta twitter:description: Search 9 local food producers in Norway. Farms, markets, and farm shops with contact info and opening hours.
-meta twitter:image: http://rettfrabonden.localhost:3100/logo-512.png
+meta twitter:image: http://rettfrabonden.localhost:3100/og/rett-fra-bonden-en.jpg
 meta twitter:image:alt: Rett fra Bonden — lokal mat rett fra bonden i Norge
 meta robots: index, follow, max-snippet:-1, max-image-preview:large
 link canonical href="http://rettfrabonden.localhost:3100/en"
@@ -1610,14 +1610,14 @@ meta og:url: http://rettfrabonden.localhost:3100/for-produsenter
 meta og:type: website
 meta og:locale: nb_NO
 meta og:site_name: Rett fra Bonden
-meta og:image: http://rettfrabonden.localhost:3100/logo-512.png
-meta og:image:width: 512
-meta og:image:height: 512
+meta og:image: http://rettfrabonden.localhost:3100/og/rett-fra-bonden.jpg
+meta og:image:width: 1200
+meta og:image:height: 630
 meta og:image:alt: Rett fra Bonden — lokal mat rett fra bonden i Norge
 meta twitter:card: summary_large_image
 meta twitter:title: Slik fungerer Rett fra Bonden for produsenter | Rett fra Bonden
 meta twitter:description: Slik fungerer Rett fra Bonden for matprodusenter: ta over profilen, velg hvor aktiv du vil være, ta imot bestillinger på henting, og hva det koster.
-meta twitter:image: http://rettfrabonden.localhost:3100/logo-512.png
+meta twitter:image: http://rettfrabonden.localhost:3100/og/rett-fra-bonden.jpg
 meta twitter:image:alt: Rett fra Bonden — lokal mat rett fra bonden i Norge
 meta robots: index, follow, max-snippet:-1, max-image-preview:large
 link canonical href="http://rettfrabonden.localhost:3100/for-produsenter"
@@ -1698,14 +1698,14 @@ meta og:url: http://rettfrabonden.localhost:3100/en/for-produsenter
 meta og:type: website
 meta og:locale: en_US
 meta og:site_name: Rett fra Bonden
-meta og:image: http://rettfrabonden.localhost:3100/logo-512.png
-meta og:image:width: 512
-meta og:image:height: 512
+meta og:image: http://rettfrabonden.localhost:3100/og/rett-fra-bonden-en.jpg
+meta og:image:width: 1200
+meta og:image:height: 630
 meta og:image:alt: Rett fra Bonden — lokal mat rett fra bonden i Norge
 meta twitter:card: summary_large_image
 meta twitter:title: How Rett fra Bonden works for producers | Rett fra Bonden
 meta twitter:description: How Rett fra Bonden works for food producers: take over your profile, choose how active you want to be, accept pickup orders, and what it costs.
-meta twitter:image: http://rettfrabonden.localhost:3100/logo-512.png
+meta twitter:image: http://rettfrabonden.localhost:3100/og/rett-fra-bonden-en.jpg
 meta twitter:image:alt: Rett fra Bonden — lokal mat rett fra bonden i Norge
 meta robots: index, follow, max-snippet:-1, max-image-preview:large
 link canonical href="http://rettfrabonden.localhost:3100/en/for-produsenter"
