@@ -230,6 +230,13 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
     eq([toAlta.ids, toFjord.kommune, fromAbroad.kommune], [["sled"], "Bergen", "Alta"], "t23: «from X to Y» is about Y, when Y is a place");
     const [cosy, hut] = [await asked("hundekjøring og zzqqx i Alta"), await asked("zzqqx i Alta")];
     eq([cosy.ids, /Ingen av dem nevner «zzqqx»/.test(cosy.text), hut.ids.length > 1, /Ingen av dem nevner «zzqqx»/.test(hut.text)], [["sled"], true, true, true], "t24: a word that none of them has is named in the answer");
+    const both = await agent("king crab i Varanger med mat"); // «mat» is a category, and no place
+    eq([idsOf(both).includes("crab") || both.metadata.filter.category === undefined, idsOf(await agent("museum i Nydalen")), (await asked("hundekjøring i nærheten av Nydalen")).ids], [true, [], []], "t25: with a category word too, a place nobody knows is not answered with the category in the whole country");
+    eq([(await asked("Hol museum")).kommune, (await asked("Hol hundekjøring")).kommune, (await asked("hol hundekjøring")).kommune, (await asked("vi hol på med hundekjøring")).kommune], ["Hol", "Hol", "Hol", undefined], "t26: an everyday place name before an activity is the place");
+    const stay = await agent("hundekjøring med overnatting i Alta");
+    eq([idsOf(stay), stay.metadata.relaxed_filters, /løsnet: kategori/.test(stay.artifacts[0].parts[0].text)], [["sled"], ["category"], true], "t27: the activity goes before the category, and the answer says so");
+    eq((await asked("alt unntatt hundekjøring i Alta")).text_terms, undefined, "t28: what is declined is not what is looked for");
+    eq((await agent("hundekjøring (C++) [a] i-b $1 ^.*? i Alta")).artifacts[0].parts[0].text.includes("Fant 1 "), true, "t29: signs in a message are only signs");
 
     // ── A stored point that is another place with the same name ──
     ins.run({ id: "nusfjord", title: "Snorkling i Nusfjord", title_no: null, description: null, category: "natur_friluft", fylke: "Nordland", kommune: "Flakstad", lat: 60.4, lng: 12.4, geo: "kommune", indoor: null, price: null, band: null, confidence: "high" });
