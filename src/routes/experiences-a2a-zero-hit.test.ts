@@ -182,10 +182,13 @@ export function runExperiencesA2aZeroHitTests(opts: { log?: boolean } = {}): Pro
       //     recognised-but-no-catalog-hit region collapses into
       //     "relaxation_exhausted", not "unrecognized_query" — is covered in
       //     experiences-a2a.test.ts's dedicated region section.) ───────────
+      //     Since 2026-12-28 the place is read as discover_experiences and REST
+      //     read it (messageAsSearch), by its fylke: no experience here has the
+      //     words, so the answer is what Nordland has, and says so.
       const r2: any = handleExperiencesMessageSend({ message: "kajakk Vesterålen" }, "z2");
-      assertEq(r2.result?.metadata?.zero_hit_reason, "unrecognized_query", "2a: \"kajakk Vesterålen\" is also an unrecognized query");
       const dataPart2 = r2.result?.artifacts?.[1]?.parts?.[0]?.data;
-      assertEq(dataPart2?.count, 0, "2b: count is 0");
+      assertEq(dataPart2?.experiences?.map((e: any) => e.kommune).sort(), ["Andøy", "Moskenes"], "2a: \"kajakk Vesterålen\" stays in Nordland, never the whole country");
+      assertTrue(r2.result?.metadata?.relaxed_filters?.includes("text_terms") && /løsnet: .*fritekst/.test(r2.result?.artifacts?.[0]?.parts?.[0]?.text), "2b: … and says that the kayaking is not in the answer");
 
       // ── 3. AC3 — two different nonsense strings both zero, NOT the same
       //     byte-identical 20-item standard list ────────────────────────
@@ -193,8 +196,7 @@ export function runExperiencesA2aZeroHitTests(opts: { log?: boolean } = {}): Pro
       assertEq(r3.result?.metadata?.zero_hit_reason, "unrecognized_query", "3a: a third, unrelated nonsense string is also unrecognized_query");
       const dataPart3 = r3.result?.artifacts?.[1]?.parts?.[0]?.data;
       assertEq(dataPart3?.count, 0, "3b: count is 0 (not 20)");
-      assertEq(dataPart1?.count, dataPart2?.count, "3c: both nonsense queries agree (both 0)");
-      assertEq(dataPart2?.count, dataPart3?.count, "3d: all three nonsense queries agree (all 0) — no shared unfiltered standard list");
+      assertEq(dataPart1?.count, dataPart3?.count, "3c: both nonsense queries agree (both 0) — no shared unfiltered standard list");
 
       // ── 4. Control: a seeded kommune query still returns its hits,
       //     same shape as before, no zero_hit_reason ─────────────────────
@@ -269,8 +271,8 @@ export function runExperiencesA2aZeroHitTests(opts: { log?: boolean } = {}): Pro
       const r9sentence: any = handleExperiencesMessageSend({ message: "Hvor kan jeg se hvalsafari?" }, "z9s");
       assertEq(titlesOf(r9sentence), ["Hvalsafari fra Andenes"], "9g: question words are no search words");
 
-      // Every word must be in the row: one word that matches nothing gives count:0.
-      for (const text of ["hvalsafari zzzqqq", "zzzqqq ingen treff xyzzy"]) {
+      // Every word must be in the row: one word that matches nothing gives count:0 …
+      for (const text of ["spermhval zzzqqq", "zzzqqq ingen treff xyzzy"]) {
         const r: any = handleExperiencesMessageSend({ message: text }, "z9z");
         assertEq([r.result?.metadata?.zero_hit_reason, r.result?.artifacts?.[1]?.parts?.[0]?.data?.count, r.result?.metadata?.filter],
           ["unrecognized_query", 0, {}], `9h: «${text}» → count:0, unrecognized_query, metadata.filter unchanged`);
@@ -278,12 +280,15 @@ export function runExperiencesA2aZeroHitTests(opts: { log?: boolean } = {}): Pro
         assertTrue(/ingen opplevelse inneholder alle søkeordene/.test(r.result?.artifacts?.[0]?.parts?.[0]?.text ?? ""),
           `9j: «${text}»: the summary says no experience has all the search words`);
       }
-      // A place only the interpreter reads: never answered with rows from the whole country.
-      for (const text of ["hvalsafari i Nord-Norge", "hvalsafari i Hordaland"]) {
-        const r: any = handleExperiencesMessageSend({ message: text }, "z9p");
-        assertEq([r.result?.metadata?.zero_hit_reason, r.result?.artifacts?.[1]?.parts?.[0]?.data?.count], ["unrecognized_query", 0],
-          `9k: «${text}» stays count:0 — the search word alone would be nationwide`);
-      }
+      // … unless a word is an activity: then the activity, and the answer says that a word is missing.
+      const r9part: any = handleExperiencesMessageSend({ message: "hvalsafari zzzqqq" }, "z9q");
+      assertEq([titlesOf(r9part), r9part.result?.metadata?.zero_hit_reason, /disse inneholder 1 av dem/.test(r9part.result?.artifacts?.[0]?.parts?.[0]?.text)],
+        [["Hvalsafari fra Andenes"], undefined, true], "9j2: «hvalsafari zzzqqq» is the whale safari, and says that one word is missing");
+      // A place only the interpreter reads: the activity there, never rows from the whole country.
+      assertEq(titlesOf(handleExperiencesMessageSend({ message: "hvalsafari i Nord-Norge" }, "z9p")), ["Hvalsafari fra Andenes"], "9k: «hvalsafari i Nord-Norge» is the whale safari there");
+      const r9far: any = handleExperiencesMessageSend({ message: "hvalsafari i Hordaland" }, "z9p");
+      assertEq([r9far.result?.metadata?.zero_hit_reason, r9far.result?.artifacts?.[1]?.parts?.[0]?.data?.count], ["unrecognized_query", 0],
+        "9k2: «hvalsafari i Hordaland», where there is nothing, stays count:0");
       // No search words at all: the old text.
       const r9hei: any = handleExperiencesMessageSend({ message: "hei" }, "z9h");
       assertTrue(r9hei.result?.metadata?.zero_hit_reason === "unrecognized_query" &&

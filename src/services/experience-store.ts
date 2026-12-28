@@ -2675,8 +2675,9 @@ export interface RelaxedDiscoverResult {
 
 /**
  * Opt-in limits on the relaxation (dev-request 2026-10-16-opplevagent-mcp-
- * fritekst-query, S2/S3 — used by discover_experiences and, with a free-text
- * `q`, by REST /discover (S4); REST without `q` and A2A pass none, see
+ * fritekst-query, S2/S3 — used by discover_experiences, by REST /discover with
+ * a free-text `q` (S4) and by an A2A text message (messageAsSearch); REST
+ * without `q` and A2A's older reading pass none, see
  * discoverExperiencesFylkeFirst).
  */
 export interface DiscoverRelaxOptions {

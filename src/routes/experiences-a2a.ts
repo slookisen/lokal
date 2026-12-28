@@ -59,9 +59,12 @@ import {
   searchGardssalgProviders,
   type DiscoverFilter,
   type GardssalgSearchFilter,
+  type RelaxedDiscoverResult,
 } from "../services/experience-store";
 import {
+  AMBIGUOUS_PLACE_WORDS,
   interpretDiscoverQuery,
+  interpretDiscoverQueryNearTown,
   isStockfishPurchase,
   matchesAsWordPrefix,
   parseExperiencesIntent,
@@ -69,7 +72,8 @@ import {
   GARDSSALG_CATEGORY,
   NEAR_PLACE_RADIUS_KM,
 } from "../services/experiences-query-intent";
-import { isKnownActivityWord } from "../services/opplevagent-search-words";
+import { isKnownActivityWord, searchWordVariants } from "../services/opplevagent-search-words";
+import { cityToFylke } from "../services/norway-fylke";
 import { foreignPlaceIn } from "../services/outside-norway";
 import { safeHonestCatalogCount } from "../services/honest-count";
 import { getExperiencesAgentCard } from "../services/experiences-agent-card";
@@ -213,7 +217,8 @@ function extractText(msg: unknown): string | null {
  * nothing ("hvalsafari"), read by interpretDiscoverQuery() — the interpreter
  * discover_experiences and REST /discover?q= use (dev-request 2026-10-16-
  * opplevagent-mcp-fritekst-query, S5). parseExperiencesIntent() itself is
- * unchanged. Undefined, so the message keeps its count:0 answer:
+ * unchanged. Asked for only when messageAsSearch() has no answer. Undefined, so
+ * the message keeps its count:0 answer:
  *   - when it names a place outside Norway ("kongekrabbe i Russland") or asks
  *     to buy food ("kjøpe tørrfisk"): the early returns of discover_experiences
  *     and REST run before the interpreter (felles regel 3), and a Norwegian
@@ -249,6 +254,194 @@ function messageNearPlace(text: string, { near, terms, category, season, weather
       `Found ${results.length} experience(s) within ${NEAR_PLACE_RADIUS_KM} km of ${near.name}, nearest first.`) +
     (textTermsMatched !== undefined ? ` ${buildTermsMatchedNote(terms?.length ?? 0, textTermsMatched)}` : "");
   return { results, summary, filter: { near, radius_km: NEAR_PLACE_RADIUS_KM, ...asked } };
+}
+
+/** Words that say where or how in general; an experience has them in its text by chance («utenfor sentrum», sheepskin for «sola skinner»). */
+const GENERAL_PLACE_WORDS: ReadonlySet<string> = new Set(["sentrum", "downtown", "centre", "center", "byen", "området", "regionen", "nærheten", "naturen", "skinner"]);
+/** «vinteraktiviteter», «rains», «inne»: what parseExperiencesIntent() reads from the start of a word. */
+const CONSTRAINT_WORDS = {
+  season: /^(vinter|winter|sommer|summer|vår|spring|høst|autumn|fall)/,
+  weather: /^(regn|rain|snø|snow|sol|clear)/,
+  // not «innen 50 km», «uten bil», «utenfor»
+  indoor_outdoor: /^(inne(?!n$|nfor|nlands|hold)|indoor|ute(?!n$|nfor|nlands)|outdoor|friluft)/,
+} as const;
+const PLACE_KEYS = ["kommune", "kommuner", "fylke", "fylker"] as const;
+const FROM_TO = /(?<!\p{L})(?:fra|from)\s+\p{L}+\s+(?:til|to)\s+(?=\p{L})/giu;
+const EVERYDAY_PLACE_WORDS: ReadonlySet<string> = new Set(Object.keys(AMBIGUOUS_PLACE_WORDS).map((w) => w.toLowerCase()));
+/**
+ * Whether `place` is an everyday word here («når sola skinner»), which the
+ * interpreter leaves out on purpose, and not the place: «sola», «Sola museum»,
+ * «hol rafting», «aktiviteter hol», «Sola strand», «Strandaområdet».
+ */
+function isEverydayUse(place: string, text: string, words: string[]): boolean {
+  const name = place.toLowerCase(), said = text.trim().split(/\s+/);
+  if (!EVERYDAY_PLACE_WORDS.has(name) || words.some((t) => t.startsWith(name) && /(?:område(?:t|ne)|region(?:en)?|distriktet|traktene)$/.test(t))) return false;
+  const capital = said.includes(place);
+  const outermost = words.includes(name) && [said[0], said[said.length - 1]].some((w) => w!.toLowerCase() === name);
+  if (said.length === 1 || (capital && said.length === 2)) return false;
+  return !(capital || outermost) || !words.every((t) => t === name || isKnownActivityWord(t));
+}
+/** «fra Oslo til Tromsø» is about Tromsø; «fra Bergen til fjorden» still about Bergen. */
+function aboutTheDestination(text: string): string {
+  const there = text.replace(FROM_TO, "i ");
+  if (there === text) return text;
+  try {
+    const read = interpretDiscoverQueryNearTown(there);
+    return read.near || PLACE_KEYS.some((k) => read[k] !== undefined) ? there : text;
+  } catch {
+    return text; // the handler's own search answers with the error
+  }
+}
+const inPattern = (word: string) => word.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+/** «nordlys i januar», «kajakk i helga», «padling på fjorden»: when, or where in general, and no place with a name. */
+const NO_NAMES: ReadonlySet<string> = new Set([
+  "januar", "februar", "mars", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "desember",
+  "january", "february", "march", "may", "june", "july", "october", "december",
+  "helg", "helga", "helgen", "helgene", "kveld", "kvelden", "natt", "natten", "ferien", "romjula", "jula", "julen", "julaften", "nyttår", "påske", "påska", "påsken", "pinsen",
+  "weekend", "weekends", "evening", "night", "morning", "christmas", "easter",
+  "fjord", "fjorden", "fjordene", "sjøen", "havet", "vannet", "elva", "elven", "stranda", "stranden", "fjellet", "fjell", "skogen", "vidda", "isen", "snøen",
+]);
+/** The word after one of these is a place, known or not («kajakk i Nydalen»); after «fra» only with a capital («fra Nydalen», not «fra båt»). */
+function standsAsPlace(text: string, word: string): boolean {
+  if (NO_NAMES.has(word)) return false;
+  const after = (prepositions: string, by: string, name: string) => new RegExp(`(?<!\\p{L})(?:${prepositions})\\s+${inPattern(name)}(?!\\p{L})`, "u").test(by);
+  return after("i|på|ved|nær|rundt|nærheten av|in|at|near|around|on|close to", text.toLowerCase(), word)
+    || after("fra|til|utenfor|from|to|outside", text, word.charAt(0).toUpperCase() + word.slice(1));
+}
+/** «alt unntatt kajakk» asks for no kayak; no search here reads that, so the word is no filter either. */
+const NEGATION = /(?<!\p{L})(?:ikke|unntatt|bortsett fra|annet enn|except|other than|not)(?!\p{L})/iu;
+
+/**
+ * What a message asks for: interpretDiscoverQueryNearTown()'s reading, as
+ * discover_experiences and REST /discover?q= have it, and beside it what only
+ * parseExperiencesIntent() reads, which knows a place, a season, the weather
+ * and indoors/outdoors from a part of a word («Bergensområdet»,
+ * «vinteraktiviteter», «when it rains»). `words` are the search words left;
+ * `read` are those that gave a place or a constraint, never what a hit must
+ * have; `nearTown` is the reading for messageNearPlace().
+ */
+function readMessage(text: string) {
+  const older = parseExperiencesIntent(text);
+  const { hasContent: _hasContent, terms = [], ...asked } = interpretDiscoverQueryNearTown(text);
+  const words = terms.filter((t) => !GENERAL_PLACE_WORDS.has(t));
+  const read = new Set<string>();
+  // An activity («snøscooter», «fallskjerm») is no weather or season.
+  const take = (by: string[]) => {
+    if (by.length > 0 && by.every(isKnownActivityWord)) return false;
+    for (const t of by) if (!isKnownActivityWord(t)) read.add(t);
+    return true;
+  };
+  const constraint = <K extends keyof typeof CONSTRAINT_WORDS>(key: K, alsoWithout: boolean) => {
+    if (asked[key] !== undefined || older[key] === undefined) return;
+    const by = words.filter((t) => CONSTRAINT_WORDS[key].test(t));
+    if ((by.length > 0 || alsoWithout) && take(by)) (asked as DiscoverFilter)[key] = older[key];
+  };
+  constraint("season", false); // «vår» is also «our»
+  constraint("weather", /fint vær/i.test(text));
+  constraint("indoor_outdoor", /friluft/i.test(text)); // also read as a category
+  // «friluftsliv» is being outdoors, more than the one category with that word in its name.
+  if (asked.category === "natur_friluft" && asked.indoor_outdoor === "outdoor" && /friluft/i.test(text)) delete asked.category;
+  const olderPlace = older.kommune ?? older.kommuner?.join() ?? older.fylke;
+  if (olderPlace && !asked.near && !PLACE_KEYS.some((k) => asked[k] !== undefined)) {
+    const by = words.filter((t) => { const o = parseExperiencesIntent(t); return (o.kommune ?? o.kommuner?.join() ?? o.fylke) === olderPlace; });
+    if (!isEverydayUse(older.kommune ?? "", text, words) && take(by)) for (const k of ["kommune", "kommuner", "fylke"] as const) if (older[k] !== undefined) (asked as Record<string, unknown>)[k] = older[k];
+  }
+  const left = words.filter((t) => !read.has(t));
+  return { asked, words, read, nearTown: { hasContent: true, ...asked, terms: left.length > 0 ? left : undefined } };
+}
+
+type Found = RelaxedDiscoverResult["results"][number];
+/** Whether a row says `word`, or another word for an activity: at the start of one of its words, but for the ending («clear skies» is not «huskies», «Andenes» not «Hestmanden»). */
+function says(row: Found, word: string): boolean {
+  const starts = [word.length >= 6 ? word.slice(0, -2) : word, ...(isKnownActivityWord(word) ? searchWordVariants(word) : [])];
+  return new RegExp(`(?<!\\p{L})(?:${starts.map(inPattern).join("|")})`, "iu").test([row.title, row.title_no, row.description, row.kommune, ...row.tags].join(" "));
+}
+
+/** «Ingen av dem nevner «nydalen»»: the words that no experience in the answer has, also not as the last part of a longer word («fjellhytte»). */
+function noneMentions(words: string[], shown: Found[]): string {
+  const texts = shown.map((r) => [r.title, r.title_no, r.description].join(" ")).join(" ");
+  const missing = words.slice(0, 10).filter((t) => !shown.some((r) => says(r, t)) && !new RegExp(`\\p{L}{3}${inPattern(t)}(?!\\p{L})`, "iu").test(texts));
+  if (missing.length === 0) return "";
+  const named = missing.map((t) => `«${t}»`).join(", ");
+  return `Ingen av dem nevner ${named}. / None of them mentions ${named}.`;
+}
+
+/**
+ * The message searched as REST /discover?q= does it. The place, the season, the
+ * weather and the category are filters, and so is an activity in it
+ * («hundesledetur i Tromsø» is the dog sledding there, not everything in
+ * Tromsø). Any other word («kos for barn i Bergen») decides only what comes
+ * first. The place is kept, a kommune with nothing gives its fylke, and what
+ * was let go of is in relaxedKeys and `note`. Null when nothing is found or the
+ * message is not for this: the older reading below then answers as before. So
+ * also for
+ *   - a town and no more («Geilo»), or with words that are in no experience:
+ *     what is near the town, below;
+ *   - only words, when not all of them are in one experience. Fewer of them only
+ *     when one is an activity and no other word stands as a place
+ *     («king crab fishing», not «kajakk i Nydalen»).
+ * Only words, and all of them found, is the keyword answer below: an empty filter.
+ */
+function messageAsSearch(text: string, { asked, words, read }: ReturnType<typeof readMessage>): { filter: DiscoverFilter; relaxed?: RelaxedDiscoverResult; note?: string } | null {
+  if (foreignPlaceIn(text) || isStockfishPurchase(text) || NEGATION.test(text) || asked.near || asked.category === GARDSSALG_CATEGORY) return null;
+  const { near: _near, ...where } = asked;
+  const placeKeys = PLACE_KEYS.filter((k) => where[k] !== undefined);
+  const usable = (r: RelaxedDiscoverResult) => r.results.length > 0 && Object.values(r.appliedFilter).some((v) => v !== undefined);
+  const unknownPlace = placeKeys.length === 0 && words.some((t) => !read.has(t) && !isKnownActivityWord(t) && standsAsPlace(text, t));
+  if (Object.keys(where).length === 0) {
+    if (words.length === 0) return null;
+    if (discoverExperiences({ text_terms: words }, 1).length > 0) return { filter: {} };
+    if (!words.some(isKnownActivityWord) || unknownPlace) return null;
+    const relaxed = discoverExperiencesRelaxed({ text_terms: words }, 20);
+    return usable(relaxed) ? { filter: { text_terms: words }, relaxed, note: noneMentions(words, relaxed.results) } : null;
+  }
+  const town = readAsNearTown({ hasContent: true, ...where, terms: words });
+  if (town && !town.terms && !town.category) return null;
+  // A category is not the place: «museum i Nydalen», «Andenes med overnatting» (nothing there, but experiences that name Andenes).
+  // With a season or the weather too, the older reading would answer with everything in it.
+  if (placeKeys.length === 0 && where.category !== undefined && where.season === undefined && where.weather === undefined && where.indoor_outdoor === undefined && words.some((t) => !isKnownActivityWord(t))) {
+    if (unknownPlace) return null;
+    const names = words.filter((t) => !isKnownActivityWord(t));
+    const inIt = (filter: DiscoverFilter) => discoverExperiences({ ...filter, text_terms: words }, 100).some((r) => names.every((t) => says(r, t)));
+    if (!inIt(where) && inIt({})) return null;
+  }
+
+  const must = words.filter((t) => !read.has(t) && (isKnownActivityWord(t) || (where.fylke !== undefined && cityToFylke(t) === where.fylke)));
+  // A word that gave the place or the season may still name something («flåmsbana»); a short one («inne», «rains») does not.
+  const others = words.filter((t) => !must.includes(t) && (!read.has(t) || t.length >= 7));
+  const search = (terms: string[]) => discoverExperiencesRelaxed({ ...where, ...(terms.length > 0 ? { text_terms: terms } : {}) }, 20, { protectKeys: placeKeys, widenKommuneToFylke: true });
+  let relaxed = search(must);
+  if (!usable(relaxed)) return null;
+  let wordsGone = relaxed.relaxedKeys.includes("text_terms") && relaxed.textTermsMatched === undefined;
+  // «hundekjøring med overnatting i Tromsø»: the dog sledding there, before what else there is to stay in.
+  if (wordsGone && must.length > 0 && where.category !== undefined) {
+    const { category: _category, ...anyKind } = where;
+    const activity = discoverExperiencesRelaxed({ ...anyKind, text_terms: must }, 20, { protectKeys: placeKeys, widenKommuneToFylke: true });
+    if (usable(activity) && (!activity.relaxedKeys.includes("text_terms") || activity.textTermsMatched !== undefined)) {
+      relaxed = { ...activity, relaxedKeys: ["category", ...activity.relaxedKeys] };
+      wordsGone = false;
+    }
+  }
+  if (town && wordsGone) return null;
+  const filter: DiscoverFilter = { ...where, ...(must.length > 0 ? { text_terms: must } : {}) };
+  if (others.length === 0) return { filter, relaxed };
+
+  // The ones with the most of all the words come first: every word, or more of them than the activity alone.
+  const most = search([...must, ...others]);
+  const matched = most.relaxedKeys.length === 0 ? must.length + others.length : most.relaxedKeys.join() === "text_terms" ? most.textTermsMatched ?? 0 : 0;
+  const inResult = new Set(relaxed.results.map((r) => r.id));
+  let first = matched > (must.length > 0 ? 1 : 0) ? most.results.filter((r) => others.some((t) => says(r, t))) : [];
+  if (must.length > 0 && !wordsGone && first.some((r) => inResult.has(r.id))) first = first.filter((r) => inResult.has(r.id));
+  if (wordsGone && first.length > 0) return { filter: { ...where, text_terms: [...must, ...others] }, relaxed: most };
+  const ids = new Set(first.map((r) => r.id));
+  const results = [...first, ...relaxed.results.filter((r) => !ids.has(r.id))].slice(0, 20);
+  const note = [
+    first.length === 0 || results.length === first.length || others.every((t) => read.has(t)) ? ""
+      : first.length === 1 ? "Den første har flest av ordene i spørsmålet. / The first one has the most of the words in the question."
+      : `De ${first.length} første har flest av ordene i spørsmålet. / The first ${first.length} have the most of the words in the question.`,
+    noneMentions(others.filter((t) => !read.has(t)), results),
+  ].filter(Boolean).join(" ");
+  return { filter, relaxed: { ...relaxed, results }, note: note || undefined };
 }
 
 // ─── Gårdssalg intent detection (dev-request 2026-07-25-gardssalg-a2a-nl-
@@ -355,10 +548,11 @@ export function handleExperiencesMessageSend(
 
   // Parse intent
   const messageText = extractText(message);
+  const searchText = aboutTheDestination(messageText ?? "");
   let filter: DiscoverFilter = {};
 
   if (messageText) {
-    filter = parseExperiencesIntent(messageText);
+    filter = parseExperiencesIntent(searchText);
   } else if (message && typeof message === "object") {
     // message.data, or the first standard DataPart (I-X, utils/a2a-message.ts).
     const data = a2aMessageData(message);
@@ -586,6 +780,12 @@ export function handleExperiencesMessageSend(
     });
   };
   try {
+    const said = searchText ? readMessage(searchText) : null;
+    const near = said?.asked.near ? messageNearPlace(searchText, said.nearTown) : null;
+    if (near) return nearbyAnswer(near);
+    const searched = said ? messageAsSearch(searchText, said) : null;
+    if (searched) filter = searched.filter;
+
     // dev-request 2026-09-06-opplevagent-discovery-nulltreff-standardliste:
     // an unrecognised NL query (real text, but parseExperiencesIntent() found
     // NO signal at all — no kommune/fylke/weather/indoor_outdoor/season) must
@@ -602,10 +802,11 @@ export function handleExperiencesMessageSend(
       // the row (discoverExperiences, not the relaxed search): dropping words
       // until something matches would turn "zzzqqq ingen treff xyzzy" into
       // the rows that happen to say "ingen".
-      const read = interpretDiscoverQuery(messageText);
-      const nearby = messageNearPlace(messageText, read);
+      // «flam»: a town the older reading does not know is what is near it, as «Flåm» is.
+      const town = readAsNearTown(interpretDiscoverQuery(searchText));
+      const nearby = town && messageNearPlace(searchText, town);
       if (nearby) return nearbyAnswer(nearby);
-      const textTerms = messageSearchTerms(messageText, read);
+      const textTerms = messageSearchTerms(searchText);
       const keywordHits = textTerms ? discoverExperiences({ text_terms: textTerms }, 20) : [];
       if (textTerms && keywordHits.length > 0) {
         const termList = textTerms.join(", ");
@@ -682,14 +883,14 @@ export function handleExperiencesMessageSend(
     }
 
     // «Hammerfest»: a kommune without experiences gives the rest of its fylke.
-    const relaxed = discoverExperiencesFylkeFirst(filter, 20);
+    const relaxed = searched?.relaxed ?? discoverExperiencesFylkeFirst(filter, 20);
     // «Rjukan», «museum Jessheim»: a town read as its fylke, with nothing that has its name. What is near it, as REST answers.
     // «Sandvika i regnvær»: no kommune or fylke is read, only the weather.
-    const read = messageText ? interpretDiscoverQuery(messageText) : null;
+    const read = searchText && !searched ? interpretDiscoverQuery(searchText) : null;
     const town = read?.near && !filter.kommune && !filter.fylke ? read : read && relaxed.relaxedKeys.length > 0 ? readAsNearTown(read) : null;
-    const nearTown = town && messageText ? messageNearPlace(messageText, town) : null;
+    const nearTown = town ? messageNearPlace(searchText, town) : null;
     if (nearTown) return nearbyAnswer(nearTown);
-    const { results, relaxedKeys } = relaxed;
+    const { results, relaxedKeys, textTermsMatched } = relaxed;
     const relaxationNote = buildRelaxationNote(relaxedKeys);
 
     // Second path to the same "unfiltered standard list" symptom: the
@@ -702,7 +903,7 @@ export function handleExperiencesMessageSend(
     // never in RELAX_ORDER and so can never spuriously satisfy this).
     const originalFilterKeyCount = Object.keys(filter).length;
     const relaxationExhausted =
-      originalFilterKeyCount > 0 && relaxedKeys.length === originalFilterKeyCount && !relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP);
+      originalFilterKeyCount > 0 && relaxedKeys.length === originalFilterKeyCount && !relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP) && textTermsMatched === undefined;
 
     const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
 
@@ -747,6 +948,8 @@ export function handleExperiencesMessageSend(
         ? "Ingen opplevelser funnet med de angitte filtrene. / No experiences found matching the given filters."
         : `Fant ${results.length} opplevelse(r). / Found ${results.length} experience(s).`;
     if (relaxationNote) summaryText += ` ${relaxationNote}`;
+    if (textTermsMatched !== undefined) summaryText += ` ${buildTermsMatchedNote(filter.text_terms?.length ?? 0, textTermsMatched)}`;
+    if (searched?.note) summaryText += ` ${searched.note}`;
 
     // distance_km/geo_precision are only meaningful (and only ever present)
     // when an origin was given — omitting lat/lng must produce byte-identical

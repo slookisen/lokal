@@ -292,7 +292,7 @@ export const AMBIGUOUS_PLACE_WORDS: Readonly<Record<string, "capital" | "preposi
 
 /**
  * Former county names, read as a fylke by interpretDiscoverQuery() only
- * (parseExperiencesIntent() keeps its FYLKER list, so A2A is unchanged).
+ * (parseExperiencesIntent() keeps its FYLKER list).
  * normaliseFylke() turns each into the name the discover filter searches: a
  * 2020-2023 merged fylke stays itself and covers its parts through
  * fylkeEquivalents() ("Troms og Finnmark" is Troms and Finnmark), an older one

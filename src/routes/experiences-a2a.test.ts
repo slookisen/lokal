@@ -353,9 +353,10 @@ export function runExperiencesA2aGardssalgTests(opts: { log?: boolean } = {}): P
       const outOfListParsed = parseExperiencesIntent("kajakkpadling i Vesterålen");
       assertEq(outOfListParsed, {}, "3e-1: an out-of-curated-list region name (\"Vesterålen\") parses to an empty filter — no kommune, no kommuner, no fylke");
       const outOfListResult: any = handleExperiencesMessageSend({ message: "kajakkpadling i Vesterålen" }, "region-out-of-list");
-      assertEq(outOfListResult.result?.metadata?.zero_hit_reason, "unrecognized_query", "3e-2: the full handler treats it as an unrecognized query, same as before region detection existed");
+      //     Since 2026-12-28 the full handler reads the place as REST does (messageAsSearch).
       const outOfListData = outOfListResult.result?.artifacts?.[1]?.parts?.[0]?.data;
-      assertEq(outOfListData?.count, 0, "3e-3: count is 0 — never a false broad standard list");
+      assertTrue(outOfListData.count > 0 && outOfListData.experiences.every((e: any) => e.fylke === "Nordland") && outOfListResult.result?.metadata?.relaxed_filters?.includes("text_terms"),
+        "3e-2: the full handler answers from its fylke, and says that the words are let go of — never a false broad standard list");
     } catch (err: any) {
       failed++;
       failures.push("experiences-a2a (gardssalg): unexpected error: " + String(err?.stack || err?.message || err));

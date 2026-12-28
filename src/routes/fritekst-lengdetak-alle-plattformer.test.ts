@@ -821,7 +821,7 @@ export async function runFritekstLengdetakAllePlattformerTests(opts: { log?: boo
           const head = "nordlys" + FILLER.repeat(662) + " ";
           const text = head + "Bergensbanen" + FILLER.repeat(20);
           assertEq([head.length, text.slice(0, MAX_FREE_TEXT_CHARS).endsWith(" Bergen"), (await a2a("oa a2a message/send", head + "Bergen")).read],
-            [1994, true, { kommune: "Bergen" }], "W setup (OA): the old cut at 2000 kept «…og Bergen», read as the kommune Bergen");
+            [1994, true, { kommune: "Bergen", text_terms: ["nordlys"] }], "W setup (OA): the old cut at 2000 kept «…og Bergen», read as the kommune Bergen");
           const answer = await a2a("oa a2a message/send", text);
           assertEq(answer.read, { text_terms: ["nordlys"] }, "W2 OA A2A: the split «Bergensbanen» is dropped, so no part of it is read as the kommune");
           assertSameAnswer(answer.raw, (await a2a("oa a2a message/send", head.trimEnd())).raw, "W2 …the answer is that of the text before the split word");
