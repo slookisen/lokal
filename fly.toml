@@ -769,9 +769,10 @@ primary_region = 'arn'
   #     (/kategori/gardssalg/bryggeri): the doors, and a title and a
   #     description that no longer speak of tasting. Its nine texts were
   #     approved word for word on 2026-12-26 (routes/opplevagent-typeside.test.ts).
-  # The words of the first two are the ones that stood there. The pages that
-  # exist in English, the API, MCP and A2A are as before; a page that only
-  # exists in Norwegian has the new look under /en and /sv too. The owner's
+  # The words of the first two are the ones that stood there. The API, MCP and
+  # A2A are as before. Under /en only the pages of ENKLE_SIDER change (they are
+  # in Norwegian there too, the 404 page included); the pages of the other two
+  # keep the look they have there. /sv is off and gives the 404 page. The owner's
   # pages after signing in keep the look they have. On for '1' or 'true', read
   # per call (services/opplevagent-bankpaa-flags.ts). A Fly secret with the
   # same name overrides a line. The pages link to each other, so the three go
