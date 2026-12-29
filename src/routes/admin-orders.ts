@@ -353,7 +353,7 @@ router.get("/handoff-stats", (req: Request, res: Response) => {
 // updated_at now, plus one order_events row (actor/role/channel 'admin',
 // idempotency_key = the reason). Logs counts only (no buyer data).
 const CLOSE_STALE_MAX_IDS = 100;
-const CLOSE_STALE_REASONS: ReadonlySet<string> = new Set(["legacy_cleanup"]);
+export const CLOSE_STALE_REASONS: ReadonlySet<string> = new Set(["legacy_cleanup"]);
 const CLOSE_STALE_ALLOWED_STATUSES: ReadonlySet<string> = new Set(["pending", "confirmed"]);
 const PAYMENT_FINAL_STATUSES: ReadonlySet<string> = new Set(["canceled", "refunded", "failed", "expired"]);
 
