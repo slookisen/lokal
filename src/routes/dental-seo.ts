@@ -1936,13 +1936,15 @@ export function dentalVerificationSection(
   const acute = resolveAcuteClaim(agent);
   if (acute) {
     const acuteSources = agent.acute_vakt === 1 ? dentalFieldSources(fp, "acute_vakt") : [];
-    const fetched = newestSourceDate(acuteSources.length > 0 ? acuteSources : dentalFieldSources(fp, "patient_focus"));
     const label = acute === "vakt" ? "Akuttvakt" : ACUTE_ACCEPTS_LABEL;
     // A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: the
-    // clinic's own answer through customer service was read from no website.
-    const own = acute === "accepts" ? acuteSources.filter((s) => s.source_type === "owner") : [];
+    // clinic's own answer through customer service was read from no website. It
+    // is «Tar imot akuttpasienter»; an «Akuttvakt» rests on the site's quote.
+    const own = acuteSources.filter((s) => s.source_type === "owner");
     const given = newestSourceDate(own);
-    if (own.length > 0) lines.push(`${label}: oppgitt av klinikken${given ? `, ${given}` : ""}`);
+    const read = acuteSources.filter((s) => s.source_type !== "owner");
+    const fetched = newestSourceDate(acuteSources.length > 0 ? read : dentalFieldSources(fp, "patient_focus"));
+    if (acute === "accepts" && own.length > 0) lines.push(`${label}: oppgitt av klinikken${given ? `, ${given}` : ""}`);
     else lines.push(`${label}: tolket automatisk fra klinikkens nettside${fetched ? `, hentet ${fetched}` : ""}`);
   }
 

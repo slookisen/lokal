@@ -809,29 +809,40 @@ export function isOwnBusinessDomain(d: string | null): d is string {
 /** The registrable domain of a host: «bergen.kjeden.no» and «kjeden.no» are one. */
 const siteDomain = (host: string | null): string | null => host && (registrableDomain(host) ?? host);
 
+/** The addresses in a stored e-mail value, also «Navn <post@x.no>» and «a@x.no, b@y.no». */
+const addressesIn = (epost: string | null): string[] => (epost ?? "").match(/[^\s<>,;]+@[^\s<>,;]+/g) ?? [];
+
+/**
+ * SQL: the column may hold `@needle`. lower() folds only ASCII and «ø» may be
+ * stored as punycode, so every value with another letter is let through to the
+ * comparison in code.
+ */
+const mayHoldSql = (column: string): string => `(instr(lower(${column}), @needle) > 0 OR ${column} GLOB '*[^ -~]*')`;
+
 /**
  * Another clinic uses this domain, as its website, directory listing or
- * registered address, on any subdomain. Closed and hidden clinics count: the
- * question is who can have an address there.
+ * registered address, on any subdomain and in either spelling (tannlegeøst.no,
+ * xn--…). Closed and hidden clinics count: the question is who can have an
+ * address there.
  */
 function dentalDomainIsShared(domain: string, clinicId: string): boolean {
-  const site = siteDomain(domain);
+  const site = siteDomain(websiteHost(domain));
   if (!site) return true;
   const rows = getVerticalDb("dental")
     .prepare(
       `SELECT hjemmeside, directory_url, epost FROM dental_agents
-        WHERE id <> @id AND (instr(lower(hjemmeside), @site) > 0 OR instr(lower(directory_url), @site) > 0 OR instr(lower(epost), @site) > 0)`,
+        WHERE id <> @id AND (${["hjemmeside", "directory_url", "epost"].map(mayHoldSql).join(" OR ")})`,
     )
-    .all({ id: clinicId, site }) as Array<{ hjemmeside: string | null; directory_url: string | null; epost: string | null }>;
-  return rows.some((r) => [websiteHost(r.hjemmeside), websiteHost(r.directory_url), emailDomain(r.epost)].some((h) => siteDomain(h) === site));
+    .all({ id: clinicId, needle: site }) as Array<{ hjemmeside: string | null; directory_url: string | null; epost: string | null }>;
+  return rows.some((r) => [websiteHost(r.hjemmeside), websiteHost(r.directory_url), ...addressesIn(r.epost).map(emailDomain)].some((h) => siteDomain(h) === site));
 }
 
 /** Another clinic has the same registered address. */
 function dentalEmailIsShared(email: string, clinicId: string): boolean {
   const rows = getVerticalDb("dental")
-    .prepare("SELECT epost FROM dental_agents WHERE id <> ? AND instr(lower(epost), ?) > 0")
-    .all(clinicId, email) as Array<{ epost: string }>;
-  return rows.some((r) => blocklist.normalizeEmail(r.epost) === email);
+    .prepare(`SELECT epost FROM dental_agents WHERE id <> @id AND ${mayHoldSql("epost")}`)
+    .all({ id: clinicId, needle: email }) as Array<{ epost: string }>;
+  return rows.some((r) => addressesIn(r.epost).some((a) => blocklist.normalizeEmail(a) === email));
 }
 
 export function loadTarget(vertical: ChangeVertical, targetId: string): Target | null {

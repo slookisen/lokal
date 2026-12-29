@@ -25,6 +25,7 @@ import { mergeFieldProvenance } from "../routes/admin-knowledge";
 import { isPlaceholderDescription } from "../routes/dental-seo";
 import { clockTime, parseOpeningHoursText, timeMinutes, WEEKDAY_NAMES } from "../utils/opening-hours";
 import { stripWww, websiteHost } from "./claim-domain-rule";
+import { ACUTE_ACCEPTS_LABEL } from "./dental-acute-claim";
 import { classifyPhoneForWrite, phonesMatch } from "./contact-normalizer";
 import { classifyHjemmeside } from "./dental-hjemmeside-classifier";
 import { isHiddenImportRow } from "./dental-import-display";
@@ -107,8 +108,6 @@ function hoursRows(value: string): HoursRow[] | null {
   return overlap ? null : rows;
 }
 
-const NOT_A_STREET = /^(?:\d+\s*\.?\s*(?:etg|etasje|etage)|(?:etg|etasje|inngang|oppgang|plan)\b|[HKLU]\d{4}$)/i;
-
 /** What `value` for `field` is stored as, or why it is refused. Pure. */
 export function planDentalField(field: string, value: string, clinic: { org_nr?: string | null } = {}): DentalFieldPlan {
   const v = value.trim();
@@ -152,9 +151,10 @@ export function planDentalField(field: string, value: string, clinic: { org_nr?:
       const a = parseAddressUnit(v);
       const form = "gate og husnummer, postnummer og poststed, f.eks. «Stavangergata 44B, 0467 Oslo»";
       if (!a.ok) return no(a.reason, form);
-      // «Storgata 5, 3. etasje, 0155 Oslo»: the part before the postnummer is
-      // the floor, not the street. A street without a number has no map point.
-      if (NOT_A_STREET.test(a.street) || !/\d/.test(a.street)) return no("adresse_mangler_gate_og_husnummer", form);
+      // The street is the part before the postnummer. In «Storgata 5, 3. etasje,
+      // 0155 Oslo» that is the floor, and the number is in a part that would be
+      // left out. A street without a number has no map point.
+      if (!/\d/.test(a.street) || a.ignored.some((part) => /\d/.test(part))) return no("adresse_mangler_gate_og_husnummer", form);
       const place = resolveKommuneFromPostnummer(a.postnummer);
       if (!("fylke" in place)) return no(`fylke_ikke_funnet: ${place.needs_review}`);
       set = { adresse: a.street, postnummer: a.postnummer, poststed: poststedForPostnummer(a.postnummer)!, fylke: place.fylke };
@@ -350,9 +350,9 @@ export function applyDentalOwnerCorrection(
       set.stage_v_pending_correction = Object.keys(pending).length ? JSON.stringify(pending) : null;
     }
     if ("acute_vakt" in set) {
-      // An old source's quote must not turn «ja» into «Akuttvakt» on a clinic
-      // that did not have it, and says nothing when the answer is «nei».
-      if (set.acute_vakt === 0 || row.acute_vakt !== 1) delete provenance.acute_vakt;
+      // The clinic's answer replaces what was read off its website. An old
+      // quote would make «ja» an «Akuttvakt» it has not said it has.
+      delete provenance.acute_vakt;
       if (set.acute_vakt === 0) {
         // «akutt» as a patient group gives the same badge (resolveAcuteClaim).
         // The column is not locked: updateDentalAgent keeps «akutt» out of it.
@@ -473,7 +473,8 @@ export function dentalFieldShown(field: string, value: string, html: string, str
     case "email":
       return cleared ? infoValue(own, "E-post") === null : pageText(infoValue(own, "E-post") ?? "") === set.epost;
     default:
-      // The class on an element, not the rule in the page's own CSS.
-      return /class="[^"]*\bbadge-akutt\b/.test(own) === (set.acute_vakt === 1);
+      // The badge itself, not the rule in the page's own CSS; and for «ja» this
+      // badge, not «Akuttvakt».
+      return (/class="[^"]*\bbadge-akutt\b[^"]*"[^>]*>([^<]*)</.exec(own)?.[1] ?? null) === (set.acute_vakt === 1 ? ACUTE_ACCEPTS_LABEL : null);
   }
 }

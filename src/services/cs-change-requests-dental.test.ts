@@ -147,7 +147,7 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
     ok(String(plan("email", "ikke-epost")).startsWith("ugyldig_verdi"), "P11 e-mail refused");
     eq(plan("address", "DiDent, Stavangergata 44B, 0467 Oslo"), { adresse: "Stavangergata 44B", postnummer: "0467", poststed: "OSLO", fylke: "Oslo" }, "P12 address: the unit, with fylke");
     ok(typeof plan("address", "Stavangergata 44B") === "string" && typeof plan("address", "Stavangergata 44B, 0467 Bergen") === "string", "P13 address: refused without, or with the wrong, place");
-    for (const bad of ["Storgata 5, 3. etasje, 0155 Oslo", "Storgata 5, H0301, 0155 Oslo", "Storgata, 0155 Oslo"]) eq(plan("address", bad), "adresse_mangler_gate_og_husnummer", `P13b address refused: ${bad}`);
+    for (const bad of ["Storgata 5, 3. etasje, 0155 Oslo", "Storgata 5, H0301, 0155 Oslo", "Storgata 5, bygg 2, 0155 Oslo", "Senteret, 3. etasje, Storgata 5, 0155 Oslo", "Storgata, 0155 Oslo"]) eq(plan("address", bad), "adresse_mangler_gate_og_husnummer", `P13b address refused: ${bad}`);
     eq([plan("acute", "Ja"), plan("acute", "nei"), plan("acute", "vakt")], [{ acute_vakt: 1 }, { acute_vakt: 0 }, "ugyldig_verdi"], "P14 acute: ja or nei only");
     eq([plan("name", ""), plan("address", " "), plan("acute", ""), plan("phone", "")], ["kan_ikke_tommes", "kan_ikke_tommes", "kan_ikke_tommes", { telefon: null }], "P15 empty value");
     eq([plan("helfo", "ja"), plan("constructor", "x"), plan("about", "a\u0000b")], ["ukjent_felt", "ukjent_felt", "kontrolltegn"], "P16 unknown field, control character");
@@ -178,6 +178,7 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
         ["another clinic's site on a subdomain", { hjemmeside: "https://bergen.DOMAIN/" }],
         ["another clinic's directory listing", { directory_url: "https://DOMAIN/klinikker/bergen" }],
         ["another clinic's site with a query", { hjemmeside: "https://DOMAIN?klinikk=bergen" }],
+        ["another clinic's address in a list", { epost: "Bergen <bergen@DOMAIN>, post@annen-x.no" }],
         ["a closed clinic's site", { hjemmeside: "https://www.DOMAIN/bergen", is_inactive: 1 }],
       ];
       shares.forEach(([name, other], i) => {
@@ -188,6 +189,26 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
         const r = filed(ask(a, `bergen@${domain}`, { phone: "22 20 58 49" }));
         eq([r.status, r.status_reason], ["approval_needed", "adressen_brukes_av_flere_klinikker"], `A7c shared: ${name}`);
       });
+      // «ø» in the domain, spelled the three ways a row can have it.
+      const idn: Array<[string, string, Record<string, unknown>]> = [
+        ["its site", "tannlegeøst.no", { hjemmeside: "https://www.tannlegeøst.no/bergen" }],
+        ["its registered address", "tannlegeønes.no", { epost: "bergen@tannlegeønes.no" }],
+        ["in capitals", "tannlegeøy.no", { hjemmeside: "https://TANNLEGEØY.no" }],
+        ["punycode here, letters there", "xn--tannlegevg-95a.no", { hjemmeside: "https://tannlegevåg.no" }],
+        ["letters here, punycode there", "tannlegevær.no", { hjemmeside: "https://xn--tannlegevr-l6a.no/x" }],
+      ];
+      for (const [name, domain, other] of idn) {
+        const a = clinic({ hjemmeside: `https://${domain}/` });
+        clinic(other);
+        eq(filed(ask(a, `oslo@${domain}`, { phone: "22 20 58 49" })).status_reason, "adressen_brukes_av_flere_klinikker", `A7f a shared domain with «ø» or «å»: ${name}`);
+      }
+      const own = clinic({ hjemmeside: "https://tannlegeålone.no/" });
+      eq(filed(ask(own, "post@tannlegeålone.no", { phone: "22 20 58 49" })).authority, "own_domain", "A7g and one that is the clinic's own");
+      for (const [i, epost] of ["Post <post@liste-0.no>", "ny@annen.no, post@liste-1.no"].entries()) {
+        const a = clinic({ epost: `post@liste-${i}.no` });
+        clinic({ epost });
+        eq(filed(ask(a, `post@liste-${i}.no`, { phone: "22 20 58 49" })).status_reason, "adressen_brukes_av_flere_klinikker", `A7h another clinic's address stored as «${epost}»`);
+      }
       const twin = clinic({ epost: "post@to-klinikker.no" });
       clinic({ epost: "Post@to-klinikker.no" });
       eq(filed(ask(twin, "post@to-klinikker.no", { phone: "22 20 58 49" })).status_reason, "adressen_brukes_av_flere_klinikker", "A7d one registered address on two clinics");
@@ -344,10 +365,12 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
       store.updateDentalAgent(v, { patient_focus: ["barn", "akutt"], acute_vakt: 1 });
       eq([row(v).patient_focus, row(v).acute_vakt], ['["barn"]', 0], "K3c patient groups are still enriched, «akutt» is not");
       const w = clinic({ epost: "post@klinikk-kv.no", acute_vakt: 1, field_provenance: quoted });
-      filed(ask(w, "post@klinikk-kv.no", { acute: "ja" }));
+      const vaktPage = await page(w);
+      eq([["ja", vaktPage], ["nei", vaktPage], ["ja", await page(c)], ["nei", await page(c)], ["nei", await page(v)]].map(([a, p]) => oc.dentalFieldShown("acute", a!, p!, [])), [false, false, true, false, true], "K3d «ja» is read back as «Tar imot akuttpasienter», not as «Akuttvakt»");
+      const soften = filed(ask(w, "post@klinikk-kv.no", { acute: "ja" }));
       await run();
       await request("PUT", `/api/tannlege/agents/${w}`, { acute_vakt: 0 });
-      ok((await page(w)).includes(">Akuttvakt</span>") && !(await page(w)).includes("oppgitt av klinikken"), "K3d a quoted vakt the clinic confirms stays one, with its source");
+      eq([cq.getChangeRequest(soften.id)!.status, await soft(w), (await page(w)).includes("Tar imot akuttpasienter: oppgitt av klinikken")], ["verified", true, true], "K3e «ja» from a clinic shown as «Akuttvakt» takes the stronger claim down");
       ok(!(await page(v)).includes("badge-akutt\">Akutt"), "K4 also on the page");
     }
 
@@ -384,6 +407,7 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
       const nowPage = await page(c);
       eq([oc.dentalFieldShown("website", "https://ny.no", nowPage, []), oc.dentalFieldShown("website", "https://ny.no", at(nowPage, "gammel.no") + "info@ny.no", [])], [true, false], "V2b the website is read from its own line");
       eq([["Bryggen 12"], ["Bryggen 1"]].map((s) => oc.dentalFieldShown("address", "Bryggen 1, 0164 Oslo", nowPage, s)), [false, true], "V2c the whole street, not the start of one");
+      ok(!oc.dentalFieldShown("address", "Bryggen 1, 0155 Oslo", nowPage, ["Bryggen 1"]), "V2f and the postnummer");
       ok(!oc.dentalFieldShown("bookingUrl", "https://ny.no/time", nowPage, []), "V2d no booking button on the page");
       const gone = clinic({ epost: "post@klinikk-404.no", telefon: "22 20 58 49" });
       const g = filed(ask(gone, "post@klinikk-404.no", { email: "ny@klinikk-404.no" }));
