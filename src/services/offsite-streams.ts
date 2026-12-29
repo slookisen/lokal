@@ -59,10 +59,18 @@ export const FLUSH_EVERY_BYTES = 4 * 1024 * 1024;
 export class FlushingFileWriter extends Writable {
   private fd: number | null = null;
   private unflushed = 0;
+  private busy = false;
+  private whenIdle: (() => void) | null = null;
   constructor(
     private readonly filePath: string,
     private readonly flushEveryBytes: number = FLUSH_EVERY_BYTES,
-    private readonly sync: (fd: number, cb: (err: Error | null) => void) => void = fs.fdatasync,
+    private readonly io: {
+      write: (fd: number, chunk: Buffer, cb: (err: Error | null, written: number) => void) => void;
+      sync: (fd: number, cb: (err: Error | null) => void) => void;
+    } = {
+      write: (fd, chunk, cb) => fs.write(fd, chunk, 0, chunk.length, null, cb),
+      sync: (fd, cb) => fs.fdatasync(fd, cb),
+    },
   ) {
     super();
   }
@@ -73,26 +81,42 @@ export class FlushingFileWriter extends Writable {
     });
   }
   _write(chunk: Buffer, _enc: BufferEncoding, cb: (err?: Error | null) => void): void {
-    fs.write(this.fd!, chunk, 0, chunk.length, null, (err, written) => {
+    this.busy = true;
+    this.store(chunk, (err) => this.idle(cb, err));
+  }
+  _final(cb: (err?: Error | null) => void): void {
+    this.busy = true;
+    this.flush((err) => this.idle(cb, err));
+  }
+  /** An abort can come while a write or a flush is running: the descriptor is closed after it. */
+  _destroy(err: Error | null, cb: (err?: Error | null) => void): void {
+    const close = () => {
+      if (this.fd === null) return cb(err);
+      fs.close(this.fd, (closeErr) => cb(err ?? closeErr));
+      this.fd = null;
+    };
+    if (this.busy) this.whenIdle = close;
+    else close();
+  }
+  private idle(cb: (err?: Error | null) => void, err?: Error | null): void {
+    this.busy = false;
+    cb(err);
+    this.whenIdle?.();
+    this.whenIdle = null;
+  }
+  private store(chunk: Buffer, cb: (err?: Error | null) => void): void {
+    this.io.write(this.fd!, chunk, (err, written) => {
       if (err) return cb(err);
       this.unflushed += written;
-      if (written < chunk.length) return this._write(chunk.subarray(written), _enc, cb);
+      if (this.destroyed) return cb();
+      if (written < chunk.length) return this.store(chunk.subarray(written), cb);
       if (this.unflushed < this.flushEveryBytes) return cb();
       this.flush(cb);
     });
   }
-  _final(cb: (err?: Error | null) => void): void {
-    this.flush(cb);
-  }
-  _destroy(err: Error | null, cb: (err?: Error | null) => void): void {
-    if (this.fd === null) return cb(err);
-    const fd = this.fd;
-    this.fd = null;
-    fs.close(fd, (closeErr) => cb(err ?? closeErr));
-  }
   private flush(cb: (err?: Error | null) => void): void {
     if (this.unflushed === 0) return cb();
     this.unflushed = 0;
-    this.sync(this.fd!, cb);
+    this.io.sync(this.fd!, cb);
   }
 }

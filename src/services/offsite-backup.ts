@@ -177,8 +177,8 @@ export interface S3Deps {
 // ── Disk I/O pacing ───────────────────────────────────────────────────
 
 /**
- * A third of the volume's limit: 48 MiB/s for reads and writes together on performance-1x
- * (https://docs.fly.io/volumes/overview). At 32 MiB/s plus the gzip file's writes the backup came
+ * A third of the volume's bandwidth limit, 48 MiB/s on performance-1x
+ * (https://docs.fly.io/volumes/overview), taken to cover reads and writes together. At 32 MiB/s plus the gzip file's writes the backup came
  * close to it, and the main thread's own reads waited: 1.4 s stall 2026-12-28 04:12Z with 0.2 s of
  * CPU. ~2 GB takes about 2 min at this rate; the WAL limit below still bounds the lock.
  */

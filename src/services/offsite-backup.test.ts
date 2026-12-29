@@ -302,13 +302,15 @@ export async function runOffsiteBackupTests(opts: { log?: boolean } = {}): Promi
         for (let i = 0; i < want.length; i += 30_000) chunks.push(want.subarray(i, i + 30_000));
         const sizes: number[] = [];
         let syncing = false; let wroteWhileSyncing = false; let fdSeen = -1;
+        const realWrite = (fd: number, b: Buffer, cb: (e: Error | null, n: number) => void) => fs.write(fd, b, 0, b.length, null, cb);
+        const realSync = (fd: number, cb: (e: Error | null) => void) => fs.fdatasync(fd, cb);
         const sync = (fd: number, cb: (e: Error | null) => void) => {
           fdSeen = fd; syncing = true;
           const size = fs.fstatSync(fd).size;
           sizes.push(size);
           setTimeout(() => { if (fs.fstatSync(fd).size !== size) wroteWhileSyncing = true; syncing = false; cb(null); }, 2);
         };
-        await pl(Readable.from(chunks), new os2.FlushingFileWriter(out, 100_000, sync));
+        await pl(Readable.from(chunks), new os2.FlushingFileWriter(out, 100_000, { write: realWrite, sync }));
         const steps = sizes.map((n, i) => n - (sizes[i - 1] ?? 0));
         ok(fs.readFileSync(out).equals(want), "flush: the file has exactly the bytes written");
         ok(sizes.length === 9 && Math.max(...steps) === 120_000 && sizes[sizes.length - 1] === want.length,
@@ -319,13 +321,53 @@ export async function runOffsiteBackupTests(opts: { log?: boolean } = {}): Promi
         ok(closed, "flush: the descriptor is closed at the end");
         let e1 = "";
         let fdErr = -1;
-        await pl(Readable.from(chunks), new os2.FlushingFileWriter(out, 100_000, (fd: number, cb: any) => { fdErr = fd; cb(new Error("EIO")); })).catch((e: any) => { e1 = e.message; });
+        await pl(Readable.from(chunks), new os2.FlushingFileWriter(out, 100_000, { write: realWrite, sync: (fd, cb) => { fdErr = fd; cb(new Error("EIO")); } })).catch((e: any) => { e1 = e.message; });
         closed = false;
         try { fs.fstatSync(fdErr); } catch { closed = true; }
         ok(e1 === "EIO" && closed, "flush: a disk error fails the write and closes the descriptor");
         let e2 = "";
         await pl(Readable.from(chunks), new os2.FlushingFileWriter(path.join(tmp, "no-dir", "x"))).catch((e: any) => { e2 = e.code; });
         ok(e2 === "ENOENT", "flush: a file that cannot be opened fails the write");
+        // the disk is full: the write fails instead of leaving a broken gzip file behind
+        let writes = 0;
+        let e3 = "";
+        await pl(Readable.from(chunks), new os2.FlushingFileWriter(out, 100_000, {
+          write: (fd, b, cb) => (++writes === 5 ? void setImmediate(() => cb(new Error("ENOSPC"), 0)) : realWrite(fd, b, cb)), sync: realSync,
+        })).catch((e: any) => { e3 = e.message; });
+        ok(e3 === "ENOSPC" && writes === 5, `flush: a write error stops the write (${e3}, ${writes})`);
+        await pl(Readable.from(chunks), new os2.FlushingFileWriter(out, 100_000, {
+          write: (fd, b, cb) => realWrite(fd, b.subarray(0, 7_000), cb), sync: realSync,
+        }));
+        ok(fs.readFileSync(out).equals(want), "flush: a write the system cuts short is continued, and an old file is replaced");
+        const rawFs = require("fs"); // the module itself, not this file's import copy
+        const realFdatasync = rawFs.fdatasync;
+        let real = 0;
+        rawFs.fdatasync = (fd: number, cb: any) => { real++; realFdatasync(fd, cb); };
+        try { await pl(Readable.from(chunks), new os2.FlushingFileWriter(out, 100_000)); } finally { rawFs.fdatasync = realFdatasync; }
+        ok(real === 9 && fs.readFileSync(out).equals(want), `flush: fdatasync is what runs by default (${real})`);
+        // aborted while a write or a flush is running: no call on a closed descriptor, and it is closed
+        for (const during of ["write", "sync"] as const) {
+          const ac = new AbortController();
+          let fdAbort = -1; let openDuring = false; let after = 0;
+          const slow = (fd: number, then: () => void) => {
+            if (fdAbort !== -1) { after++; return then(); }
+            fdAbort = fd;
+            ac.abort();
+            setTimeout(() => { try { fs.fstatSync(fd); openDuring = true; } catch { /* closed too early */ } then(); }, 5);
+          };
+          const w = new os2.FlushingFileWriter(out, 10_000, {
+            write: (fd, b, cb) => (during === "write" ? slow(fd, () => realWrite(fd, b, cb)) : realWrite(fd, b, cb)),
+            sync: (fd, cb) => (during === "sync" ? slow(fd, () => realSync(fd, cb)) : (after++, realSync(fd, cb))),
+          });
+          const shut = new Promise<void>((res) => w.once("close", () => res()));
+          let name = "";
+          await pl([Readable.from(chunks), w], { signal: ac.signal }).catch((e: any) => { name = e.name; });
+          await shut;
+          closed = false;
+          try { fs.fstatSync(fdAbort); } catch { closed = true; }
+          ok(name === "AbortError" && openDuring && closed && after === 0,
+            `flush: aborted during a ${during}, the descriptor is closed only after it (${name}, ${openDuring}, ${closed}, ${after})`);
+        }
         ok(os2.FLUSH_EVERY_BYTES <= 8 * 1024 * 1024 && /new FlushingFileWriter\(job\.gzPath\)/.test(fs.readFileSync(path.join(__dirname, "offsite-backup-stream.ts"), "utf8")),
           "flush: the backup's gzip file is written this way, a few MB at a time");
       }
