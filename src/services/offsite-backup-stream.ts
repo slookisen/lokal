@@ -30,7 +30,7 @@ import { promisify } from "util";
 import { pipeline } from "stream/promises";
 import Database from "better-sqlite3";
 import { lowerCurrentThreadPriority } from "./thread-priority";
-import { ByteCapTransform, RateLimitTransform } from "./offsite-streams";
+import { ByteCapTransform, FlushingFileWriter, RateLimitTransform } from "./offsite-streams";
 
 export interface StreamJob {
   dbPath: string;
@@ -164,7 +164,7 @@ export async function streamDbToGzip(
           ...(job.ioBytesPerSec > 0 ? [new RateLimitTransform(job.ioBytesPerSec)] : []),
           zlib.createGzip({ level: 1 }),
           new ByteCapTransform(job.maxGzBytes ?? Infinity),
-          fs.createWriteStream(job.gzPath),
+          new FlushingFileWriter(job.gzPath),
         ],
         { signal: abort.signal },
       );
