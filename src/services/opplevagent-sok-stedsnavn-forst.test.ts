@@ -2,7 +2,9 @@
  * opplevagent-sok-stedsnavn-forst.test.ts — a place name that is also a word,
  * first in the text and before an activity («Hol rafting»), a category the
  * text says no to («Oslo uten museum») and «familieferie» (A2A dev-request
- * 2026-12-28-opplevagent-sok-forstaar-sporsmalet, D7).
+ * 2026-12-28-opplevagent-sok-forstaar-sporsmalet, D7), and the lists, the
+ * wishes and the suggestions among the noes, and the same names where they
+ * are only letters in other words (D8).
  *
  * Runs standalone (npx tsx src/services/opplevagent-sok-stedsnavn-forst.test.ts)
  * and from tests/test.ts. In-memory DB, own copy of the store in require.cache.
@@ -34,6 +36,15 @@ const ROWS: Row[] = [
   // All of Risør is in one category, and so is all of Agder; Fredrikstad is, but not Østfold.
   ["risor", "Kystmuseet", null, "kultur_historie", "Agder", "Risør", 58.72, 9.23],
   ["fred", "Festning med omvisning", null, "kultur_historie", "Østfold", "Fredrikstad", 59.21, 10.95],
+];
+// For D8-4, added after the other parts: near Olden, Valle and Reine, and farther off in the same fylke with their letters, or the name itself.
+const TOWN_ROWS: Row[] = [
+  ["olden-near", "Bremuseet", null, "kultur_historie", "Vestland", "Sogndal", 61.42, 6.76],
+  ["olden-far", "Museum of the golden age", null, "kultur_historie", "Vestland", "Bergen", 60.39, 5.32],
+  ["valle-near", "Kajakk på Otra", null, "natur_friluft", "Agder", "Bykle", 59.36, 7.35],
+  ["valle-far", "Kayak in the valley", null, "natur_friluft", "Agder", "Kristiansand", 58.15, 8.0],
+  ["reine-near", "Sea kayak tour", null, "natur_friluft", "Nordland", "Moskenes", 67.9, 13.05],
+  ["reine-far", "Kajakk på reine fjorder", "Bilder fra Reine henger i naustet", "natur_friluft", "Nordland", "Bodø", 67.28, 14.4],
 ];
 const MUSEUMS = ROWS.filter((r) => r[3] === "kultur_historie").map((r) => r[0]);
 
@@ -149,7 +160,7 @@ export async function runOpplevagentSokStedsnavnForstTests(opts: { log?: boolean
     }
     eq((await all("no museums zzqqx")).map((g) => g.ids), [[], [], []], "D7-3g: what is left out is no search on its own: words nobody has still give nothing");
     eq([read("Oslo uten museum og spa").not_categories, read("uten museum og kajakk").not_categories, read("museum i Oslo, ikke kultur"), read("Oslo uten museum, spa")],
-      [["kultur_historie", "velvaere_spa"], ["kultur_historie"], { not_categories: ["kultur_historie"], kommune: "Oslo" }, { not_categories: ["kultur_historie"], kommune: "Oslo", category: "velvaere_spa" }], "D7-3h: one joined with «og» is left out too, and what is left out is never the category");
+      [["kultur_historie", "velvaere_spa"], ["kultur_historie"], { not_categories: ["kultur_historie"], kommune: "Oslo" }, { not_categories: ["kultur_historie", "velvaere_spa"], kommune: "Oslo" }], "D7-3h: one joined with «og» or a comma (D8-2) is left out too, and what is left out is never the category");
     eq((await agent("Oslo uten gårdssalg")).ids.sort(), ["oslo-k", "oslo-m", "oslo-x"], "D7-3i: A2A does not answer «uten gårdssalg» with the producers");
     eq((await agent("friluft i Oslo")).filter.indoor_outdoor, "outdoor", "D7-3j: «friluft» is the outdoors for A2A");
     eq((await agent("Oslo uten friluft")).filter, { not_categories: ["natur_friluft"], kommune: "Oslo" }, "D7-3k: … but not «uten friluft»");
@@ -186,6 +197,50 @@ export async function runOpplevagentSokStedsnavnForstTests(opts: { log?: boolean
       eq([keys(r.filter), keys(m.filter), keys(a.filter)], Array(3).fill(keys(filter)), "D7-5b: … with the filter it had");
       eq([r.text, m.text, a.text], ["", ...Array(2).fill(`Fant ${found.length} opplevelse(r). / Found ${found.length} experience(s).`)], "D7-5c: … and no more text than before");
     }
+
+    // ── D8-1: «why not» is a suggestion ──
+    for (const [q, plain] of [["hvorfor ikke museum i Oslo?", "museum i Oslo?"], ["why not museums in Oslo", "museums in Oslo"], ["Why not a museum in Oslo?", "a museum in Oslo?"], ["kvifor ikkje museum i Oslo", "museum i Oslo"], ["hvorfor ikke kajakk i Oslo", "kajakk i Oslo"]] as const) {
+      eq(await all(q), await all(plain), `D8-1: «${q}» is answered as «${plain}»`);
+    }
+    eq([read("why not safari"), read("hvorfor ikke Moss klatring"), read("hvorfor ikke")], [{ category: "dyreliv_safari" }, { kommune: "Moss", terms: ["klatring"] }, { terms: ["ikke"] }], "D8-1b: the no is no search word, but for a text with nothing else");
+
+    // ── D8-2: a list is left out together ──
+    const MUSEUM_SPA_FOOD = ["kultur_historie", "velvaere_spa", "mat_drikke"];
+    eq((await all("Bergen uten museum, spa og mat")).map((g) => [g.ids, g.filter.not_categories]), Array(3).fill([["bergen-f"], MUSEUM_SPA_FOOD]), "D8-2: «Bergen uten museum, spa og mat» has none of the three, in REST, MCP and A2A");
+    for (const [q, want] of [
+      ["Oslo uten museum, spa og mat", { not_categories: MUSEUM_SPA_FOOD, kommune: "Oslo" }], ["Oslo uten museum, spa, mat", { not_categories: MUSEUM_SPA_FOOD, kommune: "Oslo" }],
+      ["Oslo without museums, spa, and food", { not_categories: MUSEUM_SPA_FOOD, kommune: "Oslo" }], ["Oslo uten museum og dyr", { not_categories: ["kultur_historie", "dyreliv_safari"], kommune: "Oslo" }],
+      ["Oslo uten museum, helst safari", { not_categories: ["kultur_historie"], kommune: "Oslo", category: "dyreliv_safari" }], ["uten museum, og spa i Oslo", { not_categories: ["kultur_historie"], kommune: "Oslo", category: "velvaere_spa" }],
+      ["uten museum, spa i Oslo", { not_categories: ["kultur_historie"], kommune: "Oslo", category: "velvaere_spa" }], ["uten museum, kajakk og spa", { not_categories: ["kultur_historie"], category: "velvaere_spa", terms: ["kajakk"] }],
+      ["museum, spa og mat i Oslo", { kommune: "Oslo", category: "kultur_historie" }], ["uten bil, museum og spa i Oslo", { kommune: "Oslo", category: "kultur_historie", terms: ["bil"] }],
+    ] as const) eq(read(q), want, `D8-2b: «${q}»`);
+
+    // ── D8-3: a no with words between ──
+    eq((await all("vi vil ikke ha museum i Bergen")).map((g) => [g.ids, g.text.includes(LEFT_OUT)]), Array(3).fill([["bergen-f", "bergen-s"], true]), "D8-3: «vi vil ikke ha museum i Bergen» gives no museum and says so, in REST, MCP and A2A");
+    for (const q of [
+      "vi vil ikke ha noe museum i Oslo", "vil helst ikke ha museum i Oslo", "ønsker ikke museum i Oslo", "ønsker ikke å besøke museum i Oslo", "vil ikke på museum i Oslo", "har ikke lyst på museum i Oslo", "har ikke lyst til å gå på museum i Oslo",
+      "vi som ikke vil ha museum i Oslo", "ikke interessert i museum i Oslo", "eg vil ikkje ha museum i Oslo", "vi ønskjer ikkje noko museum i Oslo", "ikkje museum i Oslo", "Oslo utan museum",
+      "don't want museums in Oslo", "We don’t want museums in Oslo", "dont want museums in Oslo", "I do not want museums in Oslo", "I don't want to visit any museums in Oslo", "not interested in museums in Oslo",
+    ]) eq(read(q), { not_categories: ["kultur_historie"], kommune: "Oslo" }, `D8-3b: «${q}» leaves museums out, and nothing of it is a search word`);
+    eq([read("vi vil ikke ha museum, spa eller mat i Oslo"), read("vil ikke ha museum, men gjerne spa i Oslo")], [{ not_categories: MUSEUM_SPA_FOOD, kommune: "Oslo" }, { not_categories: ["kultur_historie"], kommune: "Oslo", category: "velvaere_spa" }], "D8-3c: with a list, and with a wish after it");
+    for (const q of [
+      "vil ikke gå glipp av museum i Bergen", "we don't want to miss museums", "vil ikke ha bare museum", "vil ikke bare ha museum", "don't want museums only", "don't want just museums", "vil ikke ha museum som er stengt", "vil ikke gå til museum",
+      "hvorfor vil dere ikke ha museum", "who doesn't want museums", "why don't we visit museums", "vil du ikke ha museum", "vil ikke ha bil, museum i Oslo", "vil ikke ha dyr mat", "vil ikke ha barn med på museum",
+    ]) eq([intent.leftOutCategories(q), read(q).not_categories], [{ categories: [], rest: q }, undefined], `D8-3d: «${q}» leaves nothing out`);
+
+    // ── D8-4: a town that is also a word, with its letters elsewhere in the fylke ──
+    for (const [id, ...rest] of TOWN_ROWS) ins.run(id, id, ...rest);
+    for (const [q, want] of [["Olden museum", "olden-near"], ["museum i Olden", "olden-near"], ["valle kajakk", "valle-near"], ["Reine kajakk", "reine-near"]] as const) {
+      const got = await same(q, [want], "D8-4: what is near the town");
+      eq(got.slice(0, 2).map((g) => g.filter.radius_km), [50, 50], "D8-4b: … within 50 km");
+    }
+    ins.run("reine-own", "reine-own", "Kajakk fra Reine", null, "natur_friluft", "Nordland", "Moskenes", 67.93, 13.09);
+    await same("Reine kajakk", ["reine-far", "reine-own"], "D8-4c: a hit from the town itself: the answer stands");
+    db.prepare("UPDATE experiences SET loc_lat = NULL, loc_lon = NULL, geo_precision = NULL WHERE id = 'reine-own'").run();
+    await same("Reine kajakk", ["reine-far", "reine-own"], "D8-4d: … also without a position");
+    db.prepare("DELETE FROM experiences WHERE id IN ('reine-own', 'valle-near', 'reine-near')").run();
+    eq([read("valle kajakk"), intent.interpretDiscoverQueryNearTown("valle kajakk").fylke], [{ fylke: "Agder", terms: ["valle", "kajakk"] }, "Agder"], "D8-4e: with none near, the fylke stands");
+    eq([read("Oslo museum"), ids(await rest({ q: "hol rafting" }))], [{ kommune: "Oslo", category: "kultur_historie" }, ["hol"]], "D8-4f: a kommune with the activity keeps its answer");
   } finally {
     if (closeMcp) await closeMcp();
     if (server) await new Promise<void>((r) => { (server as any).closeAllConnections?.(); server!.close(() => r()); });

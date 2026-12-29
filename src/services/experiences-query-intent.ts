@@ -474,33 +474,79 @@ function categoryAsked(word: string): string | undefined {
   return lookup(CATEGORY_ALIASES, word);
 }
 
-const NEGATIONS: ReadonlySet<string> = new Set(["uten", "ikke", "ingen", "without", "no", "not"]);
+const NEGATIONS: ReadonlySet<string> = new Set(["uten", "utan", "ikke", "ikkje", "ingen", "without", "no", "not"]);
 const AND_OR: ReadonlySet<string> = new Set(["og", "eller", "and", "or"]);
-/** «ikke dyr» is not expensive, not a no to animals: read as before. */
+/** «ikke dyr» is not expensive, not a no to animals: read as before. In a list («uten museum og dyr») it is the animals. */
 const NOT_LEFT_OUT: ReadonlySet<string> = new Set(["dyr"]);
+/** «hvorfor ikke museum?», «why not safari»: a suggestion, not a no. */
+const WHY_NOT = /(?<![\p{L}\p{N}])(?:(?:hvorfor|kvifor)\s+(?:ikke|ikkje)|why\s+not)(?![\p{L}\p{N}])/giu;
+/**
+ * A no with words between it and the category: «vil ikke ha noe museum», «har
+ * ikkje lyst på museum», «don't want to visit museums». Ends where the
+ * category starts. Only these words may stand between, so «vil ikke gå glipp
+ * av museum» and «don't want to miss museums» are none.
+ */
+const UNWANTED = (() => {
+  const seeNo = "(?:ha|se|sjå|besøke|besøkje|vitje|på|(?:gå|dra)\\s+på)", no = "(?:ikke|ikkje)";
+  const wishes = [
+    `(?:(?:vil|ville|ønsker|ønskjer)\\s+(?:(?:helst|absolutt)\\s+)?${no}|${no}\\s+(?:vil|ønsker|ønskjer))(?:\\s+(?:å\\s+)?${seeNo})?`,
+    `${no}\\s+(?:lyst\\s+(?:på|til)|interessert\\s+i)(?:\\s+å\\s+${seeNo})?`,
+    "(?:do|does|did)(?:\\s+not|n['’‘ʼ`´]?t)\\s+(?:want|wish|like)(?:\\s+to\\s+(?:see|visit|go\\s+to))?",
+    "not\\s+interested\\s+in(?:\\s+(?:seeing|visiting))?",
+  ];
+  return new RegExp(`(?<![\\p{L}\\p{N}])(?:${wishes.join("|")})\\s+(?:(?:noe|noen|noko|nokon|flere|fleire|et|eit|en|any|more|a|an)\\s+)?(?=\\p{L})`, "giu");
+})();
+/** «hvorfor vil dere ikke ha museum», «who doesn't want museums», «ikke at vi ikke vil ha museum»: no wish to leave them out. */
+const NOT_A_WISH = /(?<!\p{L})(?:hvorfor|kvifor|why|(?:ikke|ikkje)\s+at|not\s+that)(?!\p{L})|^\s*(?:hvem|kven|who)(?!\p{L})/iu;
+/** «don't want museums only», «vil ikke ha museum som er stengt»: a no to something else than the category. */
+const NARROWING_WORDS: ReadonlySet<string> = new Set(["bare", "berre", "kun", "only", "alone", "alene", "som", "that", "which"]);
 
 /**
  * The categories a text says no to: a category word right after a negation
- * («Oslo uten museum», «no museums»), and one joined to it («uten museum og
- * spa»). `rest` is the text with those words blanked out, the same text when
- * there are none. «ikke bare museum» and «uten bil» say no to no category.
+ * («Oslo uten museum», «no museums») or after UNWANTED («vil ikke ha museum»),
+ * and the ones listed with it («uten museum, spa og mat»): a comma joins only
+ * category words that follow each other. `rest` is the text with those words
+ * blanked out, and WHY_NOT, the same text when there are none. «ikke bare
+ * museum» and «uten bil» say no to no category.
  */
 export function leftOutCategories(text: string): { categories: string[]; rest: string } {
-  const tokens = tokenizeQuery(text);
+  let rest = text.replace(WHY_NOT, (m) => " ".repeat(m.length));
+  if (!/[\p{L}\p{N}]/u.test(rest)) rest = text; // nothing is suggested
+  const tokens = tokenizeQuery(rest);
   const categories = new Set<string>();
-  let rest = text;
-  const nextTo = (i: number) => i + 1 < tokens.length && /^\s+$/.test(text.slice(tokens[i].end, tokens[i + 1].start));
-  const categoryAfter = (i: number) => (nextTo(i) && !NOT_LEFT_OUT.has(tokens[i + 1].lower) ? categoryAsked(tokens[i + 1].lower) : undefined);
+  const unwantedAt = new Map<number, number>();
+  for (const m of rest.matchAll(UNWANTED)) {
+    const clause = rest.slice(0, m.index).split(/[.!?,;:\n]/).pop()!;
+    if (!NOT_A_WISH.test(clause)) unwantedAt.set(m.index! + m[0].length, m.index!);
+  }
+  const gap = (i: number) => (i + 1 < tokens.length ? rest.slice(tokens[i].end, tokens[i + 1].start) : "");
+  const nextTo = (i: number) => /^\s+$/.test(gap(i));
+  const categoryAt = (i: number) => (i < tokens.length ? categoryAsked(tokens[i].lower) : undefined);
+  /** Where the no to the category at `i` starts, or undefined. */
+  const noFrom = (i: number) => {
+    if (NOT_LEFT_OUT.has(tokens[i].lower)) return undefined;
+    const from = unwantedAt.get(tokens[i].start);
+    if (from !== undefined && !(nextTo(i) && NARROWING_WORDS.has(tokens[i + 1].lower))) return from;
+    return i > 0 && nextTo(i - 1) && NEGATIONS.has(tokens[i - 1].lower) ? tokens[i - 1].start : undefined;
+  };
+  /** The category listed after the one at `i`: «, spa», « og mat», and «, and food» after another comma. */
+  const listedAfter = (i: number, commas: boolean) => {
+    if (/^\s*,\s*$/.test(gap(i)) && categoryAt(i + 1)) return i + 1;
+    return (nextTo(i) || (commas && /^\s*,\s*$/.test(gap(i)))) && AND_OR.has(tokens[i + 1].lower) && nextTo(i + 1) && categoryAt(i + 2) ? i + 2 : undefined;
+  };
   for (let i = 0; i < tokens.length; i++) {
-    let category = NEGATIONS.has(tokens[i].lower) ? categoryAfter(i) : undefined;
-    if (!category) continue;
-    const { start } = tokens[i];
-    while (category) {
-      categories.add(category);
-      i++;
-      category = nextTo(i) && AND_OR.has(tokens[i + 1].lower) ? categoryAfter(i + 1) : undefined;
-      if (category) i++;
+    const start = categoryAt(i) ? noFrom(i) : undefined;
+    if (start === undefined) continue;
+    let list = [i], commas = false, closed = false;
+    for (let next = listedAfter(i, false); next !== undefined; next = listedAfter(next, commas)) {
+      if (next === list[list.length - 1] + 1) commas = true;
+      else closed = true;
+      list.push(next);
     }
+    // «uten museum, spa er fint»: two with only a comma are a list when nothing follows.
+    if (list.length === 2 && !closed && !endsClause(tokens, list[1], rest)) list = [i];
+    for (const at of list) categories.add(categoryAt(at)!);
+    i = list[list.length - 1];
     rest = rest.slice(0, start) + " ".repeat(tokens[i].end - start) + rest.slice(tokens[i].end);
   }
   return { categories: [...categories], rest };
@@ -783,7 +829,9 @@ export function readAsNearTown(read: DiscoverQueryInterpretation): (DiscoverQuer
  * activity near the town, when there is any within NEAR_PLACE_RADIUS_KM. With
  * none, and for a town alone, the fylke stands: a place this module knows is
  * never left for the rest of the country (dev-request 2026-10-16-opplevagent-
- * mcp-fritekst-query, AC7).
+ * mcp-fritekst-query, AC7). A town that is also a word («valle kajakk») gives
+ * way to what is near it also when the fylke has hits, unless one of them is
+ * from the town: the letters are in «valley» and «reinen» too.
  *
  * A kommune with nothing in it or within NEAR_PLACE_RADIUS_KM («Røst»), and no
  * activity asked for, is read as `kommune`: the search then answers with the
@@ -800,7 +848,9 @@ export function interpretDiscoverQueryNearTown(...args: Parameters<typeof interp
     const { near: { lat, lng }, category, not_categories, terms } = near;
     const inFylke = (words?: string[]) => discoverExperiences({ fylke: read.fylke, category, not_categories, text_terms: words }, 1).length > 0;
     const near50 = (words?: string[]) => discoverExperiences({ lat, lng, radius_km: NEAR_PLACE_RADIUS_KM, category, not_categories, text_terms: words }, 1).length > 0;
-    if (inFylke(read.terms)) return read;
+    const town = read.terms!.find((t) => !terms?.includes(t))!;
+    const word = Object.keys(AMBIGUOUS_PLACE_WORDS).find((name) => name.toLocaleLowerCase("nb-NO") === town);
+    if (word ? hasHitFromTown(word, read, near.near) : inFylke(read.terms)) return read;
     if (near50(terms)) return near;
     // «billig badstue Jessheim»: the activity, when nothing has the other word too.
     const activity = terms?.filter(isKnownActivityWord);
@@ -808,6 +858,16 @@ export function interpretDiscoverQueryNearTown(...args: Parameters<typeof interp
   } catch {
     return read;
   }
+}
+
+/** Whether a hit for `read` names the town `name` as a word of its own, and lies near `at` or has no position. */
+function hasHitFromTown(name: string, { fylke, category, not_categories, terms }: DiscoverQueryInterpretation, at: { lat: number; lng: number }): boolean {
+  const { discoverExperiences } = experienceStore();
+  const asked = { category, not_categories, text_terms: terms };
+  const near = new Set(discoverExperiences({ lat: at.lat, lng: at.lng, radius_km: NEAR_PLACE_RADIUS_KM, ...asked }, 100).map((e) => e.id));
+  const named = new RegExp(`(?<![\\p{L}\\p{N}])${name}s?(?![\\p{L}\\p{N}])`, "u");
+  return discoverExperiences({ fylke, ...asked }, 100).some((e) =>
+    named.test([e.title, e.title_no, e.description, e.subcategory].join(" ")) && (near.has(e.id) || typeof e.loc_lat !== "number"));
 }
 
 function asKommuneWithNothing(read: DiscoverQueryInterpretation): DiscoverQueryInterpretation {
