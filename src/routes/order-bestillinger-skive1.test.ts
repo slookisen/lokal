@@ -1058,6 +1058,12 @@ export async function runOrderBestillingerSkive1Tests(opts: { log?: boolean } = 
         ["Ost fra Østøl", undefined, [], undefined, null],
         ["Fjøl", undefined, [], undefined, null],
         ["Isføl", undefined, [], undefined, null],
+        ["Skjøl", undefined, [], undefined, null],
+        ["Honning fra Hobøl", "other", [], undefined, null],
+        ["Poteter fra HOBØL 2 kg", "other", [], undefined, null],
+        ["Geitost fra Tobøl", undefined, [], undefined, null],
+        ["Årdøl spekepølse", undefined, [], undefined, null],
+        ["Rødøl", undefined, [], undefined, "alcohol"],
         // Spec 2: beer styles, on the name alone.
         ["Bock", undefined, [], undefined, "alcohol"],
         ["Doppelbock", undefined, [], undefined, "alcohol"],

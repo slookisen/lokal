@@ -97,8 +97,9 @@ export function banErrorText(kind: BannedItemKind): string {
 // «Bøkøl», «Rugøl», «Surøl». Folded, «bokol» has the shape of «Tirol», «fenol»
 // and «Carol», so the «-ol» rule in isAlcoholToken asks for six letters. These
 // words therefore keep their last ø («bokøl»), the only letter tokens() does not
-// fold. Not words in «-støl», «-kjøl» and «-fjøl» (farm, keel, board), nor «-føl».
-const SHORT_OL_COMPOUND = /(?<![\p{L}\p{N}%])(\p{L}{3})(?<!st|kj|fj|f)[øö]l(?![\p{L}\p{N}%])/gu;
+// fold. Not words in «-støl», «-kjøl» and «-fjøl» (farm, keel, board), «-føl»,
+// «-bøl» (places: «Hobøl») and «-døl» (people: «Årdøl»; «Rødøl» is beer).
+const SHORT_OL_COMPOUND = /(?<![\p{L}\p{N}%])(\p{L}{3})(?<!st|kj|fj|f|b|(?<!r[øö])d)[øö]l(?![\p{L}\p{N}%])/gu;
 
 /** Lower-case, fold diacritics that vary in spelling (å/a, ø/o, æ/ae, é/e, ß/ss; see SHORT_OL_COMPOUND) and split into word tokens. */
 function tokens(text: string): string[] {
