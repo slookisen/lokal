@@ -250,6 +250,13 @@ export async function runOpplevagentSokTests(opts: { log?: boolean } = {}): Prom
     const stayTrain = await asked("overnatting med veterantog");
     eq([stayTrain.category, stayTrain.ids.sort(), /Ingen av dem nevner «veterantog»/.test(stayTrain.text)], ["overnatting_opplevelse", ["igloo", "snohotell"], true], "t35: a subcategory elsewhere does not turn places to stay into something else");
     db.prepare("UPDATE experiences SET subcategory = NULL WHERE id = 'snow'").run();
+    // The only one that says «science» is a museum, which the message says no to (D9-4).
+    ins.run({ id: "science", title: "Science Centre", title_no: null, description: null, category: "kultur_historie", fylke: "Rogaland", kommune: "Klepp", lat: null, lng: null, geo: null, indoor: null, price: null, band: null, confidence: "high" });
+    const stayScience = await asked("overnatting med science uten museum");
+    eq([stayScience.category, stayScience.ids.sort()], ["overnatting_opplevelse", ["igloo", "snohotell"]], "t36: a word that only what is left out has does not turn places to stay into nothing");
+    const withScience = await asked("overnatting med science");
+    eq([withScience.category, withScience.ids], [undefined, ["science"]], "t37: … and without that no, the one that says it is the answer");
+    db.prepare("DELETE FROM experiences WHERE id = 'science'").run();
 
     // ── A stored point that is another place with the same name ──
     ins.run({ id: "nusfjord", title: "Snorkling i Nusfjord", title_no: null, description: null, category: "natur_friluft", fylke: "Nordland", kommune: "Flakstad", lat: 60.4, lng: 12.4, geo: "kommune", indoor: null, price: null, band: null, confidence: "high" });

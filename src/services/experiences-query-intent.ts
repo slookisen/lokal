@@ -480,22 +480,28 @@ const AND_OR: ReadonlySet<string> = new Set(["og", "eller", "and", "or"]);
 const NOT_LEFT_OUT: ReadonlySet<string> = new Set(["dyr"]);
 /** «hvorfor ikke museum?», «why not safari»: a suggestion, not a no. */
 const WHY_NOT = /(?<![\p{L}\p{N}])(?:(?:hvorfor|kvifor)\s+(?:ikke|ikkje)|why\s+not)(?![\p{L}\p{N}])/giu;
+const SOME = "(?:noe|noen|noko|nokon|flere|fleire|et|eit|en|any|more|a|an)";
 /**
  * A no with words between it and the category: «vil ikke ha noe museum», «har
- * ikkje lyst på museum», «don't want to visit museums». Ends where the
- * category starts. Only these words may stand between, so «vil ikke gå glipp
- * av museum» and «don't want to miss museums» are none.
+ * ikkje lyst på museum», «don't want to visit museums», «ikke noe museum».
+ * Ends where the category starts. Only these words may stand between, so «vil
+ * ikke gå glipp av museum» and «don't want to miss museums» are none. Nor is
+ * «finnes det ikke noen museer?», «jeg finner ikke noe museum»: they look for one.
  */
 const UNWANTED = (() => {
   const seeNo = "(?:ha|se|sjå|besøke|besøkje|vitje|på|(?:gå|dra)\\s+på)", no = "(?:ikke|ikkje)";
   const wishes = [
-    `(?:(?:vil|ville|ønsker|ønskjer)\\s+(?:(?:helst|absolutt)\\s+)?${no}|${no}\\s+(?:vil|ønsker|ønskjer))(?:\\s+(?:å\\s+)?${seeNo})?`,
+    `(?:(?:vil|ville|ønsker|ønskjer)\\s+(?:(?:helst|absolutt|gjerne)\\s+)?${no}|${no}\\s+(?:vil|ønsker|ønskjer))(?:\\s+(?:å\\s+)?${seeNo})?`,
     `${no}\\s+(?:lyst\\s+(?:på|til)|interessert\\s+i)(?:\\s+å\\s+${seeNo})?`,
     "(?:do|does|did)(?:\\s+not|n['’‘ʼ`´]?t)\\s+(?:want|wish|like)(?:\\s+to\\s+(?:see|visit|go\\s+to))?",
     "not\\s+interested\\s+in(?:\\s+(?:seeing|visiting))?",
   ];
-  return new RegExp(`(?<![\\p{L}\\p{N}])(?:${wishes.join("|")})\\s+(?:(?:noe|noen|noko|nokon|flere|fleire|et|eit|en|any|more|a|an)\\s+)?(?=\\p{L})`, "giu");
+  const lookingFor = "(?<!\\p{L})(?:er|var|har|hadde|finnes|fins|finst|finner|finn|fant|ser|vet|veit|kjenner|is|are|was|were)\\s+(?:\\p{L}+\\s+)?";
+  const notSome = `(?<!${lookingFor})(?:${no}|not)\\s+${SOME}`;
+  return new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:${wishes.join("|")})(?:\\s+${SOME})?|${notSome})\\s+(?=\\p{L})`, "giu");
 })();
+/** What stands before the category in «ikke museum, safari», «ikke noe museum, safari»: a correction, the second is the wish. */
+const ONLY_NOT = new RegExp(`^(?:ikke|ikkje|not)\\s+(?:${SOME}\\s+)?$`, "iu");
 /** «hvorfor vil dere ikke ha museum», «who doesn't want museums», «ikke at vi ikke vil ha museum»: no wish to leave them out. */
 const NOT_A_WISH = /(?<!\p{L})(?:hvorfor|kvifor|why|(?:ikke|ikkje)\s+at|not\s+that)(?!\p{L})|^\s*(?:hvem|kven|who)(?!\p{L})/iu;
 /** «don't want museums only», «vil ikke ha museum som er stengt»: a no to something else than the category. */
@@ -505,9 +511,11 @@ const NARROWING_WORDS: ReadonlySet<string> = new Set(["bare", "berre", "kun", "o
  * The categories a text says no to: a category word right after a negation
  * («Oslo uten museum», «no museums») or after UNWANTED («vil ikke ha museum»),
  * and the ones listed with it («uten museum, spa og mat»): a comma joins only
- * category words that follow each other. `rest` is the text with those words
- * blanked out, and WHY_NOT, the same text when there are none. «ikke bare
- * museum» and «uten bil» say no to no category.
+ * category words that follow each other, none after the «og» («uten museum og
+ * spa, mat i Oslo» asks for food), and not the two of «ikke museum, safari»
+ * (ONLY_NOT). `rest` is the text with those words blanked out, and WHY_NOT,
+ * the same text when there are none. «ikke bare museum» and «uten bil» say no
+ * to no category.
  */
 export function leftOutCategories(text: string): { categories: string[]; rest: string } {
   let rest = text.replace(WHY_NOT, (m) => " ".repeat(m.length));
@@ -529,22 +537,22 @@ export function leftOutCategories(text: string): { categories: string[]; rest: s
     if (from !== undefined && !(nextTo(i) && NARROWING_WORDS.has(tokens[i + 1].lower))) return from;
     return i > 0 && nextTo(i - 1) && NEGATIONS.has(tokens[i - 1].lower) ? tokens[i - 1].start : undefined;
   };
-  /** The category listed after the one at `i`: «, spa», « og mat», and «, and food» after another comma. */
-  const listedAfter = (i: number, commas: boolean) => {
-    if (/^\s*,\s*$/.test(gap(i)) && categoryAt(i + 1)) return i + 1;
-    return (nextTo(i) || (commas && /^\s*,\s*$/.test(gap(i)))) && AND_OR.has(tokens[i + 1].lower) && nextTo(i + 1) && categoryAt(i + 2) ? i + 2 : undefined;
+  /** The category listed after the one at `i`: «, spa», « og mat», and «, and food» after another comma. After «og» only another « og mat». */
+  const listedAfter = (i: number, commas: boolean, closed: boolean) => {
+    if (!closed && /^\s*,\s*$/.test(gap(i)) && categoryAt(i + 1)) return i + 1;
+    return (nextTo(i) || (commas && !closed && /^\s*,\s*$/.test(gap(i)))) && AND_OR.has(tokens[i + 1].lower) && nextTo(i + 1) && categoryAt(i + 2) ? i + 2 : undefined;
   };
   for (let i = 0; i < tokens.length; i++) {
     const start = categoryAt(i) ? noFrom(i) : undefined;
     if (start === undefined) continue;
     let list = [i], commas = false, closed = false;
-    for (let next = listedAfter(i, false); next !== undefined; next = listedAfter(next, commas)) {
+    for (let next = listedAfter(i, commas, closed); next !== undefined; next = listedAfter(next, commas, closed)) {
       if (next === list[list.length - 1] + 1) commas = true;
       else closed = true;
       list.push(next);
     }
-    // «uten museum, spa er fint»: two with only a comma are a list when nothing follows.
-    if (list.length === 2 && !closed && !endsClause(tokens, list[1], rest)) list = [i];
+    // «uten museum, spa er fint»: two with only a comma are a list when nothing follows, and never after a bare «ikke».
+    if (list.length === 2 && !closed && (ONLY_NOT.test(rest.slice(start, tokens[i].start)) || !endsClause(tokens, list[1], rest))) list = [i];
     for (const at of list) categories.add(categoryAt(at)!);
     i = list[list.length - 1];
     rest = rest.slice(0, start) + " ".repeat(tokens[i].end - start) + rest.slice(tokens[i].end);
