@@ -55,6 +55,7 @@ import { getDb } from "../database/db-factory";
 import { dentalEnrichmentWritePauseBlock } from "../services/dental-enrichment-write-pause";
 import { ENRICHMENT_WRITE_PAUSE_HTTP_STATUS } from "../services/enrichment-write-pause";
 import { classifyHjemmeside, type HjemmesideBadReason } from "../services/dental-hjemmeside-classifier";
+import { DENTAL_OWNER_LOCK_COLUMN, parseDentalOwnerLocks } from "../services/dental-owner-lock";
 
 function getAdminKey(): string {
   return process.env.ADMIN_KEY || process.env.ANALYTICS_ADMIN_KEY || "";
@@ -217,11 +218,12 @@ export function applyHjemmesideCleanupToRow(
   nowIso: string,
 ): ApplyCleanupOutcome {
   const current = db
-    .prepare("SELECT hjemmeside, directory_url, field_provenance FROM dental_agents WHERE id = ?")
+    .prepare(`SELECT hjemmeside, directory_url, field_provenance, ${DENTAL_OWNER_LOCK_COLUMN} AS owner_locks FROM dental_agents WHERE id = ?`)
     .get(flag.id) as
-    | { hjemmeside: string | null; directory_url: string | null; field_provenance: string | null }
+    | { hjemmeside: string | null; directory_url: string | null; field_provenance: string | null; owner_locks: string | null }
     | undefined;
   if (!current) return { applied: false }; // row gone since the scan — skip
+  if ("hjemmeside" in parseDentalOwnerLocks(current.owner_locks)) return { applied: false }; // the clinic gave this address itself
   if (current.directory_url !== null) return { applied: false }; // already cleaned by something else — skip
   if (current.hjemmeside !== flag.hjemmeside) return { applied: false }; // changed since the scan — never clobber
 

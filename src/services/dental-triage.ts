@@ -67,6 +67,7 @@ import {
 } from "./brreg-client";
 import { fetchPage, type FetchPageResult } from "./fetch-page";
 import { classifyHjemmeside } from "./dental-hjemmeside-classifier";
+import { DENTAL_OWNER_LOCK_COLUMN, parseDentalOwnerLocks } from "./dental-owner-lock";
 import { DENTAL_NOT_SYNTHETIC_PROBE_SQL } from "./dental-contamination";
 import {
   DENTAL_VERIFIER_FETCH_TIMEOUT_MS,
@@ -462,13 +463,15 @@ export function applyDentalTriageDecision(
   const tx = db.transaction(() => {
     const current = db
       .prepare(
-        `SELECT verification_status, review_reason, review_since, is_inactive, hjemmeside, directory_url, field_provenance
+        `SELECT verification_status, review_reason, review_since, is_inactive, hjemmeside, directory_url, field_provenance,
+                ${DENTAL_OWNER_LOCK_COLUMN} AS owner_locks
            FROM dental_agents WHERE id = ?`,
       )
       .get(row.id) as
       | {
           verification_status: string | null; review_reason: string | null; review_since: string | null;
           is_inactive: number | null; hjemmeside: string | null; directory_url: string | null; field_provenance: string | null;
+          owner_locks: string | null;
         }
       | undefined;
     if (!current) return;
@@ -493,6 +496,7 @@ export function applyDentalTriageDecision(
       ).run(d.reason, nowIso, nowIso, prov, row.id);
     } else if (d.decision === "directory_homepage") {
       if (current.directory_url !== null) return;
+      if ("hjemmeside" in parseDentalOwnerLocks(current.owner_locks)) return; // the clinic gave this address itself
       const recheck = classifyHjemmeside(current.hjemmeside);
       if (!recheck.isBad || !recheck.reason || !current.hjemmeside) return;
       // Same move as POST /admin/dental/hjemmeside-cleanup-sweep, plus back to

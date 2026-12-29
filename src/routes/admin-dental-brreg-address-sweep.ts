@@ -84,6 +84,7 @@ import {
 } from "../services/brreg-client";
 import { DENTAL_CLINIC_CLASS_SQL } from "../services/dental-catalog-class";
 import { classifyHjemmeside } from "../services/dental-hjemmeside-classifier";
+import { dentalColumnNotOwnerLockedSql } from "../services/dental-owner-lock";
 import { fetchPage, DEFAULT_FETCH_TIMEOUT_MS } from "../services/fetch-page";
 import { resolveKommuneFromPostnummer } from "../services/norway-postnummer";
 
@@ -507,7 +508,8 @@ router.post("/brreg-address-sweep", async (req: Request, res: Response) => {
                   brreg_address_attempted_at = @now, updated_at = datetime('now')
             WHERE id = @id AND (adresse IS NULL OR adresse = '')
               AND IFNULL(TRIM(postnummer), '') = @pn_before
-              AND IFNULL(TRIM(poststed), '') = @ps_before`,
+              AND IFNULL(TRIM(poststed), '') = @ps_before
+              AND ${dentalColumnNotOwnerLockedSql("adresse")}`,
         )
         .run(params);
       if (r.changes > 0) {
@@ -763,6 +765,7 @@ async function correctMixed(body: Record<string, unknown>, res: Response): Promi
                   lat = NULL, lng = NULL, geocode_confidence = NULL, geocode_source = NULL,
                   updated_at = datetime('now')
             WHERE id = @id AND adresse = @adresse
+              AND ${dentalColumnNotOwnerLockedSql("adresse")}
               AND IFNULL(postnummer, '') = @pn_before AND IFNULL(poststed, '') = @ps_before
               AND IFNULL(fylke, '') = @fy_before`,
         )

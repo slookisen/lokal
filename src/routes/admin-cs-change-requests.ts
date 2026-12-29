@@ -32,7 +32,7 @@ function requireAdmin(req: Request, res: Response): boolean {
 }
 
 const createSchema = z.object({
-  vertical: z.enum(["rfb", "experiences"]),
+  vertical: z.enum(["rfb", "experiences", "dental"]),
   targetId: z.string().min(1).max(200),
   threadId: z.string().min(1).max(200).nullable().optional(),
   requesterEmail: z.string().email(),

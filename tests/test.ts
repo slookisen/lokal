@@ -46510,6 +46510,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-12-28-cs-endringsvei-mangler-for-dental (tannlegeprofiler) ──");
+  try {
+    const { runCsChangeRequestsDentalTests } = require("../src/services/cs-change-requests-dental.test") as
+      typeof import("../src/services/cs-change-requests-dental.test");
+    const ccd = await runCsChangeRequestsDentalTests({ log: false });
+    passed += ccd.passed;
+    failed += ccd.failed;
+    for (const f of ccd.failures) failures.push("cs-change-requests-dental: " + f);
+    console.log(`  cs-change-requests-dental: ${ccd.passed} passed, ${ccd.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("cs-change-requests-dental: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ cs-change-requests-dental: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-07-27-crm-plattformadskillelse: steg 4 (innkommende triage + utriaged-bøtte) ──");
   try {
     const { runCrmTriageTests } = require("../src/services/crm-triage.test") as

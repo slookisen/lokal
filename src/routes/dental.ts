@@ -42,6 +42,7 @@ import {
   recordStageVFieldObservation,
   type StageVField,
   DENTAL_AGENT_WRITABLE_FIELDS,
+  readDentalOwnerLocks,
   withoutDentalSideColumns,
   type DentalAgentRow,
 } from "../services/dental-store";
@@ -49,6 +50,7 @@ import { shownDentalAgent, shownDentalFieldProvenance, isPrivateEnkAddress, hide
 // A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon (F2-S8):
 // GET /discover gives verification_status as the badge says it.
 import { shownVerificationStatus } from "../services/dental-verified-claim";
+import { withoutOwnerLocked } from "../services/dental-owner-lock";
 import { placesDisplayPolicyEnabled } from "../services/places-display-policy";
 // A2A dev-request 2026-10-16-finn-tannlege-tillit-kilder-metode-ikon (F2-S7):
 // the raw REST answers give acute_vakt and helfo_agreement as the card does.
@@ -683,6 +685,10 @@ router.put("/agents/:id", requireAdmin, (req: Request, res: Response) => {
             ? "missing"
             : undefined;
 
+    // A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: fields the
+    // clinic itself has corrected are not written (updateDentalAgent leaves
+    // them out), so they are named here and not counted as updated.
+    const ownerLocked = withoutOwnerLocked(result.data, readDentalOwnerLocks(id)).dropped;
     const ok = updateDentalAgent(id, result.data);
     if (!ok) {
       res.status(404).json({ error: "Not found" });
@@ -696,7 +702,8 @@ router.put("/agents/:id", requireAdmin, (req: Request, res: Response) => {
       // Intersected with the store's allow-list (review fix): a schema-valid
       // key updateDentalAgent skips (id, available_specialties) is NOT written
       // and must not be counted.
-      fields_updated: Object.keys(result.data).filter((k) => DENTAL_AGENT_WRITABLE_FIELDS.includes(k)),
+      fields_updated: Object.keys(result.data).filter((k) => DENTAL_AGENT_WRITABLE_FIELDS.includes(k) && !ownerLocked.includes(k)),
+      ...(ownerLocked.length ? { owner_locked_fields: ownerLocked } : {}),
       ...(strippedFields.length ? { stripped_fields: strippedFields } : {}),
       ...(openingHoursDropped ? { opening_hours_dropped: openingHoursDropped } : {}),
       ...(acuteVaktQuote ? { acute_vakt_quote: acuteVaktQuote } : {}),

@@ -58,6 +58,7 @@ import { getDb } from "../database/db-factory";
 import { dentalEnrichmentWritePauseBlock } from "../services/dental-enrichment-write-pause";
 import { ENRICHMENT_WRITE_PAUSE_HTTP_STATUS } from "../services/enrichment-write-pause";
 import { isPublicDentalServiceHost } from "../services/dental-catalog-class";
+import { DENTAL_OWNER_LOCK_COLUMN, parseDentalOwnerLocks } from "../services/dental-owner-lock";
 import {
   discoverDentalClinicWebsite,
   effectiveDentalWdSearchImpl,
@@ -308,7 +309,8 @@ export function applyOffentligKlinikkKorrigeringToRow(
 ): ApplyOffentligKlinikkOutcome {
   const current = db
     .prepare(
-      `SELECT hjemmeside, catalog_class, offentlig_klinikk_korrigering_attempted_at, field_provenance
+      `SELECT hjemmeside, catalog_class, offentlig_klinikk_korrigering_attempted_at, field_provenance,
+              ${DENTAL_OWNER_LOCK_COLUMN} AS owner_locks
          FROM dental_agents WHERE id = ?`,
     )
     .get(scanned.id) as
@@ -317,11 +319,14 @@ export function applyOffentligKlinikkKorrigeringToRow(
         catalog_class: string | null;
         offentlig_klinikk_korrigering_attempted_at: string | null;
         field_provenance: string | null;
+        owner_locks: string | null;
       }
     | undefined;
 
   if (
     !current ||
+    // The clinic gave this address itself (dental-owner-lock.ts).
+    "hjemmeside" in parseDentalOwnerLocks(current.owner_locks) ||
     current.catalog_class !== "offentlig_klinikk" ||
     current.offentlig_klinikk_korrigering_attempted_at !== null ||
     current.hjemmeside !== scanned.hjemmeside
