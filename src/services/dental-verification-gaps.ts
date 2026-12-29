@@ -10,7 +10,7 @@
 
 import { DENTAL_CLINIC_CLASS_SQL } from "./dental-catalog-class";
 import { DENTAL_NOT_SYNTHETIC_PROBE_SQL } from "./dental-contamination";
-import { computeDentalVerifiedRule, countRichFields } from "./dental-verifier";
+import { computeDentalVerifiedRule, countRichFields, DENTAL_RICH_FIELDS } from "./dental-verifier";
 
 /**
  * The first thing that stops the row, in this order. Every row has exactly one,
@@ -47,6 +47,11 @@ export interface DentalVerificationGaps {
   missing: Record<RuleCondition, number>;
   /** Rows lacking that condition and nothing else: what fixing it alone would release. */
   missing_only: Record<RuleCondition, number>;
+  /**
+   * Stored brreg_status of the rows that lack an active one. "(null)" = no org
+   * number; "orgnr_not_found_or_unreachable" can also be a failed lookup.
+   */
+  brreg_status_values: Record<string, number>;
   /** Stored website_ownership of the rows that lack it ("(null)" = never settled). */
   website_ownership_values: Record<string, number>;
   /** Rich-field count of the rows that have too few. */
@@ -74,8 +79,7 @@ export function countDentalVerificationGaps(db: any): DentalVerificationGaps {
     .prepare(
       `SELECT verification_status, is_inactive, last_verified_at, verifier_review_reason,
               brreg_status, website_ownership, catalog_class, directory_url,
-              om_oss, specialists, treatment_tech, equipment_brands, patient_focus,
-              accessibility, payment_options, online_booking_url, social_media, treatments_subtypes,
+              ${DENTAL_RICH_FIELDS.join(", ")},
               ${DENTAL_CLINIC_CLASS_SQL} AS in_clinic_class
          FROM dental_agents
         WHERE enrichment_state = 'enriched'
@@ -90,6 +94,7 @@ export function countDentalVerificationGaps(db: any): DentalVerificationGaps {
     checked: 0,
     missing: zeroCounts(RULE_CONDITIONS),
     missing_only: zeroCounts(RULE_CONDITIONS),
+    brreg_status_values: {},
     website_ownership_values: {},
     rich_field_counts: {},
   };
@@ -123,6 +128,7 @@ export function countDentalVerificationGaps(db: any): DentalVerificationGaps {
     gaps.first_reason[missing[0] ?? "passes_on_stored_values"]++;
     for (const m of missing) gaps.missing[m]++;
     if (missing.length === 1) gaps.missing_only[missing[0]]++;
+    if (missing.includes("brreg_not_active")) bump(gaps.brreg_status_values, row.brreg_status ?? "(null)");
     if (missing.includes("website_ownership")) bump(gaps.website_ownership_values, row.website_ownership ?? "(null)");
     if (missing.includes("rich_fields")) bump(gaps.rich_field_counts, String(richFieldCount));
   }

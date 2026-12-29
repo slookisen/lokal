@@ -39,6 +39,7 @@ import {
   isWebsiteOwnershipCacheFresh,
   interpretBrregResult,
   computeDentalVerifiedRule,
+  DENTAL_RICH_FIELDS,
   coreClinicName,
   DENTAL_VERIFIER_HOMEPAGE_CACHE_MS,
   type DentalVerifierCandidateRow,
@@ -821,7 +822,7 @@ export async function runDentalVerifierTests(opts: { log?: boolean } = {}): Prom
       enriched({ brreg_status: null, website_ownership: "unverified", ...poor });
       enriched({ brreg_status: "orgnr_not_found_or_unreachable" });
       enriched({ website_ownership: "unverified" });
-      enriched({ website_ownership: "n/a" });
+      enriched({ website_ownership: "n/a", verification_status: null });
       enriched({ website_ownership: null, ...poor });
       enriched(poor);
       enriched({});
@@ -838,6 +839,8 @@ export async function runDentalVerifierTests(opts: { log?: boolean } = {}): Prom
       assertEq(g.missing_only, { brreg_not_active: 1, website_ownership: 2, rich_fields: 1 }, "gap-04: lacking only that one");
       assertEq(g.website_ownership_values, { unverified: 2, "n/a": 1, "(null)": 1 }, "gap-05: which ownership value the clinics have");
       assertEq(g.rich_field_counts, { "1": 3 }, "gap-06: how many rich fields the clinics have");
+
+      assertEq(g.brreg_status_values, { "(null)": 1, orgnr_not_found_or_unreachable: 1 }, "gap-08: which Brreg status the clinics have");
 
       // Every combination: nothing missing exactly when the Verified rule passes.
       dentalDb.prepare("UPDATE dental_agents SET enrichment_state = 'raw'").run();
@@ -860,6 +863,14 @@ export async function runDentalVerifierTests(opts: { log?: boolean } = {}): Prom
                 if ((countDentalVerificationGaps(dentalDb).first_reason.passes_on_stored_values === 1) !== passes) wrong.push(patch);
               }
       assertEq([combos, wrong], [288, []], "gap-07: nothing is missing exactly when the Verified rule passes");
+
+      // Each rich field is read: with only that one filled in, the count is 1.
+      const empty = Object.fromEntries(DENTAL_RICH_FIELDS.map((f) => [f, null]));
+      const unread = DENTAL_RICH_FIELDS.filter((f) => {
+        updateRow(row, { ...empty, brreg_status: "active", website_ownership: "verified", [f]: "Tekst" });
+        return countDentalVerificationGaps(dentalDb).rich_field_counts["1"] !== 1;
+      });
+      assertEq([DENTAL_RICH_FIELDS.length > 0, unread], [true, []], "gap-09: every rich field is read");
     }
 
     if (log) console.log(`  dental-verifier: OK (${passed} assertions)`);
