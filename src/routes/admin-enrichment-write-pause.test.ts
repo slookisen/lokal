@@ -850,6 +850,11 @@ export async function runAdminEnrichmentWritePauseTests(
         // rfb pause is on; its test file sets the pause via the service.
         "services/bm-events-scraper.ts",
         "services/bm-market-places.test.ts",
+        // dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: a clinic's
+        // own correction through customer service is no enrichment; the test
+        // file sets the dental pause via the service to prove both that it
+        // goes through and that the enrichment PUT still answers 423.
+        "services/cs-change-requests-dental.test.ts",
       ].sort(),
       "ewp-125: the guard is imported by exactly the gated surfaces, the shared write primitives, its own admin route, and the test files",
     );

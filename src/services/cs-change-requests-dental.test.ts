@@ -35,6 +35,7 @@ import http from "http";
 import express from "express";
 import * as initMod from "../database/init";
 import * as dbFactory from "../database/db-factory";
+import { __setImportValuesHiddenForTesting } from "./dental-import-display";
 
 export interface TestSummary {
   passed: number;
@@ -65,6 +66,9 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
   delete process.env.DENTAL_DESIGN_V2_ENABLED;
   delete process.env.CS_CHANGE_REQUESTS_DENTAL;
   dbFactory.__resetDbFactoryForTesting();
+  // tests/test.ts runs the older suites with this switch off; this one runs on
+  // the default, which is what the public pages use, and puts that back.
+  const outerImportOverride = __setImportValuesHiddenForTesting(null);
   const db = new Database(":memory:");
   let server: http.Server | null = null;
   try {
@@ -516,6 +520,7 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
     for (const k of ENV_KEYS) { if (prevEnv[k] === undefined) delete process.env[k]; else process.env[k] = prevEnv[k]; }
     dbFactory.__resetDbFactoryForTesting();
     initMod.__setDbForTesting(prevDb as any);
+    __setImportValuesHiddenForTesting(outerImportOverride);
     db.close();
   }
   return { passed, failed, failures };
