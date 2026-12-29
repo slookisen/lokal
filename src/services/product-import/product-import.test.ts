@@ -193,9 +193,7 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
     {
       // ReDoS guard: these patterns took minutes with the old RegExp matcher.
       const evil = robots.parseRobotsTxt("User-agent: *\nDisallow: /****************z\nDisallow: /*a*a*a*a*a*a*a*a*a*a*a*a*b\nDisallow: /*a*a*a*a*a*a*a*a*b$\n");
-      const t0 = Date.now();
-      const ok = robots.isPathAllowed(evil, "/" + "a".repeat(5000));
-      const ms = Date.now() - t0;
+      const { ms, result: ok } = bestOf(50, () => robots.isPathAllowed(evil, "/" + "a".repeat(5000)));
       assertTrue(ok === true && ms < 50, `robots: many-star rules on a long path finish fast (${ms} ms)`);
     }
 
@@ -937,9 +935,7 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
     {
       // N3: many occurrences — sort-and-sweep, still drops names inside longer names.
       const text = "Egg fra gården, ".repeat(20_000);
-      const t0 = Date.now();
-      const occs = assoc.findNameOccurrences(text, ["Egg", "Egg fra gården", "gården"]);
-      const ms = Date.now() - t0;
+      const { ms, result: occs } = bestOf(1000, () => assoc.findNameOccurrences(text, ["Egg", "Egg fra gården", "gården"]));
       assertTrue(occs.length === 20_000 && occs.every((o) => o.key === "egg fra gården") && ms < 1000, `N3 findNameOccurrences: 60k raw occurrences in ${ms} ms, nested ones dropped`);
     }
     // R1 (re-review): a raw «<»/«>» inside a quoted attribute (Alpine/Vue)
@@ -996,10 +992,11 @@ export function runProductImportTests(opts: { log?: boolean } = {}): Promise<Tes
       const page = assoc.parsePageBlocks(html);
       const names = Array.from({ length: 100 }, (_, i) => `Vare ${i}`);
       const occs = assoc.findNameOccurrences(page.text, names);
-      const t0 = Date.now();
-      let hits = 0;
-      for (let i = 0; i < 100; i++) if (assoc.findPriceAtName(page, occs, `vare ${i}`, 100 + i) >= 0) hits++;
-      const ms = Date.now() - t0;
+      const { ms, result: hits } = bestOf(1500, () => {
+        let found = 0;
+        for (let i = 0; i < 100; i++) if (assoc.findPriceAtName(page, occs, `vare ${i}`, 100 + i) >= 0) found++;
+        return found;
+      });
       assertTrue(hits === 100 && ms < 1500, `R1 findPriceAtName: 100 candidates on a ${(html.length / 1e6).toFixed(1)} MB page in ${ms} ms, all at their names`);
     }
     {

@@ -73,6 +73,7 @@ import { dentalEnrichmentWritePauseBlock } from "../services/dental-enrichment-w
 import { ENRICHMENT_WRITE_PAUSE_HTTP_STATUS } from "../services/enrichment-write-pause";
 import { fetchBrregWebsite } from "../services/brreg-client";
 import { classifyHjemmeside } from "../services/dental-hjemmeside-classifier";
+import { dentalColumnNotOwnerLockedSql } from "../services/dental-owner-lock";
 // dev-request 2026-09-02-dental-hjemmeside-hygiene-og-brreg-gjenfinning (steg
 // 2c, first prod run 2026-09-02): the random target pick drew 25/25 rows with
 // no Brreg website -- the pool without hjemmeside is dominated by person_enk
@@ -855,7 +856,8 @@ export function applyDentalWebsiteDiscovery(
       .prepare(
         `UPDATE dental_agents
             SET hjemmeside = ?, updated_at = datetime('now')
-          WHERE id = ? AND (hjemmeside IS NULL OR TRIM(hjemmeside) = '')`,
+          WHERE id = ? AND (hjemmeside IS NULL OR TRIM(hjemmeside) = '')
+            AND ${dentalColumnNotOwnerLockedSql("hjemmeside")}`,
       )
       .run(url, agentId);
     if (upd.changes !== 1) {
