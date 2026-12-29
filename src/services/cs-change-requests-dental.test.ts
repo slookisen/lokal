@@ -6,8 +6,8 @@
  * The clinic page is the real one: a small server with the dental routers, so
  * «verified» means that the page a visitor gets shows the change. By prefix:
  *   P  planDentalField: what each field is stored as, and what is refused.
- *   A  who may ask (AK2): registered address, own domain, a domain several
- *      clinics share, another sender, the contact form; authority that is gone
+ *   A  who may ask (AK2): registered address, own domain, an address or a domain
+ *      other clinics use, another sender, the contact form; authority that is gone
  *      when the job runs.
  *   D  dry run (AK1) and a full correction (AK2): written, shown on the page in
  *      both designs, old address still works, snapshot.
@@ -19,7 +19,11 @@
  *   K  «akutt»: ja never becomes «Akuttvakt» on an old quote; nei takes the
  *      badge away.
  *   T  cleared fields.
- *   V  a page that does not show the change is not «verified».
+ *   V  a page that does not show the change is not «verified»; what the page can
+ *      never show is refused when the request is filed.
+ *   E  values from Places or the May import, hidden until a real source has them,
+ *      are shown once the clinic confirms them.
+ *   I  a run cut off after the write: nothing is written or looked up again.
  *   R  removal, products, unknown fields and the switch; the HTTP route.
  *
  * Standalone: npx tsx src/services/cs-change-requests-dental.test.ts
@@ -132,7 +136,8 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
     eq(plan("name", " DiDent  Tannlegesenter "), { navn: "DiDent Tannlegesenter" }, "P1 name: spaces");
     eq(plan("openingHours", "Man–fre 09:00–18:00"), { opening_hours: ["mon", "tue", "wed", "thu", "fri"].map((day) => ({ day, open: "09:00", close: "18:00" })) }, "P2 hours: a range");
     eq(plan("openingHours", "lør 10-14, man 8.30-16, søn stengt"), { opening_hours: [{ day: "mon", open: "08:30", close: "16:00" }, { day: "sat", open: "10:00", close: "14:00" }] }, "P3 hours: sorted, a closed day has no row");
-    for (const bad of ["etter avtale", "Man–fre 09–18, lør etter avtale", "man 18:00–09:00", "søn stengt"]) eq(plan("openingHours", bad), "apningstider_ikke_lest", `P4 hours refused: ${bad}`);
+    for (const bad of ["etter avtale", "Man–fre 09–18, lør etter avtale", "man 18:00–09:00", "søn stengt", "Man–fre 09–17, fre 09–15"]) eq(plan("openingHours", bad), "apningstider_ikke_lest", `P4 hours refused: ${bad}`);
+    eq((plan("openingHours", "man 09–12, man 13–17") as any).opening_hours.length, 2, "P4b a lunch break is two rows");
     eq(plan("website", "dident.no"), { hjemmeside: "https://dident.no" }, "P5 website: https added");
     ok(String(plan("website", "https://www.facebook.com/dident")).startsWith("ikke_klinikkens_egen_nettside"), "P6 website: social media refused");
     for (const bad of ["ikke en adresse", "javascript:alert(1)", "https://bruker:pw@dident.no", "localhost"]) eq(plan("website", bad), "ugyldig_nettadresse", `P7 website refused: ${bad}`);
@@ -142,6 +147,7 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
     ok(String(plan("email", "ikke-epost")).startsWith("ugyldig_verdi"), "P11 e-mail refused");
     eq(plan("address", "DiDent, Stavangergata 44B, 0467 Oslo"), { adresse: "Stavangergata 44B", postnummer: "0467", poststed: "OSLO", fylke: "Oslo" }, "P12 address: the unit, with fylke");
     ok(typeof plan("address", "Stavangergata 44B") === "string" && typeof plan("address", "Stavangergata 44B, 0467 Bergen") === "string", "P13 address: refused without, or with the wrong, place");
+    for (const bad of ["Storgata 5, 3. etasje, 0155 Oslo", "Storgata 5, H0301, 0155 Oslo", "Storgata, 0155 Oslo"]) eq(plan("address", bad), "adresse_mangler_gate_og_husnummer", `P13b address refused: ${bad}`);
     eq([plan("acute", "Ja"), plan("acute", "nei"), plan("acute", "vakt")], [{ acute_vakt: 1 }, { acute_vakt: 0 }, "ugyldig_verdi"], "P14 acute: ja or nei only");
     eq([plan("name", ""), plan("address", " "), plan("acute", ""), plan("phone", "")], ["kan_ikke_tommes", "kan_ikke_tommes", "kan_ikke_tommes", { telefon: null }], "P15 empty value");
     eq([plan("helfo", "ja"), plan("constructor", "x"), plan("about", "a\u0000b")], ["ukjent_felt", "ukjent_felt", "kontrolltegn"], "P16 unknown field, control character");
@@ -165,7 +171,29 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
 
       const k1 = clinic({ hjemmeside: "https://kjeden.no/" });
       clinic({ hjemmeside: "https://www.kjeden.no/bergen" });
-      eq(filed(ask(k1, "ansatt@kjeden.no", { phone: "22 20 58 49" })).status, "approval_needed", "A7 a domain two clinics share does not say which clinic");
+      const k1ask = filed(ask(k1, "ansatt@kjeden.no", { phone: "22 20 58 49" }));
+      eq([k1ask.status, k1ask.status_reason], ["approval_needed", "adressen_brukes_av_flere_klinikker"], "A7 a domain two clinics share does not say which clinic");
+      const shares: Array<[string, Record<string, unknown>]> = [
+        ["another clinic's registered address", { epost: "bergen@DOMAIN" }],
+        ["another clinic's site on a subdomain", { hjemmeside: "https://bergen.DOMAIN/" }],
+        ["another clinic's directory listing", { directory_url: "https://DOMAIN/klinikker/bergen" }],
+        ["another clinic's site with a query", { hjemmeside: "https://DOMAIN?klinikk=bergen" }],
+        ["a closed clinic's site", { hjemmeside: "https://www.DOMAIN/bergen", is_inactive: 1 }],
+      ];
+      shares.forEach(([name, other], i) => {
+        const domain = `kjede-${i}.no`;
+        const a = clinic({ hjemmeside: `https://${domain}/` });
+        eq(filed(ask(a, `oslo@${domain}`, { phone: "22 20 58 49" })).authority, "own_domain", `A7b before: ${name}`);
+        clinic(Object.fromEntries(Object.entries(other).map(([k, v]) => [k, typeof v === "string" ? v.replace("DOMAIN", domain) : v])));
+        const r = filed(ask(a, `bergen@${domain}`, { phone: "22 20 58 49" }));
+        eq([r.status, r.status_reason], ["approval_needed", "adressen_brukes_av_flere_klinikker"], `A7c shared: ${name}`);
+      });
+      const twin = clinic({ epost: "post@to-klinikker.no" });
+      clinic({ epost: "Post@to-klinikker.no" });
+      eq(filed(ask(twin, "post@to-klinikker.no", { phone: "22 20 58 49" })).status_reason, "adressen_brukes_av_flere_klinikker", "A7d one registered address on two clinics");
+      clinic({ hjemmeside: "https://ikke-kjeden-x.no" });
+      const alone = clinic({ hjemmeside: "https://kjeden-x.no" });
+      eq(filed(ask(alone, "post@kjeden-x.no", { phone: "22 20 58 49" })).authority, "own_domain", "A7e a domain that only ends the same is another domain");
 
       const moved = clinic({ epost: "gammel@klinikk-m.no" });
       const q = filed(ask(moved, "gammel@klinikk-m.no", { phone: "22 20 58 49" }));
@@ -203,7 +231,8 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
       const old = await request("GET", `/klinikk/smilecraft-as--${before.org_nr}`);
       ok(old.status === 200 && old.body.includes("Tar imot akuttpasienter") && !old.body.includes("Akuttvakt<"), `${L}10 the old address works; the softer acute claim`);
       const snap = JSON.parse(done.snapshot!);
-      eq([snap.name.old, snap.phone.old], ["SMILECRAFT AS", null], `${L}11 the old values are kept`);
+      eq([snap.name.old, snap.phone.old, snap.phone.old_columns], ["SMILECRAFT AS", null, { telefon: null }], `${L}11 the old values are kept`);
+      ok(/<li>Tar imot akuttpasienter: oppgitt av klinikken, \d/.test(old.body) && !old.body.includes("Tar imot akuttpasienter: tolket automatisk"), `${L}11b the page names the clinic as the source, not a website`);
       const prov = JSON.parse(a.field_provenance);
       eq([prov.navn[0].source_type, prov.telefon[0].value, prov.acute_vakt.length], ["owner", "940 95 643", 1], `${L}12 the source is the owner`);
       ok(!a.owner_corrected_fields.includes("@"), `${L}13 no sender address in the lock`);
@@ -234,6 +263,12 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
       eq([put.status, put.json.owner_locked_fields, put.json.fields_updated], [200, ["navn", "adresse", "hjemmeside", "lat", "lng"], ["telefon", "enrichment_state"]], "L3 the PUT names what it left alone");
       const after = row(c);
       eq([after.navn, after.hjemmeside, after.adresse, after.lat, after.lng, after.telefon, after.enrichment_state], [before.navn, before.hjemmeside, before.adresse, before.lat, before.lng, "22 22 22 22", "enriched"], "L4 and writes the rest");
+      const shownSite = async () => (await page(c)).includes(">nyklinikk.no</a>");
+      await request("PUT", `/api/tannlege/agents/${c}`, { field_provenance: { website: [{ source_type: "google_places", value: "https://feil.no" }], navn: [{ source_type: "own_homepage", value: "SMILECRAFT AS" }], treatments: [{ source_type: "own_homepage", value: "[]", fetched_at: "2026-12-01T00:00:00Z" }] } });
+      const provNow = JSON.parse(row(c).field_provenance);
+      eq([provNow.navn, provNow.website, provNow.treatments?.length], [JSON.parse(before.field_provenance).navn, undefined, 1], "L4b the PUT's sources: not for a locked field, as before for the others");
+      await request("PUT", `/api/tannlege/agents/${c}`, { field_provenance: null });
+      eq([JSON.parse(row(c).field_provenance), await shownSite()], [Object.fromEntries(["navn", "hjemmeside", "opening_hours", "adresse", "postnummer", "poststed", "fylke"].map((k) => [k, JSON.parse(before.field_provenance)[k]])), true], "L4c a cleared field_provenance keeps the clinic's own records");
       store.updateDentalAgent(c, { lat: 59.9, lng: 10.7 });
       eq(row(c).lat, 59.9, "L5 a map point alone (the geocode worker) is written");
       const obs = [{ day: "mon", open: "08:00", close: "12:00" }];
@@ -296,21 +331,34 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
       const c = clinic({ epost: "post@klinikk-k.no", acute_vakt: null, field_provenance: quoted });
       filed(ask(c, "post@klinikk-k.no", { acute: "ja" }));
       await run();
-      ok((await page(c)).includes(">Tar imot akuttpasienter</span>") && !(await page(c)).includes(">Akuttvakt</span>"), "K1 ja: not «Akuttvakt» on an old quote");
+      const soft = async (id: string) => { const p = await page(id); return p.includes(">Tar imot akuttpasienter</span>") && !p.includes(">Akuttvakt</span>"); };
+      ok(await soft(c), "K1 ja: not «Akuttvakt» on an old quote");
+      const quote = await request("PUT", `/api/tannlege/agents/${c}`, { acute_vakt: 1, field_provenance: { acute_vakt: [{ source_type: "own_homepage", value: "1", quote: "Vakt hver kveld", fetched_at: "2026-12-01T00:00:00Z" }] } });
+      eq([quote.json.owner_locked_fields, quote.json.acute_vakt_quote, await soft(c)], [["acute_vakt"], "dropped", true], "K1b a quote from enrichment does not make the clinic's «ja» a vakt");
       const v = clinic({ epost: "post@klinikk-v.no", acute_vakt: 1, field_provenance: quoted, patient_focus: JSON.stringify(["voksne", "Akutte pasienter"]) });
       ok((await page(v)).includes(">Akuttvakt</span>"), "K2 a quoted vakt is shown");
       const q = filed(ask(v, "post@klinikk-v.no", { acute: "nei" }));
       await run();
       eq([cq.getChangeRequest(q.id)!.status, row(v).acute_vakt, row(v).patient_focus], ["verified", 0, '["voksne"]'], "K3 nei: the badge is gone");
+      eq(JSON.parse(cq.getChangeRequest(q.id)!.snapshot!).acute.old_columns, { acute_vakt: 1, patient_focus: JSON.stringify(["voksne", "Akutte pasienter"]), "field_provenance.acute_vakt": JSON.parse(quoted).acute_vakt }, "K3b everything it took away is in the snapshot");
+      store.updateDentalAgent(v, { patient_focus: ["barn", "akutt"], acute_vakt: 1 });
+      eq([row(v).patient_focus, row(v).acute_vakt], ['["barn"]', 0], "K3c patient groups are still enriched, «akutt» is not");
+      const w = clinic({ epost: "post@klinikk-kv.no", acute_vakt: 1, field_provenance: quoted });
+      filed(ask(w, "post@klinikk-kv.no", { acute: "ja" }));
+      await run();
+      await request("PUT", `/api/tannlege/agents/${w}`, { acute_vakt: 0 });
+      ok((await page(w)).includes(">Akuttvakt</span>") && !(await page(w)).includes("oppgitt av klinikken"), "K3d a quoted vakt the clinic confirms stays one, with its source");
       ok(!(await page(v)).includes("badge-akutt\">Akutt"), "K4 also on the page");
     }
 
     // ── T: cleared ─────────────────────────────────────────────────────
     for (const design of ["0", "1"]) {
       process.env.DENTAL_DESIGN_V2_ENABLED = design;
-      const c = clinic({ epost: "post@klinikk-t.no", telefon: "22 20 58 49", mobil: "940 95 643", hjemmeside: "https://klinikk-t.no", om_oss: "Vi er her.", online_booking_url: "https://klinikk-t.no/b", opening_hours: '[{"day":"mon","open":"09:00","close":"17:00"}]' });
-      const q = filed(ask(c, "post@klinikk-t.no", { phone: "", mobile: "", website: "", about: "", bookingUrl: "", openingHours: "" }));
+      const c = clinic({ epost: `post@klinikk-t${design}.no`, telefon: "22 20 58 49", mobil: "940 95 643", hjemmeside: "https://klinikk-t.no", om_oss: "Vi er her.", online_booking_url: "https://klinikk-t.no/b", opening_hours: '[{"day":"mon","open":"09:00","close":"17:00"}]' });
+      const q = filed(ask(c, `post@klinikk-t${design}.no`, { phone: "", mobile: "", website: "", about: "", bookingUrl: "", openingHours: "" }));
       await run();
+      const full = await page(clinic({ telefon: "22 20 58 49", mobil: "940 95 643", hjemmeside: "https://klinikk-t.no", om_oss: "Vi er her for hele familien.", epost: `x@klinikk-tt${design}.no`, online_booking_url: "https://klinikk-t.no/b", opening_hours: '[{"day":"mon","open":"09:00","close":"17:00"}]' }));
+      eq(["phone", "mobile", "website", "about", "bookingUrl", "openingHours", "email"].map((f) => oc.dentalFieldShown(f, "", full, [])), Array(7).fill(false), `T0[v2=${design}] a page that still shows them is not cleared`);
       const a = row(c);
       eq([cq.getChangeRequest(q.id)!.status, a.telefon, a.mobil, a.hjemmeside, a.om_oss, a.online_booking_url, a.opening_hours], ["verified", null, null, null, null, null, null], `T1[v2=${design}] cleared and gone from the page`);
       store.updateDentalAgent(c, { telefon: "22 20 58 49" });
@@ -332,7 +380,82 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
       await cq.runCsChangeRequests({ env: ON, now: new Date(T0.getTime() + 3 * 3600_000), publicFetch: async () => ({ status: 200, body: stale, json: null, location: null }) });
       eq(cq.getChangeRequest(q.id)!.status, "verify_failed", "V2 after the window: verify_failed");
       const near = (await page(c)).replace(/940 ?95 ?643/g, "");
+      const at = (html: string, site: string) => html.replace(/(<div class="info-label">Hjemmeside<\/div><div class="info-value"><a [^>]*>)[^<]*/, `$1${site}`);
+      const nowPage = await page(c);
+      eq([oc.dentalFieldShown("website", "https://ny.no", nowPage, []), oc.dentalFieldShown("website", "https://ny.no", at(nowPage, "gammel.no") + "info@ny.no", [])], [true, false], "V2b the website is read from its own line");
+      eq([["Bryggen 12"], ["Bryggen 1"]].map((s) => oc.dentalFieldShown("address", "Bryggen 1, 0164 Oslo", nowPage, s)), [false, true], "V2c the whole street, not the start of one");
+      ok(!oc.dentalFieldShown("bookingUrl", "https://ny.no/time", nowPage, []), "V2d no booking button on the page");
+      const gone = clinic({ epost: "post@klinikk-404.no", telefon: "22 20 58 49" });
+      const g = filed(ask(gone, "post@klinikk-404.no", { email: "ny@klinikk-404.no" }));
+      const shownBefore = await page(gone);
+      await run({ publicFetch: async () => ({ status: 404, body: shownBefore, json: null, location: null }) });
+      eq(cq.getChangeRequest(g.id)!.status, "executed", "V2e a page that answers 404 shows nothing");
       ok(!oc.dentalFieldShown("phone", "940 95 643", near.replace(/<a [^>]*href="tel:94095643"[^>]*>/g, "") + '<h2>Flere tannleger i Oslo</h2><a href="tel:94095643">', []), "V3 a neighbour's number does not count");
+    }
+
+    // What the page never shows is refused at filing, also in the dry run.
+    {
+      const hidden: Array<[string, Record<string, unknown>, Record<string, string>, string]> = [
+        ["a rejected clinic", { verification_status: "rejected" }, { phone: "22 20 58 49" }, "klinikken_har_ingen_offentlig_side"],
+        ["an import-only row", { org_nr: null, organisasjonsform: null, naeringskode: null }, { phone: "22 20 58 49" }, "klinikken_har_ingen_offentlig_side"],
+        ["a closed clinic", { is_inactive: 1 }, { acute: "ja" }, "klinikken_staar_som_nedlagt"],
+        ["a sole proprietor's home", { organisasjonsform: "ENK" }, { address: "Storgata 5 H0101, 0155 Oslo" }, "adressen_vises_ikke_fordi_den_kan_vaere_privat"],
+      ];
+      hidden.forEach(([name, cols, changes, reason], i) => {
+        const h = clinic({ epost: `post@skjult-${i}.no`, ...cols });
+        const r = ask(h, `post@skjult-${i}.no`, changes, { apply: false }) as any;
+        eq([r.status, r.error, r.detail?.reason], [422, "not_shown_on_page", reason], `V4 ${name}: refused`);
+      });
+      const enk = clinic({ epost: "post@enk.no", organisasjonsform: "ENK" });
+      ok((ask(enk, "post@enk.no", { address: "Storgata 5, 0155 Oslo" }, { apply: false }) as any).ok, "V5 a sole proprietor's ordinary address is taken");
+    }
+
+    // ── E: hidden evidence ─────────────────────────────────────────────
+    {
+      const places = (v: string) => [{ source_type: "google_places", value: v, fetched_at: "2026-06-01T00:00:00Z" }];
+      const HOURS = '[{"day":"mon","open":"09:00","close":"17:00"}]';
+      const c = clinic({
+        epost: "post@klinikk-e.no", adresse: "Universitetsgata 2", postnummer: "0164", telefon: "22 20 58 49", hjemmeside: "https://klinikk-e.no", opening_hours: HOURS,
+        field_provenance: JSON.stringify({ address: places("Universitetsgata 2"), phone: places("22 20 58 49"), website: places("https://klinikk-e.no"), opening_hours: places(HOURS) }),
+      });
+      const all = { address: "Universitetsgata 2, 0164 Oslo", phone: "22 20 58 49", website: "https://klinikk-e.no", openingHours: "man 09:00–17:00" };
+      const shown = async () => { const p = await page(c); return Object.entries(all).map(([f, v]) => oc.dentalFieldShown(f, v, p, cq.jsonLdStreetAddresses(p))); };
+      eq(await shown(), [false, false, false, false], "E1 values only Places has are not on the page");
+      const q = filed(ask(c, "post@klinikk-e.no", all));
+      await run();
+      eq([cq.getChangeRequest(q.id)!.status, await shown()], ["verified", [true, true, true, true]], "E2 the same values from the clinic are");
+    }
+
+    // ── I: cut off after the write ─────────────────────────────────────
+    {
+      const c = clinic({ navn: "GAMMELT NAVN", epost: "post@klinikk-i.no", telefon: "22 20 58 49" });
+      const q = filed(ask(c, "post@klinikk-i.no", { name: "Nytt Navn", address: "Universitetsgata 2, 0164 Oslo", email: "ny@annet-domene.no" }));
+      await run();
+      const first = row(c);
+      db.prepare("UPDATE cs_change_requests SET status = 'queued' WHERE id = ?").run(q.id);
+      await run({ geocode: async () => null });
+      const again = cq.getChangeRequest(q.id)!;
+      eq([again.status, row(c)], ["verified", first], "I1 the re-run looks nothing up, needs no authority again and writes nothing");
+      const snap = JSON.parse(again.snapshot!);
+      eq([snap.name.old, snap.address.old, snap.email.old, snap.address.new.street], ["GAMMELT NAVN", "Stavangergata 44B, 0467 OSLO", "post@klinikk-i.no", "Universitetsgata 2"], "I2 and keeps the first run's old values");
+      const same = clinic({ epost: "gammel@klinikk-j.no", telefon: "22 20 58 49" });
+      const s = filed(ask(same, "gammel@klinikk-j.no", { phone: "22 20 58 49" }));
+      den.prepare("UPDATE dental_agents SET epost = 'ny@klinikk-jj.no' WHERE id = ?").run(same);
+      await run();
+      eq([cq.getChangeRequest(s.id)!.status, row(same).owner_corrected_fields], ["failed", null], "I3 the same value from another writer is not this request's write: authority is asked");
+    }
+
+    // ── O: the website verdict ─────────────────────────────────────────
+    {
+      const seen = { website_ownership: "verified", website_ownership_checked_at: "2026-12-20T00:00:00Z", website_ownership_streak: 0, last_verified_at: "2026-12-20 00:00:00" };
+      const c = clinic({ epost: "post@klinikk-o.no", hjemmeside: "https://klinikk-o.no", ...seen });
+      const verdict = () => { const r = row(c); return [r.website_ownership, r.website_ownership_checked_at, r.last_verified_at]; };
+      filed(ask(c, "post@klinikk-o.no", { website: "https://www.klinikk-o.no/" }));
+      await run();
+      eq([row(c).hjemmeside, verdict()], ["https://www.klinikk-o.no/", ["verified", "2026-12-20T00:00:00Z", "2026-12-20 00:00:00"]], "O1 the same site written another way keeps its verdict");
+      const q = filed(ask(c, "post@klinikk-o.no", { website: "https://helt-ny.no" }));
+      await run();
+      eq([cq.getChangeRequest(q.id)!.status, verdict()], ["verified", [null, null, null]], "O2 another site: no verdict, and due for the verifier");
     }
 
     // ── R: refusals, the switch, the route ─────────────────────────────
@@ -351,6 +474,9 @@ export async function runCsChangeRequestsDentalTests(opts: { log?: boolean } = {
       eq(err(cq.createChangeRequest({ vertical: "dental", targetId: c, threadId: null, requesterEmail: "post@klinikk-r.no", kind: "profile_update", changes: { phone: "22 20 58 49" }, createdBy: "claude" }, { env: OFF })), [503, "dental_changes_off"], "R6 switch off: nothing taken");
       await run({ env: OFF });
       eq([cq.getChangeRequest(q.id)!.status, row(c).telefon], ["queued", null], "R7 switch off: a queued one waits");
+      db.prepare("INSERT INTO cs_change_requests (id, vertical, target_id, requester_email, kind, authority, status, created_by, created_at, updated_at) VALUES ('chg-rfb-x', 'rfb', 'finnes-ikke', 'x@x.no', 'profile_update', 'approved', 'queued', 'claude', '2099-01-01T00:00:00Z', '2099-01-01T00:00:00Z')").run();
+      const round = await run({ env: OFF, limit: 1 });
+      eq(round.processed.map((p) => p.id), ["chg-rfb-x"], "R7b and takes no place in the round from the others");
       await run();
       eq(cq.getChangeRequest(q.id)!.status, "verified", "R8 switch on: it runs");
 

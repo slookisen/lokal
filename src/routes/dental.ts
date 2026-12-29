@@ -676,8 +676,15 @@ router.put("/agents/:id", requireAdmin, (req: Request, res: Response) => {
         result.data.field_provenance = storedProv as any;
       }
     }
-    const acuteVaktQuote =
-      acuteVakt === 1 && result.data.field_provenance && hasAcuteVaktQuote(result.data.field_provenance)
+    // A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: fields the
+    // clinic itself has corrected are not written (updateDentalAgent leaves
+    // them and their sources as stored), so they are named here and not
+    // counted as updated, and a quote for one is not stored.
+    const ownerLocks = readDentalOwnerLocks(id);
+    const ownerLocked = withoutOwnerLocked(result.data, ownerLocks).dropped;
+    const acuteVaktQuote = "acute_vakt" in ownerLocks
+      ? (acuteVaktQuoteSent ? "dropped" : undefined)
+      : acuteVakt === 1 && result.data.field_provenance && hasAcuteVaktQuote(result.data.field_provenance)
         ? "stored"
         : acuteVaktQuoteSent
           ? "dropped"
@@ -685,10 +692,6 @@ router.put("/agents/:id", requireAdmin, (req: Request, res: Response) => {
             ? "missing"
             : undefined;
 
-    // A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: fields the
-    // clinic itself has corrected are not written (updateDentalAgent leaves
-    // them out), so they are named here and not counted as updated.
-    const ownerLocked = withoutOwnerLocked(result.data, readDentalOwnerLocks(id)).dropped;
     const ok = updateDentalAgent(id, result.data);
     if (!ok) {
       res.status(404).json({ error: "Not found" });

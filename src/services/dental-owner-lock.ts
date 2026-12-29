@@ -8,9 +8,11 @@
 // The automatic writers must not put their own value back:
 //   - updateDentalAgent (the enrichment PUT, the Places batch, the schema-probe
 //     sweep, the geocode worker) leaves the locked columns out of its patch,
+//     and their entries in field_provenance as stored: the display rules read
+//     those (a quote makes «Akuttvakt», the owner's record shows the value),
 //   - Stage V does not record or correct opening hours the clinic gave,
-//   - the hjemmeside discovery / cleanup / offentlig-klinikk routes and the
-//     Brreg address sweep skip a row whose column is locked.
+//   - the hjemmeside discovery / cleanup / offentlig-klinikk routes, the triage
+//     job and the Brreg address sweep skip a row whose column is locked.
 // The one writer that passes the lock is the next owner correction. That is
 // also the way back: a change request with the old value.
 //
@@ -54,6 +56,30 @@ export function withoutOwnerLocked<T extends object>(patch: T, locks: DentalOwne
   }
   const kept = Object.fromEntries(Object.entries(patch).filter(([k]) => !dropped.includes(k))) as T;
   return { patch: kept, dropped };
+}
+
+/** field_provenance also has these under the import's and the Places batch's names. */
+const PROVENANCE_ALIAS: Record<string, string> = { adresse: "address", telefon: "phone", hjemmeside: "website" };
+
+/** `next` with the locked columns' entries as they are in `stored`: kept, put back or left out. */
+export function provenanceKeepingOwnerLocked(
+  next: Record<string, unknown> | null,
+  stored: Record<string, unknown> | null,
+  locks: DentalOwnerLocks,
+): Record<string, unknown> | null {
+  const out: Record<string, unknown> = { ...(next ?? {}) };
+  for (const column of Object.keys(locks)) {
+    for (const key of PROVENANCE_ALIAS[column] ? [column, PROVENANCE_ALIAS[column]] : [column]) {
+      if (stored && Object.prototype.hasOwnProperty.call(stored, key)) out[key] = stored[key];
+      else delete out[key];
+    }
+  }
+  return next === null && Object.keys(out).length === 0 ? null : out;
+}
+
+/** `focus` without what gives the akutt badge: «akutt» as a patient group (dental-acute-claim.ts). */
+export function withoutAkuttFocus<T>(focus: readonly T[]): T[] {
+  return focus.filter((f) => !(typeof f === "string" && /akutt/i.test(f)));
 }
 
 /**

@@ -24,9 +24,12 @@ import { getDb } from "../database/db-factory";
 import { mergeFieldProvenance } from "../routes/admin-knowledge";
 import { isPlaceholderDescription } from "../routes/dental-seo";
 import { clockTime, parseOpeningHoursText, timeMinutes, WEEKDAY_NAMES } from "../utils/opening-hours";
+import { stripWww, websiteHost } from "./claim-domain-rule";
 import { classifyPhoneForWrite, phonesMatch } from "./contact-normalizer";
 import { classifyHjemmeside } from "./dental-hjemmeside-classifier";
-import { DENTAL_ADDRESS_COLUMNS, DENTAL_OWNER_LOCK_COLUMN, parseDentalOwnerLocks } from "./dental-owner-lock";
+import { isHiddenImportRow } from "./dental-import-display";
+import { DENTAL_ADDRESS_COLUMNS, DENTAL_OWNER_LOCK_COLUMN, parseDentalOwnerLocks, withoutAkuttFocus } from "./dental-owner-lock";
+import { isPrivateEnkAddress } from "./dental-places-display";
 import { DentalAgentSchema, type DentalAgent } from "./dental-store";
 import { containsEmailAddress } from "./email-text-redact";
 import { resolveKommuneFromPostnummer, poststedForPostnummer } from "./norway-postnummer";
@@ -98,8 +101,13 @@ function hoursRows(value: string): HoursRow[] | null {
     for (const d of e.days) rows.push({ day: DAYS[d]!, open, close });
   }
   if (rows.length === 0) return null;
-  return rows.sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || a.open.localeCompare(b.open));
+  rows.sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || a.open.localeCompare(b.open));
+  // «Man–fre 09–17, fre 09–15» says two things about Friday.
+  const overlap = rows.some((r, i) => i > 0 && rows[i - 1]!.day === r.day && rows[i - 1]!.close > r.open);
+  return overlap ? null : rows;
 }
+
+const NOT_A_STREET = /^(?:\d+\s*\.?\s*(?:etg|etasje|etage)|(?:etg|etasje|inngang|oppgang|plan)\b|[HKLU]\d{4}$)/i;
 
 /** What `value` for `field` is stored as, or why it is refused. Pure. */
 export function planDentalField(field: string, value: string, clinic: { org_nr?: string | null } = {}): DentalFieldPlan {
@@ -142,7 +150,11 @@ export function planDentalField(field: string, value: string, clinic: { org_nr?:
     }
     case "address": {
       const a = parseAddressUnit(v);
-      if (!a.ok) return no(a.reason, "gate og husnummer, postnummer og poststed, f.eks. «Stavangergata 44B, 0467 Oslo»");
+      const form = "gate og husnummer, postnummer og poststed, f.eks. «Stavangergata 44B, 0467 Oslo»";
+      if (!a.ok) return no(a.reason, form);
+      // «Storgata 5, 3. etasje, 0155 Oslo»: the part before the postnummer is
+      // the floor, not the street. A street without a number has no map point.
+      if (NOT_A_STREET.test(a.street) || !/\d/.test(a.street)) return no("adresse_mangler_gate_og_husnummer", form);
       const place = resolveKommuneFromPostnummer(a.postnummer);
       if (!("fylke" in place)) return no(`fylke_ikke_funnet: ${place.needs_review}`);
       set = { adresse: a.street, postnummer: a.postnummer, poststed: poststedForPostnummer(a.postnummer)!, fylke: place.fylke };
@@ -177,8 +189,9 @@ export function planDentalField(field: string, value: string, clinic: { org_nr?:
 
 type Row = Record<string, unknown>;
 
-const OWNER_COLUMNS = [...new Set([...Object.values(COLUMN), ...DENTAL_ADDRESS_COLUMNS, "patient_focus"])];
-const ROW_SQL = `SELECT id, org_nr, ${OWNER_COLUMNS.join(", ")}, lat, lng, geocode_source, geocode_confidence, website_ownership,
+const OWNER_COLUMNS = [...new Set([...Object.values(COLUMN), ...DENTAL_ADDRESS_COLUMNS, "patient_focus"])].filter((c) => c !== "navn");
+const ROW_SQL = `SELECT id, navn, org_nr, organisasjonsform, naeringskode, verification_status, is_inactive, ${OWNER_COLUMNS.join(", ")}, lat, lng, geocode_source, geocode_confidence,
+                        website_ownership, website_ownership_checked_at, website_ownership_streak, last_verified_at,
                         stage_v_pending_correction, field_provenance, ${DENTAL_OWNER_LOCK_COLUMN} AS owner_locks
                    FROM dental_agents WHERE id = ?`;
 
@@ -241,7 +254,11 @@ export interface DentalMapPoint {
 
 export type DentalOwnerCorrectionResult = { ok: true; columns: string[] } | { ok: false; reason: string };
 
-/** Every column a correction of these fields touches, as stored now (for the change request's snapshot). */
+/**
+ * Everything a correction of these fields touches, as stored now: the change
+ * request's snapshot, which is what a rollback writes back. For «acute» also
+ * the sources, since the write takes out an old one.
+ */
 export function dentalColumnsBefore(id: string, fields: readonly string[]): Record<string, unknown> | null {
   const row = readRow(id);
   if (!row) return null;
@@ -250,9 +267,45 @@ export function dentalColumnsBefore(id: string, fields: readonly string[]): Reco
     if (f === "address") for (const c of [...DENTAL_ADDRESS_COLUMNS, "lat", "lng", "geocode_source", "geocode_confidence"]) columns.add(c);
     else if (COLUMN[f]) columns.add(COLUMN[f]!);
     if (f === "acute") columns.add("patient_focus");
+    if (f === "website") for (const c of WEBSITE_VERDICT_COLUMNS) columns.add(c);
+    if (f === "openingHours") columns.add("stage_v_pending_correction");
   }
-  return Object.fromEntries([...columns].map((c) => [c, row[c] ?? null]));
+  const before: Record<string, unknown> = Object.fromEntries([...columns].map((c) => [c, row[c] ?? null]));
+  if (fields.includes("acute")) before["field_provenance.acute_vakt"] = jsonObject(row.field_provenance).acute_vakt ?? null;
+  return before;
 }
+
+/** Has this change request already written every one of these fields? Then a re-run writes nothing again. */
+export function dentalWrittenBy(id: string, fields: readonly string[], changeRequestId: string): boolean {
+  const row = readRow(id);
+  if (!row || fields.length === 0) return false;
+  const locks = parseDentalOwnerLocks(row.owner_locks);
+  const columns = fields.flatMap((f) => (f === "address" ? DENTAL_ADDRESS_COLUMNS : [COLUMN[f] ?? ""]));
+  return columns.every((c) => locks[c]?.by === lockedBy(changeRequestId));
+}
+
+/**
+ * Why the clinic's page can never show this correction, or null. Asked when
+ * the request is filed: a value nobody will see is for a person to look at.
+ */
+export function dentalNotShownReason(id: string, changes: Record<string, string>): string | null {
+  const row = readRow(id);
+  if (!row) return "klinikken_finnes_ikke";
+  if (row.verification_status === "rejected" || isHiddenImportRow(row)) return "klinikken_har_ingen_offentlig_side";
+  if (row.is_inactive === 1) return "klinikken_staar_som_nedlagt";
+  const address = changes.address === undefined ? null : planDentalField("address", changes.address);
+  if (address?.ok && isPrivateEnkAddress({ organisasjonsform: text(row.organisasjonsform), adresse: address.set.adresse })) return "adressen_vises_ikke_fordi_den_kan_vaere_privat";
+  return null;
+}
+
+const lockedBy = (changeRequestId: string): string => `cs-change-request:${changeRequestId}`;
+const WEBSITE_VERDICT_COLUMNS: readonly string[] = ["website_ownership", "website_ownership_checked_at", "website_ownership_streak", "last_verified_at"];
+
+/** The site a website address is on; «www.» or a slash does not make it another. */
+const siteOf = (url: unknown): string | null => {
+  const host = websiteHost(url);
+  return host && stripWww(host);
+};
 
 /**
  * Write the clinic's corrections in one transaction. `point` is the map point
@@ -284,10 +337,10 @@ export function applyDentalOwnerCorrection(
       if (!ctx.point) return { ok: false, reason: "address: kartpunkt_mangler" };
       Object.assign(set, { lat: ctx.point.lat, lng: ctx.point.lon, geocode_source: "kartverket", geocode_confidence: ctx.point.confidence });
     }
-    if ("hjemmeside" in set && text(set.hjemmeside) !== text(row.hjemmeside)) {
-      // The verifier's verdict was about the old site; it looks at the new one
-      // on its next round.
-      Object.assign(set, { website_ownership: null, website_ownership_checked_at: null, website_ownership_streak: 0 });
+    if ("hjemmeside" in set && siteOf(set.hjemmeside) !== siteOf(row.hjemmeside)) {
+      // The verifier's verdict was about the old site. Without last_verified_at
+      // it takes the clinic on its next round, not in up to 30 days.
+      Object.assign(set, { website_ownership: null, website_ownership_checked_at: null, website_ownership_streak: 0, last_verified_at: null });
     }
     if ("opening_hours" in set) {
       // Stage V's parked correction is about the old hours, and hides the
@@ -302,10 +355,10 @@ export function applyDentalOwnerCorrection(
       if (set.acute_vakt === 0 || row.acute_vakt !== 1) delete provenance.acute_vakt;
       if (set.acute_vakt === 0) {
         // «akutt» as a patient group gives the same badge (resolveAcuteClaim).
+        // The column is not locked: updateDentalAgent keeps «akutt» out of it.
         const focus = jsonList(row.patient_focus);
-        const kept = focus.filter((f) => !(typeof f === "string" && /akutt/i.test(f)));
+        const kept = withoutAkuttFocus(focus);
         if (kept.length !== focus.length) set.patient_focus = kept;
-        lockColumns.add("patient_focus");
       }
     }
 
@@ -317,7 +370,7 @@ export function applyDentalOwnerCorrection(
     }
     set.field_provenance = mergeFieldProvenance(provenance, sources, { keepAuditEntries: true });
     const locks = parseDentalOwnerLocks(row.owner_locks);
-    for (const column of lockColumns) locks[column] = { at, by: `cs-change-request:${ctx.changeRequestId}` };
+    for (const column of lockColumns) locks[column] = { at, by: lockedBy(ctx.changeRequestId) };
     set[DENTAL_OWNER_LOCK_COLUMN] = locks;
 
     const names = Object.keys(set);
@@ -363,6 +416,15 @@ function pageText(html: string): string {
     .toLowerCase();
 }
 
+/** What the page says next to a label in the contact box, as HTML; null without the line. */
+function infoValue(html: string, label: string): string | null {
+  const start = html.indexOf(`<div class="info-label">${label}</div>`);
+  if (start === -1) return null;
+  const rest = html.slice(start + 1);
+  const next = rest.indexOf('<div class="info-label">');
+  return /<div class="info-value">([\s\S]*?)<\/div>/.exec(next === -1 ? rest : rest.slice(0, next))?.[1] ?? null;
+}
+
 const telLinks = (html: string): string[] => [...html.matchAll(/href="tel:([^"]+)"/g)].map((m) => m[1]!);
 
 /** «Hjemmeside» as the page writes it: the address without its protocol. */
@@ -388,19 +450,20 @@ export function dentalFieldShown(field: string, value: string, html: string, str
     }
     case "phone":
     case "mobile": {
+      const line = infoValue(own, field === "phone" ? "Telefon" : "Mobil");
+      if (cleared) return line === null;
       const want = field === "phone" ? set.telefon : set.mobil;
-      // Cleared: the page has no line with this label.
-      if (cleared) return !own.includes(`<div class="info-label">${field === "phone" ? "Telefon" : "Mobil"}</div>`);
-      return telLinks(own).some((t) => phonesMatch(t, want!));
+      return line !== null && telLinks(line).some((t) => phonesMatch(t, want!));
     }
-    case "website":
-      if (cleared) return !own.includes('<div class="info-label">Hjemmeside</div>');
-      return words.includes(bareAddress(set.hjemmeside!));
+    case "website": {
+      const line = infoValue(own, "Hjemmeside");
+      return cleared ? line === null : line !== null && pageText(line) === bareAddress(set.hjemmeside!);
+    }
     case "bookingUrl":
       // The link goes through the counting redirect, so the page has the button, not the address.
       return /class="btn-book"/.test(own) !== cleared;
     case "address":
-      return (street.includes(set.adresse!) || words.includes(set.adresse!.toLowerCase())) && words.includes(set.postnummer!);
+      return street.includes(set.adresse!) && pageText(infoValue(own, "Adresse") ?? "").includes(set.postnummer!);
     case "openingHours": {
       const rows = shownHoursRows(own);
       return cleared ? rows.length === 0 : canonicalOpeningHours(rows) === canonicalOpeningHours(set.opening_hours);
@@ -408,7 +471,7 @@ export function dentalFieldShown(field: string, value: string, html: string, str
     case "about":
       return cleared ? !own.includes("<h2>Om klinikken</h2>") : words.includes(value.replace(/\s+/g, " ").trim().toLowerCase());
     case "email":
-      return cleared ? !/<div class="info-label">E-post<\/div>/.test(own) : words.includes(set.epost!);
+      return cleared ? infoValue(own, "E-post") === null : pageText(infoValue(own, "E-post") ?? "") === set.epost;
     default:
       // The class on an element, not the rule in the page's own CSS.
       return /class="[^"]*\bbadge-akutt\b/.test(own) === (set.acute_vakt === 1);

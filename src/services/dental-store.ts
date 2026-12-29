@@ -62,7 +62,14 @@ import { dentalPublicRowSql, importValuesHidden } from "./dental-import-display"
 // A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: the columns a
 // clinic itself has corrected, which updateDentalAgent and Stage V leave
 // alone. The module imports nothing.
-import { DENTAL_OWNER_LOCK_COLUMN, parseDentalOwnerLocks, withoutOwnerLocked, type DentalOwnerLocks } from "./dental-owner-lock";
+import {
+  DENTAL_OWNER_LOCK_COLUMN,
+  parseDentalOwnerLocks,
+  provenanceKeepingOwnerLocked,
+  withoutAkuttFocus,
+  withoutOwnerLocked,
+  type DentalOwnerLocks,
+} from "./dental-owner-lock";
 
 // ─── Schemas (input validation) ─────────────────────────────────────
 
@@ -2250,8 +2257,23 @@ export function updateDentalAgent(
   if (!existing) return false;
 
   // A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: columns the
-  // clinic itself has corrected through customer service stay as they are.
-  patch = withoutOwnerLocked(patch, readDentalOwnerLocks(id)).patch;
+  // clinic itself has corrected through customer service stay as they are, and
+  // so do their field_provenance entries. A clinic that said it takes no
+  // emergency patients does not get the badge back through patient_focus.
+  const locks = readDentalOwnerLocks(id);
+  if (Object.keys(locks).length > 0) {
+    patch = { ...withoutOwnerLocked(patch, locks).patch };
+    if (patch.field_provenance !== undefined) {
+      patch.field_provenance = provenanceKeepingOwnerLocked(
+        patch.field_provenance as Record<string, unknown> | null,
+        existing.field_provenance as Record<string, unknown> | null,
+        locks,
+      ) as DentalAgent["field_provenance"];
+    }
+    if ("acute_vakt" in locks && existing.acute_vakt === 0 && Array.isArray(patch.patient_focus)) {
+      patch.patient_focus = withoutAkuttFocus(patch.patient_focus);
+    }
+  }
 
   // Allow-list — never let an UPDATE touch id or vertical.
   const allowed: Array<keyof DentalAgent> = DENTAL_AGENT_WRITABLE_FIELDS as Array<keyof DentalAgent>;

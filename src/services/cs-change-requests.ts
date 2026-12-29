@@ -68,12 +68,15 @@ import { parseAddressUnit } from "./opplevagent-address-unit";
 import { geocodeOne } from "./dental-geocode-worker";
 import { isPlausibleNorwayCoord } from "./geo-distance";
 import { clinicProfileUrl } from "../routes/dental-seo";
+import { emailDomain, registrableDomain, websiteHost } from "./claim-domain-rule";
 import {
   applyDentalOwnerCorrection,
   dentalColumnsBefore,
   dentalFieldShown,
   dentalFieldStored,
+  dentalNotShownReason,
   dentalStoredText,
+  dentalWrittenBy,
   DENTAL_OWNER_FIELDS,
   planDentalField,
   type DentalMapPoint,
@@ -785,6 +788,8 @@ interface Target {
   websites: string[];
   slug: string | null;
   orgNr: string | null;
+  /** Finn-tannlege: registered addresses and domains other clinics also use. They prove nothing about this one. */
+  shared?: string[];
 }
 
 function domainOf(s: string | null | undefined): string | null {
@@ -801,12 +806,32 @@ export function isOwnBusinessDomain(d: string | null): d is string {
   return !["rettfrabonden.com", "opplevagent.no", "finn-tannlege.com", "lokal.fly.dev"].includes(d);
 }
 
-/** Another clinic has its website on this domain. */
+/** The registrable domain of a host: «bergen.kjeden.no» and «kjeden.no» are one. */
+const siteDomain = (host: string | null): string | null => host && (registrableDomain(host) ?? host);
+
+/**
+ * Another clinic uses this domain, as its website, directory listing or
+ * registered address, on any subdomain. Closed and hidden clinics count: the
+ * question is who can have an address there.
+ */
 function dentalDomainIsShared(domain: string, clinicId: string): boolean {
+  const site = siteDomain(domain);
+  if (!site) return true;
   const rows = getVerticalDb("dental")
-    .prepare("SELECT hjemmeside FROM dental_agents WHERE id <> ? AND instr(lower(hjemmeside), ?) > 0")
-    .all(clinicId, domain) as Array<{ hjemmeside: string }>;
-  return rows.some((r) => domainOf(r.hjemmeside) === domain);
+    .prepare(
+      `SELECT hjemmeside, directory_url, epost FROM dental_agents
+        WHERE id <> @id AND (instr(lower(hjemmeside), @site) > 0 OR instr(lower(directory_url), @site) > 0 OR instr(lower(epost), @site) > 0)`,
+    )
+    .all({ id: clinicId, site }) as Array<{ hjemmeside: string | null; directory_url: string | null; epost: string | null }>;
+  return rows.some((r) => [websiteHost(r.hjemmeside), websiteHost(r.directory_url), emailDomain(r.epost)].some((h) => siteDomain(h) === site));
+}
+
+/** Another clinic has the same registered address. */
+function dentalEmailIsShared(email: string, clinicId: string): boolean {
+  const rows = getVerticalDb("dental")
+    .prepare("SELECT epost FROM dental_agents WHERE id <> ? AND instr(lower(epost), ?) > 0")
+    .all(clinicId, email) as Array<{ epost: string }>;
+  return rows.some((r) => blocklist.normalizeEmail(r.epost) === email);
 }
 
 export function loadTarget(vertical: ChangeVertical, targetId: string): Target | null {
@@ -833,10 +858,12 @@ export function loadTarget(vertical: ChangeVertical, targetId: string): Target |
     if (!c) return null;
     const emails = [blocklist.normalizeEmail(c.epost)].filter((e): e is string => !!e);
     const websites = [c.hjemmeside].filter((w): w is string => !!w && w.trim() !== "" && isRootWebsite(w));
-    // A chain or a county runs many clinics on one site: an address on that
-    // domain does not say which clinic it speaks for.
-    const domains = websites.map(domainOf).filter(isOwnBusinessDomain).filter((d) => !dentalDomainIsShared(d, c.id));
-    return { id: c.id, name: c.navn, emails, domains, websites, slug: null, orgNr: c.org_nr ?? null };
+    // A chain or a county runs many clinics on one site or one address: that
+    // does not say which clinic a sender speaks for.
+    const domains = websites.map(domainOf).filter(isOwnBusinessDomain);
+    const shared = [...emails.filter((e) => dentalEmailIsShared(e, c.id)), ...domains.filter((d) => dentalDomainIsShared(d, c.id))];
+    const own = (v: string): boolean => !shared.includes(v);
+    return { id: c.id, name: c.navn, emails: emails.filter(own), domains: domains.filter(own), websites, slug: null, orgNr: c.org_nr ?? null, shared };
   }
   const p = getVerticalDb("experiences")
     .prepare(`SELECT id, navn, epost, hjemmeside, slug, org_nr FROM experience_providers WHERE id = ?`)
@@ -902,6 +929,7 @@ export function checkAuthority(input: {
   if (input.target.emails.includes(requester)) return { ok: true, authority: "registered_email", reason: null };
   const d = domainOf(requester);
   if (isOwnBusinessDomain(d) && input.target.domains.includes(d!)) return { ok: true, authority: "own_domain", reason: null };
+  if (input.target.shared?.some((v) => v === requester || v === d)) return none("adressen_brukes_av_flere_klinikker");
   return none("avsender_ikke_profilens_adresse");
 }
 
@@ -984,6 +1012,8 @@ export function createChangeRequest(input: CreateChangeRequestInput, deps: { env
         const p = planDentalField(k, changes[k], { org_nr: target.orgNr });
         if (!p.ok) return { ok: false, status: 422, error: "invalid_value", detail: { field: k, reason: p.reason, ...(p.expected ? { expected: p.expected } : {}) } };
       }
+      const hidden = dentalNotShownReason(target.id, changes);
+      if (hidden) return { ok: false, status: 422, error: "not_shown_on_page", detail: { reason: hidden, route_to: "daniel" } };
     }
     // Opplevagent address: one unit (street, postnummer, poststed), checked now
     // so the dry run shows what will be stored. The map point is looked up at
@@ -1044,7 +1074,12 @@ export function createChangeRequest(input: CreateChangeRequestInput, deps: { env
         ? {
             now: dentalColumnsBefore(target.id, Object.keys(changes)),
             will_store: Object.assign({}, ...Object.entries(changes).map(([k, v]) => { const p = planDentalField(k, v, { org_nr: target.orgNr }); return p.ok ? p.set : {}; })),
-            ...(changes.address !== undefined ? { kartpunkt: "slås opp i Kartverket ved utføring; finnes det ikke, skrives ingenting" } : {}),
+            ...(changes.address !== undefined
+              ? {
+                  kartpunkt: "slås opp i Kartverket ved utføring; finnes det ikke, skrives ingenting",
+                  ikke_lagret: ((a) => (a.ok ? a.ignored : []))(parseAddressUnit(changes.address)),
+                }
+              : {}),
           }
         : undefined,
     address_unit:
@@ -1441,9 +1476,11 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
     addStep(r.id, "plan_products", true, { ops: productOps, before: state.list?.length ?? 0, after: productsNext.length }, now);
   }
   // Finn-tannlege: the clinic's own request must still have the authority it was
-  // filed with (its address or site may have changed since). A re-run after the
-  // values were stored is only the status that is missing.
-  if (r.vertical === "dental" && r.authority !== "approved" && !Object.entries(changes).every(([f, v]) => dentalFieldStored(r.target_id, f, v))) {
+  // filed with (its address or site may have changed since). On a re-run after
+  // this request's own write only the status is missing: nothing is looked up
+  // or written again.
+  const clinicWritten = r.vertical === "dental" && dentalWrittenBy(r.target_id, Object.keys(changes), r.id);
+  if (r.vertical === "dental" && !clinicWritten && r.authority !== "approved") {
     const holds = ownerAuthorityHolds(r, target, parseJson<{ messageId?: string }>(r.evidence)?.messageId ?? null);
     addStep(r.id, "owner_authority", holds.ok, holds, now);
     if (!holds.ok) {
@@ -1456,7 +1493,7 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
   // that finds no Norwegian point fails the whole request with nothing
   // written (no half address).
   let addressPlan: { street: string; postnummer: string; poststed: string; lat: number; lon: number; confidence: string } | null = null;
-  if (r.vertical !== "rfb" && changes.address !== undefined) {
+  if (r.vertical !== "rfb" && changes.address !== undefined && !clinicWritten) {
     const a = parseAddressUnit(changes.address);
     if (!a.ok) {
       addStep(r.id, "plan_address", false, { reason: a.reason }, now);
@@ -1479,12 +1516,16 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
     addStep(r.id, "geocode", true, { ...addressPlan, ikke_lagret: a.ignored }, now);
   }
   const snapshot: Record<string, { old: string | null; new?: unknown; old_columns?: unknown }> = {};
-  for (const f of Object.keys(changes)) snapshot[f] = prior && f in prior ? prior[f] : { old: dbValue(r.vertical, r.target_id, f) };
+  for (const f of Object.keys(changes)) {
+    snapshot[f] = prior && f in prior
+      ? prior[f]
+      : { old: dbValue(r.vertical, r.target_id, f), ...(r.vertical === "dental" ? { old_columns: dentalColumnsBefore(r.target_id, [f]) } : {}) };
+  }
   if (addressPlan) {
     // All four columns (and the map point) as they were, for rollback; a
     // re-run keeps the first attempt's old values.
     const was = prior?.address as { old: string | null; old_columns?: unknown } | undefined;
-    const columns = () => (r.vertical === "dental" ? dentalColumnsBefore(r.target_id, ["address"]) : expAddressColumns(r.target_id));
+    const columns = () => (r.vertical === "dental" ? snapshot.address?.old_columns : expAddressColumns(r.target_id));
     snapshot.address = { old: was ? was.old : dbValue(r.vertical, r.target_id, "address"), old_columns: was?.old_columns ?? columns(), new: addressPlan };
   }
   // The old list, exactly as stored, is what a rollback writes back.
@@ -1543,6 +1584,8 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
     } catch {
       /* cache refreshes on its own within 60 s */
     }
+  } else if (clinicWritten) {
+    addStep(r.id, "write_clinic", true, "already_written_by_this_request", now);
   } else if (r.vertical === "dental") {
     // In-process, in one transaction, past the enrichment write pause (a
     // clinic's own correction is not enrichment: dental-owner-correction.ts).
@@ -2182,19 +2225,20 @@ export async function runCsChangeRequests(deps: ExecDeps & { trigger?: "cron" | 
   const due = db
     .prepare(
       `SELECT id FROM cs_change_requests
-        WHERE status = 'queued'
+        WHERE (vertical <> 'dental' OR ?)
+          AND (status = 'queued'
            OR (status = 'executed' AND kind = 'profile_update')
            OR (status = 'hidden' AND kind = 'removal' AND julianday(delete_after) <= julianday(?))
            OR (status = 'deleting' AND kind = 'removal' AND deleted_at IS NOT NULL)
-           OR (status IN ('executing', 'deleting') AND deleted_at IS NULL AND julianday(updated_at) <= julianday(?) - ? / 1440.0)
+           OR (status IN ('executing', 'deleting') AND deleted_at IS NULL AND julianday(updated_at) <= julianday(?) - ? / 1440.0))
         ORDER BY created_at ASC LIMIT ?`,
     )
-    .all(now.toISOString(), now.toISOString(), STALE_CLAIM_MINUTES, limit) as Array<{ id: string }>;
+    // Finn-tannlege switched off: its requests wait, unchanged, and take no place in the round.
+    .all(csDentalChangeRequestsEnabled(deps.env) ? 1 : 0, now.toISOString(), now.toISOString(), STALE_CLAIM_MINUTES, limit) as Array<{ id: string }>;
   const processed: ChangeRunResult["processed"] = [];
   for (const d of due) {
     const r = getChangeRequest(d.id);
     if (!r) continue;
-    if (r.vertical === "dental" && !csDentalChangeRequestsEnabled(deps.env)) continue; // waits, unchanged
     const from = r.status;
     try {
       if (r.status === "queued") {

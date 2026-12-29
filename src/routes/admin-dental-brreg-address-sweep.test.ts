@@ -462,6 +462,12 @@ export function runAdminDentalBrregAddressSweepTests(
       row({ id: "mix-holding", org_nr: "600000036", adresse: "Holdingveien 1", postnummer: "0150", poststed: "OSLO", field_provenance: brregProv("Holdingveien 1") });
       enhet("600000036", "AS", { forretningsadresse: no("Holdingveien 1", "0155", "OSLO") });
 
+      // A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: the
+      // clinic itself has given this address (dental-owner-lock.ts).
+      row({ id: "mix-owner", org_nr: "600000037", adresse: "Eiergata 1", postnummer: "0150", poststed: "OSLO", field_provenance: brregProv("Eiergata 1") });
+      enhet("600000037", "AS", { forretningsadresse: no("Eiergata 1", "0155", "OSLO") });
+      db.prepare(`UPDATE dental_agents SET owner_corrected_fields = '{"adresse":{"at":"x","by":"x"}}' WHERE id = 'mix-owner'`).run();
+
       // Rows the sweep wrote carry the stamp; the Places-shaped and other rows below do not match it.
       db.prepare("UPDATE dental_agents SET brreg_address_attempted_at = ?, fylke = 'Oslo' WHERE id LIKE 'mix-%'").run(SWEEP_AT);
       db.prepare("UPDATE dental_agents SET fylke = 'Troms' WHERE id = 'mix-sub-pref'").run();
@@ -546,6 +552,7 @@ export function runAdminDentalBrregAddressSweepTests(
         assertEq(get(id).postnummer, "0150", `h21: apply does not correct ${id}`);
       }
       assertEq([ca["mix-addr-race"]?.outcome, get("mix-addr-race").postnummer], ["changed_meanwhile", "0150"], "h22: adresse changed before write -> changed_meanwhile, nothing written");
+      assertEq([ca["mix-owner"]?.outcome, get("mix-owner").postnummer], ["changed_meanwhile", "0150"], "h35: an address the clinic itself has given is not corrected");
       for (const id of ["mix-places", "mix-stale-stamp", "mix-inactive", "mix-rejected"]) {
         assertTrue(!cd[id] && !ca[id], `h33: ${id} is never reported or corrected`);
         assertEq(get(id).postnummer, "0150", `h34: ${id} postnummer untouched by apply`);

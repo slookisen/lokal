@@ -1938,7 +1938,12 @@ export function dentalVerificationSection(
     const acuteSources = agent.acute_vakt === 1 ? dentalFieldSources(fp, "acute_vakt") : [];
     const fetched = newestSourceDate(acuteSources.length > 0 ? acuteSources : dentalFieldSources(fp, "patient_focus"));
     const label = acute === "vakt" ? "Akuttvakt" : ACUTE_ACCEPTS_LABEL;
-    lines.push(`${label}: tolket automatisk fra klinikkens nettside${fetched ? `, hentet ${fetched}` : ""}`);
+    // A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: the
+    // clinic's own answer through customer service was read from no website.
+    const own = acute === "accepts" ? acuteSources.filter((s) => s.source_type === "owner") : [];
+    const given = newestSourceDate(own);
+    if (own.length > 0) lines.push(`${label}: oppgitt av klinikken${given ? `, ${given}` : ""}`);
+    else lines.push(`${label}: tolket automatisk fra klinikkens nettside${fetched ? `, hentet ${fetched}` : ""}`);
   }
 
   return `<div class="section-box verification-meta"><h2>Kontroll og kilder</h2><ul style="list-style:none;padding:0;font-size:.9rem;color:var(--g700);line-height:1.7">${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul></div>`;
