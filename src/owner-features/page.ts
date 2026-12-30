@@ -1363,6 +1363,7 @@ ${OWNER_TOKEN_CSS}  .mv-page, .mv-page * { overflow-wrap: anywhere; }
   .mv-item-ctl { flex: 0 1 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
   .mv-ctl-form, .mv-confirm-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; max-width: 100%; }
   .mv-confirm-form { flex-direction: column; align-items: stretch; }
+  .mv-confirm-form .ep-field label { color: var(--ow-text-soft); }
   .mv-ctl-form select, .mv-ctl-form input:not([type=hidden]), .mv-confirm-form input:not([type=hidden]) { min-height: 44px; max-width: 100%; padding: 8px 10px; font-size: 1rem; font-family: inherit; border: 1px solid var(--ow-input-border); border-radius: 8px; background: var(--ow-input-bg); color: var(--ow-input-text); }
   .mv-state { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; }
   .mv-always { color: var(--ow-accent); }
