@@ -8010,7 +8010,9 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
           // K17 punkt 7: a product the owner published from their website
           // without a price says so («Pris ikke oppgitt»); such a row cannot
           // be ordered. Other products without a price show none, as before.
-          const importedUnpriced = !priceText && isObject && (p.source === "owner_import" || p.source === "owner_auto_sync");
+          // Hidden prices (products.show_prices off) show no price line at all:
+          // `price` is already stripped from `k`, which is not «ikke oppgitt».
+          const importedUnpriced = !hidesPrices(ownerChoices) && !priceText && isObject && (p.source === "owner_import" || p.source === "owner_auto_sync");
           const price = priceText
             ? `<span class="prod-price">${escapeHtml(priceText)}${priceUnit && priceUnit !== 'kr' ? ' ' + escapeHtml(priceUnit) : ''}</span>`
             : importedUnpriced ? `<span class="prod-price" data-price-not-given="1">${escapeHtml(t(lang, "producer.price_not_given"))}</span>` : "";
