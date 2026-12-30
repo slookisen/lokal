@@ -10,7 +10,7 @@
  *     pages most of each page's share was the menu every page repeats;
  *   - what stands further down a page than its share was never read;
  *   - facts that stand only in an image's alt text were never read;
- *   - the judge rejected a claim the stored text does not make.
+ *   - the judge rejected a head count the stored text does not give.
  *
  * Used ONLY by the read-only spot-check (src/routes/admin-field-spot-check.ts,
  * which the RFB stock count shares). The write gate in admin-knowledge.ts
@@ -18,8 +18,8 @@
  *
  * Nothing here decides that a claim IS supported. The code picks text; the
  * judge reads it, under the same rules as before. The one thing decided here
- * is that a claim with no word and no number in common with the stored text is
- * not a finding about that text (claimIsInText).
+ * is that a rejected head count is no finding about a text that says nothing
+ * about who works there (isInventedHeadCount).
  */
 
 import {
@@ -35,42 +35,39 @@ import { claimTokens } from "./field-spot-check-site-search";
 const ALT_MAX_CHARS = 300;
 const ALT_ATTR_RE = /\salt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
 
-/** Replace each <img> with its alt text, marked "[bilde: …]", where it stands.
- *  Runs before script, style, noscript and comments are removed, so an image
- *  inside one of them goes with it. Linear: once a tag's quotes do not close, later tags end at
- *  the first ">". */
+/** Where the <img> tag that starts at `at` ends: its first ">" outside a quoted
+ *  value. A quote only opens a value right after "=" (a stray one opens
+ *  nothing), and a value with a tag inside it was never closed: then the tag
+ *  ends at the first ">", as it does for judgePageTextFromHtml. -1 = no end. */
+function imgTagEnd(html: string, at: number): number {
+  let quote = "";
+  let afterEquals = false;
+  for (let i = at + 4; i < html.length; i++) {
+    const c = html[i]!;
+    if (quote) {
+      if (c === quote) quote = "";
+      else if (c === "<" && /[a-z/!]/i.test(html[i + 1] ?? "")) break;
+    } else if (c === ">") return i;
+    else if (afterEquals && (c === '"' || c === "'")) quote = c;
+    if (!/\s/.test(c)) afterEquals = c === "=" && !quote;
+  }
+  return html.indexOf(">", at);
+}
+
+/** Replace each <img> with its alt text, marked "[bilde: …]", where it stands. */
 function inlineImageAlts(html: string): string {
-  const imgRe = /<img/gi;
+  const imgRe = /<img(?=[\s/])/gi;
   let out = "";
   let from = 0;
-  let quotesClose = true;
   for (;;) {
     imgRe.lastIndex = from;
     const at = imgRe.exec(html)?.index ?? -1;
     if (at === -1) break;
-    let end = -1;
-    if (quotesClose) {
-      let quote = "";
-      for (let i = at + 4; i < html.length; i++) {
-        const c = html[i]!;
-        if (quote) {
-          if (c === quote) quote = "";
-        } else if (c === '"' || c === "'") quote = c;
-        else if (c === ">") {
-          end = i;
-          break;
-        }
-      }
-      if (end === -1) quotesClose = false;
-    }
-    if (end === -1) end = html.indexOf(">", at);
+    const end = imgTagEnd(html, at);
     if (end === -1) break;
-    out += html.slice(from, at);
-    if (/[\s/]/.test(html[at + 4]!)) {
-      const m = ALT_ATTR_RE.exec(html.slice(at, end));
-      const alt = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").replace(/[<>[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, ALT_MAX_CHARS);
-      out += /[\p{L}\p{N}]/u.test(alt) ? ` [bilde: ${alt}] ` : " ";
-    } else out += html.slice(at, end + 1); // <imgfoo>: not an image
+    const m = ALT_ATTR_RE.exec(html.slice(at, end));
+    const alt = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").replace(/[<>[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, ALT_MAX_CHARS);
+    out += html.slice(from, at) + (/[\p{L}\p{N}]/u.test(alt) ? ` [bilde: ${alt}] ` : " ");
     from = end + 1;
   }
   return out + html.slice(from);
@@ -79,15 +76,19 @@ function inlineImageAlts(html: string): string {
 const LINE_MARK = "\u0001";
 const BLOCK_TAG_RE =
   /<(?=\/?(?:p|div|li|ul|ol|h[1-6]|section|article|header|footer|nav|main|aside|table|tr|td|th|dl|dt|dd|br|hr|figure|figcaption|form|blockquote|address|button|option)\b)/gi;
+/** What judgePageTextFromHtml removes with its content. Removed first here, so
+ *  no image tag is looked for inside a script. */
+const UNSEEN_RE = /<(script|style|noscript|svg)[\s\S]*?<\/\1>|<!--[\s\S]*?-->/gi;
 
 /** The page's text as judgePageTextFromHtml gives it, with image alt texts,
  *  split at block-level tags. The same alt text again on the page is left out.
  *  Exported for tests. */
 export function spotCheckPageLines(html: string): string[] {
-  const marked = inlineImageAlts((html || "").split(LINE_MARK).join(" ")).replace(BLOCK_TAG_RE, `${LINE_MARK}<`);
+  const seenHtml = (html || "").split(LINE_MARK).join(" ").replace(UNSEEN_RE, " ");
+  const marked = inlineImageAlts(seenHtml).replace(BLOCK_TAG_RE, `${LINE_MARK}<`);
   const seen = new Set<string>();
   return judgePageTextFromHtml(marked)
-    .replace(/\[bilde: [^\]]*\]/g, (m) => (seen.has(m) ? " " : (seen.add(m), m)))
+    .replace(/\[bilde: [^\][]{0,400}\]/g, (m) => (seen.has(m) ? " " : (seen.add(m), m)))
     .split(LINE_MARK)
     .map((l) => l.replace(/\s+/g, " ").trim())
     .filter(Boolean);
@@ -98,130 +99,115 @@ export function spotCheckPageText(html: string): string {
   return spotCheckPageLines(html).join(" ");
 }
 
-// ── text that several pages share ───────────────────────────────────────────
+// ── text the pages repeat ───────────────────────────────────────────────────
 
-/** This many lines in a row, identical on another page, are shared text. A
- *  single line is not: a name repeated on two pages must stay next to what
- *  each page says about that person. */
-const SHARED_RUN_LINES = 4;
-/** … or one identical line this long (a menu without block tags). */
-const SHARED_LONG_LINE_CHARS = 120;
-const SHARED_CUT = "[…]";
-const SHARED_HEAD = "[Tekst som står likt på flere av sidene, for eksempel meny og bunntekst:] ";
+/** A menu or a footer: this many lines in a row, or one line this long (a menu
+ *  without block tags), standing the same on at least half of the pages.
+ *  Shorter runs, and text two of many pages share (a staff card, a person's
+ *  presentation), are left alone: they cost little, and what a page says about
+ *  a name must stay beside that name. */
+const REPEATED_RUN_LINES = 8;
+const REPEATED_LINE_CHARS = 200;
+const CUT_MARK = "[…]";
 
-/** Take text that stands on more than one page out of the pages and return it
- *  once, in `shared`. Where a run is taken out, "[…]" and the run's last line
- *  stay, so what follows keeps its heading and never reads on from the text
- *  before the run. Exported for tests. */
-export function splitSharedText(pages: readonly string[][]): { shared: string; pages: string[] } {
+/** Take out copies of menus and footers. One copy always stays where it stands,
+ *  whole, on the first page in `order` that has it; a copy taken out leaves
+ *  "[…]" and its last line, so what follows keeps its heading and never reads
+ *  on from the text before it. Exported for tests. */
+export function dropRepeatedText(pages: readonly string[][], order: readonly number[] = pages.map((_, p) => p)): string[] {
   const keys = pages.map((lines) => lines.map((l) => l.toLowerCase()));
   const unitsAt = (p: number, i: number): Array<[string, number]> => {
     const k = keys[p]!;
     const out: Array<[string, number]> = [];
-    if (i + SHARED_RUN_LINES <= k.length) out.push([k.slice(i, i + SHARED_RUN_LINES).join("\n"), SHARED_RUN_LINES]);
-    if (k[i]!.length >= SHARED_LONG_LINE_CHARS) out.push([k[i]!, 1]);
+    if (i + REPEATED_RUN_LINES <= k.length) out.push([k.slice(i, i + REPEATED_RUN_LINES).join("\n"), REPEATED_RUN_LINES]);
+    if (k[i]!.length >= REPEATED_LINE_CHARS) out.push([k[i]!, 1]);
     return out;
   };
-  const firstPage = new Map<string, number>();
-  const onSeveral = new Set<string>();
+  const onPages = new Map<string, number>();
   keys.forEach((k, p) => {
-    for (let i = 0; i < k.length; i++) {
-      for (const [unit] of unitsAt(p, i)) {
-        const first = firstPage.get(unit);
-        if (first === undefined) firstPage.set(unit, p);
-        else if (first !== p) onSeveral.add(unit);
-      }
-    }
+    const here = new Set<string>();
+    for (let i = 0; i < k.length; i++) for (const [unit] of unitsAt(p, i)) here.add(unit);
+    for (const unit of here) onPages.set(unit, (onPages.get(unit) ?? 0) + 1);
   });
+  const least = Math.max(2, Math.ceil(pages.length / 2));
 
-  const sent = new Set<string>();
-  const sharedLines: string[] = [];
-  const rest = pages.map((lines, p) => {
+  const standing = new Set<string>(); // units that stand whole on a page already done
+  const out = new Array<string>(pages.length).fill("");
+  for (const p of order) {
+    const lines = pages[p]!;
     const cut = new Array<boolean>(lines.length).fill(false);
-    const fresh = new Array<boolean>(lines.length).fill(false);
     for (let i = 0; i < lines.length; i++) {
       for (const [unit, n] of unitsAt(p, i)) {
-        if (!onSeveral.has(unit)) continue;
-        const isNew = !sent.has(unit);
-        sent.add(unit);
-        for (let j = i; j < i + n; j++) {
-          cut[j] = true;
-          if (isNew) fresh[j] = true;
-        }
+        if (standing.has(unit) && onPages.get(unit)! >= least) cut.fill(true, i, i + n);
       }
     }
-    const out: string[] = [];
     for (let i = 0; i < lines.length; i++) {
-      if (fresh[i]) {
-        if (i > 0 && !fresh[i - 1] && sharedLines.length > 0) sharedLines.push(SHARED_CUT);
-        sharedLines.push(lines[i]!);
-      }
-      if (!cut[i]) out.push(lines[i]!);
+      for (const [unit, n] of unitsAt(p, i)) if (!cut.slice(i, i + n).includes(true)) standing.add(unit);
+    }
+    const kept: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (!cut[i]) kept.push(lines[i]!);
       else if (!cut[i + 1]) {
-        out.push(SHARED_CUT);
-        if (i + 1 < lines.length && lines[i]!.length < SHARED_LONG_LINE_CHARS) out.push(lines[i]!);
+        kept.push(CUT_MARK);
+        if (i + 1 < lines.length && lines[i]!.length < REPEATED_LINE_CHARS) kept.push(lines[i]!);
       }
     }
-    return out.join(" ");
-  });
-  return { shared: sharedLines.join(" "), pages: rest };
+    out[p] = kept.join(" ");
+  }
+  return out;
 }
 
 // ── the judge's first look ──────────────────────────────────────────────────
 
-/** The shared text gets at least this much of the first look's characters
- *  (when it is that long): it stands nowhere else in what the judge reads. */
-const SHARED_MIN_CHARS = 6_000;
-
 /** The text the first look read, and what it did not read. */
 export interface SpotCheckJudgeText {
-  /** One entry per page, in the caller's order; the shared text, when there is
-   *  any, is one more entry last (best_page beyond the caller's pages = none
-   *  of them). Together at most ABOUT_JUDGE_TOTAL_PAGE_CHARS characters. */
+  /** One entry per page, in the caller's order (best_page). Together at most
+   *  ABOUT_JUDGE_TOTAL_PAGE_CHARS characters. */
   pages: AboutJudgePage[];
-  /** Per entry of `pages`: the text beyond what was sent ("" = all sent). */
+  /** Per page: the text beyond what was sent ("" = all sent). */
   unsent: string[];
+  /** Per page: all its lines, for the second look. */
+  lines: string[][];
 }
 
-/** Cut at a word boundary, so no half word or number is read as a whole one. */
+/** May text be cut at this index? At a space, but not inside "30 000". */
+const isBreak = (text: string, i: number): boolean =>
+  /\s/.test(text[i]!) && !(/\d/.test(text[i - 1] ?? "") && /\d/.test(text[i + 1] ?? ""));
+
+/** Cut between words, so no half word or number is read as a whole one. */
 function cutText(text: string, max: number): [string, string] {
   if (text.length <= max) return [text, ""];
-  const space = text.lastIndexOf(" ", max);
-  const at = space > 0 && max - space < 200 ? space : max;
+  let at = max;
+  while (at > 0 && max - at < 200 && !isBreak(text, at)) at--;
+  if (!isBreak(text, at)) at = max;
   return [text.slice(0, at), text.slice(at)];
 }
+
+const total = (texts: readonly string[]): number => texts.reduce((n, t) => n + t.length, 0);
 
 /** The pages as the judge's first look reads them. When every page fits as it
  *  is, nothing is taken out. */
 export function firstLookText(pages: ReadonlyArray<{ url: string; html: string }>): SpotCheckJudgeText {
   const lines = pages.map((p) => spotCheckPageLines(p.html));
   let texts = lines.map((l) => l.join(" "));
-  const urls = pages.map((p) => p.url);
-  if (texts.reduce((n, t) => n + t.length, 0) > ABOUT_JUDGE_TOTAL_PAGE_CHARS) {
-    const split = splitSharedText(lines);
-    texts = split.pages;
-    if (split.shared) {
-      texts.push(SHARED_HEAD + split.shared);
-      urls.push(urls[0]!);
-    }
+  if (total(texts) > ABOUT_JUDGE_TOTAL_PAGE_CHARS) {
+    // The shortest page keeps its menu and footer: it is the one read to its end.
+    texts = dropRepeatedText(lines, texts.map((_, i) => i).sort((a, b) => texts[a]!.length - texts[b]!.length));
   }
   const caps = allotPageBudgets(texts.map((t) => t.length), ABOUT_JUDGE_TOTAL_PAGE_CHARS);
-  const last = texts.length - 1;
-  if (texts.length > pages.length && caps[last]! < Math.min(texts[last]!.length, SHARED_MIN_CHARS)) {
-    caps[last] = Math.min(texts[last]!.length, SHARED_MIN_CHARS);
-    allotPageBudgets(texts.slice(0, last).map((t) => t.length), ABOUT_JUDGE_TOTAL_PAGE_CHARS - caps[last]!).forEach((c, i) => {
-      caps[i] = c;
-    });
-  }
   const parts = texts.map((t, i) => cutText(t, caps[i]!));
-  return { pages: parts.map(([text], i) => ({ url: urls[i]!, text })), unsent: parts.map(([, unsent]) => unsent) };
+  return { pages: parts.map(([text], i) => ({ url: pages[i]!.url, text })), unsent: parts.map(([, unsent]) => unsent), lines };
 }
 
 // ── the second look: text around the words of a rejected claim ──────────────
 
-/** Characters the second look may add to the first look's text. */
+/** Characters of excerpts the second look may add: for the pages the first look
+ *  read, and again for the further pages. */
 export const SECOND_LOOK_EXCERPT_CHARS = 6_000;
-export const SECOND_LOOK_NEW_PAGE_CHARS = 6_000;
+/** Characters of the further pages' own text, all of them together: as much as
+ *  the judge used to have for every page, so none of them is read less than
+ *  before (at most 8 further pages). */
+export const SECOND_LOOK_NEW_PAGE_CHARS = ABOUT_JUDGE_TOTAL_PAGE_CHARS;
 const EXCERPT_BEFORE = 250;
 const EXCERPT_AFTER = 350;
 const EXCERPTS_PER_CLAIM = 2;
@@ -283,8 +269,8 @@ export function claimExcerpts(unsent: readonly string[], claims: readonly string
     }
     const pieces = merged.map(([a, b]) => {
       // Whole words only: "20" cut out of "2020" would be another number.
-      while (a > 0 && a < b && !/\s/.test(text[a - 1]!)) a++;
-      while (b < text.length && b > a && !/\s/.test(text[b]!)) b--;
+      while (a > 0 && a < b && !isBreak(text, a - 1)) a++;
+      while (b < text.length && b > a && !isBreak(text, b)) b--;
       return text.slice(a, b).trim();
     });
     return ` […] [Lenger ned på samme side:] ${pieces.filter(Boolean).join(" […] ")}`;
@@ -294,8 +280,9 @@ export function claimExcerpts(unsent: readonly string[], claims: readonly string
 /**
  * What the judge's second look reads: everything the first look read, the
  * parts of the same pages where a rejected claim's words stand, and the
- * further pages found (`newPages`). `excerpts` counts pages that got such a
- * part. `maxPageChars` is the length of it all, for the judge's own cut.
+ * further pages found (`newPages`), with the same kind of parts where a page is
+ * longer than its share. `excerpts` counts the first look's pages that got such
+ * a part. `maxPageChars` is the length of it all, for the judge's own cut.
  */
 export function secondLookText(
   first: SpotCheckJudgeText,
@@ -304,87 +291,62 @@ export function secondLookText(
 ): { pages: AboutJudgePage[]; excerpts: number; maxPageChars: number } {
   const unread = claimExcerpts(first.unsent, claims, SECOND_LOOK_EXCERPT_CHARS);
   const pages = first.pages.map((p, i) => ({ url: p.url, text: p.text + unread[i]! }));
-  const sent = pages.reduce((n, p) => n + p.text.length, 0);
-  // Room the first look did not use goes to the further pages.
-  const room = Math.max(SECOND_LOOK_NEW_PAGE_CHARS, ABOUT_JUDGE_TOTAL_PAGE_CHARS - sent);
-  const texts = newPages.map((p) => spotCheckPageText(p.html));
-  const caps = allotPageBudgets(texts.map((t) => t.length), room);
-  texts.forEach((t, i) => {
-    const [head, tail] = cutText(t, caps[i]!);
-    // A further page longer than its share: half of it for the start of the
-    // page, half for the places the claims are about.
-    if (!tail) return void pages.push({ url: newPages[i]!.url, text: head });
-    const [start, unsent] = cutText(t, Math.floor(caps[i]! / 2));
-    const more = claimExcerpts([unsent], claims, Math.floor(caps[i]! / 2))[0]!;
-    pages.push({ url: newPages[i]!.url, text: more ? start + more : head });
-  });
+
+  const newLines = newPages.map((p) => spotCheckPageLines(p.html));
+  let texts = newLines.map((l) => l.join(" "));
+  if (total(texts) > SECOND_LOOK_NEW_PAGE_CHARS) {
+    texts = dropRepeatedText([...first.lines, ...newLines]).slice(first.lines.length);
+  }
+  const caps = allotPageBudgets(texts.map((t) => t.length), SECOND_LOOK_NEW_PAGE_CHARS);
+  const parts = texts.map((t, i) => cutText(t, caps[i]!));
+  const more = claimExcerpts(parts.map(([, unsent]) => unsent), claims, SECOND_LOOK_EXCERPT_CHARS);
+  parts.forEach(([text], i) => pages.push({ url: newPages[i]!.url, text: text + more[i]! }));
   return {
     pages,
     excerpts: unread.filter(Boolean).length,
-    maxPageChars: Math.max(ABOUT_JUDGE_TOTAL_PAGE_CHARS, pages.reduce((n, p) => n + p.text.length, 0)),
+    maxPageChars: Math.max(ABOUT_JUDGE_TOTAL_PAGE_CHARS, total(pages.map((p) => p.text))),
   };
 }
 
-// ── claims the stored text does not make ────────────────────────────────────
+// ── a head count the stored text does not give ──────────────────────────────
 
 const NUMBER_WORDS: Record<string, string> = {
   to: "2", tre: "3", fire: "4", fem: "5", seks: "6", sju: "7", syv: "7", åtte: "8", ni: "9", ti: "10", elleve: "11", tolv: "12",
-  femten: "15", tjue: "20", tyve: "20", tretti: "30", tredve: "30", førti: "40", femti: "50", hundre: "100",
+  tretten: "13", fjorten: "14", femten: "15", seksten: "16", sytten: "17", atten: "18", nitten: "19", tjue: "20", tyve: "20",
 };
-/** Words that say nothing about WHAT a claim claims. Only ever used to ignore
- *  a word; a claim with nothing else in it counts. */
-const EMPTY_WORDS = new Set([
-  "av", "og", "er", "på", "de", "den", "det", "en", "et", "ei", "ein", "eit", "om", "nå", "så", "vi", "du", "ut", "se", "as", "at", "ca",
-  "for", "med", "som", "til", "fra", "frå", "har", "hos", "ved", "kan", "ble", "blir", "var", "vart", "sin", "sitt", "sine", "ikke", "ikkje",
-  "men", "enn", "når", "også", "eller", "disse", "dette", "denne", "bare", "under", "over", "etter", "består", "antall", "talet",
-  "klinikken", "klinikk", "tannklinikken", "tannklinikk", "virksomheten", "virksomhet", "bedriften", "bedrift", "gården", "gård", "garden", "gard",
+/** A word for somebody who works at the business, alone or last in a compound
+ *  ("tannhelsesekretærer"; "tannlegeskrekk" is not one). */
+const STAFF_WORD_RE =
+  /^[\p{L}]*(?:tannlege|lege|pleier|pleiar|sekretær|assistent|resepsjonist|spesialist|kirurg|ortoped|endodontist|periodontist|protetiker|protetikar|hygienist|tekniker|teknikar|behandler|behandlar|terapeut|student|vikar|leder|leiar|eier|eigar|ansatt|tilsett|medarbeider|medarbeidar|arbeider|arbeidar|kollega|kolleger|kollegaer|årsverk)(?:n|r|ne|s|ns|nes|en|er|ene|e|a|ar|ane|ens|ets)?$/u;
+/** Other ways a text can say who, or how many, are behind the business. */
+const PEOPLE_WORD_RE =
+  /^(?:team\p{L}*|stab|staben|personale|personalet|personell|\p{L}*bemann\p{L}*|gjeng\p{L}*|folk|folka|\p{L}*person(?:er|ar)|mennesker|\p{L}*par(?:et)?|ektefolk|\p{L}*søsken\p{L}*|\p{L}*brør(?:ne)?|\p{L}*brødre(?:ne)?|\p{L}*søst(?:re|rene|rer)|\p{L}*syst(?:rer|rene)|famili\p{L}*|kompis\p{L}*|venner|vener|venninner|\p{L}*bonde\p{L}*|\p{L}*bønder|\p{L}*brukere?|\p{L}*brukar(?:ar)?|generasjon\p{L}*|kvinner|kvinnelige|menn|damer|jenter|gutter|fagfolk\p{L}*)$/u;
+/** Words a head count may be put in without saying anything more. */
+const HEAD_COUNT_FILLER = new Set([
+  "teamet", "team", "består", "av", "og", "samt", "har", "med", "er", "det", "på", "hos", "i", "en", "ei", "et", "én", "ett", "antall", "antallet",
+  "talet", "tallet", "jobber", "arbeider", "klinikken", "klinikk", "tannklinikken", "bedriften", "virksomheten", "oss", "vi", "totalt",
 ]);
 
 const wordsOf = (text: string): string[] =>
   [...(text || "").toLowerCase().normalize("NFC").matchAll(/[\p{L}\p{N}]+/gu)].map((m) => NUMBER_WORDS[m[0]] ?? m[0]);
 
-/** The word without a Norwegian inflection ending (at least 4 letters stay). */
-const stemOf = (w: string): string => {
-  const s = w.replace(/(?:ene|ane|ens|ets|en|et|er|ar|es|a|e|s|n|t|r)$/u, "");
-  return s.length >= 4 ? s : w;
-};
-
-/** One word standing whole inside the other: "laser" / "laserbehandling",
- *  "kurs" / "ystekurs". */
-const contains = (a: string, b: string): boolean =>
-  a.length <= b.length ? a.length >= 4 && b.includes(a) : b.length >= 4 && a.includes(b);
-
-/** The same start, and only a short ending apart: "etablert" / "etablering". */
-function sameStart(a: string, b: string): boolean {
-  let n = 0;
-  while (n < a.length && a[n] === b[n]) n++;
-  return n >= 5 && a.length - n <= 4 && b.length - n <= 4;
-}
-
-/** A claim about dentists ("tre tannleger") is not in a text that only has one
- *  of these words: they name a fear, a visit or a service, not who works
- *  there. Kept short on purpose: a compound not listed here counts. */
-const DENTIST_RE = /^tannlege(?:n|r|ne|s|ns|nes)?$/u;
-const NOT_A_DENTIST_RE = /^tannlege(?:skrekk|angst|frykt|besøk|time|vakt)/u;
-
-/** Could the two be the same word? Another form of it, one inside the other,
- *  or the same start. Deliberately generous: a wrong yes keeps a rejected
- *  claim as a finding, a wrong no would hide one. */
-function sameWord(claimWord: string, storedWord: string): boolean {
-  if (claimWord === storedWord) return true;
-  if (/\p{N}/u.test(claimWord) || /\p{N}/u.test(storedWord)) return false;
-  if (DENTIST_RE.test(claimWord) && NOT_A_DENTIST_RE.test(storedWord)) return false;
-  return contains(claimWord, storedWord) || contains(stemOf(claimWord), stemOf(storedWord)) || sameStart(claimWord, storedWord);
-}
-
-/** Does `text` say anything the claim is about? False only when the claim has
- *  words or numbers of its own and NONE of them stands in the text in any
- *  form: then the judge has rejected something the text never said. One
- *  shared word or number is enough for true, so a rejected claim is kept
- *  whenever there is doubt. */
-export function claimIsInText(claim: string, text: string): boolean {
-  const own = wordsOf(claim).filter((w) => !EMPTY_WORDS.has(w));
-  if (own.length === 0) return true;
-  const stored = [...new Set(wordsOf(text))].filter((w) => !EMPTY_WORDS.has(w));
-  return own.some((w) => stored.some((s) => sameWord(w, s)));
+/**
+ * Has the judge rejected a head count ("tre tannleger", "fem sekretærer") that
+ * the stored text does not give? Measured (Askim, 2026-12-26 and 30): the site's
+ * own pages disagree about the number, and the judge rejects a number our text
+ * never mentions. True only when the claim is a head count and nothing else,
+ * and the text has no word for anybody who works there and not that number.
+ *
+ * Kept this narrow on purpose. Whether a rejected claim is in the text cannot
+ * be settled by comparing words ("prisbelønte oster" / "prisvinnende", "mjølk" /
+ * "melk", "laurdag" / "lørdager"): any other claim counts, as before.
+ */
+export function isInventedHeadCount(claim: string, storedText: string): boolean {
+  const own = wordsOf(claim);
+  const numbers = own.filter((w) => /^\p{N}+$/u.test(w));
+  const staff = own.filter((w) => STAFF_WORD_RE.test(w));
+  if (staff.length === 0 || (numbers.length === 0 && !own.includes("antall"))) return false;
+  if (own.some((w) => !numbers.includes(w) && !staff.includes(w) && !HEAD_COUNT_FILLER.has(w))) return false;
+  const stored = wordsOf(storedText);
+  return !stored.some((w) => numbers.includes(w) || STAFF_WORD_RE.test(w) || PEOPLE_WORD_RE.test(w));
 }

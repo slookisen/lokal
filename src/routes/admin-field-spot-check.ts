@@ -61,8 +61,8 @@ import {
   type AboutJudgeVerdict,
 } from "../services/about-spot-check-judge";
 import {
-  claimIsInText,
   firstLookText,
+  isInventedHeadCount,
   secondLookText,
   spotCheckPageText,
   type SpotCheckJudgeText,
@@ -234,21 +234,22 @@ export function isAboutFailureParaphraseOnly(
   return { paraphraseOnly: facts.length >= ABOUT_FACT_MIN_FACTS && absent.length === 0, facts, absent };
 }
 
-/** A NOT_SUPPORTED verdict, without the claims the stored text does not make
- *  (claimIsInText): the judge sometimes rejects something it made up itself.
- *  Such a claim is no finding about the text. When nothing else was rejected
- *  the verdict says nothing either way: `unverifiable`, never `match`. */
+/** A NOT_SUPPORTED verdict, without the head counts the stored text does not
+ *  give (isInventedHeadCount): the judge sometimes rejects a number it read
+ *  itself. Such a claim is no finding about the text. When nothing else was
+ *  rejected the verdict says nothing either way: `unverifiable`, never
+ *  `match`. */
 function countedRejection(about: string, claims: readonly string[]): {
   status: "mismatch" | "unverifiable";
   claims: string[];
   note: string;
 } {
-  const counted = claims.filter((c) => claimIsInText(c, about));
+  const counted = claims.filter((c) => !isInventedHeadCount(c, about));
   const ignored = claims.filter((c) => !counted.includes(c));
   return {
     status: counted.length > 0 || ignored.length === 0 ? "mismatch" : "unverifiable",
     claims: counted,
-    note: ignored.length > 0 ? ` (not counted, the stored text does not say it: ${ignored.map((c) => `"${c}"`).join("; ")})` : "",
+    note: ignored.length > 0 ? ` (not counted, the stored text says nothing about how many work there: ${ignored.map((c) => `"${c}"`).join("; ")})` : "",
   };
 }
 
@@ -266,9 +267,9 @@ function countedRejection(about: string, claims: readonly string[]): {
  *                         matched_page_kind = the page the model named (else
  *                         the root);
  *       not supported  -> `mismatch`, the unsupported claims listed in the
- *                         reason and in `unsupported_claims`; a claim the
- *                         stored text does not make is not counted, and when
- *                         only such claims were rejected -> `unverifiable`;
+ *                         reason and in `unsupported_claims`; a head count
+ *                         the stored text does not give is not counted, and
+ *                         when nothing else was rejected -> `unverifiable`;
  *       judge failed   -> (no key / timeout / network / non-200 / unparseable
  *                         or ambiguous reply) the deterministic verdict stands,
  *                         EXCEPT that a paraphrase-only failure
@@ -294,8 +295,6 @@ export async function resolveAboutSpotCheck(
   const text = (about ?? "").trim();
   if (deterministic.status !== "mismatch" || !text || pages.length === 0) return base;
 
-  // One entry per page, plus possibly the text they share: a best_page beyond
-  // `pages` is that text, and the match is then reported on the root.
   const judgePages = (deps.firstLook ?? (() => firstLookText(pages)))().pages;
   let verdict: AboutJudgeVerdict;
   try {

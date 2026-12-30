@@ -6,16 +6,17 @@
  *
  *   AK1  thirteen pages that are mostly menu, facts far down on a long front
  *        page: every fact reaches the judge within its two looks;
- *   AK2  a rejected claim the stored text does not make gives no `mismatch`
+ *   AK2  a rejected head count the stored text does not give is no `mismatch`
  *        on its own, and never a `match`;
  *   AK3  negative control: invented and swapped claims still give `mismatch`,
- *        one by one, also when the judge words them differently.
+ *        one by one, also when the judge uses none of the text's own words.
  *
  * The clinic, its people and its pages are invented; only the shape of the
  * site (page count, lengths, where the facts stand) is taken from the
  * measurement in the dev-request. The model is stubbed as a literal reader: it
  * rejects a claim exactly when the claim's evidence is not in the page text of
- * the prompt it was sent. What the real model answers is measured in prod.
+ * the prompt it was sent, and names the page the first claim's evidence stands
+ * on. What the real model answers is measured in prod.
  * No network: globalThis.fetch serves the pages and api.anthropic.com.
  * Wired into tests/test.ts. Standalone:
  *   npx tsx src/routes/admin-field-spot-check-judge-text.test.ts
@@ -172,7 +173,7 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
         const rejected = claims.filter(([, evidence]) => evidence === null || !read.includes(evidence)).map(([c]) => c);
         const text = JSON.stringify(
           rejected.length === 0
-            ? { verdict: "SUPPORTED", unsupported_claims: [], best_page: 1, reason: "ok" }
+            ? { verdict: "SUPPORTED", unsupported_claims: [], best_page: 1 + read.split("</side>").findIndex((p) => p.includes(claims[0]![1]!)), reason: "ok" }
             : { verdict: "NOT_SUPPORTED", unsupported_claims: rejected, best_page: null, reason: "ikke funnet" },
         );
         return response(200, JSON.stringify({ content: [{ type: "text", text }] }), "application/json");
@@ -219,7 +220,23 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
       assertEq(facts.filter(([, e]) => !all.includes(e!)).map(([c]) => c), [], "ak1-03: all five facts are in the text the judge gets", b.reason);
       assertEq([b.status, b.judge, b.unsupported_claims, looks.length], ["match", "llm", [], 2], "ak1-04: match, in two looks", b.reason);
       assertEq(facts.every(([, e]) => !looks[0]!.includes(e!)), false, "ak1-05: the first look already has some of them");
-      assertEq((all.match(/Menyvalg 30:/g) ?? []).length <= 1 + SUBPAGES.length - 2, true, "ak1-06: the menu is not repeated for the pages the first look read");
+      assertEq((looks[0]!.match(/Menyvalg 30:/g) ?? []).length, 1, "ak1-06: the menu is read once, not once per page");
+
+      // The match is reported on the page the model named, in both looks.
+      const byPage: Array<[string, string, string, string]> = [
+        ["gratis gjesteparkering", FACTS.parking, `${SITE}finn-fram`, "other"],
+        ["mulighet for delbetaling", FACTS.instalments, `${SITE}priser`, "other"],
+      ];
+      for (const [claim, , url, kind] of byPage) {
+        // Both claims, so both pages are further pages of the second look.
+        const both = byPage.map(([c, f]) => [c, f] as [string, string]).sort((x) => (x[0] === claim ? -1 : 1));
+        const r = await check("Hos oss får du gratis gjesteparkering ved klinikken, og det er mulighet for delbetaling når du trenger mye behandling.", both);
+        assertEq([r.status, r.checked_url, r.matched_page_kind, looks.length], ["match", url, kind, 2], `ak1: "${claim}" is reported on its own page`, r.reason);
+      }
+      const f = await check("Får du akutte smerter i helgen, setter klinikken av tid til deg innen et døgn eller 24 timer.", [["akuttime innen 24 timer", FACTS.acute]]);
+      assertEq([f.status, f.checked_url, f.judge], ["match", `${SITE}akutt`, "llm"], "ak1: … also a page only the further search reads", f.reason);
+      const r1 = await check("Klinikken forteller i avsnitt 3 om kontakt at pasienten bestemmer tempoet hele veien.", [["om kontakt", "Avsnitt 3 om kontakt:"]]);
+      assertEq([r1.status, r1.checked_url, looks.length], ["match", `${SITE}kontakt`, 1], "ak1: … and a page of the first look", r1.reason);
     }
 
     // The place a claim is about, far down on one long page: the first look has
@@ -250,6 +267,16 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
       ["nynorsk, the judge writes bokmål", "Klinikken har eigen barnetannlege med røynsle frå sjukehus.", "erfaring fra sykehus som barnetannlege"],
       ["a product the site does not name", "Klinikken bruker laser i all tannbehandling.", "laserbehandling"],
       ["a swapped detail", "Gjesteparkeringen koster femti kroner timen.", "betalt gjesteparkering"],
+      // The judge uses none of the text's own words.
+      ["an award in other words", "Klinikken ble kåret til årets beste i fjor.", "prisvinnende"],
+      ["nynorsk weekday", "Klinikken har ope kvar laurdag heile året.", "åpent på lørdager"],
+      ["a number word above twelve", "Klinikken har seksten på jobb hver dag.", "16 medarbeidere"],
+      ["a number with a space", "Klinikken har behandlet over 1 500 mennesker i år.", "1500 pasienter"],
+      ["milk in nynorsk", "Garden driv med mjølkeproduksjon.", "melkeproduksjon"],
+      ["an award on a product", "Gården lager prisbelønte oster.", "prisvinnende"],
+      ["another word for the product", "Vi selger egg rett fra gården.", "eggproduksjon"],
+      ["a wrong head count", "Klinikken har åtte tannleger.", "to tannleger"],
+      ["staff the text does name", "Klinikken har egen tannpleier og god plass.", "én tannpleier på laget"],
     ];
     for (const [what, about, claim] of invented) {
       const n = await check(about, [[claim, null]]);
@@ -261,7 +288,7 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
       const about = "Klinikken legger vekt på trygghet og god tid til hver enkelt pasient, og hjelper deg som gruer deg.";
       const a = await check(about, [["to tannleger", null], ["3 sekretærer", null]]);
       assertEq([a.status, a.judge, a.unsupported_claims], ["unverifiable", "llm", []],
-        "ak2-01: only claims the stored text does not make -> unverifiable, not mismatch and not match", a.reason);
+        "ak2-01: only head counts the stored text does not give -> unverifiable, not mismatch and not match", a.reason);
       assertEq(['"to tannleger"', '"3 sekretærer"', "not counted"].filter((s) => !String(a.reason).includes(s)), [],
         "ak2-02: the reason says which claims were not counted", a.reason);
       assertEq(a.mismatch_kind, null, "ak2-03: no mismatch_kind without a mismatch");
@@ -275,32 +302,29 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
       assertEq([s.status, s.unsupported_claims, looks.length], ["unverifiable", [], 2], "ak2-05: also after the second look", s.reason);
     }
 
-    // ── claimIsInText ──────────────────────────────────────────────────────
+    // ── isInventedHeadCount: this narrow, nothing else ─────────────────────
     {
-      const inText = pagesMod.claimIsInText;
+      const invented = pagesMod.isInventedHeadCount;
+      // As measured: the stored text names treatments and the fear of dentists.
+      const about = "Tannhelsesenteret tilbyr kirurgi og tannregulering, og har lystgass for den som har tannlegeskrekk.";
+      for (const claim of ["Teamet består av tre tannleger", "fem tannhelsesekretærer", "3 tannleger og 5 sekretærer", "16 ansatte", "antall ansatte"])
+        assertEq(invented(claim, about), true, `head-count: "${claim}" is not in a text without a word about who works there`);
       for (const [claim, text] of [
-        ["4 tannleger", "Hos oss jobber fire behandlere."],
-        ["kveldsåpent", "Vi har åpent på kveldstid."],
-        ["sekretær", "Tre sekretærer tar imot deg."],
-        ["kurs", "Vi arrangerer ystekurs."],
-        ["kjeveortoped", "Egen spesialist i kjeveortopedi."],
-        ["laserbehandling", "Vi bruker laser."],
-        ["laser", "Vi tilbyr laserbehandling."],
-        ["etablering i Molde", "Klinikken ble etablert av to søsken."],
-        ["tretti års erfaring", "Tannlegen har jobbet i 30 år."],
-        ["3 tannleger", "Hos oss møter du tannlegene våre."],
-        ["tannlegeskrekken", "Vi hjelper deg med tannlegeskrekk."],
-        ["klinikken", "Noe helt annet."], // nothing of its own to compare: counts
-        ["", "Noe helt annet."],
-      ] as const) assertEq(inText(claim, text), true, `in-text: "${claim}" counts against "${text}"`);
-      for (const [claim, text] of [
-        ["4 tannleger", "Hos oss jobber 14 behandlere."],
-        ["tannlege", "Vi hjelper deg med tannlegeskrekk."],
-        // as measured: a made-up count, a stored text that only names the fear
-        ["Teamet består av tre tannleger", "Tannhelsesenteret hjelper deg som har tannlegeskrekk, med lystgass."],
-        ["fem tannhelsesekretærer", "Tannhelsesenteret hjelper deg som har tannlegeskrekk, med lystgass."],
-        ["to sekretærer på klinikken", "Klinikken ligger ved torget og har god plass."],
-      ] as const) assertEq(inText(claim, text), false, `in-text: "${claim}" is not in "${text}"`);
+        ["tre tannleger", "Hos oss møter du tannlegene våre."],
+        ["tre tannleger", "Hos oss jobber tre stykker."],
+        ["13 ansatte", "Vi er tretten i alt."],
+        ["to ansatte", "Klinikken drives av et ektepar."],
+        ["tre tannleger", "Et erfarent team tar imot deg."],
+        ["to sekretærer", "Søskenparet Vik driver klinikken."],
+        ["to ansatte", "Gården drives av et ungt bondepar."],
+        ["tannleger", about], // no number
+        ["tre behandlingsrom", about], // not people
+        ["tre tannleger med spesialisering i kirurgi", about], // says more than a count
+        ["tre tannleger fra Molde", about],
+        ["Ola Vik er tannlege", about],
+        ["grunnlagt i 1987", about],
+        ["", about],
+      ] as const) assertEq(invented(claim, text), false, `head-count: "${claim}" counts against "${text.slice(0, 40)}"`);
     }
 
     // ── image texts ────────────────────────────────────────────────────────
@@ -316,18 +340,53 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
       assertEq(lines('<p>A</p><img alt="aldri lukket><p>B</p>').join(" ").includes("B"), true, "alt-07: a tag whose quote never closes does not swallow the page");
     }
 
-    // ── shared text ────────────────────────────────────────────────────────
+    // A stray quote opens nothing: before, the page was read on from inside the script.
     {
-      const menu = ["Hjem", "Priser", "Om oss", "Kontakt", "Bestill time"];
-      const r = pagesMod.splitSharedText([[...menu, "Tekst A", "Kari Vik"], [...menu, "Tekst B", "Kari Vik", "Tannpleier"], ["Tekst C"]]);
-      assertEq(r.shared, "Hjem Priser Om oss Kontakt Bestill time", "shared-01: the menu once");
-      assertEq(r.pages, ["[…] Bestill time Tekst A Kari Vik", "[…] Bestill time Tekst B Kari Vik Tannpleier", "Tekst C"],
-        "shared-02: a name on two pages stays beside what each page says; the last shared line stays as a heading");
-      assertEq(pagesMod.splitSharedText([[...menu, ...menu], ["B"]]).shared, "", "shared-03: a run repeated on ONE page is not shared text");
-      const long = "Meny uten blokker ".repeat(8).trim();
-      assertEq(pagesMod.splitSharedText([[long, "A"], [long, "B"]]), { shared: long, pages: ["[…] A", "[…] B"] }, "shared-04: one long identical line is shared text");
+      const text = (img: string): string =>
+        pagesMod.spotCheckPageText(`<p>Først</p>${img}<p>Vi har egen heis.</p><script>var c = "<div id='cb'><p>Vi bruker cookies</p></div>";</script><p>Sist</p>`);
+      for (const img of [
+        '<img src="logo.png" alt="Vår logo"">', '<img src="logo.png"" alt="Vår logo">', "<img src='logo.png'' alt='Vår logo'>", '<img " src="logo.png" alt="Vår logo">',
+        '<img src = "logo.png" alt = "Vår logo" />', "<img src=logo.png alt='Vår logo'>",
+      ]) assertEq(text(img), "Først [bilde: Vår logo] Vi har egen heis. Sist", `alt-08: ${img}`);
+      assertEq(text('<img src="logo.png alt=">'), "Først Vi har egen heis. Sist", "alt-09: a quote that swallows the alt text costs only the alt text");
+      assertEq(pagesMod.spotCheckPageText('<img src="a.png" alt="Logo"">Skilt: 10" bredt, > 5 cm<p>Sist</p>'), '[bilde: Logo] Skilt: 10" bredt, > 5 cm Sist', "alt-11: … also with a quote mark in the text after it");
+      assertEq(pagesMod.spotCheckPageText('<script>var n = s.split("<img ").length;</script><p>Vi har egen heis.</p><script>x();</script><p>Sist</p>'), "Vi har egen heis. Sist", "alt-12: an image tag begun in a script does not take the script's end with it");
+      const t0 = Date.now();
+      pagesMod.spotCheckPageText("[bilde: ".repeat(50_000));
+      assertEq(Date.now() - t0 < 5_000, true, "alt-10: a page full of our own mark takes no time");
+    }
+
+    // ── text the pages repeat ──────────────────────────────────────────────
+    {
+      const drop = pagesMod.dropRepeatedText;
+      const menu = ["Hjem", "Priser", "Om oss", "Kontakt", "Bestill time", "Akutt", "Ansatte", "Personvern"];
+      assertEq(drop([[...menu, "Tekst A"], [...menu, "Tekst B"], ["Tekst C"]]),
+        [`${menu.join(" ")} Tekst A`, "[…] Personvern Tekst B", "Tekst C"], "drop-01: the first copy stays, a later one leaves a mark and its last line as a heading");
+      assertEq(drop([[...menu, "Tekst A"], [...menu, "Tekst B"]], [1, 0]), ["[…] Personvern Tekst A", `${menu.join(" ")} Tekst B`], "drop-02: the page first in order keeps it");
+      const seven = menu.slice(1);
+      assertEq(drop([[...seven, "A"], [...seven, "B"]]), [`${seven.join(" ")} A`, `${seven.join(" ")} B`], "drop-03: a shorter run is left alone");
+      assertEq(drop([[...menu, "A", ...menu], ["B"], ["C"]])[0], [...menu, "A", ...menu].join(" "), "drop-04: a run repeated on ONE page is left alone");
+      assertEq(drop([[...menu, "A"], [...menu, "B"], ["C"], ["D"], ["E"]]).slice(0, 2), [`${menu.join(" ")} A`, `${menu.join(" ")} B`], "drop-05: … and on fewer than half of the pages");
+      const long = "Meny uten blokker ".repeat(12).trim();
+      assertEq(drop([[long, "A"], [long, "B"]]), [`${long} A`, "[…] B"], "drop-06: a menu that is one long line");
+      const line = long.slice(0, 199).replace(/ $/, "x");
+      assertEq([line.length, ...drop([[line, "A"], [line, "B"]])], [199, `${line} A`, `${line} B`], "drop-07: a shorter line is left alone");
+
+      // Presentations that two pages share stay beside the names they belong to.
+      const bio = {
+        kari: "Hun er spesialist i kjeveortopedi og har arbeidet med tannregulering for barn og unge i flere store og små byer i Norge gjennom mange år.",
+        ola: "Han er allmenntannlege og har arbeidet med fyllinger, kroner og broer i flere store og små byer i Norge gjennom mange år som tannlege.",
+      };
+      const filler = prose("klinikken", 13_000);
+      const staff = [
+        { url: "a", html: `<h2>Kari Vik</h2><p>${bio.kari}</p><p>Les mer om Kari</p><h2>Ola Berg</h2><p>${bio.ola}</p><p>Les mer om Ola</p>${filler}` },
+        { url: "b", html: `<h2>Kari Vik</h2><p>Telefon</p><p>${bio.kari}</p><p>E-post</p><h2>Ola Berg</h2><p>Telefon</p><p>${bio.ola}</p>${prose("de ansatte", 13_000)}` },
+      ];
+      const read = pagesMod.firstLookText(staff).pages.map((p) => p.text);
+      assertEq([read[0]!.includes(`Kari Vik ${bio.kari}`), read[0]!.includes(`Ola Berg ${bio.ola}`), read[1]!.includes(`Kari Vik Telefon ${bio.kari}`), read[1]!.includes(`Ola Berg Telefon ${bio.ola}`)],
+        [true, true, true, true], "drop-08: what is said about a person stays beside the name");
       const small = [{ url: "a", html: page("<p>A</p>") }, { url: "b", html: page("<p>B</p>") }];
-      assertEq(pagesMod.firstLookText(small).pages.map((p) => p.text), small.map((p) => pagesMod.spotCheckPageText(p.html)), "shared-05: nothing is taken out when every page fits");
+      assertEq(pagesMod.firstLookText(small).pages.map((p) => p.text), small.map((p) => pagesMod.spotCheckPageText(p.html)), "drop-09: nothing is taken out when every page fits");
     }
 
     // ── the two looks ──────────────────────────────────────────────────────
@@ -335,23 +394,44 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
       const input = Object.entries(site).filter(([url]) => url.startsWith(SITE)).map(([url, html]) => ({ url, html }));
       const first = pagesMod.firstLookText(input);
       const size = (ps: Array<{ text: string }>): number => ps.reduce((n, p) => n + p.text.length, 0);
-      assertEq([first.pages.length, size(first.pages) <= ABOUT_JUDGE_TOTAL_PAGE_CHARS, first.unsent.length], [14, true, 14], "look-01: one entry per page and one shared, within the limit");
-      assertEq(first.pages.slice(0, 13).map((p) => p.url), input.map((p) => p.url), "look-02: the pages keep their order (best_page)");
+      assertEq([first.pages.length, size(first.pages) <= ABOUT_JUDGE_TOTAL_PAGE_CHARS, first.unsent.length], [13, true, 13], "look-01: one entry per page, within the limit");
+      assertEq(first.pages.map((p) => p.url), input.map((p) => p.url), "look-02: the pages keep their order (best_page)");
       assertEq((first.pages.map((p) => p.text).join(" ").match(/Menyvalg 30:/g) ?? []).length, 1, "look-03: the menu once");
 
-      const extra = [{ url: `${SITE}ekstra`, html: page(prose("ekstra", 20_000) + "<p>Vi har egen heis.</p>") }];
+      const extra = [{ url: `${SITE}ekstra`, html: page(prose("ekstra", 40_000) + "<p>Vi har egen heis.</p>") }];
       const second = pagesMod.secondLookText(first, ["åpent på lørdager", "egen heis"], extra);
       assertEq(first.pages.every((p, i) => second.pages[i]!.text.startsWith(p.text)), true, "look-04: the second look keeps everything the first had");
       assertEq(second.pages.map((p) => p.text).join(" ").includes(FACTS.hours), true, "look-05: … plus the unread place a claim is about");
-      const added = second.pages[14]!.text;
-      assertEq([added.includes("Vi har egen heis."), added.length <= pagesMod.SECOND_LOOK_NEW_PAGE_CHARS + 200], [true, true], "look-06: a further long page gives its start and the place a claim is about", String(added.length));
+      const added = second.pages[13]!.text;
+      assertEq([added.includes("Vi har egen heis."), added.length <= pagesMod.SECOND_LOOK_NEW_PAGE_CHARS + pagesMod.SECOND_LOOK_EXCERPT_CHARS], [true, true], "look-06: a further long page gives its start and the place a claim is about", String(added.length));
       assertEq([second.maxPageChars, second.excerpts], [size(second.pages), 1], "look-07: the judge's limit is the length of it all");
-      assertEq(size(second.pages) - size(first.pages) <= pagesMod.SECOND_LOOK_EXCERPT_CHARS + pagesMod.SECOND_LOOK_NEW_PAGE_CHARS + 400, true, "look-08: what is added is bounded");
+      assertEq(size(second.pages) - size(first.pages) <= 2 * pagesMod.SECOND_LOOK_EXCERPT_CHARS + pagesMod.SECOND_LOOK_NEW_PAGE_CHARS, true, "look-08: what is added is bounded");
       assertEq(pagesMod.secondLookText(first, ["romferge"], []).excerpts, 0, "look-09: nothing is added for words that stand nowhere");
+
+      // Many further pages: none is read less than when all pages shared 24 000
+      // characters. The fact stands behind the menu, at about character 2 600.
+      const walked = [12_000, 8_000, 6_000].map((n, i) => ({ url: `w${i}`, html: `<p>${prose(`side ${i}`, n)}</p>` }));
+      for (const n of [4, 5, 6, 8]) {
+        const more = Array.from({ length: n }, (_, i) => ({ url: `n${i}`, html: page(`<h1>Side ${i}</h1><p>På rom ${i} har vi egen heis.</p>${prose(`nummer ${i}`, 4_000)}`) }));
+        const all = pagesMod.secondLookText(pagesMod.firstLookText(walked), ["egen heis"], more);
+        const lengths = [...walked, ...more].map((p) => judgePageTextFromHtml(p.html).length);
+        const caps = allotPageBudgets(lengths, ABOUT_JUDGE_TOTAL_PAGE_CHARS).slice(walked.length);
+        const text = all.pages.slice(walked.length).map((p) => p.text);
+        assertEq([text.every((t, i) => t.includes(`På rom ${i} har vi egen heis.`)), text.filter((t, i) => t.length < Math.min(caps[i]!, 4_000)).length], [true, 0],
+          `look-10: ${n} further pages, the fact on each is read`, JSON.stringify(text.map((t) => t.length)));
+      }
     }
     {
-      const [x] = pagesMod.claimExcerpts([`${"ord ".repeat(100)}siden 2020 ${"mer ".repeat(200)}`], ["siden 2020"], 6_000);
-      assertEq([/(?:^|\s)siden 2020(?:\s|$)/.test(x!), /\b20\b/.test(x!)], [true, false], "excerpt-01: whole words and numbers only");
+      // The window starts 250 characters before the claim's word: inside "2020".
+      const [x] = pagesMod.claimExcerpts([`siden 2020 ${"a".repeat(247)} heis ${"b".repeat(338)} 1987 slutt`], ["heis"], 6_000);
+      assertEq([x!.includes("heis"), /\b(?:0|20|020|1|19|198)\b/.test(x!)], [true, false], "excerpt-01: whole words and numbers only", x);
+      const [y] = pagesMod.claimExcerpts([`fra 30 000 ${"a".repeat(245)} heis ${"b".repeat(341)} 40 000 slutt`], ["heis"], 6_000);
+      assertEq([y!.includes("heis"), /(?:^|[^\d ] ?)000\b|\b40(?! 000)/.test(y!)], [true, false], "excerpt-03: … also numbers with a space in them", y);
+      // The limit falls on the space inside "30 000".
+      const cut = pagesMod.firstLookText([{ url: "a", html: `${"ord ".repeat(5_998)}siden 30 000 kroner` }]);
+      assertEq([cut.pages[0]!.text.endsWith("ord siden"), cut.unsent[0]!.trim()], [true, "30 000 kroner"], "cut-01: a page is cut between words, never inside a number");
+      const word = pagesMod.firstLookText([{ url: "a", html: `${"ord ".repeat(5_998)}siden kjeveortopedi kommer` }]);
+      assertEq([word.pages[0]!.text.endsWith("ord siden"), word.unsent[0]!.trim()], [true, "kjeveortopedi kommer"], "cut-02: … nor inside a word");
       const many = Array.from({ length: 30 }, (_, i) => `sted${String(i).padStart(2, "0")}`);
       const texts = many.map((m) => `${"fyll ".repeat(200)}${m} ${"fyll ".repeat(200)}`);
       const out = pagesMod.claimExcerpts(texts, many, 3_000);
