@@ -245,6 +245,10 @@ export interface OwnerPageModel {
   orderEmail?: OwnerPageOrderEmail | null;
   /** T18b-3a: the owner cancels many automatically confirmed orders (order-auto-confirm-guard.ts). Unset/null = nothing to ask. */
   autoConfirmGuard?: AutoConfirmGuard | null;
+  /** T18b-3b: the daily cap pre-filled on the auto-confirm panel (unset = 10). */
+  autoConfirmCap?: number | null;
+  /** T18b-3b: why automatic confirmation cannot be switched on now (null = it can). */
+  autoConfirmLocked?: string | null;
   /** Resume date of a current profile pause (visibility.profile off). */
   pauseUntil?: string | null;
   /** FAQ anchor for «Les mer» — only when that page is published (else null: inline text only). */
@@ -509,6 +513,8 @@ function controlHtml(ctx: RenderCtx, e: OwnerFeatureEntry, r: ResolvedOwnerFeatu
   switch (e.type) {
     case "switch": {
       const on = r.value === true;
+      // T18b-3b: locked with the reason while the buyer cannot get a receipt; switching off stays.
+      if (!on && e.key === "orders.auto_confirm" && ctx.m.autoConfirmLocked) return `${state}<p class="mv-reason">${esc(ctx.m.autoConfirmLocked)}</p>`;
       return state + form(
         `<input type="hidden" name="value" value="${on ? "false" : "true"}">` +
         `<button type="submit" class="ep-btn ${on ? "ep-btn-secondary" : "ep-btn-primary"}" aria-pressed="${on ? "true" : "false"}">${on ? "Slå av" : "Slå på"}</button>`,
@@ -1177,6 +1183,7 @@ function confirmHtml(m: OwnerPageModel, swap: string): string {
           <input type="hidden" name="value" value="${c.value ? "true" : "false"}">
           <input type="hidden" name="confirmed" value="1">
           ${until}
+          ${e.key === "orders.auto_confirm" && c.value ? `<div class="ep-field"><label for="mv-daily-cap">${esc(findOwnerFeature("orders.daily_cap", registry)?.label.no ?? "")}</label><input id="mv-daily-cap" name="daily_cap" type="number" inputmode="numeric" min="1" max="100" required value="${esc(m.autoConfirmCap ?? 10)}"></div>` : ""}
           <div class="ep-form-actions">
             <button type="submit" class="ep-btn ep-btn-primary">Ja, ${esc(c.value ? "slå på" : "slå av")}</button>
             <a class="ep-btn ep-btn-secondary" href="${esc(actionPath(m, `#${ownerRowAnchor(e.key)}`))}" data-mv-cancel="1">Avbryt</a>

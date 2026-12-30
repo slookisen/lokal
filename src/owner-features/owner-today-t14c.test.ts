@@ -149,7 +149,7 @@ export async function runOwnerTodayT14cTests(opts: { log?: boolean } = {}): Prom
       ok(!!e && !e.today, `k-02 ${k}: exists and has no today (UAVKLART / VENTER)`);
     }
     ok(OWNER_FEATURE_REGISTRY.every((e) => e.status !== "live" || !e.today), "k-03: no live entry has today");
-    ok(T14C_TODAY_KEYS.every((k) => byKey.get(k)?.status === "coming_soon" && (k === "orders.daily_cap" || !byKey.get(k)?.liveFlag)), "k-04: the 19 entries are still coming_soon with the flags off (only orders.daily_cap has a flag, T17)");
+    ok(T14C_TODAY_KEYS.every((k) => byKey.get(k)?.status === "coming_soon" && (k === "orders.daily_cap" || k === "orders.auto_confirm" || !byKey.get(k)?.liveFlag)), "k-04: the 19 entries are still coming_soon with the flags off (orders.daily_cap T17 and orders.auto_confirm T18b have flags)");
     ok(GARDSSALG_OWNER_FEATURE_REGISTRY.every((e) => !e.today), "k-05: the gårdssalg registry has no today");
 
     // ── g: AK10 over all fact combinations ──────────────────────────────────

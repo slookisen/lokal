@@ -48,6 +48,7 @@ const SAVED_ENV = [
   "OUTREACH_UNSUBSCRIBE_ENABLED", "STOCK_CHECK_EMAIL_ENABLED", "OWNER_ORDERABILITY_PORTAL_ENABLED", "OWNER_ORDER_EMAIL_ENABLED", "RFB_DISABLE_ORDER_FOLLOWUPS", "UNSUBSCRIBE_TOKEN_SECRET",
   "OWNER_AUTO_UPDATES_ENABLED", "PRODUCT_AUTO_SYNC_ENABLED", "RFB_WEBSHOP_LINK_ENABLED",
   "ORDER_CAP_V2_ENABLED", "ORDER_OWNER_DAILY_CAP_ENABLED", "ORDER_CAP_PRODUCER_CEILING_PER_DAY",
+  "ORDER_AUTO_CONFIRM_ENABLED", "ORDER_BUYER_RECEIPTS_ENABLED",
 ];
 const KEY = "switch-probe-admin-key-for-tests";
 const FIX = "sp-fixture";
@@ -185,6 +186,9 @@ export async function runAdminOwnerFeaturesSwitchProbeTests(opts: { log?: boolea
       // T17: orders.daily_cap (liveFlag + liveFlagAlso).
       process.env.ORDER_CAP_V2_ENABLED = "1";
       process.env.ORDER_OWNER_DAILY_CAP_ENABLED = "1";
+      // T18b-3b: orders.auto_confirm (liveFlag) and the buyer receipts it requires.
+      process.env.ORDER_AUTO_CONFIRM_ENABLED = "1";
+      process.env.ORDER_BUYER_RECEIPTS_ENABLED = "1";
     };
     setBaseEnv();
 
