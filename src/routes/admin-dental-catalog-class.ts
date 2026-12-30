@@ -18,7 +18,8 @@
 // the catalog_class and enrichment/verification breakdown. Until now the
 // three strike columns were invisible outside the DB file; the enrichment
 // routine reports this each cycle so the "blacklist" growth becomes a daily
-// curve instead of an anecdote.
+// curve instead of an anecdote. `enriched_not_verified` says why the enriched
+// clinics without 'verified' are not verified (dental-verification-gaps.ts).
 //
 // Both endpoints are X-Admin-Key gated (same requireAdmin idiom as
 // admin-dental-mark-inactive.ts) and never touch any other column.
@@ -31,6 +32,7 @@ import {
   type DentalCatalogClass,
 } from "../services/dental-catalog-class";
 import { DENTAL_NOT_SYNTHETIC_PROBE_SQL } from "../services/dental-contamination";
+import { countDentalVerificationGaps } from "../services/dental-verification-gaps";
 
 function getAdminKey(): string {
   return process.env.ADMIN_KEY || process.env.ANALYTICS_ADMIN_KEY || "";
@@ -239,6 +241,7 @@ router.get("/parking-stats", (req: Request, res: Response) => {
         by_enrichment_state: grouped("enrichment_state"),
         by_verification_status: grouped("verification_status"),
         by_catalog_class: grouped("catalog_class"),
+        enriched_not_verified: countDentalVerificationGaps(db),
       },
     });
   } catch (err: any) {
