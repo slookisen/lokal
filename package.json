@@ -14,7 +14,7 @@
     "build:bankpaa": "node src/bankpaa/build.js",
     "build:porselen": "node src/porselen/build.js",
     "start:prod": "node --enable-source-maps dist/index.js",
-    "test": "tsx tests/test.ts",
+    "test": "tsx --max-old-space-size=8192 tests/test.ts",
     "testmiljo": "tsx scripts/testmiljo/launch.ts",
     "testmiljo:nullstill": "tsx scripts/testmiljo/launch.ts --nullstill",
     "testmiljo:lagre": "tsx scripts/testmiljo/snapshot.ts lagre",

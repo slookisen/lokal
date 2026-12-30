@@ -273,7 +273,8 @@ function main() {
   for (let n = 1; n <= args.runs; n++) {
     console.log(`\n=== test-determinism: run ${n}/${args.runs} ===`);
     const start = Date.now();
-    const proc = spawnSync('npx', ['tsx', 'tests/test.ts'], {
+    // `npm test`, so the suite has the same memory limit here as there.
+    const proc = spawnSync('npm', ['run', '--silent', 'test'], {
       cwd: process.cwd(),
       encoding: 'utf8',
       maxBuffer: 1024 * 1024 * 256,
@@ -316,6 +317,9 @@ function main() {
     if (!looksLikeCompletedRun(stdout)) {
       console.error(`run ${n}: did NOT produce a "<passed> passed, <failed> failed" summary line on stdout — treating as a hard failure (crash/timeout/OOM), not a 0-failure run. Full output saved to ${logPath}. Tail of stdout:`);
       console.error(stdout.split(/\r?\n/).slice(-40).join('\n'));
+      // Why it stopped ("JavaScript heap out of memory", a signal) is only here.
+      console.error(`exit code ${proc.status}, signal ${proc.signal}, ${elapsedSec}s. Tail of stderr:`);
+      console.error(stderr.split(/\r?\n/).slice(-40).join('\n'));
       process.exit(1);
     }
 
