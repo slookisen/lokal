@@ -364,7 +364,16 @@ export async function runRfbOutreachV5FollowupTests(opts: { log?: boolean } = {}
         "AK3: v5 second touch → not promise_given",
       );
       // Move the second touch 90 days back (the gate's cooldown reads the wall
-      // clock), so only the two-touch limit can hold these addresses.
+      // clock), so only the two-touch limit can hold these addresses. The first
+      // touch has a fixed date, so it moves to 180 days back first: otherwise
+      // «90 days ago» lands on that same date on one calendar day and breaks the
+      // ledger's UNIQUE (day, recipient_email).
+      db.exec(`UPDATE outreach_sent_log SET sent_at = datetime('now', '-180 days') WHERE notes = 'test:first'`);
+      db.exec(
+        `UPDATE rfb_marketing_send_ledger SET day = date('now', '-180 days'),
+                reserved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-180 days')
+          WHERE touch = 'first'`,
+      );
       db.exec(`UPDATE outreach_sent_log SET sent_at = datetime('now', '-90 days') WHERE notes != 'test:first'`);
       db.exec(`UPDATE crm_messages SET sent_at = datetime('now', '-90 days')`);
       db.exec(
