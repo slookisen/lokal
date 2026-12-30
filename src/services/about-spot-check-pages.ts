@@ -329,6 +329,7 @@ export function secondLookText(
 
 const NUMBER_WORDS: Record<string, string> = {
   to: "2", tre: "3", fire: "4", fem: "5", seks: "6", sju: "7", syv: "7", åtte: "8", ni: "9", ti: "10", elleve: "11", tolv: "12",
+  femten: "15", tjue: "20", tyve: "20", tretti: "30", tredve: "30", førti: "40", femti: "50", hundre: "100",
 };
 /** Words that say nothing about WHAT a claim claims. Only ever used to ignore
  *  a word; a claim with nothing else in it counts. */
@@ -348,15 +349,32 @@ const stemOf = (w: string): string => {
   return s.length >= 4 ? s : w;
 };
 
-/** Same word, another form of it, or the last part of a compound ("kurs" and
- *  "ystekurs" are both courses; "tannlege" is not "tannlegeskrekk"). */
-function sameWord(a: string, b: string): boolean {
-  if (a === b) return true;
-  if (/\p{N}/u.test(a) || /\p{N}/u.test(b)) return false;
-  const x = stemOf(a);
-  const y = stemOf(b);
-  if (x === y) return true;
-  return (x.length >= 4 && y.endsWith(x)) || (y.length >= 4 && x.endsWith(y));
+/** One word standing whole inside the other: "laser" / "laserbehandling",
+ *  "kurs" / "ystekurs". */
+const contains = (a: string, b: string): boolean =>
+  a.length <= b.length ? a.length >= 4 && b.includes(a) : b.length >= 4 && a.includes(b);
+
+/** The same start, and only a short ending apart: "etablert" / "etablering". */
+function sameStart(a: string, b: string): boolean {
+  let n = 0;
+  while (n < a.length && a[n] === b[n]) n++;
+  return n >= 5 && a.length - n <= 4 && b.length - n <= 4;
+}
+
+/** A claim about dentists ("tre tannleger") is not in a text that only has one
+ *  of these words: they name a fear, a visit or a service, not who works
+ *  there. Kept short on purpose: a compound not listed here counts. */
+const DENTIST_RE = /^tannlege(?:n|r|ne|s|ns|nes)?$/u;
+const NOT_A_DENTIST_RE = /^tannlege(?:skrekk|angst|frykt|besøk|time|vakt)/u;
+
+/** Could the two be the same word? Another form of it, one inside the other,
+ *  or the same start. Deliberately generous: a wrong yes keeps a rejected
+ *  claim as a finding, a wrong no would hide one. */
+function sameWord(claimWord: string, storedWord: string): boolean {
+  if (claimWord === storedWord) return true;
+  if (/\p{N}/u.test(claimWord) || /\p{N}/u.test(storedWord)) return false;
+  if (DENTIST_RE.test(claimWord) && NOT_A_DENTIST_RE.test(storedWord)) return false;
+  return contains(claimWord, storedWord) || contains(stemOf(claimWord), stemOf(storedWord)) || sameStart(claimWord, storedWord);
 }
 
 /** Does `text` say anything the claim is about? False only when the claim has
