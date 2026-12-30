@@ -306,8 +306,9 @@ export function runGardssalgOwnerDashboardTestfunnTests(opts: { log?: boolean } 
   })();
 }
 
-/** sha256 of OWNER_PAGE_CSS at main 58e026f (Rett fra Bonden's «Mine valg» CSS must not change). */
-const OWNER_PAGE_CSS_SHA256 = "48588798abafc45ae84c768962a95c2b84666664fe0a58abddb12774c3e4e7f8";
+/** sha256 of OWNER_PAGE_CSS (Rett fra Bonden's «Mine valg» CSS; no Opplevagent change may touch it).
+ *  Last deliberate RFB change: the label colour in the confirm panel (dark mode, T18b-3b). */
+const OWNER_PAGE_CSS_SHA256 = "7ef0fee6fd78c5f7290277dbd9880267fc7467ec64b78a6624904adbbb1fc23c";
 
 if (require.main === module) {
   runGardssalgOwnerDashboardTestfunnTests({ log: true }).then((r) => {
