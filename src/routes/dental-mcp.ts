@@ -27,7 +27,7 @@ import {
   getDentalStats,
   listChains,
   listPoststeder,
-  listSpecialistsForClinic,
+  listShownSpecialistsForClinic,
 } from "../services/dental-store";
 import { isDentalSyntheticProbeId } from "../services/dental-contamination";
 import { isHiddenImportRow } from "../services/dental-import-display";
@@ -410,7 +410,7 @@ export function registerDentalTools(server: McpServer): void {
         // The detail card: the keys this tool has always returned, with the
         // phone, acute_vakt (only with «Akuttvakt», F1-S4c) and profile-link
         // rules of the search card.
-        const card = toDentalClinicCard(agent, "detail", { specialists: listSpecialistsForClinic(agent.id) });
+        const card = toDentalClinicCard(agent, "detail", { specialists: listShownSpecialistsForClinic(agent) });
         // S-D3a: a contact-form-only clinic (CONTACT_FORM_DENTAL on) has epost
         // null, as a clinic without e-mail, and is not counted by the guard.
         // S-A6a («fritekst»): withheld, an address in om_oss goes too.

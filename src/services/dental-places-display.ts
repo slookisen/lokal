@@ -57,11 +57,19 @@
 // (IMPORT_VALUES_HIDDEN), does not depend on the Places switch, and a column
 // another rule hides stays hidden.
 //
+// Sub-units (A2A dev-request 2026-12-30-dental-orgnr-fra-brreg-
+// underenheter): a clinic that got its org.nr. from a Brreg sub-unit shows
+// only what an official source has given (rule (c) of dental-import-display.ts,
+// the same switch): every other column, and its record, is taken out before
+// the rules above run. Brreg gives a sub-unit the form BEDR or AAFY, which
+// does not say whether the owner is a sole proprietor, so the private-address
+// and position rules treat it as one.
+//
 // PURE: no DB access (the caller passes the hydrated row; the import map is a
 // file read once).
 
 import type { DentalAgent } from "./dental-store";
-import { importOnlyColumns } from "./dental-import-display";
+import { importOnlyColumns, importValuesHidden, isSubUnitRow, shownSubUnitProvenance, shownSubUnitRow } from "./dental-import-display";
 import {
   fieldProvenanceRecords,
   placesFieldVerdict,
@@ -108,9 +116,16 @@ export function isSoleProprietorship(agent: { organisasjonsform?: string | null 
   return (agent.organisasjonsform ?? "").trim().toUpperCase() === "ENK";
 }
 
-/** As isSoleProprietorship, or no organisasjonsform is stored, so nobody can say that it is not one. */
+/** Brreg's forms for a sub-unit: they say nothing of the owner's form. */
+export const SUB_UNIT_FORMS: readonly string[] = ["BEDR", "AAFY"];
+
+function isSubUnitForm(agent: { organisasjonsform?: string | null }): boolean {
+  return SUB_UNIT_FORMS.includes((agent.organisasjonsform ?? "").trim().toUpperCase());
+}
+
+/** As isSoleProprietorship, or the stored organisasjonsform (none, or a sub-unit's) does not say that it is not one. */
 export function mayBeSoleProprietorship(agent: { organisasjonsform?: string | null }): boolean {
-  return isSoleProprietorship(agent) || (agent.organisasjonsform ?? "").trim() === "";
+  return isSoleProprietorship(agent) || isSubUnitForm(agent) || (agent.organisasjonsform ?? "").trim() === "";
 }
 
 /** Whether the clinic has coordinates that no public surface may show. */
@@ -181,7 +196,8 @@ export function isBusinessAddressee(addressee: string): boolean {
 
 /**
  * Whether the clinic's stored address is its owner's home: the clinic is a
- * sole proprietorship (organisasjonsform ENK, the Brreg code) and the address
+ * sole proprietorship (organisasjonsform ENK, the Brreg code) or a sub-unit
+ * that may belong to one, and the address
  * has «Bruksenhetsnummer» or another name for a flat's number (FLAT_NUMBER) or
  * a bare unit code (H0101), or a «c/o» or «v/» (as
  * a word of its own, any case) whose addressee is not a business. An address
@@ -189,7 +205,7 @@ export function isBusinessAddressee(addressee: string): boolean {
  * private.
  */
 export function isPrivateEnkAddress(agent: PrivateAddressRow): boolean {
-  if (!isSoleProprietorship(agent)) return false;
+  if (!isSoleProprietorship(agent) && !isSubUnitForm(agent)) return false;
   const adresse = agent.adresse ?? "";
   if (UNIT_NUMBER.test(adresse) || FLAT_NUMBER.test(adresse) || UNIT_CODE.test(adresse)) return true;
   return careOfAddressees(adresse).some((addressee) => !isBusinessAddressee(addressee));
@@ -248,9 +264,14 @@ function hiddenColumns(agent: DentalPlacesRow, enabled: boolean): typeof DENTAL_
  * The clinic as the public surfaces show it: each column the rules hide, and
  * the coordinates of a possible sole proprietorship, is null, everything else (field_provenance included, for the callers' own
  * checks) as stored. The same object when nothing is hidden. `enabled` is the
- * Places rule's switch; a private address is hidden either way.
+ * Places rule's switch; a private address is hidden either way. A clinic with
+ * its org.nr. from a sub-unit first loses every column without an official
+ * source, and the records of those.
  */
-export function shownDentalAgent<T extends DentalPlacesRow>(agent: T, enabled: boolean = placesDisplayPolicyEnabled()): T {
+export function shownDentalAgent<T extends DentalPlacesRow>(stored: T, enabled: boolean = placesDisplayPolicyEnabled()): T {
+  const agent: T = importValuesHidden() && isSubUnitRow(stored)
+    ? { ...shownSubUnitRow(stored), field_provenance: shownSubUnitProvenance(stored) }
+    : stored;
   const hidden = hiddenColumns(agent, enabled);
   const noPosition = hidesDentalPosition(agent);
   if (hidden.length === 0 && !noPosition) return agent;
@@ -269,9 +290,10 @@ export function shownDentalAgent<T extends DentalPlacesRow>(agent: T, enabled: b
  * reads nothing else). `enabled` as for shownDentalAgent.
  */
 export function shownDentalFieldProvenance(
-  agent: DentalPlacesRow,
+  stored: DentalPlacesRow,
   enabled: boolean = placesDisplayPolicyEnabled()
 ): DentalPlacesRow["field_provenance"] {
+  const agent = importValuesHidden() && isSubUnitRow(stored) ? { ...stored, field_provenance: shownSubUnitProvenance(stored) } : stored;
   const prov = agent.field_provenance;
   if (!prov || typeof prov !== "object" || Array.isArray(prov)) return prov;
   const hiddenKeys = new Set(hiddenColumns(agent, enabled).flatMap(({ provenanceKeys }) => provenanceKeys));
@@ -291,7 +313,8 @@ export function dentalMapsHref(
 ): string | null {
   const search = (query: string): string => `https://www.google.com/maps/search/?api=1&query=${query}`;
   if (shown.lat && shown.lng) return search(`${shown.lat},${shown.lng}`);
-  if (!hidesDentalPosition(stored) || !shown.adresse) return null;
+  const positionHidden = hidesDentalPosition(stored) || (stored.lat != null && shown.lat == null);
+  if (!positionHidden || !shown.adresse) return null;
   const place = [shown.postnummer, shown.poststed].filter(Boolean).join(" ");
   const said = place !== "" && shown.adresse.toLowerCase().includes(place.toLowerCase());
   return search(encodeURIComponent(said || !place ? shown.adresse : `${shown.adresse}, ${place}`));

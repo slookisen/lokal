@@ -326,6 +326,14 @@ export async function runDentalSourcesTruthTests(opts: { log?: boolean } = {}): 
         /import \{[^}]*\bfetchBrregAddressEvidence\b[^}]*\} from "\.\.\/services\/brreg-client"/.test(read("src/routes/admin-dental-brreg-address-sweep.ts")) &&
         read("src/routes/admin-dental-hjemmeside-discovery.ts").includes('import { fetchBrregWebsite } from "../services/brreg-client"') &&
         [byId("brreg")!.method_nb, byId("brreg")!.method_en].every((t) => searchCodesNamed(t, importData)),
+      // The match job reads the sub-unit lists, requires the code the text
+      // names, and stamps each value with its source and date.
+      brreg_underenheter: () => {
+        const job = read("src/routes/admin-dental-brreg-underenhet-match.ts");
+        return job.includes('fetchBrregUnitsByNace(kind, nace, fetchImpl)') && job.includes('const DENTAL_NACE = "86.230"') &&
+          job.includes("source_type: BRREG_SUB_UNIT_SOURCE, value: values[column], fetched_at: fetchedAt") &&
+          [byId("brreg_underenheter")!.method_nb, byId("brreg_underenheter")!.method_en].every((t) => JSON.stringify(naceIn(t)) === JSON.stringify(["86.230"]));
+      },
       clinic_websites: () =>
         typeof verifier.websiteOwnershipMatch === "function" &&
         dentalRoute.includes('router.post("/admin/extraction-result"') && dentalRoute.includes('router.post("/admin/stage-v-drift-result"'),

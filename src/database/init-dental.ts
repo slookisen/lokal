@@ -24,6 +24,8 @@ import Database from "better-sqlite3";
 // risk, unlike dental-store.ts (see the 5c backfill comment below for why
 // THAT one must not be imported from inside schema-init).
 import { DENTAL_CLINIC_CLASS_SQL } from "../services/dental-catalog-class";
+// The same holds here: nothing dental-import-display.ts imports opens a DB.
+import { DENTAL_SUB_UNIT_CANDIDATE_SQL, dentalSubUnitShows } from "../services/dental-import-display";
 
 export function initDentalSchema(db: Database.Database): void {
   // dev-request 2026-08-24-tannlege-sok-case-folding-oe: SQLite's built-in
@@ -50,6 +52,12 @@ export function initDentalSchema(db: Database.Database): void {
   // SQLite's internal case-fold table at all.
   db.function("nb_lower", { deterministic: true }, (value: unknown) =>
     typeof value === "string" ? value.toLowerCase() : value
+  );
+  // A2A dev-request 2026-12-30-dental-orgnr-fra-brreg-underenheter: the display
+  // rule for clinics that got their org.nr. from a Brreg sub-unit, asked by the
+  // public queries (dentalSubUnitShowsSql in dental-import-display.ts).
+  db.function("dental_sub_unit_shows", (what: unknown, value: unknown, prov: unknown, ownership: unknown, site: unknown, postnummer: unknown) =>
+    dentalSubUnitShows(what, value, prov, ownership, site, postnummer)
   );
 
   // dental_agents — one row per clinic (organisasjon)
@@ -677,6 +685,15 @@ export function initDentalSchema(db: Database.Database): void {
     db.exec("CREATE INDEX IF NOT EXISTS idx_dental_last_verified_at ON dental_agents (last_verified_at)");
   } catch (err) {
     console.warn("[init-dental] last_verified_at index warning:", err);
+  }
+
+  // A2A dev-request 2026-12-30-dental-orgnr-fra-brreg-underenheter: every
+  // public query asks which clinics got their org.nr. from a Brreg sub-unit;
+  // without this it would read the whole field_provenance column to know.
+  try {
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_dental_sub_unit ON dental_agents (id) WHERE ${DENTAL_SUB_UNIT_CANDIDATE_SQL}`);
+  } catch (err) {
+    console.warn("[init-dental] sub-unit index warning:", err);
   }
 
   // ─── dev-request 2026-09-02-dental-profilkvalitet-finn-tannlege (5c) ────

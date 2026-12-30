@@ -236,6 +236,7 @@ import adminDentalCatalogClassRoutes from "./routes/admin-dental-catalog-class";
 import adminDentalWrongEntityRetroSanitizeRoutes from "./routes/admin-dental-wrong-entity-retro-sanitize";
 import adminDentalCatalogClassSonnetSampleRoutes from "./routes/admin-dental-catalog-class-sonnet-sample";
 import adminDentalBrregAddressSweepRoutes from "./routes/admin-dental-brreg-address-sweep";
+import adminDentalBrregUnderenhetMatchRoutes from "./routes/admin-dental-brreg-underenhet-match";
 import adminDentalOffentligKlinikkHjemmesideKorrigeringRoutes from "./routes/admin-dental-offentlig-klinikk-hjemmeside-korrigering";
 import adminDentalSchemaProbeSweepRoutes from "./routes/admin-dental-schema-probe-sweep";
 import adminKnowledgeRoutes, { pruneUrlsRouter, homepageContentRefreshRouter, descriptionTruncationSweepRouter, addressNorgeSuffixSweepRouter } from "./routes/admin-knowledge";
@@ -1520,6 +1521,9 @@ app.use("/admin/dental", adminLimiter, adminDentalWrongEntityRetroSanitizeRoutes
 // ambiguous ukjent / company_dental_nace-klinikk cohort. Same gate, limiter.
 app.use("/admin/dental", adminLimiter, adminDentalCatalogClassSonnetSampleRoutes);
 app.use("/admin/dental", adminLimiter, adminDentalBrregAddressSweepRoutes);
+// A2A dev-request 2026-12-30-dental-orgnr-fra-brreg-underenheter: POST
+// /admin/dental/brreg-underenhet-match. Same gate, same limiter.
+app.use("/admin/dental", adminLimiter, adminDentalBrregUnderenhetMatchRoutes);
 // PR-24 (2026-05-11): enrichment write surface accepts field_provenance
 app.use("/admin/knowledge", adminLimiter, adminKnowledgeRoutes);
 // orch-pr-9 (2026-06-14): dead/junk URL prune — POST /admin/prune-dead-urls

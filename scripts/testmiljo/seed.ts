@@ -974,6 +974,29 @@ function seedDental(db: BetterSqlite3.Database): void {
       om_oss: `${c.navn} er en oppdiktet klinikk i testmiljøet.`,
     });
   }
+
+  // En klinikk som har fått org.nr. fra en underenhet i Brønnøysundregistrene
+  // (POST /admin/dental/brreg-underenhet-match): siden viser bare det som har
+  // offisiell kilde, ikke telefonen og nettstedet, som ikke har noen.
+  const underenhet = {
+    org_nr: "999000205", navn: "TESTDALEN TANNKLINIKK", organisasjonsform: "BEDR", naeringskode: "86.230",
+    adresse: "Testgata 5", postnummer: "9510", poststed: "ALTA",
+  };
+  insert(db, "dental_agents", {
+    id: tid(9, 5),
+    ...underenhet,
+    vertical: "dental",
+    fylke: "Finnmark",
+    telefon: "+47 000 44 005",
+    hjemmeside: "https://testklinikk-5.invalid",
+    enrichment_state: "enriched",
+    verification_status: "pending_verify",
+    created_at: baseMinus(30),
+    updated_at: SEED_BASE,
+    field_provenance: Object.fromEntries(Object.entries(underenhet).map(([felt, value]) => [felt, [{
+      source_type: "brreg_underenhet", value, fetched_at: SEED_BASE, url: `https://data.brreg.no/enhetsregisteret/api/underenheter/${underenhet.org_nr}`, previous_value: null,
+    }]])),
+  });
 }
 
 // ── Orchestration ───────────────────────────────────────────────────────

@@ -103,6 +103,32 @@ export const DENTAL_DATA_SOURCES: readonly DentalDataSource[] = [
     license: { name: "Norsk lisens for offentlige data (NLOD) 2.0", url: "https://data.norge.no/nlod/no/2.0" },
     attribution: "Inneholder data under Norsk lisens for offentlige data (NLOD) tilgjengeliggjort av Brønnøysundregistrene",
   },
+  // A2A dev-request 2026-12-30-dental-orgnr-fra-brreg-underenheter:
+  // admin-dental-brreg-underenhet-match.ts, over the same register's sub-units
+  // (fetchBrregUnitsByNace in brreg-client.ts). An entry of its own: it is the
+  // source for clinics that came without an org.nr., the method is another,
+  // and each value has a date. The status is the verifier's (verifyOrgNumber
+  // looks a sub-unit up too), so it is under «brreg». Same licence.
+  {
+    id: "brreg_underenheter",
+    name_nb: "Brønnøysundregistrene",
+    name_en: "Brønnøysundregistrene",
+    label_nb: "Brønnøysundregistrene (underenheter)",
+    label_en: "Brønnøysundregistrene (sub-units)",
+    fields: [
+      { nb: "navn", en: "name" },
+      { nb: "organisasjonsnummer", en: "organisation number" },
+      { nb: "adresse", en: "address" },
+      { nb: "næringskode", en: "industry code" },
+    ],
+    method_nb: "Gjelder klinikker vi har hatt uten organisasjonsnummer. Vi leter etter klinikken blant underenhetene i Enhetsregisteret, som er de enkelte arbeidsstedene til en virksomhet, for eksempel en offentlig tannklinikk under en fylkeskommune. Et treff brukes bare når nøyaktig én underenhet med næringskoden for tannlegetjenester (86.230) har samme navn, postnummer og gateadresse. Sammenligningen er automatisk.",
+    method_en: "Applies to clinics we have had without an organisation number. We look for the clinic among the sub-units in the Central Coordinating Register for Legal Entities (Enhetsregisteret), which are the individual places of work of an entity, for example a public dental clinic under a county. A match is used only when exactly one sub-unit with the industry code for dental practice activities (86.230) has the same name, postcode and street address. The comparison is automatic.",
+    date_nb: "Hentedatoen lagres sammen med hver verdi.",
+    date_en: "The date it was fetched is stored with each value.",
+    url: "https://www.brreg.no/",
+    license: { name: "Norsk lisens for offentlige data (NLOD) 2.0", url: "https://data.norge.no/nlod/no/2.0" },
+    attribution: "Inneholder data under Norsk lisens for offentlige data (NLOD) tilgjengeliggjort av Brønnøysundregistrene",
+  },
   // The dental-agent-enrichment routine (Stage X/V) reads the site with an AI
   // model and writes through PUT /api/tannlege/agents/:id; the verifier only
   // matches the org.nr. or name and place on it (websiteOwnershipMatch).

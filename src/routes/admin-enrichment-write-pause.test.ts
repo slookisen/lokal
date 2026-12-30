@@ -822,6 +822,7 @@ export async function runAdminEnrichmentWritePauseTests(
         // geocode worker, plus the sweeps' own direct pause-constant imports.
         "services/dental-enrichment-write-pause.ts",
         "routes/admin-dental-brreg-address-sweep.ts",
+        "routes/admin-dental-brreg-underenhet-match.ts",
         "routes/admin-dental-hjemmeside-cleanup.ts",
         "routes/admin-dental-hjemmeside-discovery.ts",
         "routes/admin-dental-offentlig-klinikk-hjemmeside-korrigering.ts",
