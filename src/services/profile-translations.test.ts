@@ -135,7 +135,7 @@ export async function runProfileTranslationsTests(opts: { log?: boolean } = {}):
     eq(i18n.t("sv", "nav.search"), "Sök", "A13 t() sv dictionary");
     eq(i18n.t("sv", "producer.title_suffix", { city: "Oslo" }), " — Lokal matproducent i Oslo", "A14 t() sv with params");
     eq(i18n.t("en", "nav.search"), "Search", "A15 t() en unchanged");
-    eq(i18n.t("no", "nav.search"), "Søk", "A16 t() no unchanged");
+    eq(i18n.t("no", "nav.search"), "Finn mat nær deg", "A16 t() no: the menu says what the search is for");
     eq(i18n.t("sv", "nav.lang_sv"), "Svenska", "A17 lang_sv key present");
     eq(i18n.t("sv", "does.not.exist"), "does.not.exist", "A18 unknown key returns key");
     eq(i18n.formatPrice(80, "sv"), "80 NOK", "A19 formatPrice sv");

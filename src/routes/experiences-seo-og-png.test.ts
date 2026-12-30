@@ -103,6 +103,11 @@ function pngChunks(buf: Buffer): PngChunk[] | null {
   return off === buf.length ? chunks : null;
 }
 
+/** Width × height from the start-of-frame marker of a JPEG, else null. */
+function jpegSize(b: Buffer): { width: number; height: number } | null {
+  for (let i = 2; i + 9 < b.length && b[i] === 0xff; i += 2 + b.readUInt16BE(i + 2)) if (b[i + 1]! >= 0xc0 && b[i + 1]! <= 0xc2) return { width: b.readUInt16BE(i + 7), height: b.readUInt16BE(i + 5) };
+  return null;
+}
 /** IHDR width × height of a well-formed PNG, else null. */
 function pngSize(buf: Buffer): { width: number; height: number } | null {
   const ihdr = pngChunks(buf)?.[0];
@@ -191,10 +196,11 @@ export function runExperiencesSeoOgPngTests(opts: { log?: boolean } = {}): Promi
 
       // ── (b) ogImageUrl() ───────────────────────────────────────────────────
       assertEq(seo.ogImageUrl(BASE, "vinter_sno"), `${BASE}/og/vinter_sno.png`, "og-b1: a known category → its own card");
-      assertEq(seo.ogImageUrl(BASE, "gardssalg"), `${BASE}/og/gardssalg.png`, "og-b2: gardssalg → its own card");
+      assertEq(seo.ogImageUrl(BASE, "gardssalg"), `${BASE}/og/bank-paa.jpg`, "og-b2: gardssalg → the door");
+      for (const cat of categoryKeys.filter((c) => c !== "gardssalg")) assertEq(seo.ogImageUrl(BASE, cat), `${BASE}/og/${cat}.png`, `og-b4 ${cat}: keeps its own card`);
       for (const cat of [undefined, null, "", "ukjent_kategori", "kajakk", "Vinter_sno", "constructor", "__proto__", "toString"]) {
-        assertEq(seo.ogImageUrl(BASE, cat as string | null | undefined), `${BASE}/og/default.png`,
-          `og-b3 ${JSON.stringify(cat)}: no, an unknown, a non-label or a prototype-key category → the default card`);
+        assertEq(seo.ogImageUrl(BASE, cat as string | null | undefined), `${BASE}/og/bank-paa.jpg`,
+          `og-b3 ${JSON.stringify(cat)}: no, an unknown, a non-label or a prototype-key category → the door`);
       }
 
       // ── (c) GET /og/:cat.png ───────────────────────────────────────────────
@@ -238,22 +244,22 @@ export function runExperiencesSeoOgPngTests(opts: { log?: boolean } = {}): Promi
                  'high', 'aktivt-bryggeri', 'raw', 'pending_verify', 'test-fixture', 'medium')`,
       ).run();
 
-      const pages: Array<{ key: string; path: string; lang?: "no" | "en"; png: string; alt: (a: string) => boolean; altWant: string }> = [
-        { key: "detail, category + title_no", path: `/opplevelse/${slugOf(safariId)}`, png: "dyreliv_safari",
+      const pages: Array<{ key: string; path: string; lang?: "no" | "en"; img: string; alt: (a: string) => boolean; altWant: string }> = [
+        { key: "detail, category + title_no", path: `/opplevelse/${slugOf(safariId)}`, img: "dyreliv_safari.png",
           alt: (a) => a === "Hvalsafari fra Tromsø — Dyreliv & safari | Opplevagent", altWant: "the <h1> (title_no) and the category" },
-        { key: "detail on /en, switcher off", path: `/opplevelse/${slugOf(safariId)}`, lang: "en", png: "dyreliv_safari",
+        { key: "detail on /en, switcher off", path: `/opplevelse/${slugOf(safariId)}`, lang: "en", img: "dyreliv_safari.png",
           alt: (a) => a === "Whale Safari Tromso — Dyreliv & safari | Opplevagent", altWant: "the <h1> on /en (the original title, tnr-4d)" },
-        { key: "detail, unknown category", path: `/opplevelse/${slugOf(legacyId)}`, png: "default",
+        { key: "detail, unknown category", path: `/opplevelse/${slugOf(legacyId)}`, img: "bank-paa.jpg",
           alt: (a) => a.startsWith("Nordlysjakt med buss — "), altWant: "the <h1>" },
-        { key: "detail, no category", path: `/opplevelse/${slugOf(bareId)}`, png: "default",
+        { key: "detail, no category", path: `/opplevelse/${slugOf(bareId)}`, img: "bank-paa.jpg",
           alt: (a) => a === "Utsiktspunkt ved fjorden | Opplevagent", altWant: "the <h1>" },
-        { key: "/kategori/dyreliv_safari", path: "/kategori/dyreliv_safari", png: "dyreliv_safari",
+        { key: "/kategori/dyreliv_safari", path: "/kategori/dyreliv_safari", img: "dyreliv_safari.png",
           alt: (a) => a === "Dyreliv & safari | Opplevagent", altWant: "the page's <h1>" },
-        { key: "/opplevelser", path: "/opplevelser", png: "default",
+        { key: "/opplevelser", path: "/opplevelser", img: "bank-paa.jpg",
           alt: (a) => a.endsWith("| Opplevagent") && a.length > "| Opplevagent".length, altWant: "the page's <h1>" },
-        { key: "gårdssalg producer", path: "/kategori/gardssalg/produsent/aktivt-bryggeri", png: "gardssalg",
+        { key: "gårdssalg producer", path: "/kategori/gardssalg/produsent/aktivt-bryggeri", img: "bank-paa.jpg",
           alt: (a) => a === "Aktivt Bryggeri — Gårdssalg og smaking | Opplevagent", altWant: "the producer's name" },
-        { key: "homepage", path: "/", png: "default",
+        { key: "homepage", path: "/", img: "bank-paa.jpg",
           alt: (a) => a.startsWith("Opplevagent"), altWant: "the site" },
       ];
       for (const p of pages) {
@@ -261,7 +267,7 @@ export function runExperiencesSeoOgPngTests(opts: { log?: boolean } = {}): Promi
         const html = r.body.toString("utf8");
         assertTrue(r.handled && r.status === 200, `og-d0 ${p.key}: renders 200 (got ${r.status})`);
         const ogImage = metaContent(html, "property", "og:image");
-        assertEq(ogImage, `${BASE}/og/${p.png}.png`, `og-d1 ${p.key}: og:image is the ${p.png} card`);
+        assertEq(ogImage, `${BASE}/og/${p.img}`, `og-d1 ${p.key}: og:image is ${p.img}`);
         assertEq([metaContent(html, "property", "og:image:width"), metaContent(html, "property", "og:image:height")], ["1200", "630"],
           `og-d2 ${p.key}: og:image:width/height are 1200/630`);
         assertEq(metaContent(html, "name", "twitter:card"), "summary_large_image", `og-d3 ${p.key}: twitter:card is summary_large_image`);
@@ -270,13 +276,19 @@ export function runExperiencesSeoOgPngTests(opts: { log?: boolean } = {}): Promi
         assertTrue(!/<meta (property|name)="(og|twitter):image" content="[^"]*\.svg[^"]*"/.test(html), `og-d5 ${p.key}: no SVG share image`);
         if (ogImage?.startsWith(BASE)) {
           const img = await callRoute(router, ogImage.slice(BASE.length));
-          assertTrue(img.status === 200 && img.headers["content-type"] === "image/png", `og-d6 ${p.key}: the og:image URL is served 200 image/png`);
-          assertEq(pngSize(img.body), { width: 1200, height: 630 }, `og-d7 ${p.key}: the served image is 1200×630, as the meta tags say`);
+          assertTrue(img.status === 200 && img.headers["content-type"] === (p.img.endsWith(".jpg") ? "image/jpeg" : "image/png"), `og-d6 ${p.key}: the og:image URL is served 200 with its own type`);
+          assertEq(p.img.endsWith(".jpg") ? jpegSize(img.body) : pngSize(img.body), { width: 1200, height: 630 }, `og-d7 ${p.key}: the served image is 1200×630, as the meta tags say`);
         }
       }
       {
         const home = (await callRoute(router, "/")).body.toString("utf8");
-        assertEq(metaContent(home, "name", "twitter:image"), `${BASE}/og/default.png`, "og-d8: homepage twitter:image is the same PNG card");
+        assertEq(metaContent(home, "name", "twitter:image"), `${BASE}/og/bank-paa.jpg`, "og-d8: homepage twitter:image is the same picture");
+      }
+
+      {
+        const jpg = await callRoute(router, "/og/bank-paa.jpg");
+        assertTrue(/^public, max-age=\d+/.test(jpg.headers["cache-control"] || ""), "og-d9: the door is publicly cacheable");
+        assertTrue(jpg.body.length > 20_000 && jpg.body.length < 300_000, `og-d10: under 300 kB, the limit of some previews (got ${jpg.body.length})`);
       }
 
       // ── (e) no runtime image dependency ────────────────────────────────────

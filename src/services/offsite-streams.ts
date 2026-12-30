@@ -1,7 +1,8 @@
 // Stream helpers shared by services/offsite-backup.ts (main process) and
 // services/offsite-backup-stream.ts (the child process that reads the DB file).
 // Pure module: no database, no network, no config.
-import { Transform } from "stream";
+import * as fs from "fs";
+import { Transform, Writable } from "stream";
 
 /**
  * Passes chunks through unchanged but delays (timers, never a busy loop) so throughput stays
@@ -43,5 +44,79 @@ export class ByteCapTransform extends Transform {
     this.total += chunk.length;
     if (this.total > this.maxBytes) cb(new Error(`gzip file over its disk limit of ${this.maxBytes} B`));
     else cb(null, chunk);
+  }
+}
+
+/** How much unwritten data a FlushingFileWriter lets build up before it waits for the disk. */
+export const FLUSH_EVERY_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Writes a new file and waits for the disk (fdatasync) after every flushEveryBytes, and at the
+ * end. A plain write stream leaves everything in the page cache, and the kernel writes it out in
+ * one go some 30 s later (dirty_expire_centisecs). For a ~490 MB gzip file that burst takes the
+ * volume's whole bandwidth, and the server's own reads wait for it.
+ */
+export class FlushingFileWriter extends Writable {
+  private fd: number | null = null;
+  private unflushed = 0;
+  private busy = false;
+  private whenIdle: (() => void) | null = null;
+  constructor(
+    private readonly filePath: string,
+    private readonly flushEveryBytes: number = FLUSH_EVERY_BYTES,
+    private readonly io: {
+      write: (fd: number, chunk: Buffer, cb: (err: Error | null, written: number) => void) => void;
+      sync: (fd: number, cb: (err: Error | null) => void) => void;
+    } = {
+      write: (fd, chunk, cb) => fs.write(fd, chunk, 0, chunk.length, null, cb),
+      sync: (fd, cb) => fs.fdatasync(fd, cb),
+    },
+  ) {
+    super();
+  }
+  _construct(cb: (err?: Error | null) => void): void {
+    fs.open(this.filePath, "w", (err, fd) => {
+      if (!err) this.fd = fd;
+      cb(err);
+    });
+  }
+  _write(chunk: Buffer, _enc: BufferEncoding, cb: (err?: Error | null) => void): void {
+    this.busy = true;
+    this.store(chunk, (err) => this.idle(cb, err));
+  }
+  _final(cb: (err?: Error | null) => void): void {
+    this.busy = true;
+    this.flush((err) => this.idle(cb, err));
+  }
+  /** An abort can come while a write or a flush is running: the descriptor is closed after it. */
+  _destroy(err: Error | null, cb: (err?: Error | null) => void): void {
+    const close = () => {
+      if (this.fd === null) return cb(err);
+      fs.close(this.fd, (closeErr) => cb(err ?? closeErr));
+      this.fd = null;
+    };
+    if (this.busy) this.whenIdle = close;
+    else close();
+  }
+  private idle(cb: (err?: Error | null) => void, err?: Error | null): void {
+    this.busy = false;
+    cb(err);
+    this.whenIdle?.();
+    this.whenIdle = null;
+  }
+  private store(chunk: Buffer, cb: (err?: Error | null) => void): void {
+    this.io.write(this.fd!, chunk, (err, written) => {
+      if (err) return cb(err);
+      this.unflushed += written;
+      if (this.destroyed) return cb();
+      if (written < chunk.length) return this.store(chunk.subarray(written), cb);
+      if (this.unflushed < this.flushEveryBytes) return cb();
+      this.flush(cb);
+    });
+  }
+  private flush(cb: (err?: Error | null) => void): void {
+    if (this.unflushed === 0) return cb();
+    this.unflushed = 0;
+    this.io.sync(this.fd!, cb);
   }
 }

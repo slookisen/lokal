@@ -11,6 +11,7 @@ const yes = ask.querySelector("button");
 const said = panel.querySelector("[role=status]");
 const maps = panel.querySelector("a.pf2-knapp");
 const credit = panel.querySelector("[data-veien=kilde]");
+const close = panel.querySelector(".pf2-veien-lukk");
 
 const fill = (text, words) => text.replace(/\{(\w+)\}/g, (_, word) => words[word]);
 const kilometres = (km) => Math.max(km, 0.1).toLocaleString("nb-NO", { maximumFractionDigits: km < 10 ? 1 : 0 });
@@ -52,6 +53,10 @@ async function route({ latitude, longitude }) {
   return res.ok ? res.json() : null;
 }
 
+let answer = null; // the one that is shown
+/** Tells the map (profil.js) of the answer, so it draws the road while the panel is open; null when it is closed. */
+const tellMap = (detail) => document.dispatchEvent(new CustomEvent("veien-dit", { detail }));
+
 let state = "asks"; // → "busy" → "answered" or "failed"; a failed one may be tried again when the panel is opened anew
 
 function show(text, answered) {
@@ -71,11 +76,12 @@ yes.addEventListener("click", async () => {
   said.textContent = T.venter;
   let at;
   try { at = await position(); } catch { return show(T.uten, false); }
-  const answer = await route(at.coords).catch(() => null);
-  const text = words(answer);
+  const got = await route(at.coords).catch(() => null);
+  const text = words(got);
   show(text ?? T.ikke, !!text);
-  // S3b: the map draws `linje` when it hears this. Nobody listens yet.
-  if (text) document.dispatchEvent(new CustomEvent("veien-dit", { detail: answer }));
+  if (!text) return;
+  answer = got;
+  if (!panel.hidden) tellMap(answer);
 });
 
 const button = document.createElement("button");
@@ -96,8 +102,10 @@ function open(on) {
   panel.hidden = !on;
   button.setAttribute("aria-expanded", String(on));
   if (on) { panel.scrollIntoView({ block: "nearest" }); count("aapnet"); }
+  tellMap(on ? answer : null);
 }
 button.addEventListener("click", () => open(panel.hidden));
+close.addEventListener("click", () => { open(false); button.focus(); });
 for (const part of [button, panel]) {
   part.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || panel.hidden) return;

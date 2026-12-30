@@ -365,6 +365,15 @@ export async function runDentalSyntheticProbeHiddenTests(
       );
       assertEq(ps.body?.data?.pool?.missing_lat, 1, "E5: parking-stats pool counts still see the ordinary clinic");
 
+      // The probe and the clinic both enriched: only the clinic is explained.
+      db.prepare("UPDATE dental_agents SET enrichment_state = 'enriched'").run();
+      const gaps = (await callRoute(adminCatalogClassRouter, { path: "/parking-stats", headers: { "x-admin-key": testKey } })).body?.data;
+      assertEq(
+        [gaps?.enriched_not_verified?.total, gaps?.enriched_not_verified?.first_reason?.not_seen, gaps?.by_enrichment_state],
+        [1, 1, { enriched: 1 }],
+        "E8: parking-stats enriched_not_verified explains the ordinary clinic and skips the probe"
+      );
+
       const cohort = verifier.pickDentalVerifierBatch(db, 500).map((c) => c.id);
       assertTrue(!cohort.includes(PROBE_ID), "E6: pickDentalVerifierBatch (verifier cohort) skips the probe");
       assertTrue(cohort.includes(clinicId), "E7: pickDentalVerifierBatch still picks the ordinary clinic");

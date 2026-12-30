@@ -225,6 +225,11 @@ export const OWNER_FEATURE_MATRIX_CASES: readonly OwnerFeatureMatrixCase[] = [
   // T17 (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 5): the owner's own daily cap.
   { key: "orders.daily_cap", surface: "order_gate", kind: "number",
     observe: "submitCart(): a real order under the cap (or with no cap) vs a contact handoff at the cap" },
+  // T18b-3b (same dev-request, B5): automatic confirmation.
+  { key: "orders.auto_confirm", surface: "order_gate", kind: "switch",
+    observe: "ownerHasAutoConfirmOn(): the engine's first condition, on / off / flag off" },
+  { key: "orders.auto_confirm", surface: "email:order_confirmation", kind: "switch",
+    observe: "ownerHasAutoConfirmOn(): the buyer gets the automatic confirmation or not (the e-mails: order-auto-confirm.test.ts)" },
   // T14a (dev-request 2026-10-30-rfb-eierportal-testrunde-1, punkt 8 (1)): the eleven already enforced choices.
   ...T14A_MATRIX_CASES,
 ];
@@ -250,7 +255,7 @@ const SAVED_ENV = [
   "OWNER_FEATURES_ENFORCE", "OWNER_PAUSE_ENABLED", "OWNER_ORDER_EMAIL_ENABLED", "LANG_COOKIE_REDIRECT_ENABLED",
   "STOCK_CHECK_EMAIL_ENABLED", "OWNER_ORDERABILITY_PORTAL_ENABLED", "SUPPLY_GRAPH_STALE_DAYS",
   "OWNER_AUTO_UPDATES_ENABLED", "PRODUCT_AUTO_SYNC_ENABLED", "RFB_WEBSHOP_LINK_ENABLED",
-  "ORDER_CAP_V2_ENABLED", "ORDER_OWNER_DAILY_CAP_ENABLED",
+  "ORDER_CAP_V2_ENABLED", "ORDER_OWNER_DAILY_CAP_ENABLED", "ORDER_AUTO_CONFIRM_ENABLED",
 ];
 
 /** S2e: the visibility.profile producer — the same rich profile shape as owner-features-s2c2.test.ts. */
@@ -1521,6 +1526,52 @@ export async function runOwnerFeatureMatrixTests(opts: { log?: boolean } = {}): 
         delete process.env.ORDER_OWNER_DAILY_CAP_ENABLED;
       }
     };
+
+    // ── T18b-3b: orders.auto_confirm × the engine's first condition ──
+    const autoConfirmRunner = async (c: OwnerFeatureMatrixCase) => {
+      const id = ids.dailyCap;
+      const L = matrixCaseId(c);
+      const engine = require("../services/order-auto-confirm") as typeof import("../services/order-auto-confirm");
+      const cartDb = (require("../database/init") as typeof import("../database/init")).getDb();
+      const applies = () => engine.ownerHasAutoConfirmOn(id, cartDb, process.env);
+      await switchTo(id, "orders.enabled", true, `${L}: orders on`);
+      try {
+        process.env.ORDER_CAP_V2_ENABLED = "1";
+        process.env.ORDER_OWNER_DAILY_CAP_ENABLED = "1";
+        process.env.ORDER_BUYER_RECEIPTS_ENABLED = "1";
+        featuresMod.__resetOwnerFeaturesRateLimitForTesting();
+        const a0 = auditRows(id, c.key);
+        const flagOff = await put(id, c.key, true);
+        assertEq([flagOff.status, flagOff.body?.error, auditRows(id, c.key) - a0], [409, "coming_soon", 0], `${L} [flag off]: PUT → 409 coming_soon, nothing written`);
+
+        process.env.ORDER_AUTO_CONFIRM_ENABLED = "1";
+        assertEq(applies(), false, `${L} [default]: off`); step(c, "default");
+        await switchTo(id, c.key, true, `${L} [on]`);
+        assertEq(applies(), true, `${L} [on]: applies`); step(c, "on");
+        await switchTo(id, c.key, false, `${L} [off]`);
+        assertEq(applies(), false, `${L} [off]: does not apply`); step(c, "off");
+        await switchTo(id, c.key, true, `${L} [on_again]`);
+        assertEq(applies(), true, `${L} [on_again]: applies`); step(c, "on_again");
+
+        delete process.env.ORDER_AUTO_CONFIRM_ENABLED;
+        assertEq(applies(), false, `${L}: flag off with a stored «on»`);
+        process.env.ORDER_AUTO_CONFIRM_ENABLED = "1";
+
+        await switchTo(id, c.key, false, `${L}: back off`);
+        delete process.env.ORDER_BUYER_RECEIPTS_ENABLED;
+        featuresMod.__resetOwnerFeaturesRateLimitForTesting();
+        const a1 = auditRows(id, c.key);
+        const locked = await put(id, c.key, true);
+        assertEq([locked.status, locked.body?.error, auditRows(id, c.key) - a1], [409, "requirement_not_met", 0], `${L}: receipts off → cannot be switched on`);
+      } finally {
+        delete process.env.ORDER_CAP_V2_ENABLED;
+        delete process.env.ORDER_OWNER_DAILY_CAP_ENABLED;
+        delete process.env.ORDER_AUTO_CONFIRM_ENABLED;
+        delete process.env.ORDER_BUYER_RECEIPTS_ENABLED;
+      }
+    };
+    runners["orders.auto_confirm × order_gate"] = autoConfirmRunner;
+    runners["orders.auto_confirm × email:order_confirmation"] = autoConfirmRunner;
 
     // ── Run the matrix ─────────────────────────────────────────────────────
     const liveKeys = new Set(reg.OWNER_FEATURE_REGISTRY.filter((e) => e.status === "live").map((e) => e.key));

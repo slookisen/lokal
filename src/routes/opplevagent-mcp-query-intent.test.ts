@@ -361,7 +361,7 @@ export function runOpplevagentMcpQueryIntentTests(opts: { log?: boolean } = {}):
       assertEq(titles({ text_terms: ["whale"] }), ["Andenes Whale Safari", "Silent Whale Watching — Brim Explorer Tromsø", "Winter Whale Safari from Tromsø", "Polar Museum Tromsø"],
         "s1: text_terms match title or description; title hits rank before the description-only hit");
       assertEq(titles({ text_terms: ["hval"] }).includes("Andenes Whale Safari"), true, "s2: SEARCH_SYNONYMS expand a Norwegian word (hval → whale)");
-      assertEq(titles({ text_terms: ["fjordcruise"] }), ["Geirangerfjord Cruise"], "s3: title_no is searched");
+      assertEq(titles({ text_terms: ["fjordcruise"] })[0], "Geirangerfjord Cruise", "s3: title_no is searched, and the word itself in it comes before other words for a cruise");
       assertEq(titles({ text_terms: ["matvandring"] }), ["Bergen Fish Market food walk"], "s4: subcategory is searched");
       assertEq(titles({ text_terms: ["whale", "andenes"] }), ["Andenes Whale Safari"], "s5: every term must match (AND)");
       assertEq(titles({ text_terms: ["ørnesafari"] }), ["Ørnesafari i Lofoten"], "s6: a lower-case ø matches a stored capital Ø");

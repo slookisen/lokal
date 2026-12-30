@@ -100,7 +100,7 @@ paths:
                       anything (see relaxed_filters and note).
                   geoSource:
                     type: string
-                    description: Where the position came from — browser, hardcoded, database, kartverket, kommuneinfo, or none.
+                    description: Where the position came from — browser, hardcoded, register (the bundled register of official places), database, kartverket, kommuneinfo, or none.
                   geoRadiusKm:
                     type: number
                     description: The radius actually applied. May be wider than the one requested, because too few results triggered the auto-expand ladder.
@@ -422,7 +422,7 @@ paths:
                         type: number
                       source:
                         type: string
-                        enum: [cache, hardcoded, database, kartverket]
+                        enum: [cache, hardcoded, register, database, kartverket, kommuneinfo]
         "404":
           description: Place not found
         "400":

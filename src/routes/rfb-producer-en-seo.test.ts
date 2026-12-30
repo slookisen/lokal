@@ -150,6 +150,8 @@ export function runRfbProducerEnSeoTests(opts: { log?: boolean } = {}): TestSumm
     assertEq(aboutAsMetaDescription(`${s1}\n\n ${s2}`), `${s1} ${s2}`, "e1: a short text is used whole, on one line");
     assertEq(aboutAsMetaDescription(`${s1} ${s2} ${s3}`), `${s1} ${s2}`, "e2: whole sentences up to 200 characters");
     const long = `Gården ${"dyrker poteter, gulrøtter og kål, ".repeat(9)}og selger alt selv.`;
+    const street = `${s1} Vi holder til ved St. Olavs plass og tar imot fra ca. klokka ti om morgenen til sent på kvelden hver eneste dag hele året.`;
+    assertTrue(!/(?:St|ca)\.$/.test(aboutAsMetaDescription(street, s1.length + 45)), `e2b: «St.» and «ca.» end no sentence (${aboutAsMetaDescription(street, s1.length + 45)})`);
     const cut = aboutAsMetaDescription(long);
     assertEq([cut.length <= 201, cut.endsWith("…"), long.startsWith(cut.slice(0, -1)), /[\s,]…$/.test(cut)], [true, true, true, false], "e3: one long sentence is cut at a word");
     assertEq(aboutAsMetaDescription(`Kort start. ${long}`).startsWith("Kort start. Gården dyrker"), true, "e4: a very short first sentence is not used alone");

@@ -11,7 +11,11 @@ export const esc = (s: unknown): string =>
   String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 export const fill = (text: string, values: Record<string, string | number>): string =>
   text.replace(/\{(\w+)\}/g, (all, key: string) => (key in values ? String(values[key]) : all));
-export const num = (n: number): string => n.toLocaleString("nb-NO");
+/** Goods by name; one that is in Norwegian on a page that is not says so. */
+const namedGoods = (names: string[], nb: string[] = []): string => names.map((n) => (nb.includes(n) ? `<span lang="nb">${esc(n)}</span>` : esc(n))).join(", ");
+/** What stands under a producer's name in the conversation: the goods, and the place. */
+export const hitGoods = (h: { products: string[]; productsNb?: string[]; place: string }): string => [namedGoods(h.products, h.productsNb), esc(h.place)].filter(Boolean).join(" · ");
+export const num = (n: number, lang: string = "no"): string => n.toLocaleString(lang === "en" ? "en-GB" : "nb-NO");
 
 /** The browser needs the picture that fits: tall on a phone held upright, wide otherwise. */
 export const TALL = "(max-aspect-ratio: 4/5)";
@@ -51,7 +55,8 @@ const GRUNN_CSS = `
 
   /* The menu lies on the picture. */
   nav.nav { background: rgba(6,26,33,.8); border-bottom: 0; padding-inline: var(--kant); }
-  .ft { padding-inline: var(--kant); } .ft-inner { max-width: none; } .ft .ft-col h4, .ft .ft-bottom { color: #a8a8a8; opacity: 1; }
+  .ft { position: relative; padding-inline: var(--kant); } /* over the picture, which on a short page is higher than what covers it */
+  .ft-inner { max-width: none; } .ft .ft-col h4, .ft .ft-bottom { color: #a8a8a8; opacity: 1; }
   .nav-logo, .nav-logo:hover { color: #f6f3ea; }
   @media (pointer: coarse) { .nav-logo { min-height: 44px; } .ft-col a { margin: 0; padding-block: 11px; } } /* room for a finger */
   @media (min-width: 769px) {
@@ -63,9 +68,13 @@ const GRUNN_CSS = `
   /* Without script the phone menu stands open on the dark bar. */
   @media (max-width: 768px) and (scripting: none) { nav.nav .nav-links > a:not(.nav-cta), nav.nav .lang-switch > button { color: #f6f3ea; } }
   .nav-logo, .nav-links > a { white-space: nowrap; }
-  @media (min-width: 769px) and (max-width: 960px) {
+  @media (min-width: 769px) and (max-width: 1010px) {
     nav.nav { padding-inline: 16px; } .nav-logo { font-size: 1.05rem; } .nav-links { gap: 10px; } .nav-links > a { font-size: .8rem; } .nav-links > a.nav-cta { padding-inline: 12px; }
   }
+  @media (min-width: 769px) and (max-width: 870px) {
+    .nav-logo { font-size: 1rem; } .nav-links { gap: 8px; } .nav-links > a { font-size: .75rem; } .nav-links > a.nav-cta { padding-inline: 9px; } .nav-links .lang-switch { margin-right: 0; } .nav-links .lang-switch > button { padding-inline: 8px; }
+  }
+  @media (min-width: 769px) and (max-width: 800px) { .nav-logo .nav-icon { display: none; } } /* the name and the menu need the room */
   .nav a:focus-visible, .nav button:focus-visible { outline: 3px solid #ffb45e; outline-offset: 2px; }
 
   /* One picture behind the first parts of the page. */

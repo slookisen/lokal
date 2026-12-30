@@ -630,6 +630,24 @@ primary_region = 'arn'
   RFB_PROFIL_V2_ENABLED = '1'
   RFB_LISTER_V2_ENABLED = '1'
   RFB_SIDER_V2_ENABLED = '1'
+  # «Veien dit» on the new profiles in Norwegian (A2A dev-request
+  # 2026-12-25-veien-dit-kart-paa-profilene, S3). On from 2026-12-27: Daniel
+  # approved the 15 texts word for word and asked for it to be turned on
+  # (routes/rfb-undersider-tekster.test.ts holds them, and fails if this is on
+  # while one of them waits).
+  #   The button opens a field that says what is sent and to whom. Only when the
+  #   visitor presses «Ja, vis veien» does the browser ask for the position. It
+  #   is rounded to about 100 metres, sent to Mapbox and not stored, and the
+  #   road is drawn on the map. Without an answer, and without script, the
+  #   button leads to Google Maps as before. A producer whose exact place we do
+  #   not know, or whose owner shows only the place, never gets a line.
+  # With it on, POST /api/marketplace/veien-dit and .../tall answer (404
+  # before), and /personvern in Norwegian says what is sent. The pages in
+  # English and Swedish and everything the AI assistants read are as before.
+  # Needs RFB_PROFIL_V2_ENABLED and MAPBOX_ACCESS_TOKEN (a Fly secret, set).
+  # Rollback: set it to 'false' or remove the line; the profiles and /personvern
+  # are byte for byte as before on the next deploy. No database change.
+  VEIEN_DIT_RFB_ENABLED = '1'
   # The last old pages of Rett fra Bonden in the same look (A2A dev-request
   # 2026-12-26-rfb-gamle-sider-nytt-design, N1 and N2). No new words: every
   # sentence, link and form is the one from before. Norwegian only.
@@ -644,6 +662,15 @@ primary_region = 'arn'
   # change.
   RFB_SMASIDER_V2_ENABLED = '1'
   RFB_HANDEL_V2_ENABLED = '1'
+  # The English pages (/en) in the same look (the same dev-request, N4). On
+  # from 2026-12-27: Daniel approved the English words word for word and said
+  # yes to turning it on (routes/rfb-engelske-tekster.test.ts holds them, and
+  # fails if this is on while a text waits). A page is new in English when its
+  # own switch above is on too. The Norwegian pages, the Swedish ones and the
+  # answers the AI assistants get from us are as before.
+  # Rollback: set it to 'false' or remove the line; the English pages are byte
+  # for byte as before on the next deploy. No database change.
+  RFB_ENGELSK_V2_ENABLED = '1'
   # Finn-tannlege's new look, «porselen, gull og speil» (A2A dev-request
   # 2026-12-25-finn-tannlege-porselen-ny-nettside). On from 2026-12-25: Daniel
   # approved the new texts word for word and said yes to turning it on that day
@@ -699,6 +726,62 @@ primary_region = 'arn'
   OPPLEVAGENT_FOR_PRODUSENTER_ENABLED = '1'
   OPPLEVAGENT_PROFIL_V2_ENABLED = '1'
   OPPLEVAGENT_HANDVERKSFILM_ENABLED = '1'
+  # «Gå ut», the other experiences on Opplevagent in the look of «Bank på» (A2A
+  # dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser). Every new
+  # text was approved word for word by Daniel on 2026-12-26
+  # (routes/opplevagent-gaa-ut.test.ts and routes/opplevagent-opplevelse.test.ts
+  # hold them). The first two are turned on and off together: their pages link to
+  # each other, and /slik-rangerer-vi tells about both. The third has to be on
+  # while they are.
+  #   OPPLEVAGENT_GAA_UT_ENABLED            /opplevelser, the lists by kind,
+  #     county and municipality, the search and the trip planner, in Norwegian,
+  #     and the way out to them on the front page. Adds the approved sentences
+  #     about the order of the lists to /slik-rangerer-vi.
+  #   OPPLEVAGENT_OPPLEVELSE_V2_ENABLED     the page of one experience and of
+  #     one provider, with the same facts as before.
+  #   OPPLEVAGENT_GAMLE_SIDER_VIDERE_ENABLED
+  #     A producer of drinks that also has an old page as «an experience»
+  #     («Omvisning og ølsmaking») is only on its profile: the old addresses
+  #     lead there, and lists, counts, sitemap, the API, MCP and A2A leave the
+  #     old rows out. The lists of «Gå ut» would show them otherwise, and
+  #     nothing there may be about tasting (A2A dev-request 2026-12-26-
+  #     opplevagent-gamle-sider-nytt-design-og-videresending, G1).
+  # Apart from those old rows, titles, descriptions, canonical, structured data,
+  # llms.txt, the API, MCP and A2A are as before. On for '1' or 'true', read per
+  # call (services/opplevagent-bankpaa-flags.ts, opplevagent-gamle-sider.ts). A
+  # Fly secret with the same name overrides a line. Rollback: set all three to
+  # 'false' or remove the lines; the pages are byte for byte as before on the
+  # next deploy, but /slik-rangerer-vi keeps its day (routes/slik-rangerer-vi.ts).
+  # No database change.
+  OPPLEVAGENT_GAA_UT_ENABLED = '1'
+  OPPLEVAGENT_OPPLEVELSE_V2_ENABLED = '1'
+  OPPLEVAGENT_GAMLE_SIDER_VIDERE_ENABLED = '1'
+  # More of the old pages of Opplevagent in the look of «Bank på» (A2A
+  # dev-request 2026-12-26-opplevagent-gamle-sider-nytt-design-og-
+  # videresending). Daniel said yes to turning them on on 2026-12-28.
+  #   OPPLEVAGENT_ENKLE_SIDER_V2_ENABLED    the small pages around a visit (the
+  #     receipt, the producer's answer, the status, calling it off), «Ta over
+  #     profilen», the search for one's own business and the 404 page.
+  #   OPPLEVAGENT_LESESIDER_V2_ENABLED      the pages one reads: contact,
+  #     privacy, terms, «Slik rangerer vi», the sources, for those who offer
+  #     something, the guides, and Opplevagent's page for no more e-mail.
+  #   OPPLEVAGENT_TYPESIDER_V2_ENABLED      the page of one kind of producer
+  #     (/kategori/gardssalg/bryggeri): the doors, and a title and a
+  #     description that no longer speak of tasting. Its nine texts were
+  #     approved word for word on 2026-12-26 (routes/opplevagent-typeside.test.ts).
+  # The words of the first two are the ones that stood there. The API, MCP and
+  # A2A are as before. Under /en only the pages of ENKLE_SIDER change (they are
+  # in Norwegian there too, the 404 page included); the pages of the other two
+  # keep the look they have there. /sv is off and gives the 404 page. The owner's
+  # pages after signing in keep the look they have. On for '1' or 'true', read
+  # per call (services/opplevagent-bankpaa-flags.ts). A Fly secret with the
+  # same name overrides a line. The pages link to each other, so the three go
+  # together (a test holds them): rollback is all three to 'false' or all three
+  # lines removed, and the pages are as before on the next deploy. No database
+  # change.
+  OPPLEVAGENT_ENKLE_SIDER_V2_ENABLED = '1'
+  OPPLEVAGENT_LESESIDER_V2_ENABLED = '1'
+  OPPLEVAGENT_TYPESIDER_V2_ENABLED = '1'
 
 [[mounts]]
   source = 'lokal_data'

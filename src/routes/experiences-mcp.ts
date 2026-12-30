@@ -64,6 +64,11 @@ import { serveModernMcpRequest } from "../services/mcp-modern-era";
 
 import {
   discoverExperiencesRelaxed,
+  buildNearestNote,
+  buildTermsMatchedNote,
+  buildKommuneEmptyNote,
+  buildUnusedWordsNote,
+  buildLeftOutNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   formatFilterLabels,
@@ -206,10 +211,13 @@ import { BRAND_ENTITIES, brandMcpIcons } from "../config/brand-entities";
 // (S1, moved from this file) and the free-text `query` interpreter (S2).
 import {
   GARDSSALG_CATEGORY,
-  interpretDiscoverQuery,
+  interpretDiscoverQueryNearTown,
+  unusedSearchWords,
   isStockfishPurchase,
   listCategorySlugs,
+  NEAR_PLACE_RADIUS_KM,
   normalizeExperienceCategory,
+  type DiscoverQueryInterpretation,
 } from "../services/experiences-query-intent";
 
 export { normalizeExperienceCategory, outsideNorwayPlace };
@@ -1795,8 +1803,12 @@ export function registerExperienceTools(
         const fromQuery: Array<keyof DiscoverFilter> = [];
         let queryInterpretation: Record<string, unknown> | undefined;
         let queryHasContent = false;
+        let near: DiscoverQueryInterpretation["near"];
+        let unusedWords: string[] = [];
         if (queryText) {
-          const read = interpretDiscoverQuery(queryText, { fylke, kommune, lat, lng, category: filter.category, season, weather, indoor_outdoor });
+          const explicit = { fylke, kommune, lat, lng, category: filter.category, season, weather, indoor_outdoor };
+          unusedWords = unusedSearchWords(queryText, explicit);
+          const read = interpretDiscoverQueryNearTown(queryText, explicit);
           queryHasContent = read.hasContent;
           const fill = <K extends keyof DiscoverFilter>(key: K, value: DiscoverFilter[K] | undefined) => {
             if (value === undefined || filter[key] !== undefined) return;
@@ -1808,10 +1820,17 @@ export function registerExperienceTools(
           fill("fylke", read.fylke);
           fill("fylker", read.fylker);
           fill("category", read.category);
+          fill("not_categories", read.not_categories);
           fill("season", read.season);
           fill("weather", read.weather);
           fill("indoor_outdoor", read.indoor_outdoor);
           fill("text_terms", read.terms);
+          near = read.near;
+          if (near) {
+            fill("lat", near.lat);
+            fill("lng", near.lng);
+            fill("radius_km", NEAR_PLACE_RADIUS_KM);
+          }
           if (fromQuery.length > 0) {
             const { hasContent: _hasContent, ...values } = read;
             queryInterpretation = { source: "query", ...values };
@@ -1865,20 +1884,21 @@ export function registerExperienceTools(
         const placeKeys = (["kommune", "kommuner", "fylke", "fylker"] as const).filter((k) => filter[k] !== undefined);
         const relaxed = zeroHitReason
           ? null
-          : discoverExperiencesRelaxed(filter, limit ?? 20, { protectKeys: placeKeys, widenKommuneToFylke: true });
+          : discoverExperiencesRelaxed(filter, limit ?? 20, { protectKeys: placeKeys, widenKommuneToFylke: true, nearestOfKind: !!near });
         const results = relaxed?.results ?? [];
         const relaxedKeys = relaxed?.relaxedKeys ?? [];
-        if (relaxed && results.length === 0 && placeKeys.length > 0) {
+        if (relaxed && results.length === 0 && (placeKeys.length > 0 || near)) {
           zeroHitReason = "place_no_match";
-        } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.entries(relaxed.appliedFilter).every(([k, v]) => k === "added_since" || v === undefined)) {
+        } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.entries(relaxed.appliedFilter).every(([k, v]) => k === "added_since" || k === "not_categories" || v === undefined)) {
           termsMatchedNothing = fromQuery.every((k) => k === "text_terms") && explicitKeyCount === 0;
           zeroHitReason = termsMatchedNothing ? "unrecognized_query" : "relaxation_exhausted";
         }
+        const leftOutNote = buildLeftOutNote(filter, near?.name);
         if (zeroHitReason) {
           let summary: string;
           let suggestions: string[] = [];
           if (zeroHitReason === "place_no_match") {
-            const place = filter.kommune ?? filter.kommuner?.join(", ") ?? filter.fylke ?? filter.fylker?.join(", ");
+            const place = filter.kommune ?? filter.kommuner?.join(", ") ?? filter.fylke ?? filter.fylker?.join(", ") ?? near?.name;
             const widenedTo = relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP) ? relaxed?.appliedFilter.fylke : undefined;
             summary =
               `Ingen opplevelser funnet i ${place}${widenedTo ? ` eller ellers i ${widenedTo}` : ""}. ` +
@@ -1888,6 +1908,7 @@ export function registerExperienceTools(
             // Places that do have experiences for the rest of the request; each
             // suggestion returns hits.
             const { kommune: _k, kommuner: _ks, fylke: _f, fylker: _fs, ...rest } = filter;
+            if (near) for (const key of ["lat", "lng", "radius_km"] as const) delete rest[key];
             suggestions = buildNarrowingSuggestions(discoverExperiencesRelaxed(rest, limit ?? 20).results, ["kommune", "fylke"]);
           } else if (termsMatchedNothing) {
             summary =
@@ -1908,6 +1929,7 @@ export function registerExperienceTools(
               `No experiences found for the filters read from the query — not even after relaxing: ${labels}.`;
             suggestions = buildNarrowingSuggestions(results, relaxedKeys);
           }
+          if (leftOutNote) summary += ` ${leftOutNote}`;
           return finish({
             summary,
             count: 0,
@@ -1921,7 +1943,9 @@ export function registerExperienceTools(
           }, []);
         }
 
-        const relaxationNote = buildRelaxationNote(relaxedKeys);
+        const relaxationNote = near && relaxedKeys.includes("radius_km")
+          ? buildNearestNote(near.name, NEAR_PLACE_RADIUS_KM, results[0].distance_km)
+          : buildRelaxationNote(relaxedKeys);
 
         let summary =
           results.length === 0
@@ -1932,11 +1956,14 @@ export function registerExperienceTools(
           summary += ` Nye siden ${added_since}, nyeste først. / Published since ${added_since}, newest first.`;
         }
         if (relaxed?.textTermsMatched !== undefined) {
-          const termCount = filter.text_terms?.length ?? 0;
-          summary +=
-            ` Ingen opplevelse inneholder alle ${termCount} søkeordene; disse inneholder ${relaxed.textTermsMatched} av dem. /` +
-            ` No experience contains all ${termCount} search words; these contain ${relaxed.textTermsMatched} of them.`;
+          summary += ` ${buildTermsMatchedNote(filter.text_terms?.length ?? 0, relaxed.textTermsMatched)}`;
         }
+        if (fromQuery.includes("kommune") && relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP)) {
+          summary += ` ${buildKommuneEmptyNote(filter.kommune!, relaxed!.appliedFilter.fylke!)}`;
+        }
+        const unusedNote = relaxed && results.length > 0 ? buildUnusedWordsNote(unusedWords, relaxed.appliedFilter) : null;
+        if (unusedNote) summary += ` ${unusedNote}`;
+        if (leftOutNote) summary += ` ${leftOutNote}`;
 
         const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
 
@@ -1966,7 +1993,7 @@ export function registerExperienceTools(
           // tells the caller whether distance_km is an exact address-based
           // distance or an approximate kommune-centroid distance — never
           // presented as exact when it isn't.
-          ...(hasGeo ? { distance_km: e.distance_km ?? null, geo_precision: e.geo_precision ?? null } : {}),
+          ...(hasGeo || near ? { distance_km: e.distance_km ?? null, geo_precision: e.geo_precision ?? null } : {}),
         }));
 
         // Filters that cannot narrow anything because no published experience

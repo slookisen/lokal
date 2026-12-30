@@ -29,6 +29,7 @@
 import type { Express, NextFunction, Request, Response } from "express";
 import { getDb } from "../database/init";
 import { checkSameOriginWrite } from "../middleware/same-origin-write";
+import { rfbForhandsvisning } from "../middleware/rfb-forhandsvisning";
 import { veienDitLimiter } from "../middleware/security";
 import { isOwnerRequest } from "../services/analytics-service";
 import { recordVeien, VEIEN_KINDS, type VeienKind } from "../services/rfb-veien-tall";
@@ -96,14 +97,18 @@ function countVisit(req: Request, res: Response): void {
  * A body that is not valid JSON fails in the global express.json(), and
  * Express would then print (and outside production answer with) the parser's
  * message, which quotes the body: here, a position. The path is read from
- * originalUrl, since the parser runs before the /en prefix is taken off.
+ * originalUrl, since the parser runs before the /en prefix is taken off. It
+ * runs before the secret preview too, so that is asked again here.
  */
 export function veienDitBodyError(err: any, req: Request, res: Response, next: NextFunction): void {
   const path = (req.originalUrl || "").split("?")[0].replace(/^\/(?:en|sv)(?=\/)/, "").replace(/\/+$/, "").toLowerCase();
-  const platform = (Object.keys(VEIEN_DIT_PATHS) as VeienDitPlatform[]).find((p) => VEIEN_DIT_PATHS[p] === path);
-  if (!platform || !isVeienDitEnabled(platform) || res.headersSent) return next(err);
-  res.setHeader("Cache-Control", "no-store");
-  res.status(err?.status === 413 ? 413 : 400).json({ feil: "ugyldig" });
+  const platform = path === VEIEN_DIT_TALL_PATH ? "rfb" : (Object.keys(VEIEN_DIT_PATHS) as VeienDitPlatform[]).find((p) => VEIEN_DIT_PATHS[p] === path);
+  if (!platform || res.headersSent) return next(err);
+  rfbForhandsvisning(req, res, () => {
+    if (!isVeienDitEnabled(platform)) return next(err);
+    res.setHeader("Cache-Control", "no-store");
+    res.status(err?.status === 413 ? 413 : 400).json({ feil: "ugyldig" });
+  });
 }
 
 export function mountVeienDit(app: Express): void {

@@ -340,6 +340,8 @@ export async function runOrderOwnerDailyCapTests(opts: { log?: boolean } = {}): 
 
     // ── mail ──
     const DAY = "2026-12-28";
+    // The sections above submit with the real clock. On DAY itself those hits would land in this digest too.
+    db.prepare("DELETE FROM order_cap_events").run();
     const ev = (a: string, detail: "owner_daily_cap" | "platform_ceiling" | "buyer_open_cap", cap: number, times: number) => {
       for (let i = 0; i < times; i++) capSvc.recordOrderCapEvent({ agent_id: `ag-${a}`, cart_id: null, reason: capSvc.orderCapReasonForDetail(detail), cap, reason_detail: detail, now: new Date(`${DAY}T12:00:00Z`) }, db);
     };

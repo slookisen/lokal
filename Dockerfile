@@ -85,7 +85,7 @@ COPY mcp-server-opplevagent/package.json ./mcp-server-opplevagent/package.json
 # if tsx is still installed, or if better-sqlite3 / uuid (ESM-only, loaded via
 # require) cannot be loaded by the runtime node.
 RUN for f in dist/index.js dist/public/app.html dist/data/local-orgnr-candidates.json \
-      dist/data/kommune-fylke-2024.json dist/services/offthread-stats-worker.js \
+      dist/data/kommune-fylke-2024.json dist/data/stedspunkt-2026.json dist/services/offthread-stats-worker.js \
       openapi.yaml verticals/rfb/config.yaml; do \
       [ -f "$f" ] || { echo "missing in image: $f" >&2; exit 1; }; \
     done \

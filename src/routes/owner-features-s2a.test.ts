@@ -73,7 +73,7 @@ const REGISTRY_KEYS = VEDLEGG_A_KEYS.flatMap((k) => (k === "orders.enabled" ? [k
 
 // S2e (side v2) adds visibility.profile (the /eier pause card), orders.email
 // (the confirmed order address) and comms.news (the first-login consent).
-const S2A_LIVE = ["orders.enabled", "orders.reminder", "auto.guarantee", "notify.order_email", "comms.unsubscribe",
+const S2A_LIVE = ["orders.auto_confirm", "orders.enabled", "orders.reminder", "auto.guarantee", "notify.order_email", "comms.unsubscribe",
   "visibility.profile", "orders.email", "comms.news",
   // B2 (rfb-bestillinger): the stock-check reminder.
   "products.stock_check",

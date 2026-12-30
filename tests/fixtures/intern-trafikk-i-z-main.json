@@ -376,17 +376,17 @@
         "conversations": 1,
         "mcpCalls": 1,
         "aiLookups": 1,
-        "aiDeliveries": 2
+        "aiDeliveries": 1
       },
       "browser (Firefox)": {
         "conversations": 1,
         "mcpCalls": 1,
         "aiLookups": 1,
-        "aiDeliveries": 2
+        "aiDeliveries": 1
       },
       "curl": {
         "conversations": 1,
-        "aiDeliveries": 2
+        "aiDeliveries": 1
       }
     },
     "oa GET /sok": {

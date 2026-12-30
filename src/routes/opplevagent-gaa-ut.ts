@@ -298,7 +298,7 @@ export interface GaaUtSok {
 
 export function gaaUtSok(html: string, d: GaaUtSok): string {
   return paaNy(isOpplevagentGaaUtEnabled, html, () => {
-    const antall = d.grupper.reduce((n, g) => n + g.slugs.length, 0);
+    const antall = d.produsenter.length + d.grupper.reduce((n, g) => n + g.slugs.length, 0);
     const prod = d.produsenter.map((p) => `<li><a class="opp" href="${esc(p.href)}"><b>${esc(p.navn)}</b>${p.fakta.length ? ` <span class="fakta-l">${p.fakta.map((f) => esc(f)).join(" · ")}</span>` : ""}</a></li>`);
     const opp = d.grupper.filter((g) => g.slugs.length).map((g) => gruppe(g.navn || (prod.length ? K.opplevelser : ""), iRekke(g.slugs).map((r) => gaaUtRad(r, [], d.avstand(r)))));
     return {

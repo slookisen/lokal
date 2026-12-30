@@ -47,7 +47,7 @@ import type Database from "better-sqlite3";
 import { COUNTABLE_CONV_SQL, isPublicQueryTerm } from "./a2a-traffic-classifier";
 import { aiVendorBucket, storedClientClass, uaFromSessionId } from "./traffic-classifier";
 import { getRetentionWindowDays } from "./retention-window";
-import { searchedTermRule } from "./searched-terms-rule";
+import { sameQuestionKey, searchedTermRule } from "./searched-terms-rule";
 
 export interface ProfileActivityViews {
   human: number;
@@ -121,9 +121,9 @@ function getViews30(db: Database.Database, path: string): ProfileActivityViews {
  * Sourced from conversations.query_text (tied to seller_agent_id — unlike
  * analytics_queries, see module doc). All-time, not windowed: per-agent
  * conversation volume is often low, and a 30-day window would leave most
- * producers with an empty (and therefore useless) block. Grouping is
- * case-sensitive on the raw text, mirroring analytics-service.ts's
- * existing topSearchTerms convention (GROUP BY query, no normalization).
+ * producers with an empty (and therefore useless) block. The rows are grouped
+ * on the raw text; of the spellings of one question only the most asked is
+ * shown, with its own count (sameQuestionKey).
  *
  * a2a spam guard (2026-10-04): countable conversations only (not internal,
  * not classified spam/probe), and every term must pass the public query
@@ -173,9 +173,14 @@ function topQueryTerms(db: Database.Database, agentId: string, range: { from: st
 
   const askedFor = searchedTermRule(db, agentId);
   const shown: ProfileActivityQueryTerm[] = [];
+  const asked = new Set<string>();
   for (const r of rows) {
     if (shown.length === 3) break;
-    if (isPublicQueryTerm(r.term) && (!accept || accept(r.term)) && askedFor(r.term)) shown.push({ term: r.term, count: r.cnt });
+    if (asked.has(sameQuestionKey(r.term))) continue;
+    if (isPublicQueryTerm(r.term) && (!accept || accept(r.term)) && askedFor(r.term)) {
+      shown.push({ term: r.term, count: r.cnt });
+      asked.add(sameQuestionKey(r.term));
+    }
   }
   return shown;
 }

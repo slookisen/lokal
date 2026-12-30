@@ -188,6 +188,8 @@ posisjonen brukes til. Nettleseren spør først når du trykker en gang til. Set
 - Ruta er oppdiktet og kommer fra testmiljøet selv (`ROUTING_PROVIDER=osrm`, `src/testmiljo/road-router.ts`), også på `/reise`.
 - `/produsent/testgarden-last` har nøyaktig posisjon og får en rute uten ferge. `/produsent/testgarden-gratispost` får en med
   ferge. De andre får omtrentlig avstand til stedet, når stedet er kjent uten oppslag på nettet.
+- Når svaret er en rute, tegner kartet den fra den blå prikken (deg) til gården, og ordene på siden viker til feltet lukkes.
+  Med «Stans bevegelsen» står streken der med en gang. Uten kart (redusert bevegelse, svak maskin) står tallene i feltet alene.
 - Prøv også å si nei til posisjonen, og å slå av JavaScript: knappen til Google Maps virker begge deler.
 - Åpninger og klikk til Google Maps telles per dag og profil i `rfb_veien_dit_daily`, uten posisjon, og leses på
   `/admin/analytics/rfb-nye-forsider` (`veien_dit`). De er ikke med i kontaktklikkene.
@@ -227,6 +229,16 @@ produsentene som lys på kartet ved siden av. Tallet på lyset er tallet i lista
 - `HANDLELISTE_ENABLED=1` slår på `/handleliste`. Ordene, knappene og det de gjør, er de samme.
 - Ordresiden `/ordre/…`: sett også `ORDER_BUYER_RECEIPTS_ENABLED=1`, send en bestilling fra handlelista, og åpne lenken i
   kvitteringen på `/testmiljo`. Sett `ORDER_MESSAGES_ENABLED=1` for å se meldingene.
+
+### De engelske sidene
+
+`RFB_ENGELSK_V2_ENABLED=1` står i `testmiljo.env`. Sett 0 for å se sidene som før. En side får den nye stilen på engelsk
+når både denne og sidens egen bryter er på. Svensk er som før.
+- Åpne `/en`, og bytt språk øverst på en side du kjenner på norsk.
+- Ordene ligger i `src/routes/rfb-engelske-tekster.ts`. `src/routes/rfb-engelske-tekster.test.ts` sier hvilke som venter
+  på Daniel. Bryteren kan ikke stå på i `fly.toml` før alle er godkjent.
+- Filmene og «Veien dit» er bare på norsk. `/samtaler`, `/selger`, `/mat/…` og `/vilkar` finnes ikke på engelsk.
+- Produsentenes egne ord står på norsk, merket som norsk, når det ikke finnes en publisert oversettelse.
 
 ### Den nye toppen på siden for produsenter
 

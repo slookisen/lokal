@@ -185,6 +185,19 @@ export function normalizeOrgNrForMatch(value: unknown): string | null {
   return /^\d{9}$/.test(digits) ? digits : null;
 }
 
+/**
+ * Send timestamps come in two shapes: ISO ("2026-12-01T08:00:00.000Z") and
+ * SQLite datetime('now') ("2026-12-01 08:00:00", UTC without a zone). Both
+ * are read as UTC; null when unparseable.
+ */
+export function sentAtMs(value: unknown): number | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  let v = value.trim();
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(v)) v = v.replace(" ", "T") + "Z";
+  const ms = Date.parse(v);
+  return Number.isNaN(ms) ? null : ms;
+}
+
 export function buildCrossPlatformIdentity(input: {
   email?: unknown;
   website?: unknown;

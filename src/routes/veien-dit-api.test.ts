@@ -85,6 +85,7 @@ export async function runVeienDitApiTests(opts: { log?: boolean } = {}): Promise
   const init = require("../database/init") as typeof import("../database/init");
   const prevDb = init.__peekDbForTesting();
   const geocoding = require("../services/geocoding-service") as typeof import("../services/geocoding-service");
+  const placePoints = require("../services/norway-place-points") as typeof import("../services/norway-place-points");
   const enforce = require("../owner-features/enforce") as typeof import("../owner-features/enforce");
   const dbFactory = require("../database/db-factory") as typeof import("../database/db-factory");
   const service = require("../services/veien-dit-service") as typeof import("../services/veien-dit-service");
@@ -320,8 +321,10 @@ export async function runVeienDitApiTests(opts: { log?: boolean } = {}): Promise
       // The register does not answer, and geocodeKommune() falls back on a producer stored in the kommune.
       agent("sc-tydal", { city: "Tydal", lat: 63.05, lng: 11.6, geo_precision: null });
       geocoding.__clearGeocodeCacheForTesting();
+      placePoints.__setPlacePointsEmptyForTesting(true);
       eq((await geocoding.geocodingService.geocodeKommune("Tydal", "5033"))?.source, "database", "s14 the geocoder's own fallback is a producer's point …");
       eq(await place(OA, drink("sh-tydal", { kommune: "Tydal", fylke: "Trøndelag", geocode_confidence: null })), none, "s15 … which is not used as the centre");
+      placePoints.__setPlacePointsEmptyForTesting(false);
       routerImpl = async () => Response.json(routeAnswer());
     }
 
@@ -518,7 +521,7 @@ export async function runVeienDitApiTests(opts: { log?: boolean } = {}): Promise
       }
 
       logged.length = 0;
-      for (const path of [RFB, `/en${RFB}`, `${RFB}/`, OA]) {
+      for (const path of [RFB, `/en${RFB}`, `${RFB}/`, OA, `${RFB}/tall`, `/en${RFB}/tall`]) {
         const a = await post(path, null, { raw: `{"id":"a1","lat":${POS.lat},"lng":${POS.lng},}` });
         eq([a.status, a.text, a.headers["cache-control"]], [400, '{"feil":"ugyldig"}', "no-store"], `k4 ${path}: a body that is not JSON is refused without quoting it`);
       }

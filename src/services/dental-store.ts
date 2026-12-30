@@ -59,6 +59,17 @@ import { countRichFields, dentalVerifiedClaimSql } from "./dental-verified-claim
 // verification_status != 'rejected' (dental-import-display.test.ts checks
 // each one). The module imports no store.
 import { dentalPublicRowSql, importValuesHidden } from "./dental-import-display";
+// A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: the columns a
+// clinic itself has corrected, which updateDentalAgent and Stage V leave
+// alone. The module imports nothing.
+import {
+  DENTAL_OWNER_LOCK_COLUMN,
+  parseDentalOwnerLocks,
+  provenanceKeepingOwnerLocked,
+  withoutAkuttFocus,
+  withoutOwnerLocked,
+  type DentalOwnerLocks,
+} from "./dental-owner-lock";
 
 // ─── Schemas (input validation) ─────────────────────────────────────
 
@@ -1485,6 +1496,7 @@ export function recordStageVFieldObservation(
   | { found: false }
   | { found: true; corrected: false; cleared: true }
   | { found: true; corrected: false; pending: true }
+  | { found: true; corrected: false; owner_locked: true }
   | { found: true; corrected: true; previous_value: string | null; new_value: string } {
   const db = getDb("dental");
   const column = STAGE_V_FIELD_COLUMN[field];
@@ -1500,6 +1512,9 @@ export function recordStageVFieldObservation(
       }
     | undefined;
   if (!row) return { found: false };
+  // The clinic gave this value itself (dental-owner-lock.ts): what the site
+  // says neither parks a correction (which would hide opening hours) nor makes one.
+  if (column in readDentalOwnerLocks(id)) return { found: true, corrected: false, owner_locked: true };
 
   const currentCanonical = canonicalizeStageVValue(field, readCurrentStageVValue(field, row.current_value));
   const observedCanonical = canonicalizeStageVValue(field, observedValue);
@@ -2225,6 +2240,14 @@ export const DENTAL_AGENT_WRITABLE_FIELDS: ReadonlyArray<string> = [
     "treatments_subtypes",
   ];
 
+/** The columns the clinic itself has corrected (dental-owner-lock.ts); {} when none. */
+export function readDentalOwnerLocks(id: string): DentalOwnerLocks {
+  const row = getDb("dental")
+    .prepare(`SELECT ${DENTAL_OWNER_LOCK_COLUMN} AS locks FROM dental_agents WHERE id = ?`)
+    .get(id) as { locks: string | null } | undefined;
+  return parseDentalOwnerLocks(row?.locks);
+}
+
 export function updateDentalAgent(
   id: string,
   patch: Partial<DentalAgent>
@@ -2232,6 +2255,25 @@ export function updateDentalAgent(
   const db = getDb("dental");
   const existing = getDentalAgentById(id);
   if (!existing) return false;
+
+  // A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: columns the
+  // clinic itself has corrected through customer service stay as they are, and
+  // so do their field_provenance entries. A clinic that said it takes no
+  // emergency patients does not get the badge back through patient_focus.
+  const locks = readDentalOwnerLocks(id);
+  if (Object.keys(locks).length > 0) {
+    patch = { ...withoutOwnerLocked(patch, locks).patch };
+    if (patch.field_provenance !== undefined) {
+      patch.field_provenance = provenanceKeepingOwnerLocked(
+        patch.field_provenance as Record<string, unknown> | null,
+        existing.field_provenance as Record<string, unknown> | null,
+        locks,
+      ) as DentalAgent["field_provenance"];
+    }
+    if ("acute_vakt" in locks && existing.acute_vakt === 0 && Array.isArray(patch.patient_focus)) {
+      patch.patient_focus = withoutAkuttFocus(patch.patient_focus);
+    }
+  }
 
   // Allow-list — never let an UPDATE touch id or vertical.
   const allowed: Array<keyof DentalAgent> = DENTAL_AGENT_WRITABLE_FIELDS as Array<keyof DentalAgent>;

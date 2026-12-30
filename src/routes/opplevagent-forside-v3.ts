@@ -38,7 +38,7 @@ export interface ForsideData {
 /** Wine, fruit wine and mead share a button. */
 const gruppe = (t: DorType | null): string => (t === "m" ? "f" : t ?? "x");
 
-function dor(d: Dor): string {
+export function dor(d: Dor): string {
   const small = [d.sted, d.type ? STEDSTYPE[d.type] : ""].filter(Boolean).map(esc).join(" · ");
   return `<li data-t="${gruppe(d.type)}" data-s="${esc(d.ord)}"${d.tar ? ' data-tar="1"' : ""}${d.pos ? ` data-p="${d.pos[0]},${d.pos[1]}"` : ""}><a class="hus h${d.dor}" href="${produsentPath(d.slug)}"><span class="b"></span>${d.tar ? `<em class="tar">${esc(T.tarImot)}</em>` : ""}<b>${esc(d.navn)}</b>${small ? `<small>${small}</small>` : ""}</a></li>`;
 }

@@ -723,8 +723,10 @@ export function runDedupPass(db: Database.Database): DedupPassResult {
   // in a merge: as canonical it would pull its visible twins off the
   // catalog with it, and as a duplicate it would gain a canonical_id that
   // outlives an unhide. The re-harvest guard (findExistingCandidateMatch
-  // below) still sees hidden rows, so a re-harvest of a hidden listing
-  // never inserts a fresh, visible copy of it.
+  // below) still sees hidden rows, so a re-harvest of a hidden listing under
+  // the same title never inserts a fresh, visible copy of it. Under another
+  // title it does, unless the row was hidden as a shop (isTakenDownAsShop in
+  // experience-store.ts, asked by /admin/bulk-load).
   const rows = loadDedupCandidates(db).filter((r) => Number(r.catalog_hidden) !== 1);
   const corpus = loadCorpusTokenCounts(db);
   const groups = groupDuplicateCandidates(rows, corpus);

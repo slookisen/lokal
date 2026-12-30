@@ -72,7 +72,7 @@ export class NorwayMap {
       uFarm: { value: new Vector4(0, 0, 0.012, 0) }, uBase: number(0),
       uNearBox: { value: new Vector3(0, 0, 1) }, uNearOn: number(0), uWideBox: { value: new Vector3(0, 0, 1) }, uWideOn: number(0),
       tNearH: { value: null }, tNearN: { value: null }, tNearD: { value: null }, tWideH: { value: null }, tWideN: { value: null }, tWideD: { value: null },
-      uScreen: { value: new Vector2(1, 1) }, uDrawn: number(0), uWidth: number(13), // the road of light
+      uScreen: { value: new Vector2(1, 1) }, uDrawn: number(0), uWidth: number(13), uLift: number(0.012), // the road of light
       uChange: number(1), uReveal: number(1), uRise: number(0), uBeamHeight: number(0.55), uBeamPower: number(0.85),
     };
     this.setMood("dawn");
@@ -193,7 +193,8 @@ export class NorwayMap {
     const [position, onward, place] = [new Float32Array(n * 6), new Float32Array(n * 6), new Float32Array(n * 4)];
     const index = [];
     places.forEach((p, i) => {
-      const q = i < n - 1 ? places[i + 1] : p.map((x, k) => 2 * x - places[i - 1][k]);
+      const [before, after] = [places[i - 1] ?? p, places[i + 1] ?? p];
+      const q = p.map((x, k) => x + after[k] - before[k]); // along the bend, so its two edges have no gaps
       for (const s of [0, 1]) {
         position.set(p, (i * 2 + s) * 3);
         onward.set(q, (i * 2 + s) * 3);

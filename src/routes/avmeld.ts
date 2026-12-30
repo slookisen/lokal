@@ -20,6 +20,7 @@ import {
   isUnsubscribed,
   type UnsubscribeVertical,
 } from "../services/avmeld-service";
+import { medLesekropp } from "./opplevagent-lesesider";
 import { smasideV2, smasiderV2 } from "./rfb-smasider-v2";
 
 const router = Router();
@@ -37,15 +38,16 @@ function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/** `v`: whose e-mail the link is from. Opplevagent's pages keep their look (rfb-smasider-v2.ts is ours alone). */
+/** `v`: whose e-mail the link is from. Each platform has its own look, Opplevagent's only at its own address: the pictures and styles answer nowhere else. */
 function page(req: Request, v: UnsubscribeVertical, title: string, body: string): string {
   if (v === "rfb" && smasiderV2(req)) return smasideV2({ title, robots: "noindex,nofollow" }, body);
-  return `<!doctype html><html lang="no"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  const html = `<!doctype html><html lang="no"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>${esc(title)}</title>
 <style>body{margin:0;background:#FEFAE0;color:#1a1a1a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;line-height:1.6}
 main{max-width:560px;margin:0 auto;padding:40px 16px}h1{color:#2D5016;font-size:1.4rem}
 button{min-height:44px;padding:10px 20px;background:#2D5016;color:#fff;border:0;border-radius:8px;font-size:1rem;cursor:pointer}a{color:#2D5016}</style>
 </head><body><main>${body}</main></body></html>`;
+  return v === "experiences" && verticalOfHost(req) === "experiences" && !/^www\./i.test(req.hostname) ? medLesekropp(html, "lukket") : html;
 }
 
 // Wording per platform: an Opplevagent link must never lead to a page that names Rett fra Bonden.

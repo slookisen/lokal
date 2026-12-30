@@ -189,6 +189,8 @@ export interface LocalizedText {
  * orders.webshop resolves off — each an `enableRequires` of the other, so
  * they only stop switching ON; hasWebshopLinks = at least one confirmed
  * product passes the link rule (services/webshop-link.ts);
+ * autoConfirmReady = the buyer can be sent the confirmation
+ * (ORDER_BUYER_RECEIPTS_ENABLED); an `enableRequires` of orders.auto_confirm.
  * webshopPilot = the owner-feature tier `webshop_link` lets the subject in
  * (default `pilot`: OWNER_FEATURES_ALLOWED_SUBJECTS; a `requires` of
  * orders.webshop, so off the list a stored choice has no effect).
@@ -197,6 +199,7 @@ export type OwnerFeatureCondition =
   | "verifiedOwner" | "isVerifiedBadge" | "stripeActive" | "drinkProducer"
   | "bookingRequestEmail" | "noBookingAdminBrake" | "visibilityOwnerControlled"
   | "orderGateReady"
+  | "autoConfirmReady"
   | "ordersOff" | "webshopOff" | "hasWebshopLinks" | "webshopPilot";
 export type OwnerFeatureRequirement = OwnerFeatureKey | OwnerFeatureCondition;
 
@@ -299,12 +302,12 @@ export interface OwnerFeatureEntry {
    * owner API answer exactly as before (ownerFeatureEntryForEnv).
    */
   whileFlagOff?: Partial<Pick<OwnerFeatureEntry,
-    "default" | "options" | "since" | "description" | "requires" | "min" | "max" | "nullable" | "today" | "nullLabel" | "suggestions">>;
+    "default" | "options" | "since" | "description" | "requires" | "min" | "max" | "nullable" | "today" | "nullLabel" | "suggestions" | "confirmOn" | "enableRequires">>;
   /**
    * T17: a second env flag a `live` entry needs. liveFlag alone is not
    * enough: with either flag off the entry is coming_soon (whileFlagOff).
    */
-  liveFlagAlso?: string;
+  liveFlagAlso?: string | readonly string[];
   /**
    * T17: a stored row counts only when it was written on this date (UTC,
    * YYYY-MM-DD) or later AND its value is valid for the entry; otherwise the
@@ -393,6 +396,16 @@ export const OWNER_FEATURE_GROUPS: Array<{ key: OwnerFeatureGroup; label: Locali
 const DR = "2026-10-22-rfb-mine-valg-eierbrytere";
 const SINCE = "2026-10-27";
 const RFB: OwnerFeatureVertical[] = ["rfb"];
+
+/** Every liveFlagAlso flag is on (true when the entry has none). */
+function alsoFlagsOn(e: OwnerFeatureEntry, env: NodeJS.ProcessEnv): boolean {
+  return ([] as string[]).concat(e.liveFlagAlso ?? []).every((name) => envFlagOn(env, name));
+}
+
+/** getSupplyGraphStaleDays(), loaded lazily (no import cycle). */
+function supplyGraphStaleDays(): number {
+  return (require("../services/supply-graph") as typeof import("../services/supply-graph")).getSupplyGraphStaleDays();
+}
 
 /**
  * auto.updates' liveFlag (dev-request 2026-11-01-rfb-hold-profilen-oppdatert):
@@ -931,12 +944,31 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     description: t("Bestillinger bekreftes til kunden uten at du trykker.", "Orders are confirmed to the customer without you pressing anything."),
     default: { owner: false, unclaimed: null },
     requires: ["orders.enabled"],
+    // Only stops switching ON: a choice already on stays, and the engine then
+    // tells the producer why an order was not confirmed (receipts_off).
+    enableRequires: ["autoConfirmReady"],
     advanced: true,
     outward: true,
-    confirmOn: t("Kunden får bekreftelse med en gang. Du må kunne levere det som bestilles.", "The customer gets a confirmation right away. You must be able to supply what is ordered."),
+    // T18b-3b: tekstpakke C (testrunde 1), with the number of days in force.
+    confirmOn: {
+      get no() { return `Kunden får bekreftelse med en gang, og kjøpet er bindende. Du får bestillingen på e-post, men trenger ikke svare. Har du ikke varen likevel, trykker du «Kan ikke levere», så får kunden beskjed med en gang. Bestillinger på varer du ikke har bekreftet de siste ${supplyGraphStaleDays()} dagene, bekrefter du fortsatt selv.`; },
+      get en() { return `The customer gets a confirmation right away, and the purchase is binding. You get the order by e-mail but do not need to reply. If you do not have the item after all, press «Cannot deliver» and the customer is told right away. You still confirm orders for items you have not confirmed in the last ${supplyGraphStaleDays()} days yourself.`; },
+    },
     surfaces: ["order_gate", "email:order_confirmation"],
-    // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
-    today: (f) => t(`Du bekrefter eller avslår hver bestilling selv. Svarer du ikke, får du en påminnelse etter ${f.reminderHours} timer, og etter ${f.autocancelHours} timer blir bestillingen kansellert.`, `You confirm or decline each order yourself. If you do not answer, you get a reminder after ${f.reminderHours} hours, and after ${f.autocancelHours} hours the order is cancelled.`),
+    // T18b-3b: live only with the engine's flag and the owner's daily cap on;
+    // otherwise the planned entry from before.
+    status: "live",
+    since: "2026-12-30",
+    storedFrom: "2026-12-30",
+    liveFlag: "ORDER_AUTO_CONFIRM_ENABLED",
+    liveFlagAlso: ["ORDER_OWNER_DAILY_CAP_ENABLED", "ORDER_CAP_V2_ENABLED"],
+    whileFlagOff: {
+      since: SINCE,
+      enableRequires: undefined,
+      confirmOn: t("Kunden får bekreftelse med en gang. Du må kunne levere det som bestilles.", "The customer gets a confirmation right away. You must be able to supply what is ordered."),
+      // T14c: approved «I dag» text (marketing-drafts/2026-11-25-rfb-eierportal-tekstpakke-t14c-i-dag.md).
+      today: (f) => t(`Du bekrefter eller avslår hver bestilling selv. Svarer du ikke, får du en påminnelse etter ${f.reminderHours} timer, og etter ${f.autocancelHours} timer blir bestillingen kansellert.`, `You confirm or decline each order yourself. If you do not answer, you get a reminder after ${f.reminderHours} hours, and after ${f.autocancelHours} hours the order is cancelled.`),
+    },
   }),
 
   // ── Betaling ────────────────────────────────────────────────────────────
@@ -1770,7 +1802,7 @@ export function getOwnerFeature(key: string, registry: OwnerFeatureEntry[] = OWN
  */
 export function ownerFeatureStatus(e: OwnerFeatureEntry, env: NodeJS.ProcessEnv = process.env): OwnerFeatureStatus {
   if (e.liveFlag && !envFlagOn(env, e.liveFlag)) return "coming_soon";
-  if (e.liveFlagAlso && !envFlagOn(env, e.liveFlagAlso)) return "coming_soon";
+  if (!alsoFlagsOn(e, env)) return "coming_soon";
   return e.status;
 }
 
@@ -1794,7 +1826,7 @@ export const STOCK_CHECK_SOFT_EXPIRY_DESCRIPTION: LocalizedText = t(
 
 export function ownerFeatureEntryForEnv(e: OwnerFeatureEntry, env: NodeJS.ProcessEnv = process.env): OwnerFeatureEntry {
   const flag = e.whileFlagOffFlag ?? e.liveFlag;
-  const off = (!!flag && !envFlagOn(env, flag)) || (!e.whileFlagOffFlag && !!e.liveFlagAlso && !envFlagOn(env, e.liveFlagAlso));
+  const off = (!!flag && !envFlagOn(env, flag)) || (!e.whileFlagOffFlag && !alsoFlagsOn(e, env));
   return e.whileFlagOff && off ? { ...e, ...e.whileFlagOff } : e;
 }
 

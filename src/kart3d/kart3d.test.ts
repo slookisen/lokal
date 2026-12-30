@@ -375,6 +375,104 @@ export async function runKart3dTests(opts: { log?: boolean } = {}): Promise<Test
       } finally { names.forEach((n, i) => { const d = real[i]; if (d) Object.defineProperty(globalThis, n, d); else delete g[n]; }); }
     }
 
+    // ── m15: the road to a farm («Veien dit») ──
+    {
+      const { evenRoad, freeArea, roadOnMap } = require("./ruta.js");
+      const { toPlane } = require("./projeksjon.js");
+      const [oslo, eidsvoll, hamar, copenhagen, malmo] = [[59.911, 10.753], [60.33, 11.26], [60.7949, 11.0677], [55.676, 12.568], [55.605, 13.003]];
+      const plane = ([lat, lng]: number[]) => { const { u, v } = toPlane(lat, lng); return [u, v]; };
+      const apart = (p: number[], q: number[]) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+      const home = roadOnMap([oslo, eidsvoll, hamar]);
+      same([home.whole, home.road], [true, [oslo, eidsvoll, hamar].map(plane)], "m15a: the whole road, from the visitor to the farm");
+      const abroad = roadOnMap([copenhagen, malmo, oslo, hamar]);
+      same([abroad.whole, abroad.road], [false, [oslo, hamar].map(plane)], "m15b: from abroad: from where it comes in on the map, and nobody is marked as standing there");
+      same([roadOnMap([copenhagen, malmo]), roadOnMap([copenhagen, hamar])], [null, null], "m15c: no part of it on the map: no line");
+      const long = Array.from({ length: 3000 }, (_, i) => [i * 0.5, Math.sin(i / 9) * 6]);
+      for (const [name, road, step] of [["one bend", home.road, 0.7], ["a long one", long, 0.9]] as Array<[string, number[][], number]>) {
+        const even = evenRoad(road, step);
+        const steps = even.slice(1).map((p: number[], i: number) => apart(p, even[i]));
+        ok(apart(even[0], road[0]) < 1e-9 && apart(even.at(-1), road.at(-1)!) < 1e-6 && even.length <= 901, `m15d: ${name}: it starts and ends where the road does`, [even[0], even.at(-1), even.length]);
+        const usual = [...steps].sort((a, b) => a - b)[steps.length >> 1];
+        ok(steps.every((s: number) => s > usual * 0.5 && s < usual * 1.6), `m15e: ${name}: in even steps`, [Math.min(...steps), usual, Math.max(...steps)]);
+        const off = (p: number[]) => Math.min(...road.slice(1).map((b, i) => {
+          const a = road[i], [x, y] = [b[0] - a[0], b[1] - a[1]];
+          const t = Math.min(1, Math.max(0, ((p[0] - a[0]) * x + (p[1] - a[1]) * y) / (x * x + y * y)));
+          return apart(p, [a[0] + x * t, a[1] + y * t]);
+        }));
+        ok(even.every((p: number[]) => off(p) < usual * 1.2), `m15f: ${name}: never farther from the road than about a step`, Math.max(...even.map(off)));
+      }
+      ok(evenRoad([[5, 5], [5, 5]], 0.1).every((p: number[]) => p[0] === 5 && p[1] === 5), "m15g: a visitor who is there already gives no broken numbers");
+      const phone = { width: 390, height: 844 }, wide = { width: 1440, height: 900 }, low = { width: 844, height: 390 };
+      const [over, beside, sideways] = [
+        freeArea(phone, { top: 423, right: 370 }, phone, 56), freeArea(wide, { top: 553, right: 560 }, wide, 56), freeArea(low, { top: 152, right: 500 }, low, 0),
+      ];
+      ok(over[3] * 844 < 423 && over[1] * 844 > 90 && over[0] > 0.05 && over[2] < 0.95, "m15h: on a phone the road stands between the menu and the panel", over);
+      ok(freeArea(wide, { top: 553, right: 560 }, { ...wide, floor: 822 }, 56)[3] * 900 < 800, "m15k: and over the map's own buttons");
+      ok(beside[0] * 1440 > 560 && beside[3] > 0.8 && sideways[0] * 844 > 500, "m15i: on a wide window, and a phone held sideways, beside the panel", { beside, sideways });
+      const tiny = { width: 320, height: 420 };
+      for (const top of [-60, 40, 200]) { const a = freeArea(tiny, { top, right: 300 }, tiny, 56); ok(a[2] - a[0] > 0.2 && (a[3] - a[1]) * 420 > 60, `m15j: a panel at ${top} px leaves a place for it`, a); }
+
+      // openRoad() on a page of numbers: what is scrolled, and what the road is fitted to.
+      const g = globalThis as any;
+      const stands = [require.resolve("./kartlag.js"), require.resolve("./verden.js")]; // these need a page and the built files
+      const names = ["innerWidth", "innerHeight", "scrollY", "scrollBy"];
+      const real = names.map((n) => Object.getOwnPropertyDescriptor(globalThis, n));
+      const set = (n: string, value: unknown) => Object.defineProperty(globalThis, n, { value, configurable: true, writable: true });
+      try {
+        for (const id of stands) require.cache[id] = { id, filename: id, loaded: true, exports: { upright: { matches: true }, MapLayer: class {}, openWorld: null } } as unknown as NodeModule;
+        const { openRoad } = require("./profil-verden.js");
+        const page = { panelTop: 500, height: 330, moved: [] as number[] };
+        set("scrollBy", ({ top, behavior }: { top: number; behavior: string }) => { page.moved.push(top); g.scrollY += top; page.panelTop -= top; if (behavior !== "instant") page.moved.push(NaN); });
+        const box = (top: number, height: number, right: number) => ({ top, height, bottom: top + height, right });
+        const panel = { getBoundingClientRect: () => box(page.panelTop, page.height, g.innerWidth - 20) };
+        const parts = { panel, menu: { getBoundingClientRect: () => box(0, 56, g.innerWidth) }, buttons: { getBoundingClientRect: () => box(0, 0, 0) } };
+        const farm = { id: "g", name: "Gard", place: "Hamar", lat: hamar[0], lng: hamar[1] };
+        const frames = new Set<() => void>();
+        const roads: Array<[number[][] | null, number | undefined, { again?: boolean } | undefined]> = [];
+        const at3 = (u: number, v: number) => [u / 100, 0, v / 100];
+        const world = {
+          map: { near: null, wide: null, metresIn: () => null, at: at3 }, byId: new Map([["g", farm]]), time: 0,
+          get width() { return g.innerWidth; }, get height() { return g.innerHeight; },
+          positionOf: () => at3(...(plane(hamar) as [number, number])), toScreen: () => ({ x: 100, y: 100, inFront: true }),
+          onFrame: (f: () => void) => { frames.add(f); return () => frames.delete(f); },
+          road: (places: number[][] | null, seconds?: number, options?: { again?: boolean }) => { roads.push([places, seconds, options]); },
+        };
+        const openAt = (width: number, height: number, panelTop: number, scrolled: number, pressed = true) => {
+          set("innerWidth", width); set("innerHeight", height); set("scrollY", scrolled);
+          Object.assign(page, { panelTop, moved: [] });
+          return openRoad(world, "g", [oslo, eidsvoll, hamar], { ...parts, pressed });
+        };
+        const reachOf = (road: { view: () => { shot: () => { r: number } } }) => road.view().shot().r;
+        const upright = openAt(390, 844, 514, 0);
+        const r = reachOf(upright);
+        same(page.moved, [], "m15l: a phone with room for both: nothing is scrolled");
+        ok(roads.at(-1)![0]!.flat().every(Number.isFinite) && roads.at(-1)![2]!.again === false && r > 0.2, "m15m: and the road is drawn", r);
+        set("innerHeight", 790); reachOf(upright); frames.forEach((f) => f());
+        same([page.moved, roads.at(-1)![2]!.again], [[], true], "m15n: the address bar comes: drawn for the new size, and nothing is scrolled");
+        upright.close();
+        same([frames.size, roads.at(-1)![0]], [0, null], "m15o: closed: no road, and nothing listens");
+        const turned = openAt(844, 390, 136, 160);
+        page.moved = []; set("innerWidth", 390); set("innerHeight", 844); page.panelTop = 136;
+        const now = reachOf(turned);
+        ok(page.moved.length === 1 && page.panelTop > 380 && now < r * 1.15, "m15p: the phone is turned upright: the map gets its place again, and the road is as large as when it was opened that way", { page, now, r });
+        turned.close();
+        const away = openAt(390, 844, -700, 1214, false);
+        ok(page.moved.length === 0 && Math.abs(reachOf(away) - r) < r * 0.05, "m15q: the map comes while somebody reads farther down: they stay there, and the road fits the page as it is at the top", { page, r: reachOf(away), was: r });
+        away.close();
+        const past = openAt(390, 844, -86, 600, false); // 244 px of the panel is still in sight
+        ok(page.moved.length === 0 && Math.abs(reachOf(past) - r) < r * 0.05, "m15r: nor is somebody who has read a little past the panel moved", { page, r: reachOf(past), was: r });
+        past.close();
+        const reading = openAt(844, 390, 136, 160);
+        page.moved = []; page.panelTop = -209; // read on: the panel's lower edge at 121
+        set("innerWidth", 390); set("innerHeight", 844); reachOf(reading);
+        same(page.moved, [], "m15s: nor when they turn the phone");
+        reading.close();
+        const low = openAt(568, 320, 40, 100); // under the menu's edge, and taller than there is room for
+        ok(page.moved.length === 1 && page.panelTop > 140, "m15t: but who has just asked for the road in a low window sees it", page);
+        low.close();
+      } finally { names.forEach((n, i) => { const d = real[i]; if (d) Object.defineProperty(globalThis, n, d); else delete g[n]; }); for (const id of [...stands, require.resolve("./profil-verden.js")]) delete require.cache[id]; }
+    }
+
     // ── m10: the card's camera ──
     {
       const { around, between, cameraOf } = require("./kamera.js");

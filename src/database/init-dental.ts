@@ -807,6 +807,16 @@ export function initDentalSchema(db: Database.Database): void {
     db.exec("ALTER TABLE dental_agents ADD COLUMN contact_form_only INTEGER NOT NULL DEFAULT 0");
   } catch { /* already present */ }
 
+  // ─── A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental ────────
+  // owner_corrected_fields: JSON map of the columns customer service has
+  // corrected on the clinic's own word, which the automatic writers leave
+  // alone (services/dental-owner-lock.ts). NULL (every existing row) = no
+  // lock, so a no-op. Only writer: services/dental-owner-correction.ts.
+  // hydrateAgent does not read it, so no answer carries it.
+  try {
+    db.exec("ALTER TABLE dental_agents ADD COLUMN owner_corrected_fields TEXT");
+  } catch { /* already present */ }
+
   // dev-request 2026-09-02-dental-permanent-triage-needs-review-drain, slice
   // 3c-2: once-per-file ledger + per-path failure counter for the dental-
   // triage judgement file queue (services/dental-triage-judgement-job.ts on

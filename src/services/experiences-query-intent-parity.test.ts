@@ -16,7 +16,8 @@
  *   p5     the module imports only norway-fylke, experience-store and
  *          search-intent/norwegian-query (which QUERY_STOPWORDS moved to,
  *          unchanged, in slice I-W of 2026-10-17-integrasjonstest-oppfolging;
- *          it imports only norway-fylke and norway-postnummer), never a
+ *          it imports only norway-fylke and norway-postnummer) and
+ *          outside-norway (which imports only geo-distance), never a
  *          route, so it cannot form an import cycle.
  *
  * Standalone: npx tsx src/services/experiences-query-intent-parity.test.ts
@@ -137,8 +138,8 @@ export function runExperiencesQueryIntentParityTests(opts: { log?: boolean } = {
 
     const src = fs.readFileSync(require.resolve("./experiences-query-intent"), "utf8");
     const specifiers = [...src.matchAll(/(?:from\s+|require\()\s*"([^"]+)"/g)].map((m) => m[1]);
-    assertEq([...new Set(specifiers)].sort(), ["./experience-store", "./norway-fylke", "./search-intent/norwegian-query"],
-      "p5: the module imports only norway-fylke, experience-store and search-intent/norwegian-query");
+    assertEq([...new Set(specifiers)].sort(), ["./experience-store", "./norway-fylke", "./norway-place-points", "./opplevagent-search-words", "./outside-norway", "./search-intent/norwegian-query"],
+      "p5: the module imports only norway-fylke, norway-place-points, experience-store, opplevagent-search-words, outside-norway and search-intent/norwegian-query");
   } catch (err: any) {
     failed++;
     failures.push("experiences-query-intent-parity: unexpected error: " + String(err?.stack || err?.message || err));

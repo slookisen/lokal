@@ -1,8 +1,8 @@
 /**
  * A producer's profile in the look of Rett fra Bonden's new pages (A2A
- * dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, S3), Norwegian
- * «/produsent/<navn>» only, behind RFB_PROFIL_V2_ENABLED
- * (services/rfb-nye-forsider-flags.ts).
+ * dev-request 2026-12-24-rfb-nye-undersider-kart-og-profiler, S3), behind
+ * RFB_PROFIL_V2_ENABLED (services/rfb-nye-forsider-flags.ts), in English
+ * behind RFB_ENGELSK_V2_ENABLED too.
  *
  * Top to bottom: the name, what they sell and the ways to reach them, over the
  * land around the farm; on paper what the profile says, with the contact
@@ -22,8 +22,7 @@ import { isSeasonalEntry, WEEKDAY_NAMES, type OpeningHoursEntry } from "../utils
 import { RFB_KART_POINTS_PATH, RFB_KART_SEARCH_PATH } from "./rfb-kart";
 import { kartkortButton, kartkortForScript, kartlagCss, searchSentences } from "./rfb-kartkort";
 import { esc, fill, nyeForsiderCss, picture } from "./rfb-nye-forsider-grunn";
-import { KJOPER_TEKST as K } from "./rfb-nye-forsider-tekster";
-import { PROFIL_TEKST as P } from "./rfb-undersider-tekster";
+import { adresse, tekster, type SideLang } from "./rfb-engelske-tekster";
 
 /** A button at the top. `track`: what the page's own click counter calls it; `out`: opens in a new tab. */
 export interface ProfileAction { href: string; text: string; detail?: string; track?: "phone" | "email"; out?: boolean; /** Not for crawlers to follow. */ nofollow?: boolean; id?: string }
@@ -31,6 +30,8 @@ export interface ProfileAction { href: string; text: string; detail?: string; tr
 export interface ProfilePart { heading: string; html: string; kind?: string }
 
 export interface RfbProfilV2Input {
+  /** The page's language; Norwegian when it is left out. */
+  lang?: SideLang;
   id: string;
   name: string;
   city: string;
@@ -38,7 +39,10 @@ export interface RfbProfilV2Input {
   crumbs: Array<{ name: string; href: string }>;
   addressLine: string;
   answer: string | null;
-  description: { primary: string; secondary: string | null } | null;
+  /** `primaryNb`, `secondaryNb`: written in Norwegian, on a page that is not. */
+  description: { primary: string; secondary: string | null; primaryNb?: boolean; secondaryNb?: boolean } | null;
+  /** What the page says about a text that is not in its own language, and more about it. */
+  originalNote?: { text: string; more: string } | null;
   /** Finished badges: the owner's and the register's, and the kinds of goods with the search for them. */
   badges: string[];
   kinds: Array<{ label: string; href: string }>;
@@ -96,9 +100,9 @@ export function splitLede(text: string): [string, string] {
 }
 
 /** The week side by side, when every line is plain opening hours on weekdays; else the lines as they are written. */
-function hours(h: NonNullable<RfbProfilV2Input["hours"]>): string {
+function hours(h: NonNullable<RfbProfilV2Input["hours"]>, lang: SideLang): string {
   const plainWeek = h.list.length > 0 && h.list.every((e) => e.days.length && e.open !== undefined && e.close !== undefined && !e.note && !isSeasonalEntry(e));
-  const inner = plainWeek ? `<dl class="pf2-uke">${WEEKDAY_NAMES.no.map((day, d) => {
+  const inner = plainWeek ? `<dl class="pf2-uke">${WEEKDAY_NAMES[lang].map((day, d) => {
     const open = h.list.filter((e) => (e.days as readonly number[]).includes(d));
     const today = d === h.today;
     const name = `<dt>${esc(day)}${today ? ` <small>${esc(h.todayText)}</small>` : ""}</dt>`;
@@ -117,20 +121,23 @@ function action(a: ProfileAction, first: boolean): string {
 const away = (n: MapNeighbour): string => [n.point.place ?? "", n.km === null ? "" : n.km < 1 ? "< 1 km" : `${n.km} km`].filter(Boolean).join(" · ");
 
 export function renderRfbProfilV2(i: RfbProfilV2Input): string {
+  const lang = i.lang ?? "no";
+  const { K, P } = tekster(lang);
   const script = kart3dEntryUrl("profil");
   const { point, near } = i.map ?? { point: null, near: [] };
   const forScript = {
     id: point?.id ?? null,
     naboer: near.map((n) => n.point.id),
-    tekst: { stans: K.K23, start: K.K24, svar: searchSentences() },
-    adresser: { punkter: RFB_KART_POINTS_PATH, sok: RFB_KART_SEARCH_PATH, bakke: i.groundUrl, kart: script !== null },
-    ...kartkortForScript(i.searchButton, i.allKinds),
+    tekst: { stans: K.K23, start: K.K24, svar: searchSentences(lang) },
+    adresser: { punkter: adresse(RFB_KART_POINTS_PATH, lang), sok: adresse(RFB_KART_SEARCH_PATH, lang), bakke: i.groundUrl, kart: script !== null },
+    ...kartkortForScript(i.searchButton, i.allKinds, lang),
   };
   const buttons = i.actions.map((a, n) => action(a, n === 0 && !i.orderButtonHtml)).join(" ");
   const lede = i.description ? splitLede(i.description.primary) : null;
+  const nb = (it: boolean | undefined): string => (it ? ' lang="nb"' : "");
   const badges = i.badges.map((b) => plain(b));
   const about = lede || i.kinds.length || badges.length ? `<section class="pf2-om">
-          ${lede ? `${lede[0] ? `<p class="pf2-stor">${esc(lede[0])}</p>` : ""}${lede[1] ? `<p>${esc(lede[1])}</p>` : ""}${i.description?.secondary ? `<p>${esc(i.description.secondary)}</p>` : ""}` : ""}
+          ${lede ? `${lede[0] ? `<p class="pf2-stor"${nb(i.description?.primaryNb)}>${esc(lede[0])}</p>` : ""}${lede[1] ? `<p${nb(i.description?.primaryNb)}>${esc(lede[1])}</p>` : ""}${i.description?.secondary ? `<p${nb(i.description.secondaryNb)}>${esc(i.description.secondary)}</p>` : ""}${i.originalNote ? `<p class="pf2-kilde" title="${esc(i.originalNote.more)}">${esc(i.originalNote.text)}</p>` : ""}` : ""}
           ${i.kinds.length || badges.length ? `<ul class="pf2-merker">${i.kinds.map((k) => `<li><a href="${esc(k.href)}">${esc(k.label)}</a></li>`).join("")}${badges.map((b) => `<li>${b}</li>`).join("")}</ul>` : ""}
           ${i.debioApprovalHtml}
         </section>` : "";
@@ -144,25 +151,31 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
         <div class="pf2-knapper">${plain(i.orderButtonHtml)}${buttons}</div>${i.veienHtml ?? ""}
       </div>
       ${point ? `<p class="pf2-note">${esc(point.exact ? P.omtrent : P.omraade)}</p>` : ""}
-      ${kartkortButton()}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
+      ${kartkortButton(lang)}<button type="button" class="v3-stans" id="v3-stans" hidden><i aria-hidden="true"></i><span>${esc(K.K23)}</span></button>
     </section>`;
 
   const activity = i.activity ? `<section class="pf2-aktivitet${i.activity.alone ? " pf2-venter" : ""}"><h2>${esc(i.activity.heading)}</h2>${plain(i.activity.html)}${i.activity.tilesHtml ? `<div class="pf-stats">${i.activity.tilesHtml}</div>` : ""}</section>` : "";
+  const rest = [
+    i.products ? `<section class="pf2-varer"><h2>${esc(P.produkter)}</h2>${i.products.dateLineHtml}<div class="prod-grid${i.products.count > 5 ? " pf2-to" : ""}">${plain(i.products.html)}</div></section>` : "",
+    i.hours ? hours(i.hours, lang) : "",
+    ...i.parts.map(part),
+  ].filter(Boolean).join("\n          ");
+  // What the page says of the producer, how to reach it, and then the rest: in this order on a phone. On a wide screen
+  // the contact stands beside both. «Aktivitet» (the counts, and a rating when there is one) is last on the page.
   const paper = `<div class="pf2-papir">
       <div class="pf2-spalter">
-        <div class="pf2-hoved">
+        ${about ? `<div class="pf2-hoved pf2-forst">
           ${about}
-          ${i.products ? `<section class="pf2-varer"><h2>${esc(P.produkter)}</h2>${i.products.dateLineHtml}<div class="prod-grid${i.products.count > 5 ? " pf2-to" : ""}">${plain(i.products.html)}</div></section>` : ""}
-          ${i.hours ? hours(i.hours) : ""}
-          ${i.parts.map(part).join("\n          ")}
-          ${activity}
-        </div>
+        </div>` : ""}
         <aside class="pf2-kontakt" aria-labelledby="pf2-kontakt-t"><h2 id="pf2-kontakt-t">${esc(i.contactHeading)}</h2>
           ${i.contactItems.join("") || `<p>${esc(i.noContact)}</p>`}
           <a class="pf2-knapp pf2-lys" href="${esc(i.vcardHref)}">${esc(P.kontaktkort)}</a>
           <p class="pf2-kilde">${esc(i.source)}${i.updated ? `<br><time datetime="${esc(i.updated.iso)}" class="updated-at">${esc(i.updated.text)}</time>` : ""}</p>
           ${i.disclaimer ? `<p class="pf2-kilde">${esc(i.disclaimer)}</p>` : ""}
         </aside>
+        ${rest ? `<div class="pf2-hoved pf2-resten">
+          ${rest}
+        </div>` : ""}
       </div>
     </div>`;
 
@@ -189,6 +202,7 @@ export function renderRfbProfilV2(i: RfbProfilV2Input): string {
       ${i.ownerHtml}
       ${i.faqHtml}
       ${i.othersHtml.map(plain).join("\n      ")}
+      ${activity}
       <p class="pf2-kilde">${esc(K.K25)}.${i.groundUrl ? ` ${esc(P.bakken)}.` : ""}</p>
     </div>
     <script type="application/json" id="pf2-data">${serializeJsonForScript(forScript)}</script>
@@ -231,9 +245,10 @@ const PROFIL_CSS = `
   .pf2-papir :focus-visible { outline-color: var(--blad); }
   .pf2-papir h2 { color: var(--gran); font-size: clamp(28px, 3vw, 44px); font-weight: 600; letter-spacing: -.03em; line-height: 1.02; text-align: left; }
   .pf2-papir a:not([class]), .pf2-kontakt .ct-val a { color: var(--blad); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
-  .pf2-spalter { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: clamp(36px, 6vw, 96px); align-items: start; }
-  .pf2-hoved { display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(44px, 5vw, 72px); }
-  .pf2-hoved > section > h2 + * { margin-top: 20px; }
+  .pf2-spalter { --rad: clamp(44px, 5vw, 72px); display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: auto 1fr; column-gap: clamp(36px, 6vw, 96px); align-items: start; }
+  .pf2-hoved { grid-column: 1; } .pf2-forst + .pf2-kontakt + .pf2-resten { margin-top: var(--rad); } .pf2-kontakt { grid-column: 2; grid-row: 1 / span 2; }
+  .pf2-hoved { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--rad); }
+  .pf2-hoved > section > h2 + *, .pf2-aktivitet > h2 + * { margin-top: 20px; }
   .pf2-om p + p { margin-top: 14px; } .pf2-om p { font-size: 18px; line-height: 1.6; max-width: 40em; } .pf2-om .pf2-stor { font-size: clamp(21px, 2vw, 29px); line-height: 1.36; letter-spacing: -.015em; max-width: none; }
   .pf2-om .pf-debio { margin-top: 16px; font-size: 16px; } .pf2-om .pf-debio a { color: var(--blad); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
   .pf2 .pf2-merker { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
@@ -313,7 +328,7 @@ const PROFIL_CSS = `
     .pf2-nummer { display: none; }
     .pf2 .pf2-note { top: 112px; bottom: auto; right: 20px; max-width: 11em; }
     .pf2-topp .v3-stans { bottom: 44px; } .pf2-topp .kl-knapp { bottom: 44px; }
-    .pf2-papir { border-radius: 24px 24px 0 0; } .pf2-spalter { grid-template-columns: minmax(0, 1fr); } .pf2-kontakt { position: static; padding: 22px 20px; }
+    .pf2-papir { border-radius: 24px 24px 0 0; } .pf2-spalter { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; } .pf2-kontakt { grid-column: 1; grid-row: auto; position: static; padding: 22px 20px; } .pf2-kontakt:not(:first-child), .pf2-resten { margin-top: var(--rad); }
     .pf2 .pf2-to { columns: 1; }
     .pf2-uke { grid-template-columns: minmax(0, 1fr); gap: 0; border-top: 2px solid var(--gran); } .pf2-uke > div { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; min-height: 0; padding: 11px 0; border-bottom: 1px solid var(--strek); border-radius: 0; background: none; text-align: left; } .pf2-uke dt, .pf2-uke dd { font-size: 17px; } .pf2-uke dd { margin: 0; text-align: right; } .pf2-uke dt small { display: inline; margin-left: 9px; font-size: 15px; } .pf2-uke .pf2-uten, .pf2-uke .pf2-idag { box-shadow: none; } .pf2-uke .pf2-uten { display: none; }
     .pf2 .img-grid { grid-template-columns: 1fr 1fr; } .pf2 .season-row { grid-template-columns: minmax(0, 1fr); } .pf2 .season-bar { justify-content: space-between; } .pf2 .season-bar span { width: 24px; }

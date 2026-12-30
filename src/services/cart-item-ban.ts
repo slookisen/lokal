@@ -93,14 +93,24 @@ export function banErrorText(kind: BannedItemKind): string {
   return kind === "alcohol" ? ALCOHOL_CART_ERROR : SERVICE_CART_ERROR;
 }
 
-/** Lower-case, fold diacritics that vary in spelling (å/a, ø/o, æ/ae, é/e, ß/ss) and split into word tokens. */
+// Five-letter compounds of «øl» (dev-request 2026-12-29-varesperre-slipper-bokol):
+// «Bøkøl», «Rugøl», «Surøl». Folded, «bokol» has the shape of «Tirol», «fenol»
+// and «Carol», so the «-ol» rule in isAlcoholToken asks for six letters. These
+// words therefore keep their last ø («bokøl»), the only letter tokens() does not
+// fold. Not words in «-støl», «-kjøl» and «-fjøl» (farm, keel, board), «-føl»,
+// «-bøl» (places: «Hobøl») and «-døl» (people: «Årdøl»; «Rødøl» is beer).
+const SHORT_OL_COMPOUND = /(?<![\p{L}\p{N}%])(\p{L}{3})(?<!st|kj|fj|f|b|(?<!r[øö])d)[øö]l(?![\p{L}\p{N}%])/gu;
+
+/** Lower-case, fold diacritics that vary in spelling (å/a, ø/o, æ/ae, é/e, ß/ss; see SHORT_OL_COMPOUND) and split into word tokens. */
 function tokens(text: string): string[] {
   return text
-    .toLowerCase()
+    .toLowerCase().normalize("NFC").replace(/\u0001/g, " ")
+    .replace(SHORT_OL_COMPOUND, "$1\u0001l")
     .replace(/å/g, "a").replace(/ø/g, "o").replace(/æ/g, "ae").replace(/ß/g, "ss")
-    .normalize("NFD").replace(/[̀-ͯ]/g, "")
-    .split(/[^a-z0-9%]+/)
-    .filter(Boolean);
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .split(/[^a-z0-9%\u0001]+/)
+    .filter(Boolean)
+    .map((t) => t.replace("\u0001", "ø"));
 }
 
 // Alcohol matching works on folded tokens (å→a, ø→o, æ→ae). A token is
@@ -228,6 +238,8 @@ function isAlcoholToken(t: string): boolean {
   if (t === "spritz" || t === "spritzer" || (t.length > 6 && t.endsWith("spritz"))) return true;
   for (const s of ALCOHOL_STEMS) if (t.startsWith(s) || t.endsWith(s)) return true;
   if (t.length >= 6 && t.endsWith("ol") && !NOT_ALCOHOL_COMPOUNDS.has(t)) return true;
+  // «Bøkøl», «Rugøl»: tokens() keeps the ø only in a five-letter compound of «øl».
+  if (t.endsWith("øl")) return true;
   if (t.length >= 7 && t.endsWith("vin")) return true;
   return false;
 }

@@ -58,6 +58,7 @@ import { isJunkDescription, looksTruncatedMidWord } from "../services/descriptio
 // to the provider's own website carry UTM; booking_url, «Kilde:» and JSON-LD
 // url/sameAs stay as stored.
 import { addUtmParams, OUTBOUND_UTM, withRequestQuery } from "../utils/url-utm";
+import { aboutAsMetaDescription, nameForPlaceSentence } from "../utils/page-meta";
 import { profileLinkHref, profileLinkBeaconAttrs, profileClickBeaconScript, profileLinkRedirectHandler } from "../services/profile-link-clicks";
 const PROVIDER_SITE_UTM = OUTBOUND_UTM.opplevagent.provider_profile;
 const GARDSSALG_SITE_UTM = OUTBOUND_UTM.opplevagent.gardssalg_profile;
@@ -145,7 +146,11 @@ import {
   // A2A dev-request 2026-12-21-webmcp-forsok-leseverktoy-for-sok-paa-nettsidene, S3:
   // /sok's free-text experience search, shared with the WebMCP tool's endpoint
   // (routes/opplevagent-webmcp.ts).
+  allPublishedExperienceCards,
+  runOpplevagentSokProducerSearch,
   runOpplevagentSokTextSearch,
+  OPPLEVAGENT_SOK_TEXT_LIMIT,
+  type OpplevagentSokResult,
   listGardssalgProviders,
   // dev-request 2026-08-01-gardssalg-profilkomplett-og-soekbar-foer-outreach,
   // Steg 1: free-text producer search for /sok (distinct from
@@ -185,16 +190,19 @@ import { EXPERIENCE_TAGS, type ExperienceTag } from "../services/experience-tags
 import { opplevagentWebMcpScriptTags } from "../services/webmcp-flags";
 import { bankpaaManifest } from "../services/opplevagent-bankpaa-filer";
 import {
-  isOpplevagentForProdusenterEnabled, isOpplevagentForsideV3Enabled, isOpplevagentGaaUtEnabled, isOpplevagentOpplevelseV2Enabled, isOpplevagentProfilV2Enabled,
+  isOpplevagentForProdusenterEnabled, isOpplevagentForsideV3Enabled, isOpplevagentGaaUtEnabled, isOpplevagentOpplevelseV2Enabled, isOpplevagentProfilV2Enabled, isOpplevagentTypesiderV2Enabled,
 } from "../services/opplevagent-bankpaa-flags";
 import { dorTypeOf, listDorer, tarImotBesok } from "../services/opplevagent-dorer";
 import { isGamleSiderVidereEnabled, profilForKommune, profilForOpplevelse, profilForTilbyder } from "../services/opplevagent-gamle-sider";
+import { addressForExperience, addressForProvider, ALLE_OPPLEVELSER, hadOnlyShops } from "../services/opplevagent-ikke-opplevelse";
 import { bankpaaRouter } from "./opplevagent-bankpaa";
 import { FOR_PRODUSENTER_PATH, medNyKropp } from "./opplevagent-bankpaa-grunn";
 import { dorForBesok, medEnkelKropp, type Dor } from "./opplevagent-enkle-sider";
 import { gaaUtListe, gaaUtReise, gaaUtSok, slagNavn, type GaaUtValg, type Lenke } from "./opplevagent-gaa-ut";
 import { erBestilling, gaaUtOpplevelse, sammeSide } from "./opplevagent-opplevelse";
+import { typesideHode, typesideKropp, typesideTekst } from "./opplevagent-typeside";
 import { STEDSTYPE as BANKPAA_STEDSTYPE } from "./opplevagent-bankpaa-tekster";
+import { medLesekropp } from "./opplevagent-lesesider";
 import { forsideHode, forsideKropp } from "./opplevagent-forside-v3";
 import { profilHode, profilKropp } from "./opplevagent-profil-v2";
 // dev-request 2026-08-17-kontaktadresse-feilkilde-og-override, Skive C(b) /
@@ -1616,11 +1624,16 @@ export function opplevagentOgPngCards(): Array<{ key: string; svg: string }> {
   ];
 }
 
-/** og:image URL for a page: its category's card, or the default card for no,
- *  an unknown or a legacy category. Served by GET /og/:cat.png below. */
+/** The share picture of the site and of those who make drink: our own door, «Bank på.» and no number that grows old.
+ *  A finished picture (src/public/og/opplevagent/bank-paa.jpg), not one of the drawn cards. */
+export const OG_BANK_PAA_PATH = "/og/bank-paa.jpg";
+
+/** og:image URL for a page: its category's card (GET /og/:cat.png below), or
+ *  the door for no, an unknown or a legacy category and for gårdssalg. The
+ *  drawn cards for those two are still served: links already shared name them. */
 export function ogImageUrl(url: string, cat?: string | null): string {
-  const key = cat && Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, cat) ? cat : OG_PNG_DEFAULT_KEY;
-  return `${url}/og/${key}.png`;
+  const own = cat && cat !== "gardssalg" && Object.prototype.hasOwnProperty.call(CATEGORY_LABELS, cat);
+  return own ? `${url}/og/${cat}.png` : url + OG_BANK_PAA_PATH;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1860,6 +1873,12 @@ export const GARDSSALG_TYPE_PAGES: Record<string, GardssalgTypePageDef> = {
     ledePaused: (n) => `Det finnes ${n} ${n === 1 ? "kombucha-produsent" : "kombucha-produsenter"} på Opplevagent — se hva produsenten tilbyr og hvordan du tar kontakt.`,
   },
 };
+
+/** The page of the kind of drink a producer makes, with its name; null when the kind has none. */
+export function drikkeTypeSide(producerType: string | null | undefined): { navn: string; href: string } | null {
+  const found = Object.entries(GARDSSALG_TYPE_PAGES).find(([, def]) => def.producerTypes.includes(String(producerType ?? "").trim().toLowerCase()));
+  return found ? { navn: found[1].label, href: `/kategori/gardssalg/${found[0]}` } : null;
+}
 
 // Alias slugs → canonical slug, answered with a 301 to the canonical URL so
 // outreach links/typed-in raw producer_type spellings never mint duplicate
@@ -3938,6 +3957,28 @@ export function opplevelseSeoTitle(displayTitle: string, kommune: string | null 
   return seoPageTitle(withPlace.length + BRAND.length <= MAX_TITLE ? withPlace : displayTitle);
 }
 
+/**
+ * The <title> of a provider's page: the name with its place and what the page
+ * shows, «VossVind i Voss – opplevelser». The place is left out when the name
+ * has it already («Høyt & Lavt Trondheim»), the word when the name says it
+ * («Lofoten Opplevelser»), and the additions go one by one when there is no
+ * room for them.
+ */
+export function tilbyderSeoTitle(navn: string, kommune: string | null | undefined): string {
+  const words = (s: string) => ` ${s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+  const sted = (kommune || "").trim();
+  const withPlace = sted && !words(navn).includes(words(sted)) ? `${navn} ${inPlace(sted)}` : navn;
+  for (const t of [/opplevelse/i.test(navn) ? withPlace : `${withPlace} – opplevelser`, withPlace]) if (t.length + BRAND.length <= MAX_TITLE) return `${t}${BRAND}`;
+  return `${navn}${BRAND}`;
+}
+
+/** The description of a kommune or fylke page, `where` being «i Trondheim, Trøndelag». */
+export function thingsToDoDescription(count: number, where: string): string {
+  return count === 1
+    ? `En ting å gjøre ${where}: en opplevelse fra en tilbyder som er verifisert mot Brønnøysundregistrene.`
+    : `${count} ting å gjøre ${where}: opplevelser og aktiviteter fra tilbydere som er verifisert mot Brønnøysundregistrene.`;
+}
+
 function renderOpplevelseDetail(
   exp: ReturnType<typeof getPublishedExperienceBySlug>,
   provider: Record<string, unknown> | null,
@@ -4022,9 +4063,7 @@ function renderOpplevelseDetail(
   // from the row's own facts (unique per page; it replaced one shared
   // template for every page without a description).
   const metaDescRaw = safeExpDescription || buildExperienceFactSentence(displayTitle, pageFacts, factWords);
-  const metaDesc = metaDescRaw.length > META_DESCRIPTION_MAX_LENGTH
-    ? metaDescRaw.slice(0, META_DESCRIPTION_MAX_LENGTH - 3).trim() + "…"
-    : metaDescRaw;
+  const metaDesc = aboutAsMetaDescription(metaDescRaw, META_DESCRIPTION_MAX_LENGTH);
 
   // Badges row.
   // Daniel 2026-08-24: every category-bearing element on this page takes the
@@ -6135,7 +6174,7 @@ function gardssalgCardTitleAndSted(p: GardssalgProviderRow): { title: string; st
   return { title: navn, sted: dbSted };
 }
 
-function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: number; ids?: string[] }): string | null {
+function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: number; ids?: string[]; lang?: Lang }): string | null {
   const typeSlug = opts.typeSlug ?? null;
   const typeDef = typeSlug ? GARDSSALG_TYPE_PAGES[typeSlug] : undefined;
   if (typeSlug && !typeDef) return null; // unknown slug — caller next()s
@@ -6144,7 +6183,12 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
   const PAGE_SIZE = 24;
   const providers = listGardssalgProviders(PAGE_SIZE, (page - 1) * PAGE_SIZE, typeFilter);
   const total = countGardssalgProviders(typeFilter);
-  opts.ids?.push(...providers.map((p) => p.id)); // «Med i AI-svar»: the producers on this page
+  // «Bank på» (routes/opplevagent-typeside.ts): the doors of this kind, all on one page, and new words in the head, while its switch is on.
+  let dorer: ReturnType<typeof listDorer> = [];
+  if (typeDef && opts.lang === "no" && isOpplevagentTypesiderV2Enabled()) try { ensureProviderSlugs(); dorer = listDorer(gardssalgCardTitleAndSted); } catch { /* the page of today */ }
+  const avTypen = (def: GardssalgTypePageDef) => dorer.filter((d) => d.type === dorTypeOf(def.producerTypes[0]));
+  const ny = typeDef ? typesideTekst(typeSlug, avTypen(typeDef).length) : null;
+  opts.ids?.push(...(ny ? listGardssalgProviders(1000, 0, typeFilter) : providers).map((p) => p.id)); // «Med i AI-svar»: the producers on this page
   // Empty type → null (caller next()s to the 404): a zero-provider type page
   // must never be a live, indexable thin page. The BASE catalog deliberately
   // keeps its pre-S3 zero-state render (kg-zero in tests/test.ts).
@@ -6272,7 +6316,7 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
 
   const url = "https://opplevagent.no";
   const canonical = `${url}${pagePath}`;
-  const pageTitle = typeDef ? typeDef.title : "Gårdssalg og smaking | Opplevagent";
+  const pageTitle = ny ? `${ny.h1} | Opplevagent` : typeDef ? typeDef.title : "Gårdssalg og smaking | Opplevagent";
   // SD-11 (dev-request 2026-10-17-integrasjonstest-oppfolging): the meta
   // description and the hero only promise booking while booking is live for
   // the vertical — the same collective flag as the homepage's #drikkested
@@ -6280,14 +6324,14 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
   // cards' «Se kontaktinfo» link (never an interest request — dev-request
   // 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av).
   const bookingLive = gardssalgBookingLive();
-  const metaDesc = typeDef
+  const metaDesc = ny ? ny.beskrivelse : typeDef
     ? (bookingLive ? typeDef.metaDesc : typeDef.metaDescPaused)
     : bookingLive
       ? "Besøk lokale drikkeprodusenter — bryggeri, sideri, mjød og mer. Book en smaking eller omvisning rett hos produsenten."
       : "Lokale drikkeprodusenter — bryggeri, sideri, mjød og mer. Se hva produsenten tilbyr og hvordan du tar kontakt.";
   // Type-page h1 = the <title> minus the brand suffix; base keeps its
   // pre-S3 hero copy byte-identically.
-  const heroH1 = typeDef ? typeDef.title.replace(/ \| Opplevagent$/, "") : "Lokale drikkeprodusenter";
+  const heroH1 = typeDef ? pageTitle.replace(/ \| Opplevagent$/, "") : "Lokale drikkeprodusenter";
   // Answer-first lede (GEO discipline, same pattern as
   // buildCategoryAnswerFirstOpening()): the type page opens by stating the
   // LIVE count upfront — total here is the real filtered count (>0, gated
@@ -6319,8 +6363,8 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
           "@type": "BreadcrumbList",
           itemListElement: [
             { "@type": "ListItem", position: 1, name: "Forsiden", item: `${url}/` },
-            { "@type": "ListItem", position: 2, name: "Gårdssalg og smaking", item: `${url}/kategori/gardssalg` },
-            { "@type": "ListItem", position: 3, name: typeDef.label, item: canonical },
+            ...(ny ? [] : [{ "@type": "ListItem", position: 2, name: "Gårdssalg og smaking", item: `${url}/kategori/gardssalg` }]),
+            { "@type": "ListItem", position: ny ? 2 : 3, name: typeDef.label, item: canonical },
           ],
         },
       ]
@@ -6339,7 +6383,7 @@ function renderGardssalgCatalogPage(opts: { typeSlug?: string | null; page: numb
   const breadcrumb = typeDef
     ? `<a href="/">Forsiden</a> · <a href="/opplevelser">Alle opplevelser</a> · <a href="/kategori/gardssalg">Gårdssalg og smaking</a> · ${escapeHtml(typeDef.label)}`
     : `<a href="/">Forsiden</a> · <a href="/opplevelser">Alle opplevelser</a> · Gårdssalg og smaking`;
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="no">
 <head>
 <meta charset="utf-8">
@@ -6422,6 +6466,11 @@ ${gardssalgStillSketchSvg()}
 ${oaSiteFooter({})}
 </body>
 </html>`;
+  if (!ny || !typeDef) return html;
+  const typer = Object.entries(GARDSSALG_TYPE_PAGES).map(([slug, def]) => ({ navn: def.label, href: `/kategori/gardssalg/${slug}`, antall: avTypen(def).length, her: slug === typeSlug }));
+  return medNyKropp(html, typesideHode(mapPoints.length > 0 ? FYLKE_MAP_CSS : ""), typesideKropp({
+    h1: ny.h1, beskrivelse: ny.beskrivelse, dorer: avTypen(typeDef), typer: typer.filter((t) => t.antall > 0), kart: renderGardssalgMapSection(mapPoints),
+  })) ?? html;
 }
 
 // A2A dev-request 2026-12-26-opplevagent-gamle-sider-nytt-design-og-videresending, G1
@@ -6452,7 +6501,23 @@ function kommuneTilProfil(req: Request, kommune: string, category?: string): str
   return annet ? `/kommune/${encodeURIComponent(annet.kommune)}` : profil;
 }
 
-/** The profile, or null also when the database is not open. */
+/** 301 from the page of a shop or a place to eat that was taken down: to its page on Rett fra Bonden, or to a page here. False when `to` is null. */
+function videreFraButikk(req: Request, res: Response, to: string | null): boolean {
+  if (!to) return false;
+  if (to.startsWith("/")) { videre(req, res, to); return true; }
+  res.setHeader("Cache-Control", "no-cache");
+  res.redirect(301, to);
+  return true;
+}
+
+/** Where the page of a municipality leads when all it had, in `category` or at all, were shops and places to eat. */
+function kommuneUtenButikker(kommune: string, category?: string): string | null {
+  if (!hadOnlyShops(kommune, foldPlaceSlug, category)) return null;
+  const annet = category ? listPublishedKommuner().find((k) => foldPlaceSlug(k.kommune) === foldPlaceSlug(kommune)) : undefined;
+  return annet ? `/kommune/${encodeURIComponent(annet.kommune)}` : ALLE_OPPLEVELSER;
+}
+
+/** The address, or null also when the database is not open. */
 function trygtOppslag(find: () => string | null): string | null {
   try { return find(); } catch { return null; }
 }
@@ -6492,7 +6557,7 @@ router.get("/kategori/gardssalg/:typeSlug", (req: Request, res: Response, next: 
   }
   if (!Object.hasOwn(GARDSSALG_TYPE_PAGES, raw)) return next();
   const ids: string[] = [];
-  const html = renderGardssalgCatalogPage({ typeSlug: raw, page: parsePage(req.query.page), ids });
+  const html = renderGardssalgCatalogPage({ typeSlug: raw, page: parsePage(req.query.page), ids, lang: req.lang });
   if (html === null) return next(); // empty type — 404-guarded, never a thin page
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
@@ -7106,13 +7171,16 @@ router.get(
         target: { "@type": "EntryPoint", urlTemplate: `${url}${bookHref}` },
       };
     }
+    // The page of this kind of drink («Bryggeri») lies between the two, as in the visible breadcrumb of the page in the look of «Bank på».
+    const typeSide = drikkeTypeSide(provider.producer_type);
     const breadcrumb = {
       "@context": "https://schema.org",
       "@type": "BreadcrumbList",
       itemListElement: [
         { "@type": "ListItem", position: 1, name: "Forsiden", item: url },
         { "@type": "ListItem", position: 2, name: "Gårdssalg og smaking", item: `${url}/kategori/gardssalg` },
-        { "@type": "ListItem", position: 3, name: provider.navn, item: canonical },
+        ...(typeSide ? [{ "@type": "ListItem", position: 3, name: typeSide.navn, item: `${url}${typeSide.href}` }] : []),
+        { "@type": "ListItem", position: typeSide ? 4 : 3, name: provider.navn, item: canonical },
       ],
     };
     const ldScripts = [ld, breadcrumb]
@@ -7183,7 +7251,7 @@ router.get(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtml(provider.navn)}${sted ? " – " + escapeHtml(sted) : ""} | Opplevagent</title>
+<title>${escapeHtml(sted ? nameForPlaceSentence(provider.navn, sted) : provider.navn)}${sted ? " – " + escapeHtml(sted) : ""} | Opplevagent</title>
 <meta name="description" content="${escapeHtml(metaDesc)}">
 <meta name="robots" content="${robotsContent}">
 <link rel="canonical" href="${canonical}">${switcherOn && indexableLangs.length ? "\n" + oaHreflangLinks(url, noPath, indexableLangs) : ""}
@@ -7260,7 +7328,7 @@ ${switcherOn ? oaSiteNav({ active: "gardssalg", lang, path: noPath, switcher: tr
 </header>
 <main id="main" class="container">
   <nav class="breadcrumb" aria-label="${L.crumbsGs}">
-    <a href="${localizedPath("/", uiLang) || "/"}">${L.home}</a> · <a href="/kategori/gardssalg">${L.gsCrumb}</a> · ${escapeHtml(provider.navn)}
+    <a href="${localizedPath("/", uiLang) || "/"}">${L.home}</a> · <a href="/kategori/gardssalg">${L.gsCrumb}</a> · ${typeSide ? `<a href="${typeSide.href}">${escapeHtml(typeSide.navn)}</a> · ` : ""}${escapeHtml(provider.navn)}
   </nav>
   ${aiDeliveriesTileFor("experiences", String(provider.id))}
   ${aiClicksTileFor("experiences", String(provider.id))}
@@ -7313,7 +7381,7 @@ ${ownerCtaSwapScript}
       const dorType = dorTypeOf(provider.producer_type);
       const label = gardssalgCardTitleAndSted(provider);
       ny = medNyKropp(html, `${profilHode()}${lat !== null && lon !== null ? `\n<style>${MINI_MAP_CSS}</style>` : ""}`, profilKropp({
-        slug, id: String(provider.id), navn: label.title || provider.navn, sted: sted || "", type: dorType ? BANKPAA_STEDSTYPE[dorType] : "",
+        slug, id: String(provider.id), navn: label.title || provider.navn, sted: sted || "", typeSide, type: dorType ? BANKPAA_STEDSTYPE[dorType] : "",
         tall: aiDeliveriesTileFor("experiences", String(provider.id)) + aiClicksTileFor("experiences", String(provider.id)),
         omTittel: L.gsAbout, om: aboutBody, besokTittel: L.gsVisit, besok: visitBody, praktiskTittel: L.gsPractical,
         fakta: facts, klikkskript: gsId ? profileClickBeaconScript() : "",
@@ -9401,9 +9469,10 @@ router.get("/fylke/:fylke", (req: Request, res: Response, next: NextFunction) =>
 
   const html = renderBrowsePage({
     lang: req.lang,
-    title: `Opplevelser ${inPlace(fylke)} | Opplevagent`,
+    // Oslo is a kommune too, with a page of its own.
+    title: `Opplevelser og aktiviteter ${inPlace(fylke)}${fylke === "Oslo" ? " fylke" : ""} | Opplevagent`,
     h1: `Opplevelser ${inPlace(fylke)}`,
-    metaDesc: `Håndplukkede opplevelser og aktiviteter ${inPlace(fylke)} — verifiserte tilbydere på Opplevagent. ${total} ${total === 1 ? "opplevelse" : "opplevelser"}.`,
+    metaDesc: thingsToDoDescription(total, `${inPlace(fylke)}${fylke === "Oslo" ? " fylke" : ""}`),
     lede: fylkeLede,
     canonicalPath: fylkeCanonicalPath,
     crumbs: [{ name: "Forsiden", href: "/" }, { name: "Alle opplevelser", href: "/opplevelser" }, { name: fylke }],
@@ -9456,6 +9525,7 @@ router.get("/kommune/:kommune", (req: Request, res: Response, next: NextFunction
       }
       const profil = kommuneTilProfil(req, kommune);
       if (profil) return videre(req, res, profil);
+      if (videreFraButikk(req, res, kommuneUtenButikker(kommune))) return;
       return next(); // unknown/empty kommune -> 404 (no orphan page)
     }
     rows = listPublishedExperiences({ kommune }, BROWSE_PAGE_SIZE, (page - 1) * BROWSE_PAGE_SIZE);
@@ -9510,9 +9580,9 @@ router.get("/kommune/:kommune", (req: Request, res: Response, next: NextFunction
 
   const html = renderBrowsePage({
     lang: req.lang,
-    title: `Opplevelser ${inPlace(kommune)} | Opplevagent`,
+    title: `Opplevelser og aktiviteter ${inPlace(kommune)} | Opplevagent`,
     h1: `Opplevelser ${inPlace(kommune)}`,
-    metaDesc: `Håndplukkede opplevelser og aktiviteter ${inPlace(kommune)}${fylke ? ", " + fylke : ""} — verifiserte tilbydere på Opplevagent. ${total} ${total === 1 ? "opplevelse" : "opplevelser"}.`,
+    metaDesc: thingsToDoDescription(total, `${inPlace(kommune)}${fylke && fylke !== kommune ? ", " + fylke : ""}`),
     lede: kommuneLede,
     canonicalPath: kommuneCanonicalPath,
     crumbs,
@@ -9582,6 +9652,7 @@ router.get("/kategori/:category/:kommune", (req: Request, res: Response, next: N
     if (total === 0) {
       const profil = kommuneTilProfil(req, kommune, category);
       if (profil) return videre(req, res, profil);
+      if (videreFraButikk(req, res, kommuneUtenButikker(kommune, category))) return;
       return next(); // unknown/empty combo -> 404 (no orphan page)
     }
   } catch {
@@ -9756,14 +9827,14 @@ router.get("/tilbyder/:providerSlugOrId", (req: Request, res: Response, next: Ne
   if (UUID_RE.test(param)) {
     // UUID → look up by ID → 301 redirect to slug URL
     try { provider = getPublishedProviderById(param); } catch { provider = null; }
-    if (!provider) return next();
+    if (!provider) { if (videreFraButikk(req, res, trygtOppslag(() => addressForProvider(param)))) return; return next(); }
     const slug = provider.slug as string | null;
     if (slug) { res.redirect(301, withRequestQuery(`/tilbyder/${encodeURIComponent(slug)}`, req.originalUrl)); return; }
     // No slug yet (backfill race) — serve by ID temporarily
   } else {
     // Normal slug-based lookup
     try { provider = getPublishedProviderBySlug(param); } catch { provider = null; }
-    if (!provider) return next();
+    if (!provider) { if (videreFraButikk(req, res, trygtOppslag(() => addressForProvider(param)))) return; return next(); }
   }
   if (!provider) return next();
   const providerId = String(provider.id || param);
@@ -9796,7 +9867,7 @@ router.get("/tilbyder/:providerSlugOrId", (req: Request, res: Response, next: Ne
 
   const html = renderBrowsePage({
     lang: req.lang,
-    title: `${navn} | Opplevagent`,
+    title: tilbyderSeoTitle(navn, provider.kommune as string | null),
     h1: navn,
     metaDesc: `Opplevelser fra ${navn}${place ? " i " + place : ""} på Opplevagent. ${total} ${total === 1 ? "opplevelse" : "opplevelser"}.${brregVerified ? " Tilbyder verifisert mot Brønnøysundregistrene." : ""}`,
     lede: ledeBits,
@@ -9844,8 +9915,8 @@ function sokFilterUrl(q: string, activeTags: ExperienceTag[], toggle: Experience
   const qs = params.toString();
   return qs ? `/sok?${qs}` : "/sok";
 }
-function renderFilterChips(q: string, activeTags: ExperienceTag[]): string {
-  const chips = EXPERIENCE_TAGS.map((t) => {
+function renderFilterChips(q: string, activeTags: ExperienceTag[], offered: readonly ExperienceTag[]): string {
+  const chips = offered.map((t) => {
     const active = activeTags.includes(t);
     return `<a class="chip${active ? " chip-active" : ""}" href="${sokFilterUrl(q, activeTags, t)}" aria-pressed="${active}">${active ? "✓ " : ""}${escapeHtml(FILTER_TAG_LABELS[t])}</a>`;
   }).join("");
@@ -10176,7 +10247,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   // Slice I-Y2 (FUNN strukturerte-stedsfelt-uten-lengdetak): a place name,
   // cut to MAX_NAME_CHARS at a word boundary (utils/free-text.ts) before the
   // geocoder and the page read it.
-  const typedPlace = capName(String(req.query.sted ?? "").trim());
+  let typedPlace = capName(String(req.query.sted ?? "").trim());
   let placeNotFound = false;
   if ((originLat === undefined || originLng === undefined) && typedPlace) {
     try {
@@ -10191,6 +10262,25 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       placeNotFound = true;
     }
   }
+  // The free-text search first: a place in the text that no experience
+  // mentions («kajakk Sandvika») is then the place the page searches from,
+  // unless the visitor has given one. A tag filter reads every hit.
+  let sok: OpplevagentSokResult = { rows: [] };
+  if (q) {
+    try {
+      sok = runOpplevagentSokTextSearch(q, {
+        limit: activeTags.length > 0 ? 1000 : undefined, near: originLat === undefined && !typedPlace, radiusKm: resolveRadiusKm(req.query),
+      });
+    } catch {
+      sok = { rows: [] };
+    }
+  }
+  const nearFromText = sok.near;
+  if (nearFromText) {
+    originLat = nearFromText.lat;
+    originLng = nearFromText.lng;
+    typedPlace = nearFromText.name;
+  }
   const geoOrigin =
     typeof originLat === "number" && typeof originLng === "number"
       ? { lat: originLat, lng: originLng }
@@ -10198,6 +10288,14 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   const hasGeo = geoOrigin !== null;
   const radiusKm = resolveRadiusKm(req.query);
   const sortDistance = hasGeo && String(req.query.sort ?? "") === "distance";
+
+  // The tag filters read every experience: they read the first 60 only, so
+  // «Gratis» was always empty. A filter no experience has is not offered.
+  let allCards: readonly ExperienceCardRow[] = [];
+  try {
+    allCards = allPublishedExperienceCards();
+  } catch { /* no filters, and the search itself says what it finds */ }
+  const offeredTags = EXPERIENCE_TAGS.filter((t) => activeTags.includes(t) || allCards.some((r) => r.tags.includes(t)));
 
   let rows: ExperienceCardRow[] = [];
   // slug → distance info, from the SAME discoverExperiences() the REST
@@ -10207,9 +10305,9 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
 
   try {
     if (q) {
-      rows = runOpplevagentSokTextSearch(q);
+      rows = sok.rows;
     } else if (activeTags.length > 0) {
-      rows = listPublishedExperiences({}, 60, 0);
+      rows = allCards.filter((r) => activeTags.every((t) => r.tags.includes(t))).slice(0, 60);
     }
   } catch {
     rows = [];
@@ -10226,11 +10324,12 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   // (a producer hit) never alters `rows`'s own content/order. Only run when
   // there's an actual text query — tag-filter-only and near-me-only browsing
   // are experiences-only concepts today (gårdssalg has neither tags nor a
-  // geocoded near-me query on this page), so producerRows stays empty then.
+  // geocoded near-me query on this page), so producerRows stays empty then,
+  // and with a tag filter beside the text («gratis»): no producer has it.
   let producerRows: GardssalgSearchByQueryRow[] = [];
-  if (q) {
+  if (q && activeTags.length === 0) {
     try {
-      producerRows = searchGardssalgProvidersByQuery(q, 30);
+      producerRows = runOpplevagentSokProducerSearch(q, 30);
     } catch {
       producerRows = [];
     }
@@ -10281,7 +10380,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   }
 
   if (activeTags.length > 0) {
-    rows = rows.filter((r) => activeTags.every((t) => r.tags.includes(t)));
+    rows = rows.filter((r) => activeTags.every((t) => r.tags.includes(t))).slice(0, OPPLEVAGENT_SOK_TEXT_LIMIT);
   }
 
   // Distance-sort toggle (dev-request item 3): opt-in re-sort, only possible
@@ -10307,7 +10406,7 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   if (hasQuery) {
     analyticsService.logWebSearch(req, Date.now() - searchStarted, {
       query: q || filterQueryText({ tags: activeTags.length > 0 ? activeTags : undefined, sted: typedPlace || undefined }) || "[nær meg]",
-      resultCount: rows.length,
+      resultCount: rows.length + producerRows.length,
     });
   }
 
@@ -10341,7 +10440,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
   for (const [k, v] of Object.entries(req.query)) {
     if (typeof v === "string") sokQueryForToggle[k] = v;
   }
-  const sortToggle = hasGeo
+  // Nearest first already when the text is a place alone.
+  const sortToggle = hasGeo && !(nearFromText && sok.nearestFirst)
     ? `<p class="sort-toggle">Sorter etter: <a class="${!sortDistance ? "active" : ""}" href="${buildSortToggleUrl(sokQueryForToggle, false)}" aria-current="${!sortDistance ? "true" : "false"}">Relevans</a> · <a class="${sortDistance ? "active" : ""}" href="${buildSortToggleUrl(sokQueryForToggle, true)}" aria-current="${sortDistance ? "true" : "false"}">Avstand</a></p>`
     : "";
 
@@ -10365,6 +10465,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
             return renderBoostedResultsHtml(boosted, rest, boostContext as SearchBoostContext, req.lang, distanceMap);
           })()
         : `<div class="grid" role="list">${rows.map((r) => renderCard(r, req.lang, distanceMap.get(r.slug))).join("")}</div>`
+      : producerRows.length > 0
+      ? "" // The producers are the answer.
       : `<div class="empty"><h2>${escapeHtml(emptyTitle)}</h2><p>${escapeHtml(emptyBody)}</p><a class="cta" href="/opplevelser">Se alle opplevelser</a></div>`;
 
   // dev-request 2026-08-01-gardssalg-profilkomplett-og-soekbar-foer-outreach,
@@ -10386,8 +10488,8 @@ router.get("/sok", generalLimiter, async (req: Request, res: Response) => {
       ? `<section class="sok-producers" aria-label="Produsenter">
   <h2 class="sok-section-title">Produsenter</h2>
   <div class="grid" role="list">${producerRows.map(renderSokProducerCard).join("")}</div>
-</section>
-<h2 class="sok-section-title">Opplevelser</h2>`
+</section>${rows.length > 0 ? `
+<h2 class="sok-section-title">Opplevelser</h2>` : ""}`
       : "";
 
   const breadcrumbLd = {
@@ -10445,12 +10547,12 @@ ${oaSiteNav({})}
   <nav class="breadcrumb" aria-label="Brødsmuler"><a href="/">Forsiden</a><span class="sep">/</span><span aria-current="page">Søk</span></nav>
   <header class="head">
     <h1>${escapeHtml(h1)}</h1>
-    ${hasQuery ? `<p class="count">${rows.length} ${rows.length === 1 ? "treff" : "treff"}</p>` : ""}
+    ${hasQuery ? `<p class="count">${rows.length + producerRows.length} treff</p>` : ""}
   </header>
   ${searchBox(q, boostContext)}
   ${renderNearMeBox(q, activeTags, radiusKm)}
   ${geoNote}
-  ${renderFilterChips(q, activeTags)}
+  ${renderFilterChips(q, activeTags, offeredTags)}
   ${sortToggle}
   ${producerSection}
   ${cards}
@@ -10463,7 +10565,7 @@ ${oaSiteFooter({})}
   const delt = splitBoostedRows(rows, hasBoost ? boostContext : undefined);
   res.send(req.lang !== "no" ? html : gaaUtSok(html, {
     h1, q, harSokt: hasQuery, skjult: boostContext ?? {}, radius: radiusKm, linjer: geoNote + sortToggle, tom: cards,
-    merker: EXPERIENCE_TAGS.map((t) => ({ navn: FILTER_TAG_LABELS[t], href: sokFilterUrl(q, activeTags, t), aktiv: activeTags.includes(t) })),
+    merker: offeredTags.map((t) => ({ navn: FILTER_TAG_LABELS[t], href: sokFilterUrl(q, activeTags, t), aktiv: activeTags.includes(t) })),
     medStedet: [...(q ? [["q", q] as [string, string]] : []), ...activeTags.map((t): [string, string] => [t, "1"])],
     produsenter: producerRows.map((p) => ({ navn: p.navn, href: `/kategori/gardssalg/produsent/${encodeURIComponent(p.slug)}`, fakta: [gardssalgPlaceLabel(p), drinkTypeMeta(p.producer_type)?.label].filter((f): f is string => !!f) })),
     grupper: hasBoost
@@ -10514,6 +10616,7 @@ router.get("/opplevelse/:slug", (req: Request, res: Response, next: NextFunction
       res.redirect(301, withRequestQuery(`/opplevelse/${encodeURIComponent(canonicalSlug)}`, req.originalUrl));
       return;
     }
+    if (videreFraButikk(req, res, trygtOppslag(() => addressForExperience(slug)))) return;
     return next(); // → Norwegian 404 catch-all (no rfb/dental leak)
   }
   // The page lives under a slug without an unverified organic claim
@@ -10671,6 +10774,7 @@ const OG_PNG_HANDLERS = new Map(
     serveOpplevagentPublicFile(`${OG_PNG_PUBLIC_DIR}/${key}.png`, "image/png"),
   ]),
 );
+router.get(OG_BANK_PAA_PATH, serveOpplevagentPublicFile(`${OG_PNG_PUBLIC_DIR}/bank-paa.jpg`, "image/jpeg"));
 router.get("/og/:cat.png", (req: Request, res: Response, next: NextFunction) => {
   const serve = OG_PNG_HANDLERS.get(String(req.params.cat));
   if (!serve) return next();
@@ -10800,7 +10904,7 @@ function legalPage(title: string, bodyHtml: string, seo?: { canonicalPath: strin
 // the search pages put it in the address, so the sentence follows that switch.
 // It does not reach the send log (resend_webhook_events, email_delivery_events), and the page says that too.
 // How long the producer sign-in lasts follows GARDSSALG_OWNER_SESSION_SLIDING_ENABLED, like the cookie.
-router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: Response) => {
+router.get(["/privacy", "/privacy-policy", "/personvern"], (req: Request, res: Response) => {
   const guestSweepLive = process.env.GARDSSALG_GUEST_CONTACT_SWEEP_LIVE === "true";
   const posInBrowser = isOpplevagentForsideV3Enabled() && !!bankpaaManifest(); // as on «/»
   const posNb = `${posInBrowser ? "På forsiden blir den i nettleseren din. Ellers står den" : "Den står"} i adressen til siden, så deler du lenken, deler du også hvor du er.`;
@@ -10814,7 +10918,7 @@ router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: 
     : "It works for at most 7 days, and it is deleted when you sign out.";
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage("Personvern / Privacy", `<div class="lang"><a href="#en">English</a></div>
+  res.send(medLesekropp(legalPage("Personvern / Privacy", `<div class="lang"><a href="#en">English</a></div>
 <h1>Personvern</h1><p><strong>Sist oppdatert:</strong> 26. desember 2026</p>
 <p>Opplevagent (opplevagent.no) er en agent-til-agent-markedsplass som hjelper AI-agenter og mennesker med å finne norske opplevelser og aktiviteter — turer, kurs, severdigheter og ting å gjøre. Vi respekterer personvernet til tilbydere, brukere og AI-agenter som samhandler med plattformen.</p>
 <h2>Hva vi samler inn</h2><ul>
@@ -10952,13 +11056,13 @@ router.get(["/privacy", "/privacy-policy", "/personvern"], (_req: Request, res: 
 <h2>Contact</h2><p>${companyControllerSentenceHtml("en", { siteName: "Opplevagent", siteEmail: "kontakt@opplevagent.no" })}</p>`, {
     canonicalPath: "/personvern",
     metaDesc: "Personvernerklæring for Opplevagent: hvilke opplysninger vi samler inn, rettslig grunnlag, hvem som får dem, lagringstid og rettighetene dine. Også på engelsk.",
-  }));
+  }), "lukket", req.lang));
 });
 
-router.get(["/terms", "/terms-of-service", "/tos", "/vilkar"], (_req: Request, res: Response) => {
+router.get(["/terms", "/terms-of-service", "/tos", "/vilkar"], (req: Request, res: Response) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage("Vilkår / Terms of Service", `<div class="lang"><a href="#en">English</a></div>
+  res.send(medLesekropp(legalPage("Vilkår / Terms of Service", `<div class="lang"><a href="#en">English</a></div>
 <h1>Vilkår for bruk</h1><p><strong>Sist oppdatert:</strong> 9. oktober 2026</p>
 <p>Velkommen til Opplevagent (opplevagent.no). Disse vilkårene gjelder for alle som bruker plattformen — sluttbrukere, tilbydere og AI-agenter som kaller våre MCP- eller A2A-endepunkter. Ved å bruke tjenesten aksepterer du vilkårene.</p>
 <p>${companyOperatorSentence("nb")}</p>
@@ -10984,7 +11088,7 @@ router.get(["/terms", "/terms-of-service", "/tos", "/vilkar"], (_req: Request, r
 <h2>7. Governing law</h2><p>Norwegian law. Disputes resolved at the company's ordinary venue.</p>`, {
     canonicalPath: "/vilkar",
     metaDesc: "Vilkår for bruk av Opplevagent: hva tjenesten er, besøksforespørsler til gårdssalg, akseptabel og forbudt bruk, ansvar og gjeldende rett. Også på engelsk.",
-  }));
+  }), "lukket", req.lang));
 });
 
 // ═══════════════════════════════════════════════════════════
@@ -11004,10 +11108,10 @@ router.get(["/terms", "/terms-of-service", "/tos", "/vilkar"], (_req: Request, r
 // kind — see tests/test.ts for the assertion guarding this.
 // ═══════════════════════════════════════════════════════════
 
-router.get("/proveniens", (_req: Request, res: Response) => {
+router.get("/proveniens", (req: Request, res: Response) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage("Slik verifiserer vi dataene våre / How we verify our data", `<div class="lang"><a href="#en">English</a></div>
+  res.send(medLesekropp(legalPage("Slik verifiserer vi dataene våre / How we verify our data", `<div class="lang"><a href="#en">English</a></div>
 <h1>Slik verifiserer vi dataene våre</h1>
 <p>Opplevagent skraper ikke bare en nettside og publiserer det vi finner. Hver tilbyder og opplevelse kobles til hvor informasjonen kom fra, og tilbydere krysssjekkes mot en offentlig kilde før de får merket "verifisert". Her er de tre stegene.</p>
 <h2>1. Håndplukket utvalg</h2><p>Vi henter inn opplevelser fortløpende fra utvalgte kilder &mdash; ikke et åpent annonsemarked der hvem som helst kan legge inn en oppføring, men ekte norske tilbydere vi har plukket ut.</p>
@@ -11029,7 +11133,7 @@ router.get("/proveniens", (_req: Request, res: Response) => {
 <h2>Contact</h2><p>Questions about a listing? <a href="mailto:kontakt@opplevagent.no">kontakt@opplevagent.no</a>. See also the <a href="/privacy">privacy policy</a>.</p>`, {
     canonicalPath: "/proveniens",
     metaDesc: "Slik verifiserer Opplevagent dataene: håndplukkede tilbydere, kontroll mot Brønnøysundregistrene og detaljer med kildehenvisning fra tilbyderens egen nettside.",
-  }));
+  }), "lukket", req.lang));
 });
 
 // ═══════════════════════════════════════════════════════════
@@ -11388,11 +11492,11 @@ export function renderForTilbydereFaqPage(): string {
   });
 }
 
-router.get("/for-tilbydere", (_req: Request, res: Response) => {
+router.get("/for-tilbydere", (req: Request, res: Response) => {
   if (isForTilbydereFaqEnabled()) {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=3600");
-    res.send(renderForTilbydereFaqPage());
+    res.send(medLesekropp(renderForTilbydereFaqPage(), "apen", req.lang));
     return;
   }
   const url = baseUrl();
@@ -11467,7 +11571,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
   </section>${guideLinksBlock("opplevagent", { className: "ft-section pg-links" })}${forTilbydereLoftetGreeting()}`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(forTilbyderePage({
+  res.send(medLesekropp(forTilbyderePage({
     title: "For tilbydere — ta eierskap til profilen din | Opplevagent",
     metaDesc: "Driver du et bryggeri, destilleri eller sideri? Finn bedriften din på Opplevagent, få en lenke på e-post, og skriv selv om stedet, besøket og åpningstidene.",
     robotsMeta: `<meta name="robots" content="index, follow">`,
@@ -11475,7 +11579,7 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
     jsonLd,
     main,
     extraCss: forTilbydereLoftetCss(),
-  }));
+  }), "apen", req.lang));
 });
 
 // GET /slik-rangerer-vi — «Slik rangerer vi» («Produsentløftet» P1-2): how
@@ -11484,12 +11588,12 @@ router.get("/for-tilbydere", (_req: Request, res: Response) => {
 // a new factor). Norwegian, like the other provider pages. While
 // PRODUSENTLOFTET_ENABLED is off the route passes on, and the site's own 404
 // answers as before.
-router.get(SLIK_RANGERER_VI_PATH, (_req: Request, res: Response, next: NextFunction) => {
+router.get(SLIK_RANGERER_VI_PATH, (req: Request, res: Response, next: NextFunction) => {
   if (!isProdusentloftetEnabled()) return next();
   const meta = slikRangererViMeta("opplevagent", "no");
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(process.env, isOpplevagentForsideV3Enabled() && !!bankpaaManifest(), isOpplevagentGaaUtEnabled() && !!bankpaaManifest(), isOpplevagentOpplevelseV2Enabled() && !!bankpaaManifest()), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }));
+  res.send(medLesekropp(legalPage(escapeHtml(meta.title), renderSlikRangererViOpplevagent(process.env, isOpplevagentForsideV3Enabled() && !!bankpaaManifest(), isOpplevagentGaaUtEnabled() && !!bankpaaManifest(), isOpplevagentOpplevelseV2Enabled() && !!bankpaaManifest()), { canonicalPath: SLIK_RANGERER_VI_PATH, metaDesc: meta.description, plainFooter: true }), "lukket", req.lang));
 });
 
 // ═══════════════════════════════════════════════════════════
@@ -11516,7 +11620,7 @@ router.get(SLIK_RANGERER_VI_PATH, (_req: Request, res: Response, next: NextFunct
 // section) — same honesty discipline as /proveniens and the dark-launch
 // booking notice. Reuses forTilbyderePage()'s shell + FOR_TILBYDERE_CSS.
 // ═══════════════════════════════════════════════════════════
-router.get("/slik-fungerer-det", (_req: Request, res: Response) => {
+router.get("/slik-fungerer-det", (req: Request, res: Response) => {
   const url = baseUrl();
   const canonical = `${url}/slik-fungerer-det`;
   const jsonLd = [
@@ -11628,7 +11732,7 @@ router.get("/slik-fungerer-det", (_req: Request, res: Response) => {
   </section>`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(forTilbyderePage({
+  res.send(medLesekropp(forTilbyderePage({
     title: "Slik fungerer Opplevagent — for produsenter | Opplevagent",
     metaDesc:
       "Hvordan AI-assistenter finner og anbefaler norske drikkeprodusenter via Opplevagent, hva du får ved å overta profilen din, og hvordan påmelding til besøk fungerer. Gratis for produsenter.",
@@ -11636,7 +11740,7 @@ router.get("/slik-fungerer-det", (_req: Request, res: Response) => {
     canonical: `<link rel="canonical" href="${canonical}">`,
     jsonLd,
     main,
-  }));
+  }), "apen", req.lang));
 });
 
 // GET /for-tilbydere/finn?q= — search-your-business results. noindex,follow
@@ -11742,7 +11846,7 @@ router.get("/kontakt", (req: Request, res: Response) => {
   // them in English; the rest of the page is Norwegian-only, as before.
   const coLang = toSiteLang(req.lang);
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.send(`<!DOCTYPE html>
+  res.send(medLesekropp(`<!DOCTYPE html>
 <html lang="no">
 <head>
 <meta charset="UTF-8">
@@ -11866,7 +11970,7 @@ ${oaSiteFooter({})}
 })();
 </script>
 </body>
-</html>`);
+</html>`, "ring", req.lang));
 });
 
 // ═══════════════════════════════════════════════════════════
@@ -12090,7 +12194,7 @@ router.get(guidePaths("opplevagent"), (req: Request, res: Response, next: NextFu
   const canonical = `${baseUrl()}${guide.path}`;
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(forTilbyderePage({
+  res.send(medLesekropp(forTilbyderePage({
     title: `${guide.title} | Opplevagent`,
     metaDesc: guide.metaDescription,
     robotsMeta: `<meta name="robots" content="index, follow">`,
@@ -12098,7 +12202,7 @@ router.get(guidePaths("opplevagent"), (req: Request, res: Response, next: NextFu
     jsonLd: jsonLdScriptTag(guideFaqJsonLd(guide, canonical)),
     main: renderGuideContent(guide, { layout: "ft", aboutPage: true }),
     extraCss: guideCss("ft"),
-  }));
+  }), "ring", req.lang));
 });
 
 router.get("/guide-opplevelser-mcp", (req: Request, res: Response) => {
@@ -12217,7 +12321,7 @@ router.get("/guide-opplevelser-mcp", (req: Request, res: Response) => {
 
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=3600");
-  res.send(`<!doctype html>
+  res.send(medLesekropp(`<!doctype html>
 <html lang="${htmlLangAttr(lang)}">
 <head>
 <meta charset="utf-8">
@@ -12244,7 +12348,7 @@ ${jsonLdScripts}
 <nav class="gom-nav"><a class="brand" href="/">opplevagent.no</a></nav>
 ${content}
 </body>
-</html>`);
+</html>`, "ring", lang));
 });
 
 // ─── /reise — korridor-discovery langs en kjørerute (OpplevAgent) ────

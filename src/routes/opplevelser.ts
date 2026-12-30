@@ -45,6 +45,7 @@ import {
   getPublishedExperienceById,
   // Same slice: bulk-load admission-gate verdict stamp.
   stampExperienceAdmissionVerdict,
+  discoverExperiencesFylkeFirst,
   discoverExperiencesRelaxed,
   countDiscoverExperiences,
   // fix-up round 3 (dev-request 2026-09-11-experiences-discover-filter-
@@ -52,6 +53,11 @@ import {
   // the admin verification-status-breakdown diagnostic's fylke filter can
   // never drift from /discover's real (reform-era-bridged) matching.
   buildFylkeInClause,
+  buildNearestNote,
+  buildTermsMatchedNote,
+  buildKommuneEmptyNote,
+  buildUnusedWordsNote,
+  buildLeftOutNote,
   buildRelaxationNote,
   buildNarrowingSuggestions,
   // dev-request 2026-10-16-opplevagent-mcp-fritekst-query, S4: the zero
@@ -322,6 +328,7 @@ import {
   // dev-request 2026-07-04-opplevagent-dedup-og-norske-titler, item 1 —
   // re-harvest guard (never insert/resurrect a duplicate already known/merged)
   findExistingExperienceMatch,
+  isTakenDownAsShop,
   scoreExperienceRichness,
   // dev-request 2026-07-04-opplevagent-dedup-og-norske-titler, item 1 follow-up —
   // admin-triggerable run of the one-off backfill (no flyctl/SSH access to the
@@ -1056,7 +1063,7 @@ import { rfbWdPageReferencesOwnHost } from "./admin-rfb-website-discovery";
 // dev-request 2026-10-16-opplevagent-mcp-fritekst-query, S4: GET /discover
 // reads `q` for experiences with the interpreter discover_experiences (MCP)
 // uses, and answers a place outside Norway and a food purchase like it does.
-import { GARDSSALG_CATEGORY, interpretDiscoverQuery, isStockfishPurchase, listCategorySlugs } from "../services/experiences-query-intent";
+import { GARDSSALG_CATEGORY, interpretDiscoverQueryNearTown, isStockfishPurchase, listCategorySlugs, NEAR_PLACE_RADIUS_KM, unusedSearchWords } from "../services/experiences-query-intent";
 import { outsideNorwayPlace } from "../services/outside-norway";
 import { confirmOwnerByEmail, clearOwnerEmailConfirmation } from "../services/gardssalg-owner-email-confirm";
 
@@ -1290,10 +1297,11 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
 
   // The parameters' keys: parseDiscoverQuery() leaves the absent ones undefined.
   const explicitKeyCount = Object.values(filter).filter((v) => v !== undefined).length;
-  const read = interpretDiscoverQuery(queryText, {
+  const explicit = {
     fylke: filter.fylke, kommune: filter.kommune, lat: filter.lat, lng: filter.lng,
     category: filter.category, season: filter.season, weather: filter.weather, indoor_outdoor: filter.indoor_outdoor,
-  });
+  };
+  const read = interpretDiscoverQueryNearTown(queryText, explicit);
   const fromQuery: Array<keyof DiscoverFilter> = [];
   // As discover_experiences' fill. The `filter[key] !== undefined` half is
   // defensive only: interpretDiscoverQuery() already leaves a given key
@@ -1308,10 +1316,16 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
   fill("fylke", read.fylke);
   fill("fylker", read.fylker);
   fill("category", read.category);
+  fill("not_categories", read.not_categories);
   fill("season", read.season);
   fill("weather", read.weather);
   fill("indoor_outdoor", read.indoor_outdoor);
   fill("text_terms", read.terms);
+  if (read.near) {
+    fill("lat", read.near.lat);
+    fill("lng", read.near.lng);
+    fill("radius_km", NEAR_PLACE_RADIUS_KM);
+  }
   const { hasContent, ...readValues } = read;
   const queryInterpretation = fromQuery.length > 0 ? { source: "query", ...readValues } : undefined;
 
@@ -1338,20 +1352,21 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
   const placeKeys = (["kommune", "kommuner", "fylke", "fylker"] as const).filter((k) => filter[k] !== undefined);
   const relaxed = zeroHitReason
     ? null
-    : discoverExperiencesRelaxed(filter, limit, { protectKeys: placeKeys, widenKommuneToFylke: true });
+    : discoverExperiencesRelaxed(filter, limit, { protectKeys: placeKeys, widenKommuneToFylke: true, nearestOfKind: !!read.near });
   const relaxedKeys = relaxed?.relaxedKeys ?? [];
-  if (relaxed && relaxed.results.length === 0 && placeKeys.length > 0) {
+  if (relaxed && relaxed.results.length === 0 && (placeKeys.length > 0 || read.near)) {
     zeroHitReason = "place_no_match";
-  } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.values(relaxed.appliedFilter).every((v) => v === undefined)) {
+  } else if (relaxed && fromQuery.length > 0 && relaxedKeys.length > 0 && Object.entries(relaxed.appliedFilter).every(([k, v]) => k === "not_categories" || v === undefined)) {
     termsMatchedNothing = fromQuery.every((k) => k === "text_terms") && explicitKeyCount === 0;
     zeroHitReason = termsMatchedNothing ? "unrecognized_query" : "relaxation_exhausted";
   }
 
+  const leftOutNote = buildLeftOutNote(filter, read.near?.name);
   if (zeroHitReason || !relaxed) {
     let note: string;
     let suggestions: string[] = [];
     if (zeroHitReason === "place_no_match") {
-      const place = filter.kommune ?? filter.kommuner?.join(", ") ?? filter.fylke ?? filter.fylker?.join(", ");
+      const place = filter.kommune ?? filter.kommuner?.join(", ") ?? filter.fylke ?? filter.fylker?.join(", ") ?? read.near?.name;
       const widenedTo = relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP) ? relaxed?.appliedFilter.fylke : undefined;
       note =
         `Ingen opplevelser funnet i ${place}${widenedTo ? ` eller ellers i ${widenedTo}` : ""}. ` +
@@ -1360,6 +1375,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
         "Opplevagent does not fall back to results from the rest of the country.";
       // Places that do have experiences for the rest of the request.
       const { kommune: _k, kommuner: _ks, fylke: _f, fylker: _fs, ...rest } = filter;
+      if (read.near) for (const key of ["lat", "lng", "radius_km"] as const) delete rest[key];
       suggestions = buildNarrowingSuggestions(discoverExperiencesRelaxed(rest, limit).results, ["kommune", "fylke"]);
     } else if (termsMatchedNothing) {
       note =
@@ -1380,6 +1396,7 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
         `No experiences found for the filters read from the query — not even after relaxing: ${labels}.`;
       suggestions = buildNarrowingSuggestions(relaxed?.results ?? [], relaxedKeys);
     }
+    if (leftOutNote) note += ` ${leftOutNote}`;
     return {
       vertical: "experiences",
       query: filter,
@@ -1396,25 +1413,30 @@ function discoverFromFreeText(filter: DiscoverFilter, queryText: string, limit: 
   }
 
   const { results, appliedFilter, textTermsMatched } = relaxed;
-  let note = buildRelaxationNote(relaxedKeys) ?? undefined;
+  let note = (read.near && relaxedKeys.includes("radius_km")
+    ? buildNearestNote(read.near.name, NEAR_PLACE_RADIUS_KM, results[0].distance_km)
+    : buildRelaxationNote(relaxedKeys)) ?? undefined;
   if (textTermsMatched !== undefined) {
-    const termCount = filter.text_terms?.length ?? 0;
-    note =
-      (note ? `${note} ` : "") +
-      `Ingen opplevelse inneholder alle ${termCount} søkeordene; disse inneholder ${textTermsMatched} av dem. / ` +
-      `No experience contains all ${termCount} search words; these contain ${textTermsMatched} of them.`;
+    note = (note ? `${note} ` : "") + buildTermsMatchedNote(filter.text_terms?.length ?? 0, textTermsMatched);
   }
+  if (fromQuery.includes("kommune") && relaxedKeys.includes(KOMMUNE_TO_FYLKE_STEP)) {
+    note = (note ? `${note} ` : "") + buildKommuneEmptyNote(filter.kommune!, appliedFilter.fylke!);
+  }
+  const unusedNote = buildUnusedWordsNote(unusedSearchWords(queryText, explicit), appliedFilter);
+  if (unusedNote) note = (note ? `${note} ` : "") + unusedNote;
+  if (leftOutNote) note = (note ? `${note} ` : "") + leftOutNote;
   const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
   return {
     vertical: "experiences",
     query: filter,
     count: results.length,
-    total: countDiscoverExperiences(appliedFilter, { textTermsMatched }),
+    // The count reads a square around the place, the results a circle.
+    total: read.near && results.length < limit ? results.length : countDiscoverExperiences(appliedFilter, { textTermsMatched, textTermsMode: relaxed.textTermsMode }),
     query_interpretation: queryInterpretation,
     relaxed_filters: relaxedKeys.length > 0 ? relaxedKeys : undefined,
     note,
     suggestions: suggestions.length > 0 ? suggestions : undefined,
-    results: results.map((e) => discoverResultRow(e, hasGeo)),
+    results: results.map((e) => discoverResultRow(e, hasGeo || !!read.near)),
   };
 }
 
@@ -1505,7 +1527,7 @@ router.get("/discover", (req: Request, res: Response) => {
       return;
     }
 
-    const { results, relaxedKeys, appliedFilter } = discoverExperiencesRelaxed(filter, limit);
+    const { results, relaxedKeys, appliedFilter } = discoverExperiencesFylkeFirst(filter, limit);
     const note = buildRelaxationNote(relaxedKeys);
     const suggestions = buildNarrowingSuggestions(results, relaxedKeys);
     // distance_km/geo_precision are only meaningful (and only ever present)
@@ -2405,6 +2427,14 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
   // effect is visible before anyone flips apply:true. NEVER an existing-row
   // status change — this only ever suppresses a NEW insert.
   let skippedOutOfScope = 0;
+  // dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser, U0: rows from a
+  // provider whose pages were taken down as a shop (isTakenDownAsShop in
+  // experience-store.ts), found again under another title. Named in the answer: a
+  // real experience among them is entered by hand (POST /api/opplevelser), and
+  // from then on the provider's rows are let in. A dry-run finds the provider by
+  // org.nr and name only, and does not compare titles, so its list can be
+  // shorter or longer than the one from apply.
+  const skippedTakenDownAsShop: { provider_name: string; title: string }[] = [];
   // dev-request 2026-09-14-svarteliste-navnematch-bommer-pa-listenavn-
   // varianter: providers resolved to an ALREADY-EXISTING row via the domain
   // fallback (org_nr miss + name miss, website's registrable domain matches
@@ -2501,11 +2531,14 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
         // when ITS OWN category includes mat_drikke.
         const existingForScope = (verdict.org_nr ? getProviderByOrgnr(verdict.org_nr) : null) ?? getProviderByName(name);
         const dryProviderInCohort = isProviderInGardssalgCohort(existingForScope);
+        const dryTakenDownAsShop = !dryProviderInCohort && isTakenDownAsShop(existingForScope?.id as string | undefined);
         for (const r of rows) {
-          if (isExperienceInScope({ providerInCohort: dryProviderInCohort, category: r.category ?? null })) {
-            experiencesInserted += 1;
-          } else {
+          if (!isExperienceInScope({ providerInCohort: dryProviderInCohort, category: r.category ?? null })) {
             skippedOutOfScope += 1;
+          } else if (dryTakenDownAsShop) {
+            skippedTakenDownAsShop.push({ provider_name: name, title: r.title });
+          } else {
+            experiencesInserted += 1;
           }
         }
         providersInserted += 1;
@@ -2592,6 +2625,7 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
       // (worded differently by a different source) must never insert a new
       // duplicate row, and must never resurrect a row already merged away by
       // the dedup pass (findExistingExperienceMatch only looks at unmerged rows).
+      const takenDownAsShop = !providerInCohort && isTakenDownAsShop(providerId);
       for (const r of rows) {
         // Scope gate (dev-request 2026-09-18-opplevagent-skop-katalogen-til-
         // gardssalg-og-drikke, del 1): stop the inflow of out-of-scope rows
@@ -2654,6 +2688,11 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
           // (Part 1) the titles don't corroborate closely enough to trust a
           // content write — both are legitimate "no write" outcomes.
           skipped++;
+          continue;
+        }
+        // The same shop under another title: not let in, and no judge call spent on it.
+        if (takenDownAsShop) {
+          skippedTakenDownAsShop.push({ provider_name: name, title: r.title });
           continue;
         }
         // ── Admission gate (apply mode, NEW inserts with an evidence_url
@@ -2755,6 +2794,7 @@ router.post("/admin/bulk-load", requireAdmin, async (req: Request, res: Response
     // — additive, reported in BOTH dry-run and apply so the freed-up
     // judge/Brreg budget is visible from the very first run after deploy.
     skipped_out_of_scope: skippedOutOfScope,
+    skipped_taken_down_as_shop: skippedTakenDownAsShop,
     // Katalogfakta S3c-i-a: number of catalog-fact values (min_age,
     // age_suitability, languages codes, group_min/group_max) dropped as
     // invalid across all rows — counted in BOTH dry-run and apply.
@@ -39759,11 +39799,22 @@ router.post("/admin/experiences-description-write", requireAdmin, async (req: Re
 //                   `unhide` (expected_current "hidden", no new_value). A
 //                   hidden row fails PUBLISH_GATE_SQL, so it leaves every
 //                   public surface while the row itself is kept; unhide or a
-//                   revert of the hide brings it back unchanged. This is the
+//                   revert of the hide brings it back unchanged. With the
+//                   reason not_an_experience the item's source_url also decides
+//                   where the old address leads: give the shop's page on
+//                   rettfrabonden.com/produsent/ when it has one
+//                   (services/opplevagent-ikke-opplevelse.ts). This is the
 //                   ONE item kind allowed to take a published row off the
 //                   catalog (the never-unpublish rule below exempts exactly
 //                   visibility:hide). Never calls Brreg, never touches a
 //                   provider; applied after every other item of the request.
+//   booking_url  -> experiences.booking_url (correct or clear). A new value
+//                   must sit on the provider's hjemmeside host or on the host
+//                   of the link the row has now.
+//   description  -> experiences.description = NULL (clear ONLY). The key
+//                   `description` is removed from content_field_evidence and
+//                   the row's description attempt is forgotten, so the
+//                   description queue writes a new text from today's facts.
 //
 // `expected_current` is a stale-guard: the client says what it believes the
 // field shows now, and the item is rejected (`stale_expected_current`) unless
@@ -39792,6 +39843,8 @@ export const EXP_DATA_CORRECTION_FIELDS = [
   "provider",
   "source_page_url",
   "visibility",
+  "booking_url",
+  "description",
 ] as const;
 export type ExpDataCorrectionField = (typeof EXP_DATA_CORRECTION_FIELDS)[number];
 /** Reason codes a `visibility` / `hide` item may give (its new_value),
@@ -39802,13 +39855,19 @@ export const EXP_DC_HIDE_REASONS = [
   "junk_title",
   "provider_not_found",
   "closed_or_bankrupt",
+  // A shop, a bakery or a place to eat: real and open, but nothing to go and do there (A2A dev-request 2026-12-26-opplevagent-gaa-ut-andre-opplevelser, U0).
+  "not_an_experience",
 ] as const;
 const EXP_DC_MAX_ITEMS = 50;
 const EXP_DC_REVERT_MAX_IDS = 500;
+/** expected_current cap for `description`, which is the whole stored text
+ *  (the description writers stop at EXP_DESC_MAX_CHARS = 12000; harvested
+ *  texts have no cap of their own). */
+const EXP_DC_MAX_DESCRIPTION_CHARS = 20_000;
 /** Fields an item may `clear` (set to NULL). The rest are either NOT NULL
  *  (title), structural (provider) or location fields a page should never
  *  lose outright. */
-const EXP_DC_CLEARABLE_FIELDS: ReadonlySet<string> = new Set(["season", "duration", "price_from", "price_unit", "homepage_url", "source_page_url"]);
+const EXP_DC_CLEARABLE_FIELDS: ReadonlySet<string> = new Set(["season", "duration", "price_from", "price_unit", "homepage_url", "source_page_url", "booking_url", "description"]);
 /** Fields whose OLD value is looked for in the row's description text
  *  (warning `description_mentions_old_value`). */
 const EXP_DC_DESCRIPTION_CHECK_FIELDS: ReadonlySet<string> = new Set(["title", "kommune", "price_from", "provider"]);
@@ -39817,7 +39876,7 @@ const EXP_DC_DESCRIPTION_CHECK_FIELDS: ReadonlySet<string> = new Set(["title", "
 const EXP_DC_EXPERIENCE_COLUMNS: ReadonlySet<string> = new Set([
   "kommune", "fylke", "title", "title_no", "season", "duration_min", "duration_max",
   "price_from", "price_unit", "provider_id", "provider_match_status", "content_field_evidence", "source_page_url",
-  "catalog_hidden", "hidden_reason", "hidden_at",
+  "catalog_hidden", "hidden_reason", "hidden_at", "booking_url", "description",
 ]);
 const EXP_DC_PROVIDER_COLUMNS: ReadonlySet<string> = new Set(["hjemmeside", "field_provenance"]);
 
@@ -40138,6 +40197,10 @@ function expDcCurrentForms(field: ExpDataCorrectionField, row: ExpDcRow): string
       return [row.provider_hjemmeside ?? ""];
     case "source_page_url":
       return [row.source_page_url ?? ""];
+    case "booking_url":
+      return [row.booking_url ?? ""];
+    case "description":
+      return [row.description ?? ""];
     case "provider":
       return [row.provider_navn ?? "", expDcFact(row, "Tilbyder") ?? ""];
     case "visibility":
@@ -40157,7 +40220,7 @@ export function expDcExpectedMatches(field: ExpDataCorrectionField, row: ExpDcRo
       }
     }
   }
-  if (field === "homepage_url" || field === "source_page_url") {
+  if (field === "homepage_url" || field === "source_page_url" || field === "booking_url") {
     return forms.some((f) => expDcUrlNormalise(f) === expDcUrlNormalise(expected));
   }
   const e = expDcNormalise(expected);
@@ -40188,7 +40251,8 @@ function expDcStaticReject(it: ExpDcItem): { reason: string; detail?: string } |
   // Length caps FIRST, before any regex/URL parse sees the input.
   const over = (v: unknown, max: number) => typeof v === "string" && v.length > max;
   if (over(it.new_value, 500)) return { reason: "invalid_item", detail: "new_value longer than 500 characters" };
-  if (over(it.expected_current, 500)) return { reason: "invalid_item", detail: "expected_current longer than 500 characters" };
+  const maxExpected = it.field === "description" ? EXP_DC_MAX_DESCRIPTION_CHARS : 500;
+  if (over(it.expected_current, maxExpected)) return { reason: "invalid_item", detail: `expected_current longer than ${maxExpected} characters` };
   if (over(it.quote, 2000)) return { reason: "invalid_item", detail: "quote longer than 2000 characters" };
   if (over(it.source_url, 2048)) return { reason: "invalid_item", detail: "source_url longer than 2048 characters" };
   if (!(EXP_DATA_CORRECTION_FIELDS as readonly string[]).includes(it.field)) return { reason: "unknown_field", detail: it.field };
@@ -40227,6 +40291,7 @@ function expDcStaticReject(it: ExpDcItem): { reason: string; detail?: string } |
     return { reason: "invalid_value", detail: `clear is not supported for ${it.field}` };
   }
   if (it.action === "correct") {
+    if (it.field === "description") return { reason: "invalid_value", detail: "description can only be cleared" };
     const nv = it.new_value;
     if ((typeof nv !== "string" || nv.trim() === "") && typeof nv !== "number") {
       return { reason: "invalid_value", detail: "new_value must be a non-empty string or a number" };
@@ -40291,6 +40356,8 @@ const EXP_DC_EVIDENCE_KEYS: Record<string, string[]> = {
   provider: ["provider_id"],
   source_page_url: ["source_page_url"],
   visibility: ["catalog_hidden"],
+  booking_url: ["booking_url"],
+  description: ["description"], // removed on clear, not set to the source
 };
 
 /**
@@ -40494,7 +40561,9 @@ export async function applyExperienceDataCorrections(
       // changed it — e.g. a provider relink before a homepage_url item).
       const row = loadRow(it.id)!;
       const providerScoped = field === "homepage_url" || field === "source_page_url";
-      if (providerScoped) {
+      // booking_url is judged against that provider too, but a row without
+      // one may still clear or fix its link.
+      if (providerScoped || field === "booking_url") {
         // These fields act on the provider the row points to NOW; if this
         // request tried to relink the row and that failed, the item was
         // written for a provider the row does not have.
@@ -40708,6 +40777,40 @@ export async function applyExperienceDataCorrections(
           expWrites.push(["source_page_url", page]);
           break;
         }
+        case "booking_url": {
+          const prov = row.provider_id ? getProvider(row.provider_id) : undefined;
+          if (providerIsOwnerManaged(prov)) { rejected = { reason: "owner_managed", detail: "provider is owner-claimed/managed" }; break; }
+          let url: string | null = null;
+          if (it.action === "correct") {
+            if (!expDcIsHttpUrl(nv)) { rejected = { reason: "invalid_value", detail: "booking_url must be an http(s) URL" }; break; }
+            url = String(nv).trim();
+            const host = expDcUrlHost(url);
+            if (!host) { rejected = { reason: "invalid_value", detail: "booking_url must not contain a backslash, user info or a non-default port" }; break; }
+            const hjHost = expDcUrlHost(prov?.hjemmeside);
+            const curHost = expDcUrlHost(row.booking_url);
+            if (host !== hjHost && host !== curHost) {
+              rejected = { reason: "invalid_value", detail: `booking_url host ${host} is neither the provider hjemmeside host ${hjHost ?? "(none)"} nor the current booking_url host ${curHost ?? "(none)"}` };
+              break;
+            }
+          }
+          // Exact comparison: fixing the case or a trailing slash of a path is
+          // a real change.
+          if ((row.booking_url ?? "").trim() === (url ?? "")) { rejected = { reason: "no_op" }; break; }
+          expWrites.push(["booking_url", url]);
+          break;
+        }
+        case "description": {
+          if (providerIsOwnerManaged(row.provider_id ? getProvider(row.provider_id) : undefined)) {
+            rejected = { reason: "owner_managed", detail: "provider is owner-claimed/managed" };
+            break;
+          }
+          if ((row.description ?? "").trim() === "") { rejected = { reason: "no_op" }; break; }
+          expWrites.push(["description", null]);
+          // A failed attempt on the same facts would keep the row out of the
+          // queue for up to 30 days. Not restored by revert.
+          db.prepare(EXP_DESC_ATTEMPT_DELETE_SQL).run(it.id);
+          break;
+        }
         case "provider": {
           const cur = row.provider_id ? getProvider(row.provider_id) : undefined;
           if (providerIsOwnerManaged(cur)) { rejected = { reason: "owner_managed", detail: "current provider is owner-claimed/managed" }; break; }
@@ -40866,13 +40969,20 @@ export async function applyExperienceDataCorrections(
         } else {
           const evChanges: ExpDcColumnChange[] = [];
           for (const k of evidenceKeys) {
-            const oldK = Object.prototype.hasOwnProperty.call(ev, k) ? ev[k] : null;
-            ev[k] = sourceUrl;
-            evChanges.push({ table: "experiences", row_id: it.id, column: "content_field_evidence", json_key: k, old: oldK, new: sourceUrl });
+            const has = Object.prototype.hasOwnProperty.call(ev, k);
+            const oldK = has ? ev[k] : null;
+            // A cleared description has no source any more.
+            const newK = field === "description" ? null : sourceUrl;
+            if (newK !== null) ev[k] = newK;
+            else if (has) delete ev[k];
+            else continue;
+            evChanges.push({ table: "experiences", row_id: it.id, column: "content_field_evidence", json_key: k, old: oldK, new: newK });
           }
-          const evNewRaw = JSON.stringify(ev);
-          for (const c of evChanges) changes.push({ ...c, old_raw: evRaw, new_raw: evNewRaw } as ExpDcColumnChange);
-          setExperienceColumn(it.id, "content_field_evidence", evNewRaw);
+          if (evChanges.length > 0) {
+            const evNewRaw = JSON.stringify(ev);
+            for (const c of evChanges) changes.push({ ...c, old_raw: evRaw, new_raw: evNewRaw } as ExpDcColumnChange);
+            setExperienceColumn(it.id, "content_field_evidence", evNewRaw);
+          }
         }
       }
       // Touch updated_at even for a provider-only write (homepage_url), so

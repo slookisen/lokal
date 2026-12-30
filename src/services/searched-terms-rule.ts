@@ -7,13 +7,16 @@
  * follow one rule. Two kinds of text are left out:
  *
  *  1. Text nobody wrote. A click on a category button on a profile page
- *     searches for «<category label in lower case> <city as stored>»
+ *     searches for «<category label in lower case> <the producer's place>»
  *     (routes/seo.ts, `kinds`); a structured search is stored as its keys
  *     («honey, meat», routes/marketplace.ts); and a few callers store a fixed
- *     phrase. The
- *     same words typed by a person in exactly that form cannot be told from a
- *     click, and are left out too. A button without a city («honning») looks
- *     like any other search and is kept, and so does a single key («honey»).
+ *     phrase. The place is the stored city, or without one the place the
+ *     geocoder named. Clicks outlive both: a producer whose place or category
+ *     is corrected leaves «herbs Klepp kommune» behind. So a label with a
+ *     capitalised place after it is a button's text whoever stands there now.
+ *     The same words typed by a person in exactly that form cannot be told
+ *     from a click, and are left out too. A button without a city («honning»)
+ *     looks like any other search and is kept, and so does a single key («honey»).
  *  2. A search for another place. The producer was only the best answer there
  *     was («reko-ring Rosendal» on a REKO ring in Tønsberg). A place counts as
  *     the producer's own when it is the same poststed or kommune, lies within
@@ -47,12 +50,13 @@ const NEAR_REGION_KM = 100;
 const FIXED_PHRASES: ReadonlySet<string> = new Set(["nærhetssøk", "strukturert søk"]);
 /** The label of the category «other»: no goods, alone or next to a place. */
 const OTHER_LABELS: ReadonlySet<string> = new Set(["annet", "annat", "other"]);
-/** The category and tag keys a structured search is stored with. */
-const STRUCTURED_KEYS: ReadonlySet<string> = new Set([
+/** The platform's own categories: each can be a button. */
+const CATEGORY_KEYS: ReadonlySet<string> = new Set([
   "vegetables", "fruit", "berries", "dairy", "eggs", "meat", "fish", "bread", "honey", "herbs", "bakery", "beverages", "preserves", "other",
   "reko", "market", "farm-shop", "farm-pickup", "grain", "seafood", "cheese", "mushrooms", "coffee", "chocolate", "cakes", "beer",
-  "organic", "seasonal", "budget", "local", "fresh",
 ]);
+/** The category and tag keys a structured search is stored with. */
+const STRUCTURED_KEYS: ReadonlySet<string> = new Set([...CATEGORY_KEYS, "organic", "seasonal", "budget", "local", "fresh"]);
 /** Goods and everyday words that are place names too: a place only after a preposition («fisk i Ål», not «røkt ål» or «hjemmelaget sylte»). */
 const WORD_AND_PLACE: ReadonlySet<string> = new Set([
   "ål", "gran", "sylte", "torsken", "silda", "ask", "selje",
@@ -61,7 +65,7 @@ const WORD_AND_PLACE: ReadonlySet<string> = new Set([
 
 interface Point { lat: number; lng: number }
 interface Registry {
-  /** city as stored (trimmed) -> the categories of its producers, as stored */
+  /** a place a button can name -> the categories of its producers, as stored */
   categories: Map<string, Set<string>>;
   /** placeKey(city) -> where its producers are */
   points: Map<string, Point[]>;
@@ -71,18 +75,25 @@ const point = (lat: unknown, lng: unknown): Point | null =>
   isPlausibleNorwayCoord(lat as number, lng as number) ? { lat: lat as number, lng: lng as number } : null;
 const kmBetween = (a: Point, b: Point): number => haversineDistanceKm(a.lat, a.lng, b.lat, b.lng);
 
+const oneSpace = (text: string): string => text.trim().replace(/\s+/g, " ");
+
 function readRegistry(db: Database.Database): Registry {
   const reg: Registry = { categories: new Map(), points: new Map() };
-  let rows: Array<{ city: string; categories: string | null; lat: number | null; lng: number | null }> = [];
+  let rows: Array<{ city: string | null; label: string | null; categories: string | null; lat: number | null; lng: number | null }> = [];
   try {
-    rows = db.prepare("SELECT city, categories, lat, lng FROM agents WHERE city IS NOT NULL AND city != ''").all() as typeof rows;
+    rows = db.prepare("SELECT city, geo_place_label AS label, categories, lat, lng FROM agents").all() as typeof rows;
   } catch { /* a database without the registry: only what the text itself says is known */ }
   const keys = new Map<string, string>();
   for (const r of rows) {
-    const city = String(r.city).trim();
-    let stored = reg.categories.get(city);
-    if (!stored) reg.categories.set(city, (stored = new Set()));
-    if (r.categories) stored.add(r.categories);
+    // The pages say city, else geo_place_label (marketplace-registry.ts). A city filled in later leaves the label, and the clicks on it.
+    const names = [r.city, r.label].map((n) => oneSpace(String(n ?? ""))).filter(Boolean);
+    const city = names[0];
+    if (!city) continue;
+    for (const name of names) {
+      let stored = reg.categories.get(name);
+      if (!stored) reg.categories.set(name, (stored = new Set()));
+      if (r.categories) stored.add(r.categories);
+    }
     const at = point(r.lat, r.lng);
     if (!at) continue;
     let key = keys.get(city);
@@ -103,6 +114,28 @@ function buttonLabels(categories: string): string[] {
   const { catLabel } = require("../routes/seo") as typeof import("../routes/seo");
   return keys.filter((k): k is string => typeof k === "string" && !!k)
     .flatMap((k) => (["no", "en", "sv"] as const).map((lang) => catLabel(k, lang).toLowerCase()));
+}
+
+/** Is all of `text` the name of a place we know («Hamar», «Klepp kommune»)? */
+function isPlaceName(text: string): boolean {
+  const tokens = tokenize(text.replace(/\s+kommune$/i, ""));
+  const covered = detectPlaces(tokens, rfbPlaceGazetteer()).reduce((n, m) => n + m.length, 0);
+  return tokens.length > 0 && covered >= tokens.length;
+}
+
+let ownLabels: Map<string, string> | null = null;
+/** Every label of the platform's own categories, in three languages -> the category. */
+const platformLabels = (): Map<string, string> =>
+  (ownLabels ??= new Map([...CATEGORY_KEYS].flatMap((k) => buttonLabels(JSON.stringify([k])).map((label) => [label, k] as const))));
+
+/**
+ * Two terms with the same key are one question: they differ only in capitals
+ * («Hjort» and «hjort»), or are one category in two languages («kjøtt» and «meat»).
+ */
+export function sameQuestionKey(term: string): string {
+  const text = term.trim().toLowerCase();
+  const category = platformLabels().get(text);
+  return category ? `category:${category}` : text;
 }
 
 function kommunerOf(place: string): Set<string> {
@@ -176,15 +209,14 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     return own;
   };
 
-  const labelsByCity = new Map<string, Set<string>>();
+  let stored: Set<string> | null = null;
+  const isLabel = (text: string): boolean => platformLabels().has(text)
+    || (stored ??= new Set([...new Set([...registry().categories.values()].flatMap((c) => [...c]))].flatMap(buttonLabels))).has(text);
   const isButtonText = (term: string): boolean => {
     for (let i = term.indexOf(" "); i > 0; i = term.indexOf(" ", i + 1)) {
-      const city = term.slice(i + 1);
-      const stored = registry().categories.get(city);
-      if (!stored) continue;
-      let labels = labelsByCity.get(city);
-      if (!labels) labelsByCity.set(city, (labels = new Set([...stored].flatMap(buttonLabels))));
-      if (labels.has(term.slice(0, i))) return true;
+      const place = term.slice(i + 1);
+      // A place some producer has, however it is written, or any place with its capital («fisk bodø» is typed).
+      if ((registry().categories.has(place) || /^\p{Lu}/u.test(place) && isPlaceName(place)) && isLabel(term.slice(0, i))) return true;
     }
     return false;
   };
@@ -236,7 +268,7 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
   };
 
   return (term) => {
-    const text = term.trim();
+    const text = oneSpace(term);
     if (FIXED_PHRASES.has(text.toLowerCase())) return false;
     const listed = text.split(/, | — /);
     if (listed.length > 1 && listed.every((k) => STRUCTURED_KEYS.has(k))) return false;

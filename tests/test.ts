@@ -10030,11 +10030,21 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
     handlerSrc.includes('Ikke autorisert'),
     "pr42: handler returns Norwegian 403 message when no auth"
   );
-  // Length bounds — 1..200 for name, 1..500 for description.
-  assertTrue(
-    handlerSrc.includes('200') && handlerSrc.includes('500'),
-    "pr42: name (1-200) and description (1-500) length bounds present"
-  );
+  // Length bounds — 1..200 for name, 1..500 for description. The rules live in
+  // services/profile-text-write-gate.ts (shared with the customer-service dry
+  // run): the handler calls it, and the bounds are checked by running it.
+  {
+    const { gateDescriptionWrite } = require("../src/services/profile-text-write-gate") as
+      typeof import("../src/services/profile-text-write-gate");
+    const refusedAt = (field: "name" | "description", length: number) =>
+      gateDescriptionWrite("pr42-no-such-agent", { [field]: "x".repeat(length) }, { admin: false }).refusal?.status ?? null;
+    assertTrue(
+      handlerSrc.includes("gateDescriptionWrite(agentId, body, { admin: adminLane })") &&
+        JSON.stringify([0, 1, 200, 201].map((n) => refusedAt("name", n))) === "[400,null,null,400]" &&
+        JSON.stringify([0, 1, 500, 501].map((n) => refusedAt("description", n))) === "[400,null,null,400]",
+      "pr42: name (1-200) and description (1-500) length bounds present"
+    );
+  }
   assertTrue(
     handlerSrc.includes('Trenger minst ett av'),
     "pr42: at-least-one-of validation enforced"
@@ -21282,8 +21292,10 @@ withFreshModules([
   // regardless of whether any badge/chip actually rendered — i.e. it can
   // never fail. Every assertion below anchors to the literal rendered
   // `class="..."` (or full element) string instead of a bare substring.
-  assertTrue(/class="filter-chips"/.test(sokEmptyP2.body) && /Sesongbasert/.test(sokEmptyP2.body) && /Familievennlig/.test(sokEmptyP2.body),
-    "p2-05k: /sok always renders the filter-chip toggle row (all 6 tag labels present)");
+  // Only the tags an experience has: a chip that always gives 0 hits is not
+  // offered (A2A dev-request 2026-12-28-opplevagent-sok-forstaar-sporsmalet).
+  assertTrue(/class="filter-chips"/.test(sokEmptyP2.body) && /Sesongbasert/.test(sokEmptyP2.body) && !/Familievennlig/.test(sokEmptyP2.body),
+    "p2-05k: /sok always renders the filter-chip toggle row, with the tags an experience has and no others");
   // p2-05l: card-badge check anchored to the exact rendered element — NOT a
   // bare "tag-filter"/"Sesongbasert" substring test, both of which are
   // vacuously true on every /sok page (the CSS rule .tag-filter{...} is
@@ -31667,8 +31679,8 @@ withFreshModules([
     "gp-08h2: … and no potentialAction (ReserveAction) while booking is paused");
   const breadcrumbGP = ldObjsGP.find((o: any) => o["@type"] === "BreadcrumbList");
   assertTrue(!!breadcrumbGP, "gp-08i: a BreadcrumbList JSON-LD block is present");
-  assertEq(breadcrumbGP?.itemListElement?.length, 3, "gp-08j: breadcrumb has 3 items (Forsiden / Gårdssalg og smaking / provider)");
-  assertEq(breadcrumbGP?.itemListElement?.[2]?.name, "Fjellro Sideri", "gp-08k: last breadcrumb item is the provider name");
+  assertEq(breadcrumbGP?.itemListElement?.length, 4, "gp-08j: breadcrumb has 4 items (Forsiden / Gårdssalg og smaking / Sider / provider)");
+  assertEq(breadcrumbGP?.itemListElement?.map((c: any) => c.name).slice(2).join(" > "), "Sider > Fjellro Sideri", "gp-08k: the kind of drink, then the provider name");
 
   // gp-09: Open Graph + Twitter tags.
   assertTrue(profGP.body.includes('property="og:title" content="Fjellro Sideri | Opplevagent"'),
@@ -46498,6 +46510,23 @@ runSerial(async () => {
 });
 
 runSerial(async () => {
+  console.log("\n── dev-request 2026-12-28-cs-endringsvei-mangler-for-dental (tannlegeprofiler) ──");
+  try {
+    const { runCsChangeRequestsDentalTests } = require("../src/services/cs-change-requests-dental.test") as
+      typeof import("../src/services/cs-change-requests-dental.test");
+    const ccd = await runCsChangeRequestsDentalTests({ log: false });
+    passed += ccd.passed;
+    failed += ccd.failed;
+    for (const f of ccd.failures) failures.push("cs-change-requests-dental: " + f);
+    console.log(`  cs-change-requests-dental: ${ccd.passed} passed, ${ccd.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("cs-change-requests-dental: unexpected error: " + String(err?.message || err));
+    console.log(`  ✗ cs-change-requests-dental: unexpected error: ${String(err?.message || err)}`);
+  }
+});
+
+runSerial(async () => {
   console.log("\n── dev-request 2026-07-27-crm-plattformadskillelse: steg 4 (innkommende triage + utriaged-bøtte) ──");
   try {
     const { runCrmTriageTests } = require("../src/services/crm-triage.test") as
@@ -58604,6 +58633,27 @@ runSerial(async () => {
   }
 });
 
+// The English pages in the new look (A2A dev-request 2026-12-26-rfb-gamle-sider-nytt-design, N4), behind
+// RFB_ENGELSK_V2_ENABLED: their words letter for letter as on the list, the switch off in fly.toml while one waits; off
+// as before, on with every sentence, link and form, and no Norwegian that is not marked. Own :memory: database and
+// loopback server; sets and restores the switches.
+runSerial(async () => {
+  console.log("\n── The English pages in the new look (Rett fra Bonden) ──");
+  try {
+    const { runRfbEngelskeTeksterTests } = require("../src/routes/rfb-engelske-tekster.test") as typeof import("../src/routes/rfb-engelske-tekster.test");
+    const { runRfbEngelskV2Tests } = require("../src/routes/rfb-engelsk-v2.test") as typeof import("../src/routes/rfb-engelsk-v2.test");
+    for (const [name, r] of [["rfb-engelske-tekster", runRfbEngelskeTeksterTests({ log: false })], ["rfb-engelsk-v2", await runRfbEngelskV2Tests({ log: false })]] as const) {
+      passed += r.passed;
+      failed += r.failed;
+      for (const f of r.failures) failures.push(`${name}: ${f}`);
+      console.log(`  ${name}: ${r.passed} passed, ${r.failed} failed`);
+    }
+  } catch (err: any) {
+    failed++;
+    failures.push("rfb-engelsk-v2: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // The buyer's order page in the new look (the same A2A dev-request, N1), behind RFB_HANDEL_V2_ENABLED: off as before, on
 // with every sentence, link, form and button, and each press does the same. Own :memory: database and loopback server;
 // e-mail is stubbed; sets and restores the switches.
@@ -58779,11 +58829,14 @@ runSerial(async () => {
   console.log("\n── Opplevagent «Bank på»: the texts and the pages ──");
   for (const [label, run] of [
     ["opplevagent-enkle-sider", async () => (require("../src/routes/opplevagent-enkle-sider.test") as typeof import("../src/routes/opplevagent-enkle-sider.test")).runOpplevagentEnkleSiderTests({ log: false })],
+    ["opplevagent-lesesider", async () => (require("../src/routes/opplevagent-lesesider.test") as typeof import("../src/routes/opplevagent-lesesider.test")).runOpplevagentLesesiderTests({ log: false })],
     ["opplevagent-opplevelse", async () => (require("../src/routes/opplevagent-opplevelse.test") as typeof import("../src/routes/opplevagent-opplevelse.test")).runOpplevagentOpplevelseTests({ log: false })],
+    ["opplevagent-typeside", async () => (require("../src/routes/opplevagent-typeside.test") as typeof import("../src/routes/opplevagent-typeside.test")).runOpplevagentTypesideTests({ log: false })],
     ["opplevagent-gaa-ut", async () => (require("../src/routes/opplevagent-gaa-ut.test") as typeof import("../src/routes/opplevagent-gaa-ut.test")).runOpplevagentGaaUtTests({ log: false })],
     ["opplevagent-bankpaa-tekster", async () => (require("../src/routes/opplevagent-bankpaa-tekster.test") as typeof import("../src/routes/opplevagent-bankpaa-tekster.test")).runOpplevagentBankpaaTeksterTests({ log: false })],
     ["opplevagent-bankpaa", async () => (require("../src/routes/opplevagent-bankpaa.test") as typeof import("../src/routes/opplevagent-bankpaa.test")).runOpplevagentBankpaaTests({ log: false })],
     ["opplevagent-gamle-sider", async () => (require("../src/routes/opplevagent-gamle-sider.test") as typeof import("../src/routes/opplevagent-gamle-sider.test")).runOpplevagentGamleSiderTests({ log: false })],
+    ["opplevagent-ikke-opplevelse", async () => (require("../src/routes/opplevagent-ikke-opplevelse.test") as typeof import("../src/routes/opplevagent-ikke-opplevelse.test")).runOpplevagentIkkeOpplevelseTests({ log: false })],
   ] as const) {
     try {
       const r = await run();
@@ -58929,5 +58982,78 @@ runSerial(async () => {
     failed++;
     failures.push("legacy-producer-routes: " + String(err?.message || err));
     console.log("  legacy-producer-routes: 0 passed, 1 failed");
+  }
+});
+
+// A place search uses the official poststed or kommune that has the name, not
+// the first settlement or producer with it (A2A dev-request
+// 2026-12-23-rfb-stedsoppslag-velger-feil-by-ved-like-navn). Swaps the
+// geocoder's fetch and clears its cache (restored in finally), so serial.
+runSerial(async () => {
+  console.log("\n── norway-place-points: a place name is the official place ──");
+  try {
+    const { runNorwayPlacePointsTests } = require("../src/services/norway-place-points.test") as typeof import("../src/services/norway-place-points.test");
+    const r = await runNorwayPlacePointsTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("norway-place-points: " + f);
+    console.log(`  norway-place-points: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("norway-place-points: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A kommune in a free-text search is the place, not letters inside other words,
+// and an unused search word is named (same dev-request, D5 and D6). Own
+// in-memory database and module copies (restored in finally), so serial.
+runSerial(async () => {
+  console.log("\n── opplevagent-sok-korte-stedsnavn: short place names and unused words ──");
+  try {
+    const { runOpplevagentSokKorteStedsnavnTests } = require("../src/services/opplevagent-sok-korte-stedsnavn.test") as typeof import("../src/services/opplevagent-sok-korte-stedsnavn.test");
+    const r = await runOpplevagentSokKorteStedsnavnTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevagent-sok-korte-stedsnavn: " + f);
+    console.log(`  opplevagent-sok-korte-stedsnavn: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevagent-sok-korte-stedsnavn: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// A place name that is also a word, before an activity («Hol rafting»), and a
+// category the text says no to («Oslo uten museum») (same dev-request, D7).
+// Own in-memory database and module copies (restored in finally), so serial.
+runSerial(async () => {
+  console.log("\n── opplevagent-sok-stedsnavn-forst: a place name first, and «uten museum» ──");
+  try {
+    const { runOpplevagentSokStedsnavnForstTests } = require("../src/services/opplevagent-sok-stedsnavn-forst.test") as typeof import("../src/services/opplevagent-sok-stedsnavn-forst.test");
+    const r = await runOpplevagentSokStedsnavnForstTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevagent-sok-stedsnavn-forst: " + f);
+    console.log(`  opplevagent-sok-stedsnavn-forst: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevagent-sok-stedsnavn-forst: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Opplevagent's free-text search answers the question (A2A dev-request
+// 2026-12-28-opplevagent-sok-forstaar-sporsmalet). Own in-memory database and
+// module copies (restored in finally), so serial.
+runSerial(async () => {
+  console.log("\n── opplevagent-sok: the search answers the question ──");
+  try {
+    const { runOpplevagentSokTests } = require("../src/services/opplevagent-sok.test") as typeof import("../src/services/opplevagent-sok.test");
+    const r = await runOpplevagentSokTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("opplevagent-sok: " + f);
+    console.log(`  opplevagent-sok: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("opplevagent-sok: unexpected error: " + String(err?.message || err));
   }
 });

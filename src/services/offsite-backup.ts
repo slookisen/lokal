@@ -167,7 +167,7 @@ export interface S3Deps {
   timeoutMs?: number;
   /** Waits between PUT attempts (default 5 s, 15 s → 3 attempts). */
   retryDelaysMs?: number[];
-  /** Disk-read pacing in bytes/s (0 or negative = off). Default: env OFFSITE_IO_MAX_BYTES_PER_SEC, else 32 MB/s. */
+  /** Disk-read pacing in bytes/s (0 or negative = off). Default: env OFFSITE_IO_MAX_BYTES_PER_SEC, else 16 MiB/s. */
   ioMaxBytesPerSec?: number;
   /** Test seams for the pacing (monotonic ms clock, timer-based sleep). */
   ioClockMs?: () => number;
@@ -176,7 +176,13 @@ export interface S3Deps {
 
 // ── Disk I/O pacing ───────────────────────────────────────────────────
 
-export const OFFSITE_IO_DEFAULT_BYTES_PER_SEC = 32 * 1024 * 1024;
+/**
+ * A third of the volume's bandwidth limit, 48 MiB/s on performance-1x
+ * (https://docs.fly.io/volumes/overview), taken to cover reads and writes together. At 32 MiB/s plus the gzip file's writes the backup came
+ * close to it, and the main thread's own reads waited: 1.4 s stall 2026-12-28 04:12Z with 0.2 s of
+ * CPU. ~2 GB takes about 2 min at this rate; the WAL limit below still bounds the lock.
+ */
+export const OFFSITE_IO_DEFAULT_BYTES_PER_SEC = 16 * 1024 * 1024;
 
 /** Env parse: unset/invalid -> default; integer <= 0 -> 0 (off). */
 export function parseOffsiteIoRate(raw: string | undefined): number {

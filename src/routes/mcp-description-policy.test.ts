@@ -26,6 +26,8 @@
  * tests/test.ts. Standalone: npx tsx src/routes/mcp-description-policy.test.ts
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -192,6 +194,26 @@ async function rfbToolsListJson(): Promise<string> {
   }
 }
 
+/**
+ * Every cancel_reason the code can store on an order: the `cancelReason: "…"`
+ * literals in src (order-actions' ACTION_SPECS, payment-service, …) and the
+ * admin close-stale reasons. A new reason shows up here by itself, so check
+ * (g) is red until lokal_order_status explains it.
+ */
+export function orderCancelReasonsInCode(): string[] {
+  const reasons = new Set<string>((require("./admin-orders") as typeof import("./admin-orders")).CLOSE_STALE_REASONS);
+  for (const dir of [path.join(__dirname, "../services"), __dirname]) {
+    for (const file of fs.readdirSync(dir, { recursive: true }) as string[]) {
+      if (!file.endsWith(".ts") || file.endsWith(".test.ts")) continue;
+      for (const m of fs.readFileSync(path.join(dir, file), "utf8").matchAll(/\bcancelReason:\s*["'`]([a-z_]+)["'`]/g)) reasons.add(m[1]!);
+    }
+  }
+  return [...reasons].sort();
+}
+
+/** Reasons only a prepaid order can get: left out of the text while PAYMENTS_ENABLED is off. */
+const PREPAID_ONLY_REASONS: readonly string[] = ["payment_expired"];
+
 // ─── Tests ─────────────────────────────────────────────────────────────────
 
 export async function runMcpDescriptionPolicyTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
@@ -294,6 +316,19 @@ export async function runMcpDescriptionPolicyTests(opts: { log?: boolean } = {})
     assertTrue(/can_order/.test(offers?.description ?? ""), "e8: lokal_find_offers keeps the can_order information");
     assertTrue(/^Use when the user wants to buy one local food item or a shopping list/.test(offers?.description ?? ""),
       "e9: lokal_find_offers opens with when it fits");
+
+    // ── (g) lokal_order_status explains every cancel_reason the code can store
+    //    (A2A 2026-12-29-mcp-ordrestatus-forklarer-ikke-producer-no-response) ──
+    const reasons = orderCancelReasonsInCode();
+    assertTrue(["buyer_cancelled", "legacy_cleanup", "no_show", "payment_expired", "producer_cancelled", "producer_no_response"].every((r) => reasons.includes(r)),
+      "g1: the scan finds the known cancel reasons", reasons.join(", "));
+    for (const env of ENV_VARIANTS.rfb) {
+      const text = withEnv(env, () => registeredMcpToolDefinitions("rfb")).find((t) => t.name === "lokal_order_status")?.description ?? "";
+      const expected = env.PAYMENTS_ENABLED ? reasons : reasons.filter((r) => !PREPAID_ONLY_REASONS.includes(r));
+      assertEq(expected.filter((r) => !text.includes(`'${r}'`)), [], `g2 rfb (${variantLabel(env)}): lokal_order_status explains every cancel_reason`);
+      assertTrue(text.includes("'producer_no_response' that the producer did not answer in time (not a refusal)"),
+        `g3 rfb (${variantLabel(env)}): producer_no_response is explained as no answer, not a refusal`);
+    }
 
     // ── (f) one pattern list: the connector-pack generator flags the same wording ──
     assertEq(DIRECTIVE_PATTERNS.map(String).sort(), FORBIDDEN_PATTERNS.map(String).sort(),

@@ -48,9 +48,9 @@
  * in a test never throws on a missing `self`/`caches`.
  */
 
-// v2: the old version cached every same-origin GET forever (incl. owner
+// v3: install-prompt.js says «Add to home screen» on the English pages; v2: the old version cached every same-origin GET forever (incl. owner
 // pages fetched with ?fragment=); bumping deletes those entries on activate.
-const CACHE_VERSION = "rfb-pwa-v2";
+const CACHE_VERSION = "rfb-pwa-v3";
 
 // Small, rarely-changing "app shell" — precached on install.
 const APP_SHELL = [

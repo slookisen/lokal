@@ -16,12 +16,16 @@
  *      food-purchase request as discover_experiences.
  *
  * Platform-neutral: imports only norway-fylke (the local gazetteer),
- * experience-store (the catalogue) and search-intent/norwegian-query (the
+ * norway-place-points (every official place), experience-store (the
+ * catalogue), opplevagent-search-words, outside-norway and search-intent/norwegian-query (the
  * shared QUERY_STOPWORDS), never a route, so MCP, REST and A2A can all use
  * it without an import cycle. No outside service is called.
  */
 
 import { MAX_TEXT_TERMS, MAX_TEXT_TERM_LENGTH, type DiscoverFilter } from "./experience-store";
+import { isKommuneName, isLooseSpelling, kommuneAtPoint, placePoint } from "./norway-place-points";
+import { COMPANY_WORDS, isKnownActivityWord } from "./opplevagent-search-words";
+import { foreignPlaceIn } from "./outside-norway";
 import { PLACE_PREPOSITIONS, QUERY_STOPWORDS } from "./search-intent/norwegian-query";
 import {
   __FYLKE_INTERNAL,
@@ -207,14 +211,14 @@ export const GARDSSALG_CATEGORY = "gardssalg_smaking";
 // an alias wins; anything still unrecognised is reported back by
 // discover_experiences instead of being silently dropped.
 const CATEGORY_ALIASES: Record<string, string> = {
-  kultur: "kultur_historie", historie: "kultur_historie", culture: "kultur_historie", cultural: "kultur_historie", history: "kultur_historie", museum: "kultur_historie", museums: "kultur_historie",
+  kultur: "kultur_historie", historie: "kultur_historie", culture: "kultur_historie", cultural: "kultur_historie", history: "kultur_historie", museum: "kultur_historie", museums: "kultur_historie", museer: "kultur_historie", museet: "kultur_historie",
   natur: "natur_friluft", friluft: "natur_friluft", friluftsliv: "natur_friluft", nature: "natur_friluft", outdoors: "natur_friluft", outdoor: "natur_friluft",
   adrenalin: "adrenalin_action", adrenaline: "adrenalin_action", action: "adrenalin_action", adventure: "adrenalin_action",
   sightseeing: "sightseeing_transport", transport: "sightseeing_transport",
   overnatting: "overnatting_opplevelse", accommodation: "overnatting_opplevelse", stay: "overnatting_opplevelse", stays: "overnatting_opplevelse",
   dyreliv: "dyreliv_safari", safari: "dyreliv_safari", safaris: "dyreliv_safari", wildlife: "dyreliv_safari", animals: "dyreliv_safari", animal: "dyreliv_safari", dyr: "dyreliv_safari",
   vinter: "vinter_sno", winter: "vinter_sno", "snø": "vinter_sno", sno: "vinter_sno", snow: "vinter_sno",
-  mat: "mat_drikke", drikke: "mat_drikke", food: "mat_drikke", "food_drink": "mat_drikke",
+  mat: "mat_drikke", matopplevelse: "mat_drikke", matopplevelser: "mat_drikke", drikke: "mat_drikke", food: "mat_drikke", "food_drink": "mat_drikke",
   "velvære": "velvaere_spa", velvaere: "velvaere_spa", spa: "velvaere_spa", wellness: "velvaere_spa",
   // Not an experience category: list_experience_categories appends this
   // synthetic entry for the separate discover_gardssalg tool.
@@ -273,6 +277,8 @@ export { PLACE_PREPOSITIONS };
  *     days", "i otta" (at dawn), "en lakselv" (a salmon river);
  *   - "preposition_or_capital": as above, or right after a PLACE_PREPOSITIONS
  *     word ("i moss").
+ * Either is also the place as the first word of a query that beside it only
+ * asks for an activity or a category ("hol rafting"): leadsActivity().
  * A longer gazetteer name that starts with one of these words needs that
  * word in its own spelling too: "bo i Telemark" (stay in Telemark) is the
  * fylke Telemark, not the kommune Bø i Telemark.
@@ -287,9 +293,16 @@ export const AMBIGUOUS_PLACE_WORDS: Readonly<Record<string, "capital" | "preposi
   Reine: "preposition_or_capital", Frosta: "preposition_or_capital",
 };
 
+/** Never the place just because it is first: beside an activity these are mostly the word ("hvaler safari", "lakselv fiske"). */
+const NEVER_LEADING_PLACES: ReadonlySet<string> = new Set(["Time", "Hvaler", "Lakselv"]);
+/** The place as the first word only with a capital letter: "stranda kajakk" is at the beach. */
+const CAPITAL_LEADING_PLACES: ReadonlySet<string> = new Set(["Stranda"]);
+/** Who an activity is for: no place and no activity of its own ("Hol rafting for nybegynnere"). Still a search word. */
+const LEVEL_WORDS: ReadonlySet<string> = new Set(["nybegynner", "nybegynnere", "begynner", "begynnere", "beginner", "beginners"]);
+
 /**
  * Former county names, read as a fylke by interpretDiscoverQuery() only
- * (parseExperiencesIntent() keeps its FYLKER list, so A2A is unchanged).
+ * (parseExperiencesIntent() keeps its FYLKER list).
  * normaliseFylke() turns each into the name the discover filter searches: a
  * 2020-2023 merged fylke stays itself and covers its parts through
  * fylkeEquivalents() ("Troms og Finnmark" is Troms and Finnmark), an older one
@@ -386,6 +399,8 @@ export const GENERIC_CATEGORY_ALIAS_WORDS: ReadonlySet<string> = new Set([
   "stay", "stays", "adventure", "action", "transport",
 ]);
 
+const SAFARI_WORDS: ReadonlySet<string> = new Set(["safari", "safaris"]);
+
 // QUERY_STOPWORDS moved, unchanged, to search-intent/norwegian-query.ts
 // (dev-request 2026-10-17-integrasjonstest-oppfolging, slice I-W), so the RFB
 // search reads the same list without importing Opplevagent code; imported
@@ -415,8 +430,12 @@ export interface DiscoverQueryInterpretation {
   fylke?: string;
   /** The fylker of a landsdel (LANDSDEL_TO_FYLKER). */
   fylker?: string[];
+  /** A Norwegian place no experience mentions («Sandvika»): what is near it, within NEAR_PLACE_RADIUS_KM. */
+  near?: { name: string; lat: number; lng: number };
   /** May be GARDSSALG_CATEGORY: the query asks for gårdssalg, which has its own tool. */
   category?: string;
+  /** The categories the text says no to («uten museum»): DiscoverFilter.not_categories. */
+  not_categories?: string[];
   season?: QuerySeason;
   weather?: QueryWeather;
   indoor_outdoor?: QueryIndoorOutdoor;
@@ -446,6 +465,99 @@ function tokenizeQuery(text: string): QueryToken[] {
     tokens.push({ raw: m[0], lower: m[0].toLocaleLowerCase("nb-NO"), fold: foldPlaceName(m[0]), start, end: start + m[0].length });
   }
   return tokens;
+}
+
+/** The category a word asks for in free text; none for a generic one, nor for one read as a season, weather or indoors/outdoors. */
+function categoryAsked(word: string): string | undefined {
+  if (GENERIC_CATEGORY_ALIAS_WORDS.has(word)) return undefined;
+  if ([SEASON_WORDS, WEATHER_WORDS, INDOOR_OUTDOOR_WORDS].some((t: Readonly<Record<string, unknown>>) => lookup(t, word) !== undefined)) return undefined;
+  return lookup(CATEGORY_ALIASES, word);
+}
+
+const NEGATIONS: ReadonlySet<string> = new Set(["uten", "utan", "ikke", "ikkje", "ingen", "without", "no", "not"]);
+const AND_OR: ReadonlySet<string> = new Set(["og", "eller", "and", "or"]);
+/** «ikke dyr» is not expensive, not a no to animals: read as before. In a list («uten museum og dyr») it is the animals. */
+const NOT_LEFT_OUT: ReadonlySet<string> = new Set(["dyr"]);
+/** «hvorfor ikke museum?», «why not safari»: a suggestion, not a no. */
+const WHY_NOT = /(?<![\p{L}\p{N}])(?:(?:hvorfor|kvifor)\s+(?:ikke|ikkje)|why\s+not)(?![\p{L}\p{N}])/giu;
+const SOME = "(?:noe|noen|noko|nokon|flere|fleire|et|eit|en|any|more|a|an)";
+/**
+ * A no with words between it and the category: «vil ikke ha noe museum», «har
+ * ikkje lyst på museum», «don't want to visit museums», «ikke noe museum».
+ * Ends where the category starts. Only these words may stand between, so «vil
+ * ikke gå glipp av museum» and «don't want to miss museums» are none. Nor is
+ * «finnes det ikke noen museer?», «jeg finner ikke noe museum»: they look for one.
+ */
+const UNWANTED = (() => {
+  const seeNo = "(?:ha|se|sjå|besøke|besøkje|vitje|på|(?:gå|dra)\\s+på)", no = "(?:ikke|ikkje)";
+  const wishes = [
+    `(?:(?:vil|ville|ønsker|ønskjer)\\s+(?:(?:helst|absolutt|gjerne)\\s+)?${no}|${no}\\s+(?:vil|ønsker|ønskjer))(?:\\s+(?:å\\s+)?${seeNo})?`,
+    `${no}\\s+(?:lyst\\s+(?:på|til)|interessert\\s+i)(?:\\s+å\\s+${seeNo})?`,
+    "(?:do|does|did)(?:\\s+not|n['’‘ʼ`´]?t)\\s+(?:want|wish|like)(?:\\s+to\\s+(?:see|visit|go\\s+to))?",
+    "not\\s+interested\\s+in(?:\\s+(?:seeing|visiting))?",
+  ];
+  const lookingFor = "(?<!\\p{L})(?:er|var|har|hadde|finnes|fins|finst|finner|finn|fant|ser|vet|veit|kjenner|is|are|was|were)\\s+(?:\\p{L}+\\s+)?";
+  const notSome = `(?<!${lookingFor})(?:${no}|not)\\s+${SOME}`;
+  return new RegExp(`(?<![\\p{L}\\p{N}])(?:(?:${wishes.join("|")})(?:\\s+${SOME})?|${notSome})\\s+(?=\\p{L})`, "giu");
+})();
+/** What stands before the category in «ikke museum, safari», «ikke noe museum, safari»: a correction, the second is the wish. */
+const ONLY_NOT = new RegExp(`^(?:ikke|ikkje|not)\\s+(?:${SOME}\\s+)?$`, "iu");
+/** «hvorfor vil dere ikke ha museum», «who doesn't want museums», «ikke at vi ikke vil ha museum»: no wish to leave them out. */
+const NOT_A_WISH = /(?<!\p{L})(?:hvorfor|kvifor|why|(?:ikke|ikkje)\s+at|not\s+that)(?!\p{L})|^\s*(?:hvem|kven|who)(?!\p{L})/iu;
+/** «don't want museums only», «vil ikke ha museum som er stengt»: a no to something else than the category. */
+const NARROWING_WORDS: ReadonlySet<string> = new Set(["bare", "berre", "kun", "only", "alone", "alene", "som", "that", "which"]);
+
+/**
+ * The categories a text says no to: a category word right after a negation
+ * («Oslo uten museum», «no museums») or after UNWANTED («vil ikke ha museum»),
+ * and the ones listed with it («uten museum, spa og mat»): a comma joins only
+ * category words that follow each other, none after the «og» («uten museum og
+ * spa, mat i Oslo» asks for food), and not the two of «ikke museum, safari»
+ * (ONLY_NOT). `rest` is the text with those words blanked out, and WHY_NOT,
+ * the same text when there are none. «ikke bare museum» and «uten bil» say no
+ * to no category.
+ */
+export function leftOutCategories(text: string): { categories: string[]; rest: string } {
+  let rest = text.replace(WHY_NOT, (m) => " ".repeat(m.length));
+  if (!/[\p{L}\p{N}]/u.test(rest)) rest = text; // nothing is suggested
+  const tokens = tokenizeQuery(rest);
+  const categories = new Set<string>();
+  const unwantedAt = new Map<number, number>();
+  for (const m of rest.matchAll(UNWANTED)) {
+    const clause = rest.slice(0, m.index).split(/[.!?,;:\n]/).pop()!;
+    if (!NOT_A_WISH.test(clause)) unwantedAt.set(m.index! + m[0].length, m.index!);
+  }
+  const gap = (i: number) => (i + 1 < tokens.length ? rest.slice(tokens[i].end, tokens[i + 1].start) : "");
+  const nextTo = (i: number) => /^\s+$/.test(gap(i));
+  const categoryAt = (i: number) => (i < tokens.length ? categoryAsked(tokens[i].lower) : undefined);
+  /** Where the no to the category at `i` starts, or undefined. */
+  const noFrom = (i: number) => {
+    if (NOT_LEFT_OUT.has(tokens[i].lower)) return undefined;
+    const from = unwantedAt.get(tokens[i].start);
+    if (from !== undefined && !(nextTo(i) && NARROWING_WORDS.has(tokens[i + 1].lower))) return from;
+    return i > 0 && nextTo(i - 1) && NEGATIONS.has(tokens[i - 1].lower) ? tokens[i - 1].start : undefined;
+  };
+  /** The category listed after the one at `i`: «, spa», « og mat», and «, and food» after another comma. After «og» only another « og mat». */
+  const listedAfter = (i: number, commas: boolean, closed: boolean) => {
+    if (!closed && /^\s*,\s*$/.test(gap(i)) && categoryAt(i + 1)) return i + 1;
+    return (nextTo(i) || (commas && !closed && /^\s*,\s*$/.test(gap(i)))) && AND_OR.has(tokens[i + 1].lower) && nextTo(i + 1) && categoryAt(i + 2) ? i + 2 : undefined;
+  };
+  for (let i = 0; i < tokens.length; i++) {
+    const start = categoryAt(i) ? noFrom(i) : undefined;
+    if (start === undefined) continue;
+    let list = [i], commas = false, closed = false;
+    for (let next = listedAfter(i, commas, closed); next !== undefined; next = listedAfter(next, commas, closed)) {
+      if (next === list[list.length - 1] + 1) commas = true;
+      else closed = true;
+      list.push(next);
+    }
+    // «uten museum, spa er fint»: two with only a comma are a list when nothing follows, and never after a bare «ikke».
+    if (list.length === 2 && !closed && (ONLY_NOT.test(rest.slice(start, tokens[i].start)) || !endsClause(tokens, list[1], rest))) list = [i];
+    for (const at of list) categories.add(categoryAt(at)!);
+    i = list[list.length - 1];
+    rest = rest.slice(0, start) + " ".repeat(tokens[i].end - start) + rest.slice(tokens[i].end);
+  }
+  return { categories: [...categories], rest };
 }
 
 type PlaceKind = "kommune" | "region" | "district" | "fylke" | "landsdel";
@@ -587,14 +699,29 @@ function catalogueNameAt(tokens: readonly QueryToken[], i: number, n: number, te
   return !(next && /^[\s-]+$/.test(text.slice(tokens[i + n - 1].end, next.start)) && isCapitalised(next));
 }
 
-function placeMatchesAt(c: PlaceCandidate, tokens: readonly QueryToken[], i: number, text: string): boolean {
+/**
+ * Whether the AMBIGUOUS_PLACE_WORDS name `place` as the first word is the
+ * place: the rest is an activity or a category (one said no to counts,
+ * `leftOut`) and words without a meaning of their own («Hol rafting for
+ * nybegynnere», «sola museum»). Any other word, another place too, and it is
+ * read as before.
+ */
+function leadsActivity(place: string, tokens: readonly QueryToken[], leftOut: boolean): boolean {
+  if (NEVER_LEADING_PLACES.has(place) || (CAPITAL_LEADING_PLACES.has(place) && !isCapitalised(tokens[0]))) return false;
+  const isActivity = (w: string) => isKnownActivityWord(w) || categoryAsked(w) !== undefined;
+  const rest = tokens.slice(1).map((t) => t.lower);
+  return (leftOut || rest.some(isActivity)) && rest.every((w) =>
+    isActivity(w) || QUERY_STOPWORDS.has(w) || COMPANY_WORDS.has(w) || LEVEL_WORDS.has(w) || GENERIC_CATEGORY_ALIAS_WORDS.has(w) || /^(?:\p{N}+|\p{L})$/u.test(w));
+}
+
+function placeMatchesAt(c: PlaceCandidate, tokens: readonly QueryToken[], i: number, text: string, leftOut: boolean): boolean {
   const n = c.words.length;
   if (i + n > tokens.length) return false;
   if (c.ambiguous) {
     if (!c.lowerWords.every((w, k) => tokens[i + k].lower === w)) return false;
     if (c.ambiguous === "catalogue") return catalogueNameAt(tokens, i, n, text);
     if (isCapitalised(tokens[i]) && (!startsSentence(tokens, i, text) || tokens.length === 1)) return true;
-    return c.ambiguous === "preposition_or_capital" && afterPreposition(tokens, i);
+    return (c.ambiguous === "preposition_or_capital" && afterPreposition(tokens, i)) || (i === 0 && leadsActivity(c.name, tokens, leftOut));
   }
   if (c.ownSpellingFirst && tokens[i].lower !== c.lowerWords[0]) return false;
   return c.words.every((w, k) => {
@@ -620,6 +747,190 @@ function safePublishedKommuneSet(): ReadonlySet<string> | null {
   }
 }
 
+/** How far from DiscoverQueryInterpretation.near a search reaches: the website's «Nær meg» distance. */
+export const NEAR_PLACE_RADIUS_KM = 50;
+const NEAR_PLACE_MAX_WORDS = 3;
+const NEAR_PLACE_MIN_LENGTH = 4;
+/** A kommune written as a place («i Nes») is one from this many letters, with a capital from two («i Ål»). */
+const NEAR_KOMMUNE_MIN_LENGTH = 3;
+/** A text of place names only: this many are looked at. */
+const NEAR_PLACE_MAX_NAMES = 12;
+/** A place with this many addresses is meant as one also in small letters beside words nobody uses here («moskus dovre»). */
+const NEAR_PLACE_TOWN_ADDRESSES = 1000;
+
+/**
+ * An official Norwegian place (norway-place-points.ts) in the text that the
+ * gazetteer above lacks and no experience mentions: «Sandvika», «Jessheim».
+ * It used to be a search word without hits. A word some experience has stays
+ * a search word («strand», «Sjoa»), and so does every word with a meaning of
+ * its own here, a kommune with experiences (publishedOnlyCandidates decided
+ * on it), the start of a longer name («Gran Canaria»), a surname («Kari
+ * Moen»), a place's spelling without æ, ø and å that is a word («bones»), and
+ * one of several words with neither a capital letter nor a preposition
+ * («knapper til bunad»). The longest name first, then one after a place
+ * preposition.
+ *
+ * A kommune written as a place, after a preposition or with nothing beside it
+ * but words with a meaning of their own («opplevelser i Råde», «Nes kommune»),
+ * is read word by word: «Råde» in «området» is no mention of it. Where the
+ * texts have it both as a word and inside others («Nes»), a capital decides.
+ */
+function nearPlaceIn(tokens: readonly QueryToken[], text: string, published: ReadonlySet<string> | null): { name: string; lat: number; lng: number; at: number; len: number } | null {
+  const hasMeaning = (w: string) =>
+    QUERY_STOPWORDS.has(w) || WHOLE_COUNTRY_WORDS.has(w) ||
+    [CATEGORY_ALIASES, SEASON_WORDS, CONTEXTUAL_SEASON_WORDS, WEATHER_WORDS, INDOOR_OUTDOOR_WORDS].some((t: Readonly<Record<string, unknown>>) => lookup(t, w) !== undefined);
+  const isSaid = (t: QueryToken) => hasMeaning(t.lower) || COMPANY_WORDS.has(t.lower) || isKnownActivityWord(t.lower) || anyExperienceMentions(t.lower);
+  /** The kommune at tokens[at, at+len), when it is written as a place. */
+  const isKommuneAsPlace = (name: string, at: number, len: number) =>
+    (afterPreposition(tokens, at) || ((len === tokens.length || isCapitalised(tokens[at]) || tokens[at + len]?.lower === "kommune") &&
+      tokens.every((t, k) => (k >= at && k < at + len) || hasMeaning(t.lower) || COMPANY_WORDS.has(t.lower) || isKnownActivityWord(t.lower)))) &&
+    !isKnownActivityWord(name) && !cityToFylke(name) && isKommuneName(name); // the gazetteer decided on its own («hvaler safari»)
+  const isMentioned = (name: string, at: number, asKommune: boolean) => {
+    if (!anyExperienceMentions(name)) return false;
+    if (!asKommune) return true;
+    const { word, inside } = experienceStore().placeNameInPublishedTexts(name);
+    return word && !(inside && isCapitalised(tokens[at]));
+  };
+  let left = NEAR_PLACE_MAX_NAMES;
+  for (let len = Math.min(NEAR_PLACE_MAX_WORDS, tokens.length); len > 0; len--) {
+    const starts = tokens.map((_, i) => i).filter((i) => i + len <= tokens.length)
+      .sort((a, b) => Number(afterPreposition(tokens, b)) - Number(afterPreposition(tokens, a)) || a - b);
+    for (const at of starts) {
+      const name = text.slice(tokens[at].start, tokens[at + len - 1].end);
+      if (name.length > MAX_TEXT_TERM_LENGTH) continue;
+      const asKommune = name.length >= (isCapitalised(tokens[at]) ? 2 : NEAR_KOMMUNE_MIN_LENGTH) && isKommuneAsPlace(name, at, len);
+      if (name.length < NEAR_PLACE_MIN_LENGTH && !asKommune) continue;
+      if (hasMeaning(tokens[at].lower) || hasMeaning(tokens[at + len - 1].lower)) continue;
+      const next = tokens[at + len];
+      if (next && isCapitalised(next) && isCapitalised(tokens[at]) && !WHOLE_COUNTRY_WORDS.has(next.lower) && /^[\s-]+$/.test(text.slice(tokens[at + len - 1].end, next.start))) continue;
+      const point = placePoint(name);
+      if (!point) continue;
+      if (left-- <= 0) return null;
+      const before = tokens[at - 1], placed = afterPreposition(tokens, at);
+      if (len === 1 && isLooseSpelling(name, before?.lower)) continue;
+      if (!placed && len < tokens.length && !isCapitalised(tokens[at]) && point.addresses < NEAR_PLACE_TOWN_ADDRESSES && !tokens.every((t, k) => (k >= at && k < at + len) || isSaid(t))) continue;
+      if (!placed && before && isCapitalised(before) && isCapitalised(tokens[at]) && !isSaid(before)) continue;
+      if (!(published && isPublishedKommune(name, published)) && !isMentioned(name, at, asKommune)) return { name: point.name, lat: point.lat, lng: point.lng, at, len };
+    }
+  }
+  return null;
+}
+
+/**
+ * A town or district the gazetteer reads as its fylke, with the name left as a
+ * search word («badstue Jessheim» is Akershus), read as the place itself: what
+ * is near it. For a reading that finds nothing as it is. Null when the text
+ * names none.
+ */
+export function readAsNearTown(read: DiscoverQueryInterpretation): (DiscoverQueryInterpretation & { near: NonNullable<DiscoverQueryInterpretation["near"]> }) | null {
+  const { fylke, ...rest } = read;
+  const town = fylke ? read.terms?.find((t) => cityToFylke(t) === fylke) : undefined;
+  const point = town ? placePoint(town) : null;
+  if (!point) return null;
+  const terms = read.terms?.filter((t) => t !== town);
+  return { ...rest, near: { name: point.name, lat: point.lat, lng: point.lng }, terms: terms?.length ? terms : undefined };
+}
+
+/**
+ * interpretDiscoverQuery() for the AI surfaces: an activity in a town with
+ * nothing of it in the fylke that names the town («badstue Jessheim») is the
+ * activity near the town, when there is any within NEAR_PLACE_RADIUS_KM. With
+ * none, and for a town alone, the fylke stands: a place this module knows is
+ * never left for the rest of the country (dev-request 2026-10-16-opplevagent-
+ * mcp-fritekst-query, AC7). A town that is also a word («valle kajakk») gives
+ * way to what is near it also when the fylke has hits, unless one of them is
+ * from the town: the letters are in «valley» and «reinen» too.
+ *
+ * A kommune with nothing in it or within NEAR_PLACE_RADIUS_KM («Røst»), and no
+ * activity asked for, is read as `kommune`: the search then answers with the
+ * rest of its fylke and says so. One the gazetteer knows by its fylke is read
+ * the same way when the texts have its name only inside other words
+ * («Stange»): what is near it, or else the kommune.
+ */
+export function interpretDiscoverQueryNearTown(...args: Parameters<typeof interpretDiscoverQuery>): DiscoverQueryInterpretation {
+  const read = asKommuneWithNothing(interpretDiscoverQuery(...args));
+  const near = readAsNearTown(read);
+  if (!near || !(near.terms || near.category) || near.category === GARDSSALG_CATEGORY) return read;
+  try {
+    const { discoverExperiences } = experienceStore();
+    const { near: { lat, lng }, category, not_categories, terms } = near;
+    const inFylke = (words?: string[]) => discoverExperiences({ fylke: read.fylke, category, not_categories, text_terms: words }, 1).length > 0;
+    const near50 = (words?: string[]) => discoverExperiences({ lat, lng, radius_km: NEAR_PLACE_RADIUS_KM, category, not_categories, text_terms: words }, 1).length > 0;
+    const town = read.terms!.find((t) => !terms?.includes(t))!;
+    const word = Object.keys(AMBIGUOUS_PLACE_WORDS).find((name) => name.toLocaleLowerCase("nb-NO") === town);
+    if (word ? hasHitFromTown(word, read, near.near) : inFylke(read.terms)) return read;
+    if (near50(terms)) return near;
+    // «billig badstue Jessheim»: the activity, when nothing has the other word too.
+    const activity = terms?.filter(isKnownActivityWord);
+    return activity?.length && activity.length < terms!.length && near50(activity) ? near : read;
+  } catch {
+    return read;
+  }
+}
+
+/** Whether a hit for `read` names the town `name` as a word of its own, and lies near `at` or has no position. */
+function hasHitFromTown(name: string, { fylke, category, not_categories, terms }: DiscoverQueryInterpretation, at: { lat: number; lng: number }): boolean {
+  const { discoverExperiences } = experienceStore();
+  const asked = { category, not_categories, text_terms: terms };
+  const near = new Set(discoverExperiences({ lat: at.lat, lng: at.lng, radius_km: NEAR_PLACE_RADIUS_KM, ...asked }, 100).map((e) => e.id));
+  const named = new RegExp(`(?<![\\p{L}\\p{N}])${name}s?(?![\\p{L}\\p{N}])`, "u");
+  return discoverExperiences({ fylke, ...asked }, 100).some((e) =>
+    named.test([e.title, e.title_no, e.description, e.subcategory].join(" ")) && (near.has(e.id) || typeof e.loc_lat !== "number"));
+}
+
+function asKommuneWithNothing(read: DiscoverQueryInterpretation): DiscoverQueryInterpretation {
+  if (read.category) return read;
+  try {
+    const { discoverExperiences, placeNameInPublishedTexts } = experienceStore();
+    if (read.near && !read.terms) {
+      const { near: { lat, lng }, ...rest } = read;
+      const kommune = kommuneAtPoint({ lat, lng });
+      return kommune && discoverExperiences({ lat, lng, radius_km: NEAR_PLACE_RADIUS_KM }, 1).length === 0 ? { ...kommune, ...rest } : read;
+    }
+    const only = read.fylke && read.terms?.length === 1 ? read.terms[0] : undefined;
+    if (!only || cityToFylke(only) !== read.fylke || !isKommuneName(only)) return read;
+    const { word, inside } = placeNameInPublishedTexts(only);
+    const point = !word && inside ? placePoint(only) : null, kommune = point && kommuneAtPoint(point);
+    if (!kommune) return read;
+    const { fylke: _fylke, terms: _terms, ...rest } = read;
+    const { name, lat, lng } = point!;
+    return discoverExperiences({ lat, lng, radius_km: NEAR_PLACE_RADIUS_KM }, 1).length > 0 ? { ...rest, near: { name, lat, lng } } : { ...kommune, ...rest };
+  } catch {
+    return read;
+  }
+}
+
+/** With more search words than this beside a structured place or category, the text is a conversation. */
+const UNUSED_WORDS_MAX = 3;
+
+/**
+ * The search words of a text that interpretDiscoverQuery() leaves out because
+ * the place or the category came as a parameter (`explicit`), for the answer
+ * to say so: the activities, and the other words when they are few. Never a
+ * filter, and never part of the interpretation. Not a place in the text, nor
+ * the words of the given place, nor a kommune's name in any spelling («vågå»):
+ * an experience can lie there without its text having the word.
+ */
+export function unusedSearchWords(queryText: string, explicit: DiscoverQueryExplicitArgs): string[] {
+  const placeGiven = Boolean(explicit.fylke || explicit.kommune) || (typeof explicit.lat === "number" && typeof explicit.lng === "number");
+  if (!placeGiven && !explicit.category) return [];
+  const read = interpretDiscoverQuery(queryText);
+  const given = new Set(tokenizeQuery([explicit.fylke, explicit.kommune].filter(Boolean).join(" ")).map((t) => t.fold));
+  const kommuneWords = new Set([...(safePublishedKommuneSet() ?? [])].flatMap((k) => tokenizeQuery(k).map((t) => t.fold)));
+  const isPlace = (t: string) => given.has(foldPlaceName(t)) || Boolean(read.fylke && cityToFylke(t) === read.fylke) ||
+    (!isKnownActivityWord(t) && (kommuneWords.has(foldPlaceName(t)) || isKommuneName(t)));
+  const words = (read.terms ?? []).filter((t) => !isPlace(t));
+  return words.length <= UNUSED_WORDS_MAX && !foreignPlaceIn(queryText) ? words : words.filter(isKnownActivityWord);
+}
+
+function anyExperienceMentions(words: string): boolean {
+  try {
+    return experienceStore().isInPublishedTexts(words);
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Read discover_experiences' free-text `query` into filter values.
  *
@@ -640,9 +951,12 @@ function safePublishedKommuneSet(): ReadonlySet<string> | null {
  *   such as Geiranger, or a town the catalogue files under its kommune)
  *   becomes its fylke, and its name a search word. A catalogue-only kommune
  *   that loses to another place stays an ordinary word.
+ *   Without any of these: an official place no experience mentions is `near`.
  * - Season, weather, indoor/outdoor and category from SEASON_WORDS,
  *   WEATHER_WORDS, INDOOR_OUTDOOR_WORDS and CATEGORY_ALIASES. Season words
- *   never set the category vinter_sno.
+ *   never set the category vinter_sno. A category the text says no to is
+ *   never the category but in `not_categories` (leftOutCategories); nothing
+ *   is left out when the caller passed a category.
  * - Search words: what is left after stopwords, at most MAX_TEXT_TERMS, each
  *   at most MAX_TEXT_TERM_LENGTH long. Read only when the caller passed
  *   neither a place nor a category: those name what the request is about, and
@@ -653,15 +967,19 @@ function safePublishedKommuneSet(): ReadonlySet<string> | null {
  *
  * `opts.publishedKommuner` replaces the catalogue lookup (tests); null skips
  * the catalogue: no published-kommune check and no catalogue-only kommuner.
+ * `opts.near` false: the page has a place already, so none is looked up.
  */
 export function interpretDiscoverQuery(
   queryText: string,
   explicit: DiscoverQueryExplicitArgs = {},
-  opts: { publishedKommuner?: ReadonlySet<string> | null } = {},
+  opts: { publishedKommuner?: ReadonlySet<string> | null; near?: boolean } = {},
 ): DiscoverQueryInterpretation {
-  const tokens = tokenizeQuery(queryText);
+  const { categories: leftOut, rest: askedText } = leftOutCategories(queryText);
+  const tokens = tokenizeQuery(askedText);
   const used = tokens.map(() => false);
-  const out: DiscoverQueryInterpretation = { hasContent: false };
+  const out: DiscoverQueryInterpretation = { hasContent: leftOut.length > 0 };
+  if (leftOut.length > 0 && !explicit.category) out.not_categories = leftOut;
+  let placeRead = false;
   // Search words by token position, so a place name kept as a search word
   // stays in query order.
   const termAt = new Map<number, string>();
@@ -673,7 +991,7 @@ export function interpretDiscoverQuery(
     const matches: Array<{ c: PlaceCandidate; at: number; len: number }> = [];
     for (const c of [...PLACE_CANDIDATES, ...publishedOnlyCandidates(published)]) {
       for (let i = 0; i < tokens.length; i++) {
-        if (placeMatchesAt(c, tokens, i, queryText)) matches.push({ c, at: i, len: c.words.length });
+        if (placeMatchesAt(c, tokens, i, askedText, leftOut.length > 0)) matches.push({ c, at: i, len: c.words.length });
       }
     }
     const best = matches
@@ -690,7 +1008,7 @@ export function interpretDiscoverQuery(
       for (let k = 0; k < m.len; k++) used[m.at + k] = true;
     }
     if (best) {
-      out.hasContent = true;
+      placeRead = out.hasContent = true;
       const { c } = best;
       if (c.kind === "region") {
         out.kommuner = [...REGION_TO_KOMMUNER[c.name]];
@@ -709,11 +1027,19 @@ export function interpretDiscoverQuery(
     }
   }
 
+  const near = !placeGiven && !placeRead && opts.near !== false && opts.publishedKommuner !== null
+    ? nearPlaceIn(tokens, askedText, opts.publishedKommuner ?? safePublishedKommuneSet()) : null;
+  if (near) {
+    out.hasContent = true;
+    out.near = { name: near.name, lat: near.lat, lng: near.lng };
+    for (let k = 0; k < near.len; k++) used[near.at + k] = true;
+  }
+
   tokens.forEach((t, i) => {
     if (used[i]) return;
     const contextual = lookup(CONTEXTUAL_SEASON_WORDS, t.lower);
     const season = lookup(SEASON_WORDS, t.lower) ??
-      (contextual && i > 0 && contextual.after.includes(tokens[i - 1].lower) && endsClause(tokens, i, queryText) ? contextual.season : undefined);
+      (contextual && i > 0 && contextual.after.includes(tokens[i - 1].lower) && endsClause(tokens, i, askedText) ? contextual.season : undefined);
     if (season) {
       used[i] = true;
       out.hasContent = true;
@@ -737,12 +1063,14 @@ export function interpretDiscoverQuery(
     const category = lookup(CATEGORY_ALIASES, t.lower);
     if (category) {
       used[i] = true;
+      // «snowmobile safari»: the activity says what it is, and it is filed elsewhere than wildlife.
+      if (SAFARI_WORDS.has(t.lower) && tokens.some((o, k) => k !== i && !used[k] && isKnownActivityWord(o.lower))) return;
       if (GENERIC_CATEGORY_ALIAS_WORDS.has(t.lower)) return;
       out.hasContent = true;
-      if (!explicit.category && !out.category) out.category = category;
+      if (!explicit.category && !out.category && !leftOut.includes(category)) out.category = category;
       return;
     }
-    if (WHOLE_COUNTRY_WORDS.has(t.lower) || QUERY_STOPWORDS.has(t.lower)) return;
+    if (WHOLE_COUNTRY_WORDS.has(t.lower) || QUERY_STOPWORDS.has(t.lower) || COMPANY_WORDS.has(t.lower)) return;
     // Single letters, bare numbers ("for 4 people") and over-long tokens are no search words.
     if (t.lower.length < 2 || t.lower.length > MAX_TEXT_TERM_LENGTH || /^\p{N}+$/u.test(t.lower)) return;
     out.hasContent = true;

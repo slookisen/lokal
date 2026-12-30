@@ -39,6 +39,7 @@ import {
   isWebsiteOwnershipCacheFresh,
   interpretBrregResult,
   computeDentalVerifiedRule,
+  DENTAL_RICH_FIELDS,
   coreClinicName,
   DENTAL_VERIFIER_HOMEPAGE_CACHE_MS,
   type DentalVerifierCandidateRow,
@@ -55,6 +56,7 @@ import {
   utcDayOf,
   type DentalVerifierTickDeps,
 } from "./dental-verifier-scheduler";
+import { countDentalVerificationGaps } from "./dental-verification-gaps";
 import type { RunEnvelope } from "../types/run-envelope";
 import type { EnrichmentWritePausedBody } from "./enrichment-write-pause";
 import type { BrregVerifyResult } from "./brreg-client";
@@ -798,6 +800,77 @@ export async function runDentalVerifierTests(opts: { log?: boolean } = {}): Prom
       assertTrue(t2.kind === "capped" && batchCalls === 1, "int-M-10: the next tick the same day stops before any batch");
       const t3 = await runDentalVerifierSchedulerTick(deps(Date.parse("2026-12-07T00:30:00.000Z")));
       assertTrue(t3.kind === "ran" && batchCalls === 2, "int-M-11: the next UTC day it runs again");
+    }
+
+    // ── N. why enriched clinics are not verified (parking-stats) ──────────
+    {
+      dentalDb.prepare("UPDATE dental_agents SET enrichment_state = 'raw'").run();
+      const SEEN = "2026-12-20T00:00:00.000Z";
+      let n = 0;
+      const enriched = (patch: Record<string, unknown>): string => makeClinic(`Gapklinikk ${++n}`, String(930000000 + n), {
+        enrichment_state: "enriched", verification_status: "unverified", last_verified_at: SEEN, brreg_status: "active",
+        website_ownership: "verified", ...richPatch(), ...patch,
+      });
+      const poor = { specialists: null, treatment_tech: null };
+      enriched({ verification_status: "verified" }); // not counted
+      enriched({ enrichment_state: "raw", website_ownership: "unverified" }); // not counted
+      enriched({ verification_status: "rejected", is_inactive: 1 });
+      enriched({ is_inactive: 1, catalog_class: "holding" });
+      enriched({ catalog_class: "holding", last_verified_at: null });
+      enriched({ last_verified_at: null, website_ownership: null });
+      enriched({ verifier_review_reason: "brreg_nace_mismatch", verification_status: "needs_review", website_ownership: "unverified" });
+      enriched({ brreg_status: null, website_ownership: "unverified", ...poor });
+      enriched({ brreg_status: "orgnr_not_found_or_unreachable" });
+      enriched({ website_ownership: "unverified" });
+      enriched({ website_ownership: "n/a", verification_status: null });
+      enriched({ website_ownership: null, ...poor });
+      enriched(poor);
+      enriched({});
+      // The rule's own exception for public clinics must hold here too.
+      enriched({ catalog_class: "offentlig_klinikk", directory_url: "https://fylke.example/tannklinikk", website_ownership: "n/a" });
+
+      const g = countDentalVerificationGaps(dentalDb);
+      assertEq(g.first_reason, {
+        rejected: 1, inactive: 1, not_a_clinic: 1, not_seen: 1, nace_mismatch: 1,
+        brreg_not_active: 2, website_ownership: 3, rich_fields: 1, passes_on_stored_values: 2,
+      }, "gap-01: one first reason per enriched clinic without 'verified'");
+      assertEq([g.total, Object.values(g.first_reason).reduce((a, b) => a + b, 0), g.checked], [13, 13, 8], "gap-02: the reasons add up to the total");
+      assertEq(g.missing, { brreg_not_active: 2, website_ownership: 4, rich_fields: 3 }, "gap-03: a clinic lacking two things counts in both");
+      assertEq(g.missing_only, { brreg_not_active: 1, website_ownership: 2, rich_fields: 1 }, "gap-04: lacking only that one");
+      assertEq(g.website_ownership_values, { unverified: 2, "n/a": 1, "(null)": 1 }, "gap-05: which ownership value the clinics have");
+      assertEq(g.rich_field_counts, { "1": 3 }, "gap-06: how many rich fields the clinics have");
+
+      assertEq(g.brreg_status_values, { "(null)": 1, orgnr_not_found_or_unreachable: 1 }, "gap-08: which Brreg status the clinics have");
+
+      // Every combination: nothing missing exactly when the Verified rule passes.
+      dentalDb.prepare("UPDATE dental_agents SET enrichment_state = 'raw'").run();
+      const row = enriched({});
+      let combos = 0;
+      const wrong: unknown[] = [];
+      for (const brreg_status of ["active", "dissolved", "inactive_other", null])
+        for (const website_ownership of ["verified", "unverified", "n/a", null])
+          for (const catalog_class of ["klinikk", "offentlig_klinikk", null])
+            for (const directory_url of ["https://fylke.example/a", null])
+              for (const rich of [richPatch(), { ...richPatch(), specialists: null }, { ...poor, om_oss: null }]) {
+                const patch = { brreg_status, website_ownership, catalog_class, directory_url, ...rich };
+                updateRow(row, patch);
+                const stored = readRow(row);
+                const passes = computeDentalVerifiedRule({
+                  brregStatus: stored.brreg_status, websiteOwnership: stored.website_ownership, catalogClass: stored.catalog_class,
+                  directoryUrl: stored.directory_url, richFieldCount: countRichFields(stored),
+                });
+                combos++;
+                if ((countDentalVerificationGaps(dentalDb).first_reason.passes_on_stored_values === 1) !== passes) wrong.push(patch);
+              }
+      assertEq([combos, wrong], [288, []], "gap-07: nothing is missing exactly when the Verified rule passes");
+
+      // Each rich field is read: with only that one filled in, the count is 1.
+      const empty = Object.fromEntries(DENTAL_RICH_FIELDS.map((f) => [f, null]));
+      const unread = DENTAL_RICH_FIELDS.filter((f) => {
+        updateRow(row, { ...empty, brreg_status: "active", website_ownership: "verified", [f]: "Tekst" });
+        return countDentalVerificationGaps(dentalDb).rich_field_counts["1"] !== 1;
+      });
+      assertEq([DENTAL_RICH_FIELDS.length > 0, unread], [true, []], "gap-09: every rich field is read");
     }
 
     if (log) console.log(`  dental-verifier: OK (${passed} assertions)`);

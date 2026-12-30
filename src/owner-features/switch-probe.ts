@@ -172,6 +172,9 @@ const T14A_PROBE_CASES: readonly string[] = [
 export const SWITCH_PROBE_FLAG_DEPENDENCIES: Readonly<Record<string, string>> = {
   "auto.guarantee × job:knowledge_write": "OWNER_LOCK_ENFORCE_WRITES",
   "comms.unsubscribe × email:outreach": "OUTREACH_UNSUBSCRIBE_ENABLED",
+  // T18b-3b: without the buyer's receipts the switch is locked.
+  "orders.auto_confirm × order_gate": "ORDER_BUYER_RECEIPTS_ENABLED",
+  "orders.auto_confirm × email:order_confirmation": "ORDER_BUYER_RECEIPTS_ENABLED",
   // B2: the reminder e-mail and its job only run with their flag; the banner
   // lives in B1's card.
   "products.stock_check × email:stock_check": "STOCK_CHECK_EMAIL_ENABLED",
@@ -1478,6 +1481,22 @@ const ownerDailyCapSync = (ctx: ProbeReaderContext): SurfaceObservation => {
   };
 };
 
+// orders.auto_confirm (T18b-3b): the owner's choice as the engine reads it
+// (ownerHasAutoConfirmOn, the first condition of every automatic
+// confirmation and of the buyer's notice). No order is read, created or sent.
+function autoConfirmSync(endpoint: string): (ctx: ProbeReaderContext) => SurfaceObservation {
+  return (ctx) => {
+    const { ownerHasAutoConfirmOn } = require("../services/order-auto-confirm") as typeof import("../services/order-auto-confirm");
+    const { ownerDailyCapFor } = require("./daily-cap") as typeof import("./daily-cap");
+    const on = ownerHasAutoConfirmOn(ctx.fixture.id, ctx.db, ctx.env);
+    const cap = ownerDailyCapFor(ctx.fixture.id, { db: ctx.db, env: ctx.env });
+    return {
+      endpoints: { [endpoint]: on },
+      detail: `automatisk bekreftelse ${on ? "er på" : "er av"} (${cap === null ? "uten dagsgrense bekreftes ingen ordre" : `dagsgrense ${cap}`})`,
+    };
+  };
+}
+
 const outreachSync = (ctx: ProbeReaderContext): SurfaceObservation => {
   const av = require("../services/avmeld-service") as typeof import("../services/avmeld-service");
   const to = ctx.fixture.outreachEmail;
@@ -1543,6 +1562,8 @@ export function defaultSwitchProbeReaders(): Record<string, SurfaceReaderDef> {
     "products.stock_check × job:stock_check": syncReader(stockCheckJobSync, "allowlist + stockCheckOn(): jobben tar med / hopper over produsenten"),
     "products.stock_check × owner_portal": syncReader(stockCheckPortalSync, "allowlist + stockCheckOn(): banneret i eierportalen kan vises / vises ikke"),
     "orders.webshop × webshop_link": syncReader(webshopLinkSync, "webshopLinkActiveFor(): kjøp i nettbutikken gjelder / gjelder ikke for profilen"),
+    "orders.auto_confirm × order_gate": syncReader(autoConfirmSync("auto_confirm"), "ownerHasAutoConfirmOn(): automatisk bekreftelse gjelder / gjelder ikke, uten å lage ordre"),
+    "orders.auto_confirm × email:order_confirmation": syncReader(autoConfirmSync("auto_confirm_mail"), "ownerHasAutoConfirmOn(): kjøperen får bekreftelsen automatisk / ikke, uten å sende noe"),
     "orders.daily_cap × order_gate": syncReader(ownerDailyCapSync, "ownerDailyCapFor() + decideOrderCapV2(): eierens dagsgrense i ordreporten, uten å lage ordre"),
     "products.weekly_sync × job:product_weekly_sync": syncReader(productWeeklySyncJobSync, "product_sync_mode + is_verified (dueAutoSyncProfiles' regel): den ukentlige produktjobben tar med / hopper over profilen"),
   };

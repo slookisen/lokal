@@ -1,7 +1,7 @@
 // «Utforsk kartet»: the map alone, over the whole window. Drag it, pinch or scroll to go nearer, search, or show one
 // kind of goods. A tap on a light opens the same card as on the page (kartlag.js).
 import { clamp, smooth } from "./kamera.js";
-import { sentenceFor } from "./ord.js";
+import { home, number, sentenceFor } from "./ord.js";
 import { button, make, upright } from "./kartlag.js";
 import { groupView, withoutPlace } from "./utsnitt.js";
 import { enlarged, isDrag, oneAtATime } from "./vente.js";
@@ -64,7 +64,7 @@ export class Explorer {
     for (const [kind, n] of [["", points.length], ...kinds]) {
       const b = button("", kind ? words.kategorier[kind] : words.alle, () => this.#only(kind, b));
       b.setAttribute("aria-pressed", String(!kind));
-      b.append(make("small", "", n.toLocaleString("nb-NO")));
+      b.append(make("small", "", number(n)));
       this.kinds.append(b);
     }
 
@@ -144,7 +144,7 @@ export class Explorer {
     clearTimeout(slow);
     if (!this.asking.is(mine)) return; // a newer search, a kind of goods, or the map is closed
     this.asking.done(mine);
-    if (!answer) { location.assign(`/sok?${query}`); return; } // the search page can still answer
+    if (!answer) { location.assign(`${home}/sok?${query}`); return; } // the search page can still answer
     if (answer.go_to) { location.assign(answer.go_to); return; }
     const ids = answer.producers.filter((p) => p.position).map((p) => p.id);
     this.#say(sentenceFor(answer, words.svar));

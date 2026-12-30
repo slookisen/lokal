@@ -213,6 +213,11 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     const profile = await ask(profil("apen-dor"));
     const other = await ask(profil("kobberkjelen"));
     ok(front.body.includes('id="bp-data"') && profile.body.includes('id="bp-data"'), "b2a: the new front page and profile");
+    {
+      const inData = [...profile.body.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1])).find((d) => d["@type"] === "BreadcrumbList").itemListElement;
+      const onPage = [.../<nav class="breadcrumb"[^>]*>([\s\S]*?)<\/nav>/.exec(profile.body)![1].matchAll(/<a href="([^"]*)">/g)].map((m) => m[1]);
+      ok(inData.length === 4 && onPage.length === 3 && inData[2].item.endsWith(onPage[2]) && onPage[2] === "/kategori/gardssalg/bryggeri", "b2a: the breadcrumb goes by the page of the kind of drink, on the page and in the structured data", [inData, onPage]);
+    }
     for (const [name, a, b] of [["front page", old.front, front], ["profile", old.profile, profile], ["profile without requests", old.other, other]] as const) {
       ok(headOf(a.body).join("\n") === headOf(b.body).join("\n"), `b2b: the ${name}'s head and JSON-LD are the same`, headOf(b.body).filter((l) => !headOf(a.body).includes(l)));
       ok(["content-type", "cache-control", "link", "x-robots-tag", "vary"].every((h) => String(a.headers[h]) === String(b.headers[h])), `b2b: and the ${name}'s headers`);
@@ -295,6 +300,8 @@ export async function runOpplevagentBankpaaTests(opts: { log?: boolean } = {}): 
     ok(ajar.length === 20 && ajar.every((f) => /^\dt?\.webp$/.test(f)), "b5b: behind a producer's door in the list there is a road between trees, no equipment", ajar.filter((f) => !/^\dt?\.webp$/.test(f)));
     ok(!/Hemmelig|Fjordgin/.test(other.body.slice(other.body.indexOf("</head>"))) && other.body.includes(esc(T.PROFIL.produkter).split("{")[0]), "b5c: the profile lists no products, and points to the producer's own site");
     ok(/noindex/.test(String(own.headers["x-robots-tag"])) && /<meta name="robots" content="noindex/.test(own.body), "b5d: the example is not indexed");
+    // A door nobody has reached is not laid out, and its height is a guess: 221 guesses put a link below them hundreds of pixels off. The height of one that has been drawn is remembered (auto), or «back» from such a link ends somewhere else.
+    ok(/\.dorer li\{content-visibility:auto;contain-intrinsic-size:auto \d+px auto \d+px\}:root:has\(:target:not\(#dorer\)\) \.dorer li\{content-visibility:visible\}/.test(fs.readFileSync(path.join(folder, "css/forside.css"), "utf8")), "b5b: the doors are laid out in full for a link to a place below them");
     // What a reader sees without a script: nothing that is hidden, no dialog.
     const inView = (h: string) => h.replace(/<(\w+)[^>]*\shidden[\s>][\s\S]*?<\/\1>/g, "").replace(/<(script|style|dialog|noscript)[\s\S]*?<\/\1>/g, "").replace(/<[^>]+>/g, " ");
     setEnv(FILM, null);

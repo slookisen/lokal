@@ -14,6 +14,9 @@
  *  GET /kart3d/<file>
  *      The packed 3D files (services/rfb-kart-filer.ts).
  *
+ * Asked for as /en/api/kart/rfb… (i18n/middleware.ts takes the /en away), the first three answer for the English pages
+ * while those have the new look (RFB_ENGELSK_V2_ENABLED): the same producers, with the way to their English profile.
+ *
  * All answer only on Rett fra Bonden's host and only while one of the
  * two new pages is on (services/rfb-nye-forsider-flags.ts); otherwise the
  * request falls through and is answered 404, as if the routes did not exist.
@@ -29,13 +32,14 @@
  * like the other open read routes.
  */
 import { Router, Request, Response, NextFunction } from "express";
+import { localizedPath } from "../i18n/t";
 import { analyticsService, getVerticalFromHost } from "../services/analytics-service";
 import { buildRequestMeta } from "../services/conversation-service";
 import { geocodingService } from "../services/geocoding-service";
 import { marketplaceRegistry } from "../services/marketplace-registry";
 import { mapCard, mapPointsAnswer, mapPositionsFor, producerPath, MAP_POINTS_MAX_AGE_S, type MapPosition } from "../services/rfb-kart";
 import { KART3D_URL_PREFIX, sendKart3dFile } from "../services/rfb-kart-filer";
-import { isRfbForklaringsfilmEnabled, isRfbKartEnabled, isRfbKartkortEnabled } from "../services/rfb-nye-forsider-flags";
+import { isRfbEngelskV2Enabled, isRfbForklaringsfilmEnabled, isRfbKartEnabled, isRfbKartkortEnabled } from "../services/rfb-nye-forsider-flags";
 import { discoveryQueryOf } from "../services/rfb-search-reading";
 import { runSokSearch } from "../services/rfb-sok-search";
 import { GROUND_URL_PREFIX, groundSquare } from "../services/rfb-terreng";
@@ -89,10 +93,13 @@ function onThisSite(req: Request): boolean {
   return isRfbKartEnabled() && getVerticalFromHost(req.hostname) === "rfb";
 }
 
+/** The language of the page that asks. */
+const langOf = (req: Request): "no" | "en" => (req.lang === "en" && isRfbEngelskV2Enabled() ? "en" : "no");
+
 export function rfbKartPoints(req: Request, res: Response, next: NextFunction): void {
   if (!onThisSite(req)) return next();
   try {
-    const answer = mapPointsAnswer();
+    const answer = mapPointsAnswer(undefined, langOf(req));
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Cache-Control", isAsPublicView() ? "no-store" : `public, max-age=${MAP_POINTS_MAX_AGE_S}`);
     res.vary("Accept-Encoding");
@@ -111,7 +118,7 @@ export function rfbKartPoints(req: Request, res: Response, next: NextFunction): 
 export function rfbKartCard(req: Request, res: Response, next: NextFunction): void {
   if (!onThisSite(req) || !isRfbKartkortEnabled()) return next();
   try {
-    const card = mapCard(String(req.params.id ?? ""));
+    const card = mapCard(String(req.params.id ?? ""), langOf(req));
     res.setHeader("Cache-Control", card && !isAsPublicView() ? `public, max-age=${MAP_POINTS_MAX_AGE_S}` : "no-store");
     if (card) res.json(card); else res.status(404).json({ error: "no_card" });
   } catch (err) {
@@ -142,6 +149,7 @@ async function journeyPath(q: string): Promise<string | null> {
 export async function rfbKartSearch(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (!onThisSite(req)) return next();
   const started = Date.now();
+  const lang = langOf(req);
   const q = capFreeText(typeof req.query.q === "string" ? req.query.q : "");
   const lat = parseFloat(req.query.lat as string);
   const lng = parseFloat(req.query.lng as string);
@@ -162,7 +170,7 @@ export async function rfbKartSearch(req: Request, res: Response, next: NextFunct
     if (q.trim() && !coords) {
       const goTo = await journeyPath(q);
       if (goTo) {
-        res.json({ ...empty, go_to: goTo } satisfies MapSearchAnswer);
+        res.json({ ...empty, go_to: localizedPath(goTo, lang) } satisfies MapSearchAnswer);
         return;
       }
     }
@@ -174,7 +182,7 @@ export async function rfbKartSearch(req: Request, res: Response, next: NextFunct
     // «bondens marked oslo»: the markets are no lights on the map, so the page goes to /sok, which lists them (and logs the search).
     if (sok.markets.length > 0) {
       const to = new URLSearchParams({ q: q.trim(), ...(coords ? { lat: String(coords.lat), lng: String(coords.lng) } : {}), ...(heleNorge ? { heleNorge: "true" } : {}) });
-      res.json({ ...empty, go_to: `/sok?${to}` } satisfies MapSearchAnswer);
+      res.json({ ...empty, go_to: localizedPath(`/sok?${to}`, lang) } satisfies MapSearchAnswer);
       return;
     }
 
@@ -198,7 +206,7 @@ export async function rfbKartSearch(req: Request, res: Response, next: NextFunct
       return {
         id: agent.id,
         name: String(agent.name),
-        path: producerPath(agent.name),
+        path: producerPath(agent.name, lang),
         place: agent.location?.city || agent.city || null,
         position: positions.get(agent.id) ?? null,
         distance_km: typeof km === "number" && Number.isFinite(km) ? Math.round(km) : null,

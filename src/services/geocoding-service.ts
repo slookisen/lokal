@@ -13,8 +13,13 @@
 import { getDb } from "../database/init";
 import { publicPositionsOn, withPublicPositions } from "../owner-features/hidden-position";
 import { MAX_NAME_CHARS } from "../utils/free-text";
-import { COUNTRY_WORDS, isFillerNoPlaceAt } from "./search-intent/rfb-filler-words";
-import { isOnlyTownPart, officialPlacesIn, searchAreaIn } from "./rfb-search-area";
+import { COUNTRY_WORDS, FILLER_WORDS, isFillerNoPlaceAt } from "./search-intent/rfb-filler-words";
+import { PLACE_PREPOSITIONS } from "./search-intent/norwegian-query";
+import { isOnlyTownPart, officialPlacesIn, searchAreaIn, searchDistrict } from "./rfb-search-area";
+import { isSharedKommuneName } from "./fylke-2024-migration";
+import {
+  isLooseSpelling, kommunePoint, namesInAreas, placeAreaIn, placeNameParts, placePoint, placePointWithin, settledPlaceIn, type PlacePoint,
+} from "./norway-place-points";
 import { RFB_TOWN_PARTS } from "../config/rfb-search-districts";
 
 export interface GeoResult {
@@ -22,7 +27,7 @@ export interface GeoResult {
   lng: number;
   name: string;        // canonical name from source
   radiusKm: number;    // suggested search radius
-  source: "cache" | "hardcoded" | "database" | "kartverket" | "kommuneinfo";
+  source: "cache" | "hardcoded" | "register" | "database" | "kartverket" | "kommuneinfo";
   /** Kartverket navneobjekttype the point came from (kartverket source only). */
   placeType?: string;
   /** extractAndGeocode() only: the text names these fylker, so a producer counts by its fylke, not by distance. */
@@ -54,6 +59,23 @@ export const MAX_GEOCODE_WORDS = 20;
 
 /** A town this far from a part of a town is another place than the one it is a part of. */
 const OTHER_TOWN_KM = 40;
+
+/** «Voll gård Trondheim»: the word before is a farm's name, so another place in the text is where it is. */
+const FARM_WORDS: ReadonlySet<string> = new Set(["gård", "gard", "gaard", "gardsbutikk", "gårdsbutikk", "gårdsutsalg"]);
+
+/** «Sandvika, Bærum»: at most this many of the kommuner named after the comma are asked about the place. */
+const MAX_AREA_LOOKUPS = 2;
+
+/** A place this near a town in MAJOR_CITIES with its name is that town: «Frogner» in Oslo, not the one in Lillestrøm 25 km away. */
+const SAME_TOWN_KM = 15;
+
+/** An official place (services/norway-place-points.ts) as a lookup's answer: MAJOR_CITIES' own point and radius when it is that town. */
+function officialResult(p: PlacePoint, typed = p.name): GeoResult {
+  const city = MAJOR_CITIES[typed.toLowerCase()];
+  return city && haversineDistanceKm(city.lat, city.lng, p.lat, p.lng) < SAME_TOWN_KM
+    ? { lat: city.lat, lng: city.lng, name: typed, radiusKm: city.radius, source: "hardcoded" }
+    : { lat: p.lat, lng: p.lng, name: p.name, radiusKm: p.radiusKm, source: "register" };
+}
 
 /**
  * Separate cache for geocodePlaceForBackfill(). Deliberately NOT geoCache: the
@@ -489,18 +511,22 @@ class GeocodingService {
     // 1. Cache hit
     if (geoCache.has(key)) return this.cacheGet(key);
 
-    // 2. Hardcoded major cities (instant)
-    const hardcoded = MAJOR_CITIES[key];
-    if (hardcoded) {
-      const result: GeoResult = {
-        lat: hardcoded.lat,
-        lng: hardcoded.lng,
-        name: placeName,
-        radiusKm: hardcoded.radius,
-        source: "hardcoded",
-      };
-      this.cacheResult(key, result);
-      return result;
+    // 2. Hardcoded major cities (instant), then every official poststed and
+    //    kommune (dev-request 2026-12-23-rfb-stedsoppslag-velger-feil-by-ved-
+    //    like-navn): before steps 3 and 4, which answer with the first place
+    //    or producer that has the name.
+    const known = this.lookupKnown(placeName, key);
+    if (known) {
+      this.cacheResult(key, known);
+      return known;
+    }
+    // 2b. «Sandvika, Bærum», «1337 Sandvika», «Bergen, Norway»
+    const [head, ...areas] = placeNameParts(placeName);
+    if (head && head.toLowerCase() !== key) {
+      const inArea = await this.lookupInArea(head, areas);
+      // As in step 3: a producer's position is not kept while owner choices apply.
+      if (inArea?.source !== "database" || !publicPositionsOn()) this.cacheResult(key, inArea);
+      return inArea;
     }
 
     // 3. Agent database lookup (any city where we have agents)
@@ -673,10 +699,16 @@ class GeocodingService {
     let result: GeoResult | null = null;
     if (/^\d{4}$/.test(nr)) result = await this.lookupKommuneinfoByNumber(nr);
     if (!result && name) result = await this.lookupKommuneinfo(name);
+    // The bundled register, by the number when there is one: exact, and no network.
+    if (!result) {
+      const official = kommunePoint(nr, name);
+      if (official) result = { lat: official.lat, lng: official.lng, name: official.name, radiusKm: official.radiusKm, source: "register" };
+    }
     // Last resort: the generic geocoder (hardcoded table / agents DB / the
     // now-strict Stedsnavn lookup). Deliberately AFTER the kommune register
     // so a real kommune can never lose to a same-named farm again.
-    if (!result && name) result = await this.geocode(name);
+    // Never for a name two kommuner share: geocode() answers with the larger.
+    if (!result && name && !isSharedKommuneName(name)) result = await this.geocode(name);
 
     this.cacheResult(key, result);
     return result;
@@ -781,6 +813,10 @@ class GeocodingService {
     // A fylke, a part of the country or a district is no point to look up.
     const area = searchAreaIn(query);
     if (area) return { ...area, source: "hardcoded" };
+    // «egg i Sandvika, Bærum», «honning Os i Østerdalen»: the text says which.
+    const start = query.split(/\s+/, MAX_GEOCODE_WORDS + 1).slice(0, MAX_GEOCODE_WORDS).join(" ").slice(0, MAX_GEOCODE_WORDS * MAX_NAME_CHARS);
+    const settled = settledPlaceIn(start);
+    if (settled) return officialResult(settled);
 
     const q = query.toLowerCase().replace(/[?!.,]/g, "").trim();
 
@@ -810,6 +846,14 @@ class GeocodingService {
       "sider", "øl", "vin", "mjød", "gårdsutsalg", "gårdssalg", "reko",
     ]);
 
+    // «egg i Leirvik på Stord», «Ask i Gjerdrum»: the register has another place with the name, or none.
+    // Side by side («Ask Gjerdrum») the text may name two places, so then only when there is one with the name there.
+    const inAreas = namesInAreas(start, (w) => skipWords.has(w) || FILLER_WORDS.has(w)).filter((p) => !p.sideBySide || !MAJOR_CITIES[p.name]);
+    for (const { name, area: inside, sideBySide } of inAreas.slice(0, 2)) {
+      const there = await this.lookupInArea(name, [inside], sideBySide);
+      if (there) return there;
+    }
+
     // Slice I-Y2: the first MAX_GEOCODE_WORDS words (see there).
     // Slice I-W4: and which of them are filler words that name no place where
     // they stand (isFillerNoPlaceAt, search-intent/rfb-filler-words.ts).
@@ -821,15 +865,30 @@ class GeocodingService {
     const noPlace = new Set<number>();
     for (let i = 0; i < tokens.length && words.length < MAX_GEOCODE_WORDS; i++) {
       if (tokens[i].length < 2) continue;
-      if (isFillerNoPlaceAt(tokens, i)) noPlace.add(words.length);
+      // A number in a search is a price or a year («2000 kr»); a postal code is one in a place field, or as the whole search.
+      if (isFillerNoPlaceAt(tokens, i) || isLooseSpelling(tokens[i], tokens[i - 1]) || (/^\d+$/.test(tokens[i]) && tokens.length > 1)) noPlace.add(words.length);
       words.push(tokens[i]);
     }
+    const isNumber = (w: string) => /^\d+$/.test(w);
 
-    // A part of a town is where to search only when the text names no town far
-    // from it: «Bjørndal Oppdal» is Oppdal, «Solsiden Oslo» Oslo.
+    // A part of a town, or a name only Kartverket or a producer's town knows, is
+    // where to search only when the text names no official place far from it:
+    // «Bjørndal Oppdal» is Oppdal, «Solsiden Oslo» Oslo, «Fjellgård Sandvika» Sandvika.
+    // The name's own words are no other place: «Ny-Ålesund» is not Ålesund, «Ytre Sula» not Sula.
+    // A place with «i» before it gives way only to another one with it: «egg i Dale, sender til Oslo» is Dale. And a
+    // farm only to a larger place than its name is: «Færøy Gard Florø» is Florø, «Trondheim gårdsbutikk sylte» Trondheim.
+    const spaced = (s: string) => ` ${s.replace(/[\s-]+/g, " ")} `;
+    const isPartOf = (name: string, phrase: string) => spaced(phrase) !== spaced(name) && spaced(phrase).includes(spaced(name));
+    const isLooseAt = (name: string) => isLooseSpelling(name, tokens[tokens.indexOf(name) - 1]);
+    const isAfterPreposition = (name: string) => PLACE_PREPOSITIONS.has(tokens[tokens.indexOf(name.split(" ")[0]) - 1] ?? "");
+    const addressesOf = (name: string) => placePoint(name)?.addresses ?? 0;
     const unlessElsewhere = async (phrase: string, part: GeoResult): Promise<GeoResult> => {
-      if (!isOnlyTownPart(phrase)) return part;
-      for (const name of officialPlacesIn(tokens.slice(0, MAX_GEOCODE_WORDS).join(" ")).filter((n) => !n.split(" ").every((w) => skipWords.has(w))).slice(0, 3)) {
+      const isFarm = FARM_WORDS.has(tokens[tokens.indexOf(phrase.split(" ").pop()!) + 1]);
+      const isTownPart = isOnlyTownPart(phrase), isOfficial = part.source !== "kartverket" && part.source !== "database";
+      if (!isTownPart && !isFarm && isOfficial) return part;
+      const givesWayTo = (name: string) => isTownPart
+        || ((!isFarm || !isOfficial || addressesOf(name) > addressesOf(phrase)) && (isFarm || !isAfterPreposition(phrase) || isAfterPreposition(name)));
+      for (const name of officialPlacesIn(tokens.slice(0, MAX_GEOCODE_WORDS).join(" ")).filter((n) => !n.split(" ").every((w) => skipWords.has(w)) && !isPartOf(n, phrase) && !isLooseAt(n) && givesWayTo(n)).slice(0, 3)) {
         const town = await this.geocode(name);
         if (town && haversineDistanceKm(part.lat, part.lng, town.lat, town.lng) > OTHER_TOWN_KM) return town;
       }
@@ -839,16 +898,16 @@ class GeocodingService {
     // Try 3-word combos first (e.g. "mo i rana")
     for (let i = 0; i < words.length - 2; i++) {
       const combo = words.slice(i, i + 3).join(" ");
-      if (!words.slice(i, i + 3).every(w => skipWords.has(w))) {
+      if (!words.slice(i, i + 3).every(w => skipWords.has(w)) && !words.slice(i, i + 3).some(isNumber)) {
         const result = await this.geocode(combo);
-        if (result) return result;
+        if (result) return unlessElsewhere(combo, result);
       }
     }
 
     // Try 2-word combos (e.g. "oslo sentrum", "kristiansand s")
     for (let i = 0; i < words.length - 1; i++) {
       const combo = words[i] + " " + words[i + 1];
-      if (!skipWords.has(words[i]) || !skipWords.has(words[i + 1])) {
+      if ((!skipWords.has(words[i]) || !skipWords.has(words[i + 1])) && !isNumber(words[i]) && !isNumber(words[i + 1])) {
         const result = await this.geocode(combo);
         if (result) return unlessElsewhere(combo, result);
       }
@@ -867,6 +926,47 @@ class GeocodingService {
   }
 
   // ── Private helpers ──
+
+  /** The hardcoded cities, the register of official places, then the districts («Toten»). */
+  private lookupKnown(placeName: string, key: string): GeoResult | null {
+    const city = MAJOR_CITIES[key];
+    if (city) return { lat: city.lat, lng: city.lng, name: placeName, radiusKm: city.radius, source: "hardcoded" };
+    const official = placePoint(placeName);
+    if (official) return officialResult(official);
+    const district = searchDistrict(placeName);
+    // «Sandvika Norway», without a comma
+    if (!district && /\s(?:norge|noreg|norway)$/.test(key)) return this.lookupKnown(placeName.trim().replace(/\s+\S+$/, ""), key.replace(/\s+\S+$/, ""));
+    return district && { lat: district.lat, lng: district.lng, name: district.name, radiusKm: district.radiusKm, source: "hardcoded" };
+  }
+
+  /**
+   * A place name with its area behind it («Sandvika, Bærum»). The official
+   * place in that area, else the name as it is looked up alone when it lies
+   * there, else Kartverket's place in that kommune, else the area itself:
+   * right part of the country, where the name alone could be anywhere.
+   * `onlyThere`: null when no place with the name is found in the area.
+   */
+  private async lookupInArea(name: string, areas: readonly string[], onlyThere = false): Promise<GeoResult | null> {
+    const area = areas.length > 0 ? placeAreaIn(areas.join(", ")) : null;
+    const named = area && placePoint(name, area);
+    if (named) return officialResult(named, name);
+    const around = areas.length > 0 ? await this.geocode(areas[0]) : null;
+    // «Storgata 1, 1337 Sandvika»: a street, not a place name.
+    if (around && /\d/.test(name)) return around;
+    if (!area) {
+      const near = around && placePointWithin(name, around);
+      if (near || onlyThere) return near && officialResult(near, name);
+      return (await this.geocode(name)) ?? around;
+    }
+    // A part of a town in MAJOR_CITIES: «Grünerløkka, Oslo».
+    const known = this.lookupKnown(name, name.toLowerCase());
+    if (known && around && haversineDistanceKm(known.lat, known.lng, around.lat, around.lng) < OTHER_TOWN_KM) return known;
+    for (const kommunenummer of [...area.kommunenumre].slice(0, MAX_AREA_LOOKUPS)) {
+      const there = await this.geocodeStedInKommune(name, kommunenummer);
+      if (there) return there;
+    }
+    return onlyThere ? null : around;
+  }
 
   private lookupInDatabase(key: string): GeoResult | null {
     try {

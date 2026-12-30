@@ -181,15 +181,19 @@ export function runExperiencesSeoSokGardssalgTests(opts: { log?: boolean } = {})
           "d5: no 'Opplevelser' section label is added when there's no producer section (byte-identical experience-only rendering)");
       }
 
-      // ── (e) both an experience and a producer match the same query:
-      //     both sections render, Produsenter before Opplevelser ────────
+      // ── (e) a producer and no experience: the producers are the answer.
+      //     With an experience too, both sections, Produsenter first ─────
       {
         const r = await callHtmlRoute(seoRouter, "/sok?q=Skien");
         assertTrue(r.status === 200, `e1: GET /sok?q=Skien renders 200 (got ${r.status})`);
         assertTrue(r.body.includes("Fossmoen Frukt"), "e2: the producer (kommune=Skien) matches");
         assertTrue(r.body.includes('<h2 class="sok-section-title">Produsenter</h2>'), "e3: 'Produsenter' section heading present");
-        const idxProdusenter = r.body.indexOf('<h2 class="sok-section-title">Produsenter</h2>');
-        const idxOpplevelser = r.body.indexOf('<h2 class="sok-section-title">Opplevelser</h2>');
+        assertTrue(!r.body.includes('<h2 class="sok-section-title">Opplevelser</h2>') && !r.body.includes("Ingen treff") && /1 treff/.test(r.body),
+          "e3b: no empty 'Opplevelser' section and no «Ingen treff» under it, and the producer is counted");
+        db.prepare("UPDATE experiences SET description = COALESCE(description, '') || ' Samling i Skien.'").run();
+        const both = (await callHtmlRoute(seoRouter, "/sok?q=Skien")).body;
+        const idxProdusenter = both.indexOf('<h2 class="sok-section-title">Produsenter</h2>');
+        const idxOpplevelser = both.indexOf('<h2 class="sok-section-title">Opplevelser</h2>');
         assertTrue(idxProdusenter >= 0 && idxOpplevelser >= 0 && idxProdusenter < idxOpplevelser,
           `e4: 'Produsenter' section renders BEFORE the 'Opplevelser' label (indices ${idxProdusenter}, ${idxOpplevelser})`);
       }
