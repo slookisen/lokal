@@ -189,6 +189,7 @@ export async function runDentalVerifierTests(opts: { log?: boolean } = {}): Prom
     );
     assertEq(findOwnershipSubpages(link("https://annen.no/personvern") + link("/privacy-policy"), at), ["https://klinikk.no/privacy-policy"], "sub-03: another host's privacy page does not hide our own");
     assertEq(findOwnershipSubpages(link("/kontakt-personvern"), at), ["https://klinikk.no/kontakt-personvern"], "sub-04: the same page is not listed twice");
+    assertEq(findOwnershipSubpages(link("/logout?next=/personvern") + link("http://[/personvern") + link("/personvern#info"), at), ["https://klinikk.no/personvern"], "sub-06: only the path names a privacy page, and an unusable address is skipped");
     assertEq(findOwnershipSubpages(link("/kontakt"), "not a url"), [], "sub-05: a broken page address gives nothing, never throws");
   }
 
@@ -504,9 +505,9 @@ export async function runDentalVerifierTests(opts: { log?: boolean } = {}): Prom
       const menu = '<a href="/kontakt">Kontakt</a> <a href="/om-oss">Om oss</a> <a href="/personvern">Personvern</a>';
       const page = (html: string, finalUrl: string): FetchPageResult => ({ ok: true, html, status: 200, finalUrl, bytes: html.length, attempts: 1, redirected: false });
       let orgNo = 922000100;
-      const check = async (pages: Record<string, FetchPageResult | Error>, streak = 0) => {
+      const check = async (pages: Record<string, FetchPageResult | Error>, streak = 0, navn = "Fjord Tannlege AS") => {
         const orgNr = String(orgNo++);
-        const id = makeClinic("Fjord Tannlege AS", orgNr, { hjemmeside: at, poststed: "Bergen", postnummer: "5003", website_ownership_streak: streak, ...richPatch() });
+        const id = makeClinic(navn, orgNr, { hjemmeside: at, poststed: "Bergen", postnummer: "5003", website_ownership_streak: streak, ...richPatch() });
         const read: string[] = [];
         const r = await verifierMod.runDentalVerifierBatch({
           db: dentalDb,
@@ -525,17 +526,23 @@ export async function runDentalVerifierTests(opts: { log?: boolean } = {}): Prom
       };
       const home = page(`Velkommen til oss i Bergen! ${menu}`, at);
 
-      const contact = await check({ "/": home, "/kontakt": page("Fjord Tannlege, 5003 Bergen", `${at}kontakt`) }, 2);
-      assertEq([contact.own, contact.streak, contact.status], ["verified", 0, "verified"], "int-A2-01: name and place on the contact page: verified, the counter is reset");
+      const contact = await check({ "/": home, "/kontakt": page("Fjord Tannlege, 5003 Bergen. Org.nr. ORGNR", `${at}kontakt`) }, 2);
+      assertEq([contact.own, contact.streak, contact.status], ["verified", 0, "verified"], "int-A2-01: org number on the contact page: verified, the counter is reset");
       assertEq(contact.read, ["/", "/kontakt"], "int-A2-02: stops at the first page that matches");
 
       const privacy = await check({ "/": home, "/kontakt": page("Ring oss", `${at}kontakt`), "/personvern": page("Behandlingsansvarlig: org.nr. ORGNR", `${at}personvern`) });
       assertEq([privacy.own, privacy.read], ["verified", ["/", "/kontakt", "/om-oss", "/personvern"]], "int-A2-03: org number on the privacy page, after a page that failed");
 
-      const split = await check({ "/": home, "/kontakt": page("Fjord Tannlege", `${at}kontakt`), "/om-oss": page("Vi holder til i 5003 Bergen", `${at}om-oss`) });
-      assertEq([split.own, split.streak, split.status], ["unverified", 1, "pending_verify"], "int-A2-04: the name on one page and the place on another is no match");
+      for (const navn of ["Tannlege Kari Nordmann AS", "TANNLEGE KARI NORDMANN", "Kari Nordmann AS"]) {
+        const staff = page("Strandgaten 1, 5003 Bergen. Vi som jobber her: Tannlege Kari Nordmann. Org.nr. 987654321 Sentrum Tannklinikk AS", `${at}om-oss`);
+        const r = await check({ "/": home, "/kontakt": staff, "/om-oss": staff }, 0, navn);
+        assertEq([r.own, r.streak, r.status], ["unverified", 1, "pending_verify"], `int-A2-04: ${navn} does not own the site of the clinic that lists the dentist`);
+      }
+      const moved = "https://ny-eksempel.no/";
+      const redirected = await check({ "/": page(menu, moved), "https://ny-eksempel.no/kontakt": page("Org.nr. ORGNR", `${moved}kontakt`) });
+      assertEq([redirected.own, redirected.read[1]], ["verified", "https://ny-eksempel.no/kontakt"], "int-A2-09: links are read from the address the homepage ended up on");
 
-      const elsewhere = await check({ "/": home, "/kontakt": page("Fjord Tannlege, 5003 Bergen", "https://annen-eksempel.no/kontakt") });
+      const elsewhere = await check({ "/": home, "/kontakt": page("Org.nr. ORGNR", "https://annen-eksempel.no/kontakt") });
       assertEq(elsewhere.own, "unverified", "int-A2-05: a page that sends us to another host does not count");
 
       const failing = await check({ "/": home, "/kontakt": new Error("boom"), "/om-oss": transientFetch() });

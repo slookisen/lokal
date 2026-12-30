@@ -80,8 +80,8 @@ export const DENTAL_VERIFIER_FETCH_TIMEOUT_MS = 12_000;
 export const DENTAL_VERIFIER_HOMEPAGE_CACHE_MS = 7 * 86_400_000;
 
 // Pages read after a homepage that loads without naming the clinic
-// (findOwnershipSubpages). Many sites have the address, or the org number,
-// only on the contact or privacy page.
+// (findOwnershipSubpages). Many sites have the org number only on the privacy
+// or contact page.
 export const DENTAL_VERIFIER_MAX_SUBPAGES = 3;
 
 // Overall re-verify cadence: a clinic checked within this window is not
@@ -244,10 +244,9 @@ export function findOwnershipSubpages(html: string, pageUrl: string): string[] {
     .map((l) => l.url);
   let privacy: string | undefined;
   for (const m of html.matchAll(/<a\b[^>]*href=["']([^"'#]+)/gi)) {
-    if (!/personvern|privacy/i.test(m[1]!)) continue;
     try {
       const url = new URL(m[1]!, pageUrl);
-      if (/^https?:$/.test(url.protocol) && url.host === new URL(pageUrl).host) {
+      if (/personvern|privacy/i.test(url.pathname) && /^https?:$/.test(url.protocol) && url.host === new URL(pageUrl).host) {
         privacy = url.toString();
         break;
       }
@@ -559,9 +558,11 @@ export async function runDentalVerifierBatch(opts: RunDentalVerifierBatchOpts = 
           postnummer: row.postnummer,
         };
         let matched = websiteOwnershipMatch(fetched.html, clinic).matched;
-        // Same rule on each further page by itself: a name on one page and a
-        // place on another is not a match. A page that fails, or that sends us
-        // to another host, says nothing.
+        // Further pages count only when they show the clinic's own org number.
+        // Name and place are not enough there: contact and about pages list the
+        // staff next to the address, so a dentist's own company would own the
+        // site of the clinic the dentist works at. A page that fails, or that
+        // sends us to another host, says nothing.
         for (const url of matched ? [] : findOwnershipSubpages(fetched.html, fetched.finalUrl)) {
           const page = await fetchPageFn(url, {
             userAgent: DENTAL_VERIFIER_USER_AGENT,
@@ -569,7 +570,7 @@ export async function runDentalVerifierBatch(opts: RunDentalVerifierBatchOpts = 
             fetchImpl: opts.fetchImpl,
           }).catch(() => null);
           if (!page?.ok || !sameHost(page.finalUrl, fetched.finalUrl)) continue;
-          matched = websiteOwnershipMatch(page.html, clinic).matched;
+          matched = websiteOwnershipMatch(page.html, clinic).reason === "org_nr";
           if (matched) break;
         }
         if (matched) {
