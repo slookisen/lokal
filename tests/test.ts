@@ -51982,6 +51982,26 @@ runSerial(async () => {
   }
 });
 
+// A2A dev-request 2026-12-26-dental-stikkprove-dommer-del-2, part 1: which page
+// text the about judge gets (shared menus once, unread parts of long pages,
+// image texts), and rejected claims the stored text does not make. Own
+// in-memory DB + globalThis.fetch stub.
+runSerial(async () => {
+  console.log("\n── field spot-check: the about judge's page text ──");
+  try {
+    const { runAdminFieldSpotCheckJudgeTextTests } = require("../src/routes/admin-field-spot-check-judge-text.test") as
+      typeof import("../src/routes/admin-field-spot-check-judge-text.test");
+    const jt = await runAdminFieldSpotCheckJudgeTextTests({ log: false });
+    passed += jt.passed;
+    failed += jt.failed;
+    for (const f of jt.failures) failures.push("admin-field-spot-check-judge-text: " + f);
+    console.log(`  admin-field-spot-check-judge-text: ${jt.passed} passed, ${jt.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("admin-field-spot-check-judge-text: unexpected error: " + String(err?.message || err));
+  }
+});
+
 // A2A dev-request 2026-11-30-stikkproeve-leser-kildesiden-og-pause-paa-
 // ferske-skrivinger, del A: the field spot-check reads the field's recorded
 // source page (same site only), searches further same-site pages before an
