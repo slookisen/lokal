@@ -7,13 +7,16 @@
  * follow one rule. Two kinds of text are left out:
  *
  *  1. Text nobody wrote. A click on a category button on a profile page
- *     searches for «<category label in lower case> <city as stored>»
+ *     searches for «<category label in lower case> <the producer's place>»
  *     (routes/seo.ts, `kinds`); a structured search is stored as its keys
  *     («honey, meat», routes/marketplace.ts); and a few callers store a fixed
- *     phrase. The
- *     same words typed by a person in exactly that form cannot be told from a
- *     click, and are left out too. A button without a city («honning») looks
- *     like any other search and is kept, and so does a single key («honey»).
+ *     phrase. The place is the stored city, or without one the place the
+ *     geocoder named. Clicks outlive both: a producer whose place or category
+ *     is corrected leaves «herbs Klepp kommune» behind. So a label with a
+ *     capitalised place after it is a button's text whoever stands there now.
+ *     The same words typed by a person in exactly that form cannot be told
+ *     from a click, and are left out too. A button without a city («honning»)
+ *     looks like any other search and is kept, and so does a single key («honey»).
  *  2. A search for another place. The producer was only the best answer there
  *     was («reko-ring Rosendal» on a REKO ring in Tønsberg). A place counts as
  *     the producer's own when it is the same poststed or kommune, lies within
@@ -61,7 +64,7 @@ const WORD_AND_PLACE: ReadonlySet<string> = new Set([
 
 interface Point { lat: number; lng: number }
 interface Registry {
-  /** city as stored (trimmed) -> the categories of its producers, as stored */
+  /** place as a button writes it (trimmed) -> the categories of its producers, as stored */
   categories: Map<string, Set<string>>;
   /** placeKey(city) -> where its producers are */
   points: Map<string, Point[]>;
@@ -75,7 +78,11 @@ function readRegistry(db: Database.Database): Registry {
   const reg: Registry = { categories: new Map(), points: new Map() };
   let rows: Array<{ city: string; categories: string | null; lat: number | null; lng: number | null }> = [];
   try {
-    rows = db.prepare("SELECT city, categories, lat, lng FROM agents WHERE city IS NOT NULL AND city != ''").all() as typeof rows;
+    // The same place as marketplace-registry.ts gives the pages: city, else geo_place_label.
+    rows = db.prepare(
+      `SELECT * FROM (SELECT COALESCE(NULLIF(city, ''), geo_place_label) AS city, categories, lat, lng FROM agents)
+        WHERE city IS NOT NULL AND city != ''`,
+    ).all() as typeof rows;
   } catch { /* a database without the registry: only what the text itself says is known */ }
   const keys = new Map<string, string>();
   for (const r of rows) {
@@ -103,6 +110,28 @@ function buttonLabels(categories: string): string[] {
   const { catLabel } = require("../routes/seo") as typeof import("../routes/seo");
   return keys.filter((k): k is string => typeof k === "string" && !!k)
     .flatMap((k) => (["no", "en", "sv"] as const).map((lang) => catLabel(k, lang).toLowerCase()));
+}
+
+/** Is all of `text` the name of a place we know («Hamar», «Klepp kommune»)? */
+function isPlaceName(text: string): boolean {
+  const tokens = tokenize(text.replace(/\s+kommune$/i, ""));
+  const covered = detectPlaces(tokens, rfbPlaceGazetteer()).reduce((n, m) => n + m.length, 0);
+  return tokens.length > 0 && covered >= tokens.length;
+}
+
+let ownLabels: Map<string, string> | null = null;
+/** Every label of the platform's own categories, in three languages -> the category. */
+const platformLabels = (): Map<string, string> =>
+  (ownLabels ??= new Map([...STRUCTURED_KEYS].flatMap((k) => buttonLabels(JSON.stringify([k])).map((label) => [label, k] as const))));
+
+/**
+ * Two terms with the same key are one question: they differ only in capitals
+ * («Hjort» and «hjort»), or are one category in two languages («kjøtt» and «meat»).
+ */
+export function sameQuestionKey(term: string): string {
+  const text = term.trim().toLowerCase();
+  const category = platformLabels().get(text);
+  return category ? `category:${category}` : text;
 }
 
 function kommunerOf(place: string): Set<string> {
@@ -176,15 +205,14 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     return own;
   };
 
-  const labelsByCity = new Map<string, Set<string>>();
+  let stored: Set<string> | null = null;
+  const isLabel = (text: string): boolean => platformLabels().has(text)
+    || (stored ??= new Set([...new Set([...registry().categories.values()].flatMap((c) => [...c]))].flatMap(buttonLabels))).has(text);
   const isButtonText = (term: string): boolean => {
     for (let i = term.indexOf(" "); i > 0; i = term.indexOf(" ", i + 1)) {
-      const city = term.slice(i + 1);
-      const stored = registry().categories.get(city);
-      if (!stored) continue;
-      let labels = labelsByCity.get(city);
-      if (!labels) labelsByCity.set(city, (labels = new Set([...stored].flatMap(buttonLabels))));
-      if (labels.has(term.slice(0, i))) return true;
+      const place = term.slice(i + 1);
+      // A place some producer has, however it is written, or any place with its capital («fisk bodø» is typed).
+      if ((registry().categories.has(place) || /^\p{Lu}/u.test(place) && isPlaceName(place)) && isLabel(term.slice(0, i))) return true;
     }
     return false;
   };
