@@ -509,6 +509,15 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       at("f1-g2", "Bryggerhuset", "Stange", 60.4, 11.2, ["beverages"]);
       label.run(null, "Stedutenregister", "f1-g1");
       judge("f1-g2", ["øl fra Stedutenregister", "øl"], ["øl Stedutenregister", "beer Stedutenregister", "kortreist Stedutenregister"]);
+      label.run("", "Stedutenregister", "f1-g1");
+      judge("f1-g2", ["øl fra Stedutenregister"], ["øl Stedutenregister"]);
+      // A city filled in later: the clicks on the old label are still there. A city with stray spaces.
+      label.run("Stange", "Stedutenregister", "f1-g1");
+      judge("f1-g2", [], ["øl Stedutenregister", "øl Stange"]);
+      label.run(" Annetsted", null, "f1-g1");
+      judge("f1-g2", ["lyst øl  Annetsted"], ["øl  Annetsted", "øl Annetsted"]);
+      // A tag of a structured search is no button.
+      judge("f1-g2", ["fresh Stange", "organic Stange"], []);
       label.run("", "Gjerdrum", "f1-g1");
       judge("f1-g2", ["øl gjerdrum", "lyst øl Gjerdrum"], ["øl Gjerdrum"]);
       // Nobody stands there now (the place or the category is corrected since the click): still a button's text.
@@ -519,6 +528,10 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       // One question is listed once: whatever its capitals, and one category in one language.
       for (const [t, times] of [["Hjort", 9], ["hjort", 8], ["kjøtt", 7], ["meat", 6], ["Kjøtt", 5], ["hjortekjøtt", 1]] as const) ask("f1-g3", t, times);
       eq(shown("f1-g3"), ["Hjort", "kjøtt", "hjortekjøtt"], "the same question in other capitals or as the English category is not listed again");
+      // A button text left out does not hide the same words typed by a person.
+      ask("f1-g3", "urter Klepp", 20);
+      ask("f1-g3", "urter klepp", 10);
+      eq(shown("f1-g3"), ["urter klepp", "Hjort", "kjøtt"], "a left-out button text does not hide a person's search");
 
       // It runs on every profile page: many producers and 300 texts for other places must stay cheap.
       // The time is generous (a slow CI machine); the first version, which read every producer per text, took 250–650 ms.

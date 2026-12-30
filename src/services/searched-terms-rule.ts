@@ -50,12 +50,13 @@ const NEAR_REGION_KM = 100;
 const FIXED_PHRASES: ReadonlySet<string> = new Set(["nærhetssøk", "strukturert søk"]);
 /** The label of the category «other»: no goods, alone or next to a place. */
 const OTHER_LABELS: ReadonlySet<string> = new Set(["annet", "annat", "other"]);
-/** The category and tag keys a structured search is stored with. */
-const STRUCTURED_KEYS: ReadonlySet<string> = new Set([
+/** The platform's own categories: each can be a button. */
+const CATEGORY_KEYS: ReadonlySet<string> = new Set([
   "vegetables", "fruit", "berries", "dairy", "eggs", "meat", "fish", "bread", "honey", "herbs", "bakery", "beverages", "preserves", "other",
   "reko", "market", "farm-shop", "farm-pickup", "grain", "seafood", "cheese", "mushrooms", "coffee", "chocolate", "cakes", "beer",
-  "organic", "seasonal", "budget", "local", "fresh",
 ]);
+/** The category and tag keys a structured search is stored with. */
+const STRUCTURED_KEYS: ReadonlySet<string> = new Set([...CATEGORY_KEYS, "organic", "seasonal", "budget", "local", "fresh"]);
 /** Goods and everyday words that are place names too: a place only after a preposition («fisk i Ål», not «røkt ål» or «hjemmelaget sylte»). */
 const WORD_AND_PLACE: ReadonlySet<string> = new Set([
   "ål", "gran", "sylte", "torsken", "silda", "ask", "selje",
@@ -64,7 +65,7 @@ const WORD_AND_PLACE: ReadonlySet<string> = new Set([
 
 interface Point { lat: number; lng: number }
 interface Registry {
-  /** place as a button writes it (trimmed) -> the categories of its producers, as stored */
+  /** a place a button can name -> the categories of its producers, as stored */
   categories: Map<string, Set<string>>;
   /** placeKey(city) -> where its producers are */
   points: Map<string, Point[]>;
@@ -74,22 +75,25 @@ const point = (lat: unknown, lng: unknown): Point | null =>
   isPlausibleNorwayCoord(lat as number, lng as number) ? { lat: lat as number, lng: lng as number } : null;
 const kmBetween = (a: Point, b: Point): number => haversineDistanceKm(a.lat, a.lng, b.lat, b.lng);
 
+const oneSpace = (text: string): string => text.trim().replace(/\s+/g, " ");
+
 function readRegistry(db: Database.Database): Registry {
   const reg: Registry = { categories: new Map(), points: new Map() };
-  let rows: Array<{ city: string; categories: string | null; lat: number | null; lng: number | null }> = [];
+  let rows: Array<{ city: string | null; label: string | null; categories: string | null; lat: number | null; lng: number | null }> = [];
   try {
-    // The same place as marketplace-registry.ts gives the pages: city, else geo_place_label.
-    rows = db.prepare(
-      `SELECT * FROM (SELECT COALESCE(NULLIF(city, ''), geo_place_label) AS city, categories, lat, lng FROM agents)
-        WHERE city IS NOT NULL AND city != ''`,
-    ).all() as typeof rows;
+    rows = db.prepare("SELECT city, geo_place_label AS label, categories, lat, lng FROM agents").all() as typeof rows;
   } catch { /* a database without the registry: only what the text itself says is known */ }
   const keys = new Map<string, string>();
   for (const r of rows) {
-    const city = String(r.city).trim();
-    let stored = reg.categories.get(city);
-    if (!stored) reg.categories.set(city, (stored = new Set()));
-    if (r.categories) stored.add(r.categories);
+    // The pages say city, else geo_place_label (marketplace-registry.ts). A city filled in later leaves the label, and the clicks on it.
+    const names = [r.city, r.label].map((n) => oneSpace(String(n ?? ""))).filter(Boolean);
+    const city = names[0];
+    if (!city) continue;
+    for (const name of names) {
+      let stored = reg.categories.get(name);
+      if (!stored) reg.categories.set(name, (stored = new Set()));
+      if (r.categories) stored.add(r.categories);
+    }
     const at = point(r.lat, r.lng);
     if (!at) continue;
     let key = keys.get(city);
@@ -122,7 +126,7 @@ function isPlaceName(text: string): boolean {
 let ownLabels: Map<string, string> | null = null;
 /** Every label of the platform's own categories, in three languages -> the category. */
 const platformLabels = (): Map<string, string> =>
-  (ownLabels ??= new Map([...STRUCTURED_KEYS].flatMap((k) => buttonLabels(JSON.stringify([k])).map((label) => [label, k] as const))));
+  (ownLabels ??= new Map([...CATEGORY_KEYS].flatMap((k) => buttonLabels(JSON.stringify([k])).map((label) => [label, k] as const))));
 
 /**
  * Two terms with the same key are one question: they differ only in capitals
@@ -264,7 +268,7 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
   };
 
   return (term) => {
-    const text = term.trim();
+    const text = oneSpace(term);
     if (FIXED_PHRASES.has(text.toLowerCase())) return false;
     const listed = text.split(/, | — /);
     if (listed.length > 1 && listed.every((k) => STRUCTURED_KEYS.has(k))) return false;
