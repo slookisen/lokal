@@ -317,6 +317,10 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
         ["tre tannleger", "Et erfarent team tar imot deg."],
         ["to sekretærer", "Søskenparet Vik driver klinikken."],
         ["to ansatte", "Gården drives av et ungt bondepar."],
+        ["25 ansatte", "Gården sysselsetter tjuefem."],
+        ["21 ansatte", "Gården sysselsetter tjueen."],
+        ["to eiere", "Gården drives av far og sønn."],
+        ["1 tannlege", "Kari Vik driver klinikken alene."],
         ["tannleger", about], // no number
         ["tre behandlingsrom", about], // not people
         ["tre tannleger med spesialisering i kirurgi", about], // says more than a count
@@ -361,8 +365,8 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
       const drop = pagesMod.dropRepeatedText;
       const menu = ["Hjem", "Priser", "Om oss", "Kontakt", "Bestill time", "Akutt", "Ansatte", "Personvern"];
       assertEq(drop([[...menu, "Tekst A"], [...menu, "Tekst B"], ["Tekst C"]]),
-        [`${menu.join(" ")} Tekst A`, "[…] Personvern Tekst B", "Tekst C"], "drop-01: the first copy stays, a later one leaves a mark and its last line as a heading");
-      assertEq(drop([[...menu, "Tekst A"], [...menu, "Tekst B"]], [1, 0]), ["[…] Personvern Tekst A", `${menu.join(" ")} Tekst B`], "drop-02: the page first in order keeps it");
+        [`${menu.join(" ")} Tekst A`, "[…] Akutt Ansatte Personvern Tekst B", "Tekst C"], "drop-01: the first copy stays, a later one leaves a mark and its last lines");
+      assertEq(drop([[...menu, "Tekst A"], [...menu, "Tekst B"]], [1, 0]), ["[…] Akutt Ansatte Personvern Tekst A", `${menu.join(" ")} Tekst B`], "drop-02: the page first in order keeps it");
       const seven = menu.slice(1);
       assertEq(drop([[...seven, "A"], [...seven, "B"]]), [`${seven.join(" ")} A`, `${seven.join(" ")} B`], "drop-03: a shorter run is left alone");
       assertEq(drop([[...menu, "A", ...menu], ["B"], ["C"]])[0], [...menu, "A", ...menu].join(" "), "drop-04: a run repeated on ONE page is left alone");
@@ -385,6 +389,24 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
       const read = pagesMod.firstLookText(staff).pages.map((p) => p.text);
       assertEq([read[0]!.includes(`Kari Vik ${bio.kari}`), read[0]!.includes(`Ola Berg ${bio.ola}`), read[1]!.includes(`Kari Vik Telefon ${bio.kari}`), read[1]!.includes(`Ola Berg Telefon ${bio.ola}`)],
         [true, true, true, true], "drop-08: what is said about a person stays beside the name");
+
+      // The page's own list of treatments, also when the menu has the same ones.
+      const treatments = ["Undersøkelse", "Fyllinger", "Kroner og broer", "Implantater", "Rotfylling", "Bleking", "Proteser", "Tannrens"];
+      const list = "Dette tilbyr vi på klinikken " + treatments.join(" ");
+      const own = drop([["Hjem", ...treatments, "Kontakt", "Velkommen", "Dette tilbyr vi på klinikken", ...treatments, "Slutt"], ["Hjem", ...treatments, "Kontakt", "Om oss"], ["Hjem", ...treatments, "Kontakt", "Priser"]], [2, 1, 0]);
+      assertEq([own[0]!.endsWith(`Velkommen ${list} Slutt`), own[1], own[2]], [true, "[…] Proteser Tannrens Kontakt Om oss", `Hjem ${treatments.join(" ")} Kontakt Priser`],
+        "drop-10: a list in the page's own text stays, also when the menu holds the same", own[0]);
+      const contact = ["Storgata 1", "1830 Lindevik", "Telefon 00 00 00 00", "Mandag 8-20", "Tirsdag 8-16", "Onsdag 8-16", "Torsdag 8-16", "Fredag 8-15"];
+      const three = ["om", "kontakt", "priser"].map((u) => ({
+        url: u, html: `${u === "kontakt" ? contact.map((c) => `<p>${c}</p>`).join("") : ""}${prose(u, 12_000)}${contact.map((c) => `<p>${c}</p>`).join("")}`,
+      }));
+      assertEq(pagesMod.firstLookText(three).pages[1]!.text.startsWith(contact.join(" ")), true, "drop-11: the contact page keeps the address and hours the other pages have in their footer");
+      // Lines 2-9 stand on page a, line 10 on page b, but 3-10 together only on c.
+      const nums = Array.from({ length: 10 }, (_, i) => `linje ${i + 1}`);
+      assertEq(drop([nums.slice(0, 9), nums.slice(1), nums.slice(2)])[2], nums.slice(2).join(" "), "drop-12: a run is taken out only when it stands whole somewhere");
+      const sized = [{ url: "long", html: `<ul>${menu.map((m) => `<li>${m}</li>`).join("")}</ul>${prose("lang", 30_000)}` }, { url: "short", html: `<ul>${menu.map((m) => `<li>${m}</li>`).join("")}</ul>${prose("kort", 1_000)}` }];
+      assertEq(pagesMod.firstLookText(sized).pages.map((p) => p.text.startsWith(menu.join(" "))), [false, true], "drop-13: the shortest page keeps the menu and footer");
+
       const small = [{ url: "a", html: page("<p>A</p>") }, { url: "b", html: page("<p>B</p>") }];
       assertEq(pagesMod.firstLookText(small).pages.map((p) => p.text), small.map((p) => pagesMod.spotCheckPageText(p.html)), "drop-09: nothing is taken out when every page fits");
     }
@@ -428,6 +450,8 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
       const [y] = pagesMod.claimExcerpts([`fra 30 000 ${"a".repeat(245)} heis ${"b".repeat(341)} 40 000 slutt`], ["heis"], 6_000);
       assertEq([y!.includes("heis"), /(?:^|[^\d ] ?)000\b|\b40(?! 000)/.test(y!)], [true, false], "excerpt-03: … also numbers with a space in them", y);
       // The limit falls on the space inside "30 000".
+      const [z] = pagesMod.claimExcerpts([" er spesialist i kjeveortopedi."], ["kjeveortopedi"], 6_000);
+      assertEq(z, " er spesialist i kjeveortopedi.", "excerpt-04: text from the very cut just reads on, without a mark");
       const cut = pagesMod.firstLookText([{ url: "a", html: `${"ord ".repeat(5_998)}siden 30 000 kroner` }]);
       assertEq([cut.pages[0]!.text.endsWith("ord siden"), cut.unsent[0]!.trim()], [true, "30 000 kroner"], "cut-01: a page is cut between words, never inside a number");
       const word = pagesMod.firstLookText([{ url: "a", html: `${"ord ".repeat(5_998)}siden kjeveortopedi kommer` }]);

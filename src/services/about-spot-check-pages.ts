@@ -110,10 +110,15 @@ const REPEATED_RUN_LINES = 8;
 const REPEATED_LINE_CHARS = 200;
 const CUT_MARK = "[…]";
 
+/** Of a copy taken out, this many of its last lines stay: they may be the
+ *  heading, or the name, that what follows belongs to. */
+const REPEATED_RUN_TAIL_LINES = 3;
+
 /** Take out copies of menus and footers. One copy always stays where it stands,
  *  whole, on the first page in `order` that has it; a copy taken out leaves
- *  "[…]" and its last line, so what follows keeps its heading and never reads
- *  on from the text before it. Exported for tests. */
+ *  "[…]" and its last lines. A page that has the same lines more often than the
+ *  other pages do has them as its own text too (a list of treatments that also
+ *  is the menu): nothing of it is taken out there. Exported for tests. */
 export function dropRepeatedText(pages: readonly string[][], order: readonly number[] = pages.map((_, p) => p)): string[] {
   const keys = pages.map((lines) => lines.map((l) => l.toLowerCase()));
   const unitsAt = (p: number, i: number): Array<[string, number]> => {
@@ -124,10 +129,15 @@ export function dropRepeatedText(pages: readonly string[][], order: readonly num
     return out;
   };
   const onPages = new Map<string, number>();
-  keys.forEach((k, p) => {
-    const here = new Set<string>();
-    for (let i = 0; i < k.length; i++) for (const [unit] of unitsAt(p, i)) here.add(unit);
-    for (const unit of here) onPages.set(unit, (onPages.get(unit) ?? 0) + 1);
+  const fewest = new Map<string, number>(); // … times on a page that has it
+  const times = keys.map((k, p) => {
+    const here = new Map<string, number>();
+    for (let i = 0; i < k.length; i++) for (const [unit] of unitsAt(p, i)) here.set(unit, (here.get(unit) ?? 0) + 1);
+    for (const [unit, n] of here) {
+      onPages.set(unit, (onPages.get(unit) ?? 0) + 1);
+      fewest.set(unit, Math.min(n, fewest.get(unit) ?? n));
+    }
+    return here;
   });
   const least = Math.max(2, Math.ceil(pages.length / 2));
 
@@ -138,7 +148,7 @@ export function dropRepeatedText(pages: readonly string[][], order: readonly num
     const cut = new Array<boolean>(lines.length).fill(false);
     for (let i = 0; i < lines.length; i++) {
       for (const [unit, n] of unitsAt(p, i)) {
-        if (standing.has(unit) && onPages.get(unit)! >= least) cut.fill(true, i, i + n);
+        if (standing.has(unit) && onPages.get(unit)! >= least && times[p]!.get(unit) === fewest.get(unit)) cut.fill(true, i, i + n);
       }
     }
     for (let i = 0; i < lines.length; i++) {
@@ -146,10 +156,15 @@ export function dropRepeatedText(pages: readonly string[][], order: readonly num
     }
     const kept: string[] = [];
     for (let i = 0; i < lines.length; i++) {
-      if (!cut[i]) kept.push(lines[i]!);
-      else if (!cut[i + 1]) {
-        kept.push(CUT_MARK);
-        if (i + 1 < lines.length && lines[i]!.length < REPEATED_LINE_CHARS) kept.push(lines[i]!);
+      if (!cut[i]) {
+        kept.push(lines[i]!);
+        continue;
+      }
+      const from = i;
+      while (cut[i + 1]) i++;
+      kept.push(CUT_MARK);
+      if (i + 1 < lines.length) {
+        kept.push(...lines.slice(Math.max(from, i + 1 - REPEATED_RUN_TAIL_LINES), i + 1).filter((l) => l.length < REPEATED_LINE_CHARS));
       }
     }
     out[p] = kept.join(" ");
@@ -271,9 +286,11 @@ export function claimExcerpts(unsent: readonly string[], claims: readonly string
       // Whole words only: "20" cut out of "2020" would be another number.
       while (a > 0 && a < b && !isBreak(text, a - 1)) a++;
       while (b < text.length && b > a && !isBreak(text, b)) b--;
-      return text.slice(a, b).trim();
+      return a === 0 ? text.slice(a, b) : text.slice(a, b).trim();
     });
-    return ` […] [Lenger ned på samme side:] ${pieces.filter(Boolean).join(" […] ")}`;
+    // From the very cut, the page just reads on.
+    const lead = merged[0]![0] === 0 ? "" : " […] [Lenger ned på samme side:] ";
+    return lead + pieces.filter(Boolean).join(" […] ");
   });
 }
 
@@ -312,15 +329,24 @@ export function secondLookText(
 
 const NUMBER_WORDS: Record<string, string> = {
   to: "2", tre: "3", fire: "4", fem: "5", seks: "6", sju: "7", syv: "7", åtte: "8", ni: "9", ti: "10", elleve: "11", tolv: "12",
-  tretten: "13", fjorten: "14", femten: "15", seksten: "16", sytten: "17", atten: "18", nitten: "19", tjue: "20", tyve: "20",
+  tretten: "13", fjorten: "14", femten: "15", seksten: "16", sytten: "17", atten: "18", nitten: "19", tyve: "20",
 };
+const TENS: Record<string, number> = { tjue: 20, tretti: 30, førti: 40, femti: 50, seksti: 60, sytti: 70, åtti: 80, nitti: 90 };
+const TENS_RE = /^(tjue|tretti|førti|femti|seksti|sytti|åtti|nitti)(?:og)?(en|ein|én|ett|eitt|to|tre|fire|fem|seks|sju|syv|åtte|ni)?$/u;
+
+/** "tre" -> "3", "tjuefem" -> "25"; any other word as it is. */
+function digitsOf(word: string): string {
+  const m = TENS_RE.exec(word);
+  if (m) return String(TENS[m[1]!]! + (m[2] ? Number(NUMBER_WORDS[m[2]] ?? "1") : 0));
+  return NUMBER_WORDS[word] ?? word;
+}
 /** A word for somebody who works at the business, alone or last in a compound
  *  ("tannhelsesekretærer"; "tannlegeskrekk" is not one). */
 const STAFF_WORD_RE =
   /^[\p{L}]*(?:tannlege|lege|pleier|pleiar|sekretær|assistent|resepsjonist|spesialist|kirurg|ortoped|endodontist|periodontist|protetiker|protetikar|hygienist|tekniker|teknikar|behandler|behandlar|terapeut|student|vikar|leder|leiar|eier|eigar|ansatt|tilsett|medarbeider|medarbeidar|arbeider|arbeidar|kollega|kolleger|kollegaer|årsverk)(?:n|r|ne|s|ns|nes|en|er|ene|e|a|ar|ane|ens|ets)?$/u;
 /** Other ways a text can say who, or how many, are behind the business. */
 const PEOPLE_WORD_RE =
-  /^(?:team\p{L}*|stab|staben|personale|personalet|personell|\p{L}*bemann\p{L}*|gjeng\p{L}*|folk|folka|\p{L}*person(?:er|ar)|mennesker|\p{L}*par(?:et)?|ektefolk|\p{L}*søsken\p{L}*|\p{L}*brør(?:ne)?|\p{L}*brødre(?:ne)?|\p{L}*søst(?:re|rene|rer)|\p{L}*syst(?:rer|rene)|famili\p{L}*|kompis\p{L}*|venner|vener|venninner|\p{L}*bonde\p{L}*|\p{L}*bønder|\p{L}*brukere?|\p{L}*brukar(?:ar)?|generasjon\p{L}*|kvinner|kvinnelige|menn|damer|jenter|gutter|fagfolk\p{L}*)$/u;
+  /^(?:team\p{L}*|stab|staben|personale|personalet|personell|\p{L}*bemann\p{L}*|gjeng\p{L}*|folk|folka|\p{L}*person(?:er|ar)|mennesker|\p{L}*par(?:et)?|ektefolk|\p{L}*søsken\p{L}*|\p{L}*brør(?:ne)?|\p{L}*brødre(?:ne)?|\p{L}*søst(?:re|rene|rer)|\p{L}*syst(?:rer|rene)|famili\p{L}*|kompis\p{L}*|venner|vener|venninner|\p{L}*bonde\p{L}*|\p{L}*bønder|\p{L}*brukere?|\p{L}*brukar(?:ar)?|generasjon\p{L}*|kvinner|kvinnelige|menn|damer|jenter|gutter|fagfolk\p{L}*|far|faren|mor|moren|mora|sønn\p{L}*|son|sonen|sønene|datter\p{L}*|dotter\p{L}*|døtre\p{L}*|bror\p{L}*|søster|syster|foreldre\p{L}*|kona|kone|mann|mannen|samboer\p{L}*|alene|aleine|åleine|enmanns\p{L}*|einmanns\p{L}*)$/u;
 /** Words a head count may be put in without saying anything more. */
 const HEAD_COUNT_FILLER = new Set([
   "teamet", "team", "består", "av", "og", "samt", "har", "med", "er", "det", "på", "hos", "i", "en", "ei", "et", "én", "ett", "antall", "antallet",
@@ -328,7 +354,7 @@ const HEAD_COUNT_FILLER = new Set([
 ]);
 
 const wordsOf = (text: string): string[] =>
-  [...(text || "").toLowerCase().normalize("NFC").matchAll(/[\p{L}\p{N}]+/gu)].map((m) => NUMBER_WORDS[m[0]] ?? m[0]);
+  [...(text || "").toLowerCase().normalize("NFC").matchAll(/[\p{L}\p{N}]+/gu)].map((m) => digitsOf(m[0]));
 
 /**
  * Has the judge rejected a head count ("tre tannleger", "fem sekretærer") that
