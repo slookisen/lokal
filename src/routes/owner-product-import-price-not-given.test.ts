@@ -39,7 +39,7 @@ export interface TestSummary {
   failures: string[];
 }
 
-const SAVED_ENV = ["PRODUCT_IMPORT_ENABLED", "PRODUCT_IMPORT_STOCK_READ_ENABLED", "OWNER_LOCK_ENFORCE_WRITES"];
+const SAVED_ENV = ["PRODUCT_IMPORT_ENABLED", "PRODUCT_IMPORT_STOCK_READ_ENABLED", "OWNER_LOCK_ENFORCE_WRITES", "OWNER_FEATURES_ENFORCE", "OWNER_FEATURES_ALLOWED_SUBJECTS"];
 const T0 = Date.UTC(2026, 11, 7, 10, 0, 0);
 const HTML = (body: string) => `<!doctype html><html><head><title>t</title></head><body>${body}</body></html>`;
 type FakeRoute = { status?: number; body: string; contentType?: string };
@@ -332,6 +332,17 @@ export async function runOwnerProductImportPriceNotGivenTests(opts: { log?: bool
         "(d) producer page: the priced product shows its price");
       const en = producer("en");
       assertTrue(en.body.includes('data-price-not-given="1">Price not stated</span>'), "(d) producer page (en): «Price not stated»");
+
+      // The owner hid prices: no price element at all, not «Pris ikke oppgitt».
+      process.env.OWNER_FEATURES_ENFORCE = "1";
+      process.env.OWNER_FEATURES_ALLOWED_SUBJECTS = `rfb:${AG}`;
+      db.prepare(
+        "INSERT INTO owner_feature_settings (vertical, subject_id, key, value_json, set_by, admin_locked, set_at) VALUES ('rfb', ?, 'products.show_prices', 'false', 'owner', 0, ?)",
+      ).run(AG, new Date(T0).toISOString());
+      const hidden = producer("no");
+      assertTrue(hidden.body.includes('<span class="prod-name">Rømme</span>'), "(g) hidden prices: the product is still listed");
+      assertTrue(!hidden.body.includes('class="prod-price"') && !hidden.body.includes("Pris ikke oppgitt"),
+        "(g) hidden prices: no price element and no «Pris ikke oppgitt»");
       regMod.marketplaceRegistry._agentsCache = null;
       regMod.marketplaceRegistry._statsCache = null;
     }
