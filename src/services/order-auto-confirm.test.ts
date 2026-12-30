@@ -92,7 +92,7 @@ export async function runOrderAutoConfirmTests(opts: { log?: boolean } = {}): Pr
   };
 
   try {
-    assertEq(prevStatus, "coming_soon", "setup: the registry entry is still «Kommer snart» (T18b makes it live)");
+    assertEq(prevStatus, "live", "setup: the registry entry is live behind its flags (T18b-3b)");
     initMod.__setDbForTesting(db as any);
     initMod.__initSchemaForTesting(db as any);
     cartSvc.__setCartTestDb(db as any);

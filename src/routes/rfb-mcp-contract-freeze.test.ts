@@ -157,6 +157,10 @@ export async function currentRfbContract(opts: { orderAgentActions?: boolean } =
   const prevActions = process.env[ORDER_ACTIONS_FLAG];
   const prevMessages = process.env[ORDER_MESSAGES_FLAG];
   delete process.env[ORDER_MESSAGES_FLAG];
+  // The contract is pinned with automatic confirmation off; on, three tool
+  // descriptions get one addition (order-auto-confirm-notice.test.ts, off-04).
+  const prevAutoConfirm = process.env.ORDER_AUTO_CONFIRM_ENABLED;
+  delete process.env.ORDER_AUTO_CONFIRM_ENABLED;
   if (opts.orderAgentActions) process.env[ORDER_ACTIONS_FLAG] = "1";
   else delete process.env[ORDER_ACTIONS_FLAG];
   const prevDb = __peekDbForTesting();
@@ -192,6 +196,7 @@ export async function currentRfbContract(opts: { orderAgentActions?: boolean } =
     else process.env[ORDER_ACTIONS_FLAG] = prevActions;
     if (prevMessages === undefined) delete process.env[ORDER_MESSAGES_FLAG];
     else process.env[ORDER_MESSAGES_FLAG] = prevMessages;
+    if (prevAutoConfirm !== undefined) process.env.ORDER_AUTO_CONFIRM_ENABLED = prevAutoConfirm;
     if (prevDb) __setDbForTesting(prevDb as any);
   }
 }

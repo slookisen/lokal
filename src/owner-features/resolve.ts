@@ -157,6 +157,11 @@ const CONDITION_REASONS: Record<OwnerFeatureCondition, LocalizedText> = {
     no: "Profilen er ikke klar for bestillinger ennå. Kontakt kontakt@rettfrabonden.com.",
     en: "The profile is not ready for orders yet. Contact kontakt@rettfrabonden.com.",
   },
+  // T18b-3b: the locked text of tekstpakke C.
+  autoConfirmReady: {
+    no: "Kan ikke slås på ennå. Kunden må kunne få bekreftelsen på e-post først.",
+    en: "Cannot be switched on yet. The customer must be able to get the confirmation by e-mail first.",
+  },
   // «Kjøp i nettbutikken» skive 2: T4, T6 and T5 of the spec, verbatim
   // (approved by Daniel 2026-12-06).
   ordersOff: {
@@ -367,6 +372,10 @@ class Resolver {
     }
     if (WEBSHOP_CONDITIONS.has(c)) {
       return { met: this.subject.vertical === "rfb" && this.webshopConditionMet(c), reason: CONDITION_REASONS[c] };
+    }
+    if (c === "autoConfirmReady") {
+      const svc = require("../services/order-receipt-service") as typeof import("../services/order-receipt-service");
+      return { met: this.subject.vertical === "rfb" && svc.isBuyerReceiptsEnabled(this.env), reason: CONDITION_REASONS[c] };
     }
     const met = c === "verifiedOwner" ? this.subject.verifiedOwner
       : c === "isVerifiedBadge" ? this.subject.isVerifiedBadge

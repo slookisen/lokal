@@ -16,6 +16,7 @@ import {
   resolveOwnerFeatures,
   setOwnerFeatureValue,
   webshopEnableBlockReason,
+  ownerFeatureConditionReason,
   type ResolvedOwnerFeature,
   type OwnerFeatureSubject,
 } from "../owner-features/resolve";
@@ -62,8 +63,9 @@ import { readOrderNotificationsOptIn, writeOrderNotificationsOptIn } from "../se
 import { OWNER_PAUSE_TABLE } from "../services/agent-visibility";
 import { orderReminderHours, orderAutocancelHours } from "../services/order-followups";
 import { isOrderCapNoticeEnabled, isOrderCapV2Enabled } from "../services/order-cap-notice";
-import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
 import { AUTO_CONFIRM_GUARD_TEXTS, autoConfirmGuardFor, keepAutoConfirm } from "../services/order-auto-confirm-guard";
+import { ownerDailyCapFor } from "../owner-features/daily-cap";
+import { isBuyerReceiptsEnabled } from "../services/order-receipt-service";
 import { OWNER_AFFILIATION_HIDDEN_FIELD } from "./owner-audit-log";
 import { affiliationsPerItemEnabled, affiliationsSwitchOffAgentIds, debioSwitchOffAgentIds } from "../owner-features/enforce";
 import { producerAffiliationRows } from "../services/producer-affiliations";
@@ -643,6 +645,8 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
       interest: readOwnerFeatureInterest(VERTICAL, agentId, db),
       orderable,
       autoConfirmGuard: autoConfirmGuardFor(agentId, { db }),
+      autoConfirmCap: ownerDailyCapFor(agentId, { db }),
+      autoConfirmLocked: isBuyerReceiptsEnabled() ? null : ownerFeatureConditionReason("autoConfirmReady").no,
       orderEmail,
       pauseUntil: resolvedKey("visibility.profile")?.value === false ? currentPauseUntil(agentId) : null,
       ordersReadMoreUrl: ORDERS_FAQ_URL,
@@ -721,13 +725,34 @@ router.post("/eier/:agentId/valg/sett", express.urlencoded({ extended: false }),
     const consent = e.consent
       ? { textVersion: e.key === "comms.news" ? OWNER_NEWS_CONSENT_VERSION : null, placement: OWNER_NEWS_PLACEMENT_ROW }
       : null;
-    const out = db.transaction(() => {
+    // T18b-3b: automatic confirmation is switched on together with the owner's
+    // daily cap, asked for on the same confirm panel. The cap is written first,
+    // so «Angre» undoes the switch; a refused switch rolls the cap back.
+    let cap: number | null = null;
+    if (e.key === "orders.auto_confirm" && value === true && body.daily_cap !== undefined) {
+      const raw = typeof body.daily_cap === "string" ? body.daily_cap.trim() : "";
+      const n = /^\d{1,3}$/.test(raw) ? Number(raw) : 0;
+      if (n < 1 || n > 100) return backTo(res, agentId, "melding=ugyldig", anchor);
+      cap = n;
+    }
+    const refused = new Error("switch refused");
+    let out!: ReturnType<typeof applyOwnerSingleChange>;
+    try {
+      out = db.transaction(() => {
+      if (cap !== null && cap !== ownerDailyCapFor(agentId, { db })) {
+        const c = applyOwnerSingleChange(VERTICAL, agentId, "orders.daily_cap", cap, { actor: "owner", detail: sessionEmail(g.token), consent: null });
+        if (c.result.kind !== "ok") { out = c; throw refused; }
+      }
       const o = applyOwnerSingleChange(VERTICAL, agentId, key, value, { actor: "owner", detail: sessionEmail(g.token), consent });
+      if (cap !== null && o.result.kind !== "ok") { out = o; throw refused; }
       if (until && o.result.kind === "ok" && o.result.changed) {
         db.prepare(`UPDATE ${OWNER_PAUSE_TABLE} SET pause_until = ? WHERE agent_id = ?`).run(until, agentId);
       }
       return o;
-    })();
+      })();
+    } catch (err) {
+      if (err !== refused) throw err;
+    }
     const r = out.result;
     if (r.kind === "ok") {
       if (!r.changed) return backTo(res, agentId, "melding=ingen_endring", anchor);

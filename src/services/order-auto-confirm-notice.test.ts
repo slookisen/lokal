@@ -62,7 +62,7 @@ export async function runOrderAutoConfirmNoticeTests(opts: { log?: boolean } = {
     FLAG, "ORDER_BUYER_RECEIPTS_ENABLED", "ORDER_CAP_V2_ENABLED", "ORDER_OWNER_DAILY_CAP_ENABLED", "ORDER_CAP_NOTICE_ENABLED",
     "ORDER_CAP_PRODUCER_CEILING_PER_DAY", "ORDER_CAP_NEW_PER_BUYER_PER_DAY", "ORDER_CAP_OPEN_PENDING_PER_BUYER", "OWNER_FEATURES_ALLOWED_SUBJECTS",
     "OWNER_FEATURE_TIERS", "OWNER_BETA_MODE", "PAYMENTS_ENABLED", "PAYMENTS_ALLOWED_AGENT_IDS", "STOCK_SOFT_EXPIRY_ENABLED", "SUPPLY_GRAPH_STALE_DAYS",
-    "SUPPLY_GRAPH_HARD_STALE_DAYS", "ADMIN_NOTIFICATION_EMAIL",
+    "SUPPLY_GRAPH_HARD_STALE_DAYS", "ADMIN_NOTIFICATION_EMAIL", "HANDLELISTE_ENABLED",
   ];
   const prevEnv: Record<string, string | undefined> = {};
   for (const k of ENV_KEYS) prevEnv[k] = process.env[k];
@@ -269,6 +269,86 @@ export async function runOrderAutoConfirmNoticeTests(opts: { log?: boolean } = {
       "The order is confirmedThe order is binding. You will get the confirmation at the e-mail you gave, and you pay at pickup.",
     ], "page-04: English");
     assertEq((await order("no", ["Mandelpoteter"], { phone: "40000000" })).result[0], WAIT_R, "page-05: a buyer without an e-mail address: the result follows the order's real status");
+    // ════ T18b-3b: the owner switches it on, with the daily cap on the same panel ═══
+    {
+      process.env[FLAG] = "1";
+      db.prepare("INSERT INTO magic_links (id, email, token, agent_id, used, created_at, expires_at) VALUES ('ml-nt-auto', 'nt-auto@farm.example.no', 'tok-nt-auto', 'nt-auto', 1, ?, ?)")
+        .run(new Date().toISOString(), new Date(Date.now() + 86_400_000).toISOString());
+      const owner = express();
+      owner.use((require("../routes/owner-features") as typeof import("../routes/owner-features")).default);
+      const os = await new Promise<Server>((r) => { const s = owner.listen(0, "127.0.0.1", () => r(s)); });
+      const ob = `http://127.0.0.1:${(os.address() as AddressInfo).port}`;
+      const auth = { authorization: "Bearer tok-nt-auto" };
+      const valg = async (q = "") => (await fetch(`${ob}/eier/nt-auto/valg${q}`, { headers: auth })).text();
+      const sett = async (body: Record<string, string>) => (await fetch(`${ob}/eier/nt-auto/valg/sett`, {
+        method: "POST", redirect: "manual", headers: { ...auth, origin: ob, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ key: KEY, ...body }).toString(),
+      })).headers.get("location") ?? "";
+      const stored = () => [rs.featureValue("rfb", "nt-auto", KEY, { db }), rs.featureValue("rfb", "nt-auto", "orders.daily_cap", { db })];
+      try {
+        set("nt-auto", KEY, false);
+        set("nt-auto", "orders.daily_cap", null);
+        assertEq((await sett({ value: "true" })).includes(`bekreft=${encodeURIComponent(KEY)}&verdi=1`), true, "own-01: switching on asks first");
+        const panel = await valg(`?bekreft=${encodeURIComponent(KEY)}&verdi=1`);
+        assertEq([panel.includes('name="daily_cap"') && panel.includes('value="10"'), panel.includes("kjøpet er bindende")], [true, true], "own-02: the panel asks for the daily cap, pre-filled 10, with the approved text");
+        for (const bad of ["", "0", "101", "x"]) {
+          assertEq([(await sett({ value: "true", confirmed: "1", daily_cap: bad })).includes("melding=ugyldig"), stored()], [true, [false, null]], `own-03: daily cap «${bad}» → nothing written`);
+        }
+        await sett({ value: "true", confirmed: "1", daily_cap: "7" });
+        assertEq(stored(), [true, 7], "own-04: confirmed → the switch and the cap are stored");
+        await sett({ value: "false" });
+        await sett({ value: "false", confirmed: "1" });
+        assertEq(stored(), [false, 7], "own-05: switching off keeps the cap");
+        delete process.env.ORDER_BUYER_RECEIPTS_ENABLED;
+        const locked = await valg();
+        assertEq(locked.includes("Kan ikke slås på ennå. Kunden må kunne få bekreftelsen på e-post først."), true, "own-06: receipts off → the row says why it is locked");
+        await sett({ value: "true", confirmed: "1", daily_cap: "3" });
+        assertEq(stored(), [false, 7], "own-07: a refused switch rolls the cap back");
+        process.env.ORDER_BUYER_RECEIPTS_ENABLED = "1";
+        delete process.env.ORDER_CAP_V2_ENABLED;
+        await sett({ value: "true", confirmed: "1" });
+        assertEq(rs.featureValue("rfb", "nt-auto", KEY, { db }), false, "own-08: ORDER_CAP_V2_ENABLED off → cannot be switched on");
+        process.env.ORDER_CAP_V2_ENABLED = "1";
+        db.prepare("UPDATE owner_feature_settings SET admin_locked = 1 WHERE subject_id = 'nt-auto' AND key = 'orders.daily_cap'").run();
+        await sett({ value: "true", confirmed: "1", daily_cap: "7" });
+        assertEq(stored(), [true, 7], "own-09: a locked cap that is not changed does not stop the switch");
+        db.prepare("UPDATE owner_feature_settings SET admin_locked = 0 WHERE subject_id = 'nt-auto' AND key = 'orders.daily_cap'").run();
+      } finally {
+        await new Promise<void>((r) => os.close(() => r()));
+        set("nt-auto", "orders.daily_cap", 100);
+        set("nt-auto", KEY, true);
+      }
+      // N4 (review of lokal#1963): an ineligible producer is never announced,
+      // and ?produsent= carries the notice.
+      const line = [{ product_id: "p-pot", price: 30 }];
+      assertEq(autoMod.autoConfirmOffered("nt-auto", line, { db }), true, "n4-01: setup: announced");
+      db.prepare("UPDATE agents SET is_verified = 0 WHERE id = 'nt-auto'").run();
+      assertEq(autoMod.autoConfirmOffered("nt-auto", line, { db }), false, "n4-02: a producer that cannot take real orders is not announced");
+      db.prepare("UPDATE agents SET is_verified = 1 WHERE id = 'nt-auto'").run();
+      // ?produsent= takes only a UUID: the same shop under one.
+      const UID = "0f0e0d0c-1111-4222-8333-444455556666";
+      db.prepare(`
+        INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, lat, lng, city, categories, claimed_at, order_notifications_opt_in, is_verified, is_active)
+        VALUES (?, 'Lenkegården', 'Testprodusent', 'self', 'uid@farm.example.no', 'https://example.no', 'producer', 'k-uid', 59.9139, 10.7522, 'Oslo', '["vegetables"]', '2026-10-01T00:00:00.000Z', 1, 1, 1)
+      `).run(UID);
+      db.prepare("INSERT INTO agent_knowledge (agent_id, verification_status, email, phone) VALUES (?, 'verified', 'uid@farm.example.no', '+47 400 00 000')").run(UID);
+      addProduct("p-uid", UID, "Nepe");
+      process.env.OWNER_FEATURES_ALLOWED_SUBJECTS = `rfb:nt-auto,rfb:nt-man,rfb:${UID}`;
+      assertEq([set(UID, KEY, true), set(UID, "orders.daily_cap", 50)], ["ok", "ok"], "n4-03: setup: the second owner's choices");
+      process.env.HANDLELISTE_ENABLED = "1";
+      try { (require("../config/vertical-config") as typeof import("../config/vertical-config")).loadConfigsAtBoot(); } catch { /* already loaded */ }
+      const site = express();
+      site.use((req: any, _res, next) => { req.lang = "no"; next(); });
+      site.use((require("../routes/seo") as typeof import("../routes/seo")).default);
+      const ss = await new Promise<Server>((r) => { const s = site.listen(0, "127.0.0.1", () => r(s)); });
+      try {
+        const html = await (await fetch(`http://127.0.0.1:${(ss.address() as AddressInfo).port}/handleliste?produsent=${UID}`)).text();
+        assertEq(/"auto_confirm":\s*true/.test(html), true, "n4-03: /handleliste?produsent= marks the pre-selected offers");
+      } finally {
+        await new Promise<void>((r) => ss.close(() => r()));
+      }
+    }
+
     delete process.env[FLAG];
     assertEq(await order("no", ["Mandelpoteter"]), { headings: [WAIT_H], notices: [], result: [WAIT_R, `${NAME["nt-auto"]} — 30 kr`] }, "page-06: flag off → as before");
   } catch (err: any) {
