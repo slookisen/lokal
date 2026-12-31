@@ -1,0 +1,611 @@
+{
+ "_about": "Hold-out set: hand-judged item/product-name pairs from the public catalogue 2026-12-31 (hash-ordered sample), judged before the matcher was written. Same marks as item-match-dev.json. Do not tune the rules on it: the number from the first run is the honest one. First run 2026-12-31: automatic choice right 97.9 % (189/193), items found 96.4 % (189/196). Its errors were read and fixed after that run, so later numbers are not independent.",
+ "items": {
+  "honning": {
+   "yes": [
+    "Bergen byhonning",
+    "Økologisk lynghonning 450g",
+    "Lyng honning",
+    "Lynghonning 500g",
+    "Løvetann honning 250g",
+    "Presset honning",
+    "Kremet honning",
+    "Syltetøy og honning",
+    "Høst honning",
+    "Urørt sommerhonning (Jomfruhonning) 350gr",
+    "Sommerhonning flaske",
+    "Kløver honning 350 gram"
+   ],
+   "variant": [
+    "Honning med chili",
+    "Honning med kakao",
+    "Honning med kanel",
+    "Honning med gurkemeie og cayennepepper"
+   ],
+   "no": [
+    "Honningglasert fenalår"
+   ]
+  },
+  "ost": {
+   "yes": [
+    "Ost",
+    "Ost fra lokale produsenter",
+    "Lofotosten",
+    "Heidalsost 500g",
+    "Fjellost",
+    "Bufarosten",
+    "oster",
+    "Kvit geitost med trøffel",
+    "Smørlilja ost",
+    "Heidalsost Formost 250g",
+    "Røkt Norsk fløteost",
+    "Steikeost (halloumi)"
+   ],
+   "variant": [
+    "Marinert ost i olje"
+   ],
+   "no": [
+    "most",
+    "Kinsarvik Naturkost",
+    "Eplemost 0,75 liter",
+    "Eplemost (flere sorter)",
+    "Øl til ost og kjeks",
+    "Baconpølse med Ost 240 g",
+    "Økologisk eplemost Katja",
+    "Postadresse"
+   ]
+  },
+  "brød": {
+   "yes": [
+    "Julebrød",
+    "Brød",
+    "Fransk brød",
+    "Müslibrød",
+    "Nybakt brød",
+    "Svarthavrebrød",
+    "Tradisjonelt hvitbrød",
+    "Håndlaget brød og bakst",
+    "Surdeigsbrød",
+    "Håndverksbrød",
+    "grovbrød",
+    "Nystekte brød og bakverk",
+    "kornbrød",
+    "Handverksbrød"
+   ],
+   "variant": [
+    "Burgerbrød",
+    "Hamburgerbrød"
+   ],
+   "no": [
+    "Holmen Crisp Erterflatbrød",
+    "Bivoksark XL - norsk bivoks brødark for brød, grønnsaker og ost",
+    "Wienerbrød og bakst",
+    "Smørbrød og sandwicher",
+    "Knekkebrød"
+   ]
+  },
+  "brunost": {
+   "yes": [
+    "Brun geitost",
+    "Kandalsost (brun geitost)",
+    "Huldreost (brunost)",
+    "Brunost (geitemelk)",
+    "Kvalitetsost (brunost, blåmuggost, fastost, geitost, hvitmuggost)",
+    "Brun Undredal geitost",
+    "brunost",
+    "Brunost (geit)"
+   ],
+   "variant": [
+    "Geitost (egenprodusert)",
+    "geitost"
+   ],
+   "no": [
+    "Kvit geitost med trøffel",
+    "Heilfeit kvit geitost",
+    "Brunostsjokolade",
+    "Brunost iskake",
+    "Kvit geitost med ramsløk",
+    "Brunostis (geitemelk)",
+    "Hvit geitost ung",
+    "Fersk Geitost",
+    "Kvit Undredal geitost",
+    "Vellagra kvit geitost"
+   ]
+  },
+  "syltetøy": {
+   "yes": [
+    "Syltetøy og gelé",
+    "Syltetøy og saft",
+    "Syltetøy og hermetikk",
+    "80% Villblåbærsyltetøy (eple & vanilje)",
+    "Tyttebærsyltetøy",
+    "Rips- og bringebærsyltetøy",
+    "Syltetøy og honning",
+    "Blåbærsyltetøy",
+    "Jordbærsyltetøy",
+    "Saft og syltetøy",
+    "Syltetøy artisan",
+    "Solbærsyltetøy",
+    "Eplesmost og syltetøy",
+    "Plommesyltetøy",
+    "Saft og syltetøy fra lokale produsenter"
+   ],
+   "variant": [],
+   "no": [
+    "Julesylte",
+    "Farmors sursyltede plommer",
+    "Sylte",
+    "Julesylte, halv rund",
+    "syltede grønnsaker"
+   ]
+  },
+  "lammekjøtt": {
+   "yes": [
+    "Lam",
+    "Lammekjøtt (økologisk)",
+    "Fersk-frosset lammekjøtt",
+    "Kjøtt fra lam",
+    "Høstens lam"
+   ],
+   "variant": [
+    "Lammebog sousvide",
+    "Lammelår i skiver",
+    "Villsaukjøtt fra Hitra",
+    "Røkt lammelår"
+   ],
+   "no": [
+    "saup",
+    "Salami",
+    "Sauser",
+    "Spekepølse av villsau",
+    "Sauser og marinader",
+    "Bømlafår spekepølse",
+    "Fårepølse heil/bit",
+    "Bærsafter og rødsaus",
+    "Kryddersmør til lam (vår)",
+    "Skinn av Grå Trøndersau",
+    "Villsaueskinn",
+    "Dansk Salami 150 g",
+    "Spekemat av elg, rein, hjort, villsau og storfe"
+   ]
+  },
+  "pølser": {
+   "yes": [
+    "Mager kjøttpølse",
+    "Pølser (ferske, kokte, røkte, grove, fine)",
+    "Julepølse",
+    "Pølser",
+    "Grillpølser",
+    "geitepølser",
+    "Mydlandpølsen",
+    "Baconpølse med Ost 240 g",
+    "Pølse",
+    "Elgpølse",
+    "Hjemmelagde pølser",
+    "Baconpølse",
+    "Reinsdyrpølser"
+   ],
+   "variant": [
+    "Spekepølse av villsau",
+    "Spekepølse (egenprodusert)",
+    "Spekepølse av elg (halv)",
+    "Bømlafår spekepølse",
+    "Tradisjonelle spekepølser"
+   ],
+   "no": [
+    "GårdsSlakteri og pølsemakeri"
+   ]
+  },
+  "fløte": {
+   "yes": [
+    "fløte"
+   ],
+   "variant": [],
+   "no": [
+    "Røkt Norsk fløteost",
+    "Schwartzwald sjokoladepenslet marengs m/fløtekrem og krokan",
+    "Operakake fløtekake m/bringebærmousse"
+   ]
+  },
+  "agurk": {
+   "yes": [
+    "agurk",
+    "Agurker",
+    "Tomater og agurker"
+   ],
+   "variant": [],
+   "no": []
+  },
+  "blomkål": {
+   "yes": [
+    "Blomkål",
+    "Farget blomkål",
+    "Kål (hode, rød, blomkål)",
+    "Blomkål og brokkoli"
+   ],
+   "variant": [
+    "Fioretto (stilkblomkål)"
+   ],
+   "no": []
+  },
+  "brokkoli": {
+   "yes": [
+    "Kål (grønnkål, brokkoli, hodekål, rosenkål m.fl.)",
+    "Brokkoli",
+    "Blomkål og brokkoli"
+   ],
+   "variant": [
+    "Brokkolini"
+   ],
+   "no": []
+  },
+  "reker": {
+   "yes": [
+    "Maskinpilla reker",
+    "Ferdigkokte reker 800g (pillede, uten lake)",
+    "Reker",
+    "Reker (Grønlands)",
+    "Ferske reker",
+    "Pilla reker",
+    "Håndpilla reker i lake",
+    "Reker i lake"
+   ],
+   "variant": [
+    "Helgepose (reker, krabbe, blåskjell)"
+   ],
+   "no": [
+    "Bergensk Rekesalat",
+    "Rekesalat"
+   ]
+  },
+  "bringebær": {
+   "yes": [
+    "Ferske bringebær",
+    "Juv-bringebærene",
+    "Bær (bringebær, jordbær, solbær, bjørnebær, aronia)",
+    "Bringebær Glen Ample",
+    "Bringebær (dagferske)",
+    "Bringebær (i sesong)"
+   ],
+   "variant": [
+    "Sjølvplukk bringebær",
+    "Bringebær (selvplukk)"
+   ],
+   "no": [
+    "bringebærvin",
+    "Rips- og bringebærgelé",
+    "Eple og Bringebær 33 cl",
+    "Eple og Bringebær 75 cl",
+    "Rips- og bringebærsyltetøy",
+    "Eple & bringebær saft",
+    "Bringebærsaft / juice",
+    "Sprudlende Eple & Bringebær",
+    "Rips & Bringebærsaft",
+    "Drikkeklar Bringebærsaft",
+    "RØED Surøl med bringebær",
+    "bringebærmjød",
+    "Ingas Bringebærsnipp"
+   ]
+  },
+  "blåbær": {
+   "yes": [
+    "Hageblåbær",
+    "Blåbær"
+   ],
+   "variant": [
+    "rørte blåbær"
+   ],
+   "no": [
+    "80% Villblåbærsyltetøy (eple & vanilje)",
+    "Blåbærsyltetøy",
+    "Blåbærgele",
+    "Blåbærsåpe",
+    "Blåbærhonning",
+    "Eplesider med blåbær",
+    "Eple og Blåbær 33 cl",
+    "Honning med blåbær",
+    "Blåbærdrikk 0,25 L (økologisk)",
+    "Blåbærdrikk (økologisk)"
+   ]
+  },
+  "plommer": {
+   "yes": [
+    "Plommer",
+    "Epler og plommer",
+    "dessertplommer"
+   ],
+   "variant": [
+    "Hermetiske plommer",
+    "hermetiserte plommer",
+    "Plommer selvplukk — Opal, Jubileum, Mallard, Victoria"
+   ],
+   "no": [
+    "Plommesaft 330 ml",
+    "Plommemarmelade med valnøtt",
+    "plommedrikk",
+    "Plommegele",
+    "Plommesyltetøy",
+    "Plommesaft med ingefær",
+    "Heimelaga syltetøy av eigne bær og plommer",
+    "Valor plommesyltetøy",
+    "Plommechutney",
+    "Fruktsmekk Plomme + Ingefær (brus)"
+   ]
+  },
+  "sopp": {
+   "yes": [
+    "Sopp",
+    "Østerssopp"
+   ],
+   "variant": [
+    "Tørket sopp (diverse)",
+    "Tørket sopp"
+   ],
+   "no": [
+    "Dyrkesett for sopp",
+    "Gårdsopplevelser",
+    "Soppsaus"
+   ]
+  },
+  "ribbe": {
+   "yes": [
+    "Juleribbe",
+    "ribbe",
+    "Ribbe av frilandsgris",
+    "Tynnribbe",
+    "Ferskt kjøtt frå gris (indrefilet, koteletter, ribbe)"
+   ],
+   "variant": [
+    "Marinert grillribbe",
+    "Ribbebiter, stekt",
+    "Grillribbe",
+    "Geite Ribbe"
+   ],
+   "no": [
+    "Ribberull"
+   ]
+  },
+  "elgkjøtt": {
+   "yes": [
+    "Elg",
+    "Elgkjøtt",
+    "Grytekjøtt av elg"
+   ],
+   "variant": [
+    "Ytrefilet av elg",
+    "Elgsteik",
+    "Indrefilet av elg",
+    "Elgkjøttpakke ca 8,5kg"
+   ],
+   "no": [
+    "Svinekjøtt (helgris og stykningsdeler)",
+    "100% fra Helgeland",
+    "Elgpølse",
+    "Spekepølse av elg (halv)",
+    "Elgfrikadellar",
+    "Mat fra Helgeland",
+    "Müsli med belgisk sjokolade",
+    "Helgeland",
+    "Velg tidspunkt og antall besøkende",
+    "Elgsnabb",
+    "Spekemat av elg, rein, hjort, villsau og storfe"
+   ]
+  },
+  "ørret": {
+   "yes": [
+    "ørret",
+    "Ørret fra eget oppdrett",
+    "Fjellørret"
+   ],
+   "variant": [
+    "Gravet ørret",
+    "Lofoten Einerrøkt Ørret Skivet 100 g",
+    "Einerøkt ørret",
+    "Røykt ørret",
+    "Varmrøkt ørret",
+    "Røkt ørret",
+    "Røykt aure",
+    "Skakkeaure (røykt ørret)",
+    "Cognacmarinert gravet ørret",
+    "Gravet Norakerørret",
+    "Pepperrøkt Norakerørret"
+   ],
+   "no": [
+    "Skipperburgeren (fiskeburger, 62% fisk, røkt ørret)",
+    "Brudesløret"
+   ]
+  },
+  "skinke": {
+   "yes": [
+    "Kokt skinke",
+    "skinke",
+    "Bayonneskinke 170 g",
+    "Delikatesseskinke",
+    "Juleskinke",
+    "TromsøSkinke",
+    "Kvaløyskinke"
+   ],
+   "variant": [
+    "Grillskinke",
+    "Spekeskinke",
+    "Umberto spekeskinke",
+    "Spekeskinke delt",
+    "spekeskinker"
+   ],
+   "no": [
+    "Piratburger (glutenfri, fisk, skinke og ost)",
+    "HHMOSPV (halvt-horn-med-ost-skinke-piffikrydder-varmt)",
+    "Focaccia med spekeskinke"
+   ]
+  },
+  "lefse": {
+   "yes": [
+    "Lefse",
+    "lefser",
+    "Sæterlefse",
+    "Potetlefse",
+    "Nordlandslefse",
+    "Hardangerlefse",
+    "Krinalefse",
+    "Tynnlefse",
+    "Dølalefse",
+    "Mandelpotetlefse"
+   ],
+   "variant": [],
+   "no": [
+    "Lefseutstyr",
+    "Lefsepinne"
+   ]
+  },
+  "flatbrød": {
+   "yes": [
+    "Holmen Crisp Erterflatbrød",
+    "Flatbrød (Morgedalsbrau)",
+    "flatbrød",
+    "Flatbrød og sigdalskling",
+    "Flatbrød bakt av potet",
+    "Grovt flatbrød"
+   ],
+   "variant": [],
+   "no": []
+  },
+  "mel": {
+   "yes": [
+    "mel",
+    "Rugmel",
+    "Emmermel finmalt",
+    "Mel fra sigdal mølle",
+    "Sikta kveitemjøl",
+    "Havremel",
+    "Enkornmel",
+    "Svarthavremjøl",
+    "Urkornsmel",
+    "Korn / mjøl"
+   ],
+   "variant": [
+    "Mandelmel"
+   ],
+   "no": [
+    "Himmel Gin",
+    "Lammelår i skiver",
+    "Jærsk Kvitskimmel",
+    "Røkt lammelår",
+    "Vellagret Gammel Erik",
+    "Gammel Erik med Ramslauk"
+   ]
+  },
+  "urter": {
+   "yes": [
+    "urter",
+    "Urter fra eget drivhus",
+    "Urter og spiselige vekster",
+    "Friske urter",
+    "Kålvekster, rotvekster, belgvekster og urter",
+    "Salat og urter",
+    "Urter (mynte, persille, dill, oregano, timian)",
+    "Urter og salater"
+   ],
+   "variant": [],
+   "no": [
+    "Økologisk yoghurt",
+    "Påsmurt mat",
+    "Sur Kjerring (drenert geiteyoghurt)",
+    "Lofoten Lakserøre Urter og Sitron 180 g",
+    "Påsmurte baguetter",
+    "Urtesalt med økologiske urter",
+    "yogurt"
+   ]
+  },
+  "hvitløk": {
+   "yes": [
+    "Hvitløk"
+   ],
+   "variant": [],
+   "no": [
+    "Tomatsaus med chili, hvitløk og persille",
+    "Hvitløkschili-pølse",
+    "Hvitløksbaguett"
+   ]
+  },
+  "purre": {
+   "yes": [
+    "Purre"
+   ],
+   "variant": [],
+   "no": []
+  },
+  "squash": {
+   "yes": [
+    "Squash",
+    "Squash og gresskar"
+   ],
+   "variant": [],
+   "no": []
+  },
+  "rødbeter": {
+   "yes": [
+    "Rødbeter",
+    "Gulrøtter og beter",
+    "Gulrot, pastinakk og beter"
+   ],
+   "variant": [],
+   "no": [
+    "Solbærsorbet",
+    "Eplesorbet",
+    "Rødbetchutney",
+    "Rødbetsalat",
+    "Jordbærsorbet (Valldal-bær)"
+   ]
+  },
+  "eplejuice": {
+   "yes": [
+    "Eplemost 0,75 liter",
+    "Eplemost (flere sorter)",
+    "Eplesaft og pæresaft",
+    "Økologisk eplemost Katja",
+    "Eplajuice",
+    "Eplejuice",
+    "Fyldig eplejuice med",
+    "Eplemost Rød Gravensten",
+    "EPLEMOST 750 ml",
+    "Eplejuice Naturell"
+   ],
+   "variant": [
+    "Eplemost med ingefær",
+    "Eple & bringebær saft",
+    "Eple/aronia-most (flaske)",
+    "Eple & bjørnebær saft"
+   ],
+   "no": [
+    "Solbærjuice",
+    "appelsinjuice",
+    "SuperJuice",
+    "Bærjuice",
+    "Müsli ristet med eplemost",
+    "Bringebærsaft / juice"
+   ]
+  },
+  "saft": {
+   "yes": [
+    "saft",
+    "Sanden&Lie Rabarbrasaft",
+    "Plommesaft 330 ml",
+    "Syltetøy og saft",
+    "Eple & bjørnebær saft",
+    "Bærsaft",
+    "Juv-saft",
+    "Lokal saft",
+    "Saft av hagebær 330 ml",
+    "Bærsafter og rødsaus",
+    "Solbærsaft",
+    "Rips & Solbærsaft",
+    "Bringebærsaft / juice",
+    "Hylleblomstsaft",
+    "fruktsafter",
+    "Eplesaft og pæresaft"
+   ],
+   "variant": [],
+   "no": []
+  }
+ }
+}

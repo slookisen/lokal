@@ -105,6 +105,8 @@ import { formatRfbDistanceLabel, shouldSuppressDistance } from "./geo-precision"
 import { PRODUCT_CATEGORY_KEYWORDS } from "./marketplace-registry";
 import { PLATFORM_CATEGORIES, PRODUCT_KEY_TO_PLATFORM } from "./search-enrich";
 import { splitQueryQuantity } from "../utils/query-quantity";
+import { readShoppingItem, judgeShoppingItem, type ShoppingItem, type ItemVerdict } from "../utils/shopping-item-match";
+import { containsOrganicClaim } from "./organic-claims";
 import { webshopLinkActiveFor, webshopBuyOnlineFor, type WebshopBuyOnline } from "./webshop-link";
 
 const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
@@ -416,6 +418,27 @@ function compareOffersForProducer(a: OfferCandidate, b: OfferCandidate, db: any)
   return compareOfferRows(a, b);
 }
 
+/**
+ * Shopping planner S1: RFB_ITEM_MATCH_ENABLED=1 makes findOffers read the term as
+ * a food (utils/shopping-item-match.ts): «gulrot» also finds «Gulrøtter», «12
+ * egg» finds eggs, and «smør» no longer finds «Smørkniv av einer». Off (the
+ * default): every answer is what it was. A term the module does not know is
+ * looked up as before either way.
+ */
+export function itemMatchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.RFB_ITEM_MATCH_ENABLED === "1";
+}
+
+/**
+ * The verdict of one row for a read shopping item. `r.product_name` must be the
+ * public name (publicAgentProductName): without a Debio status the organic word
+ * is gone from it, so such a row never answers «økologiske egg».
+ */
+function rowItemVerdict(item: ShoppingItem, r: RawOfferRow): ItemVerdict {
+  if (item.organic && !containsOrganicClaim(r.product_name)) return null;
+  return judgeShoppingItem(item, r.product_name, r.product_category ? platformCategoriesOf(r.product_category) : []);
+}
+
 /** Nearest first; equal distances (one centroid, say) by agent id. */
 function byDistance(a: OfferCandidate, b: OfferCandidate): number {
   return a.dist - b.dist || a.r.agent_id.localeCompare(b.r.agent_id);
@@ -424,6 +447,75 @@ function byDistance(a: OfferCandidate, b: OfferCandidate): number {
 /** A LIKE pattern for text that contains `s` (its %, _ and \ escaped, for ESCAPE '\'). */
 function likeContaining(s: string): string {
   return `%${s.replace(/[\\%_]/g, "\\$&")}%`;
+}
+
+/**
+ * LIKE patterns for names that contain one of `words`. SQLite folds ASCII letters
+ * only, so each word is also tried with its first letter upper-cased («øl» / «Øl»).
+ * `caps`: also as LOWER() leaves a name in capitals («BRINGEBÆR» → «bringebÆr»).
+ */
+function likePatternsFor(words: readonly string[], caps = false): string[] {
+  return [...new Set(words.flatMap((w) => {
+    const low = w.toLowerCase();
+    const forms = [low, low.charAt(0).toUpperCase() + low.slice(1)];
+    if (caps) forms.push(low.replace(/[^\x00-\x7f]/gu, (c) => c.toUpperCase()));
+    return forms.map(likeContaining);
+  }))];
+}
+
+/**
+ * The catalogue rows of eligible producers (module comment) in the box around
+ * `position` whose name contains one of `likePatterns`, with their public names.
+ * A box, not a circle: the caller checks the distance.
+ */
+function eligibleRowsNear(
+  db: any,
+  position: { lat: number; lng: number },
+  radiusKm: number,
+  likePatterns: readonly string[],
+  audience: OwnerVisibilityAudience | undefined,
+): RawOfferRow[] {
+  // Bounding-box pre-filter (same shape as marketplace-registry.ts discover()
+  // step 2, using the shared geo-distance.ts helpers) so the haversine below
+  // only ever runs over a small, already-nearby candidate set — never a full
+  // table scan.
+  const latDeltaDeg = radiusKm / KM_PER_DEG_LAT;
+  const lngDeltaDeg = radiusKm / kmPerDegLng(position.lat);
+  const inBox = db.prepare(`
+    SELECT
+      p.id AS product_id, p.name AS product_name, p.price_nok, p.unit,
+      p.availability, p.availability_updated_at, p.availability_source,
+      a.id AS agent_id, a.name AS agent_name, a.city AS city,
+      a.lat AS lat, a.lng AS lng, a.geo_precision AS geo_precision,
+      a.is_verified AS is_verified,
+      p.category AS product_category, a.categories AS agent_categories,
+      p.ingredients AS ingredients, p.allergens AS allergens, p.net_weight AS net_weight
+    FROM products p
+    INNER JOIN agents a ON a.id = p.agent_id
+    INNER JOIN agent_knowledge k ON k.agent_id = a.id
+    WHERE a.umbrella_type IS NULL
+      AND a.is_active = 1
+      AND a.lat IS NOT NULL AND a.lng IS NOT NULL
+      AND k.verification_status = 'verified'
+      AND (k.verified_second_line IS NULL OR k.verified_second_line = 0)
+      AND ${publicListableSql("a")}${audience === "ai" ? notOwnerHiddenSql("ai_assistants", "a") : ""}
+      AND ${notRemovedSql("p")}
+      AND a.lat BETWEEN ? AND ? AND a.lng BETWEEN ? AND ?
+      AND (${likePatterns.map(() => "LOWER(p.name) LIKE ? ESCAPE '\\'").join(" OR ")})
+  `);
+  // A producer that hides its address is measured from a coarse position and gets no km figure
+  // (owner-features/hidden-position.ts).
+  const rows = publicRowsInBox({
+    minLat: position.lat - latDeltaDeg, maxLat: position.lat + latDeltaDeg,
+    minLng: position.lng - lngDeltaDeg, maxLng: position.lng + lngDeltaDeg,
+  }, (b) => inBox.all(
+    b.minLat, b.maxLat, b.minLng, b.maxLng,
+    ...likePatterns
+  ) as RawOfferRow[], (r) => r.agent_id, { db });
+  // Matched and shown as the public reads it: without a Debio status a row's
+  // organic word neither shows nor makes it an answer to an organic search.
+  for (const r of rows) r.product_name = publicAgentProductName(r.agent_id, r.product_name);
+  return rows;
 }
 
 async function defaultGeocode(place: string): Promise<{ lat: number; lng: number } | null> {
@@ -563,13 +655,6 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   // Slice D: an unresolvable `near` says so (additive); a known place with no hits does not.
   if (!position) return nearUnresolved ? { term, offers: [], location_not_found: true, note: LOCATION_NOT_FOUND_NOTE } : { term, offers: [] };
 
-  // Bounding-box pre-filter (same shape as marketplace-registry.ts discover()
-  // step 2, using the shared geo-distance.ts helpers) so the haversine below
-  // only ever runs over a small, already-nearby candidate set — never a full
-  // table scan.
-  const latDeltaDeg = radiusKm / KM_PER_DEG_LAT;
-  const lngDeltaDeg = radiusKm / kmPerDegLng(position.lat);
-
   // I-V: the LIKE only pre-filters on the term being in the name; the word
   // rule below decides. SQLite's LOWER() and LIKE fold ASCII letters only, so
   // the term is also tried with its first letter upper-cased, or «øl» would
@@ -579,44 +664,9 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   const searchedAs = norwegianTermsForEnglishProduct(product);
   const lookupTerms = [product, ...searchedAs];
   const translated = searchedAs.length > 0 ? { searched_as: searchedAs } : {};
-  const likePatterns = lookupTerms.flatMap((w) => {
-    const low = w.toLowerCase();
-    return [likeContaining(low), likeContaining(low.charAt(0).toUpperCase() + low.slice(1))];
-  });
-  const inBox = db.prepare(`
-    SELECT
-      p.id AS product_id, p.name AS product_name, p.price_nok, p.unit,
-      p.availability, p.availability_updated_at, p.availability_source,
-      a.id AS agent_id, a.name AS agent_name, a.city AS city,
-      a.lat AS lat, a.lng AS lng, a.geo_precision AS geo_precision,
-      a.is_verified AS is_verified,
-      p.category AS product_category, a.categories AS agent_categories,
-      p.ingredients AS ingredients, p.allergens AS allergens, p.net_weight AS net_weight
-    FROM products p
-    INNER JOIN agents a ON a.id = p.agent_id
-    INNER JOIN agent_knowledge k ON k.agent_id = a.id
-    WHERE a.umbrella_type IS NULL
-      AND a.is_active = 1
-      AND a.lat IS NOT NULL AND a.lng IS NOT NULL
-      AND k.verification_status = 'verified'
-      AND (k.verified_second_line IS NULL OR k.verified_second_line = 0)
-      AND ${publicListableSql("a")}${params.audience === "ai" ? notOwnerHiddenSql("ai_assistants", "a") : ""}
-      AND ${notRemovedSql("p")}
-      AND a.lat BETWEEN ? AND ? AND a.lng BETWEEN ? AND ?
-      AND (${likePatterns.map(() => "LOWER(p.name) LIKE ? ESCAPE '\\'").join(" OR ")})
-  `);
-  // A producer that hides its address is measured from a coarse position and gets no km figure
-  // (owner-features/hidden-position.ts).
-  const rows = publicRowsInBox({
-    minLat: position.lat - latDeltaDeg, maxLat: position.lat + latDeltaDeg,
-    minLng: position.lng - lngDeltaDeg, maxLng: position.lng + lngDeltaDeg,
-  }, (b) => inBox.all(
-    b.minLat, b.maxLat, b.minLng, b.maxLng,
-    ...likePatterns
-  ) as RawOfferRow[], (r) => r.agent_id, { db });
-  // Matched and shown as the public reads it: without a Debio status a row's
-  // organic word neither shows nor makes it an answer to an organic search.
-  for (const r of rows) r.product_name = publicAgentProductName(r.agent_id, r.product_name);
+  const item = itemMatchEnabled() ? readShoppingItem(term) : null;
+  const known = item?.key ? item : null;
+  const rows = eligibleRowsNear(db, position, radiusKm, known ? likePatternsFor(known.stems, true) : likePatternsFor(lookupTerms), params.audience);
 
   // I-S: the labels are split off before the limit, so they do not shorten
   // the page. I-V: one row per producer, its best (compareOfferRows).
@@ -636,7 +686,10 @@ export async function findOffers(params: FindOffersParams, deps: FindOffersDeps 
   const firstLabel = new Map<string, OfferCandidate>();
   for (const r of rows) {
     let match: ProductNameMatch = 0;
-    for (const { word, categories } of lookups) {
+    if (known) {
+      const verdict = rowItemVerdict(known, r);
+      match = verdict === "exact" ? 3 : verdict === "variant" ? 1 : 0;
+    } else for (const { word, categories } of lookups) {
       const m = offerNameMatch(r.product_name, word, r.agent_name, categories.length > 0 && rowInCategories(r, categories));
       if (m > match) match = m;
     }
