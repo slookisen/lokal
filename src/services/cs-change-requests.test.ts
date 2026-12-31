@@ -23,7 +23,7 @@
  *   cqo1-cqo6  opening hours (RFB): text written as a one-item list, locked,
  *              verified on the public card; day-and-time text; CR/LF and tab;
  *              clear; limits.
- *   cql1-cql9  list fields (RFB): categories, tags, specialties — whole
+ *   cql1-cql11 list fields (RFB): categories, tags, specialties — whole
  *              list, written, locked, read back from the card; what is refused.
  *   cqp1-cqp12 products (RFB, dev-request 2026-11-22-cs-endringsforesporsel-
  *              kan-fjerne-og-rette-varer): remove / rename a named product —
@@ -1032,7 +1032,7 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
           "cqo6: only a one-item text list (or plain text) compares as text; day rows stay their raw JSON");
       }
 
-      // ── cql1-cql9: list fields (Daniel 2026-12-31: «Bær» instead of «Frukt») ──
+      // ── cql1-cql11: list fields (Daniel 2026-12-31: «Bær» instead of «Frukt») ──
       {
         mkAgent("ag-l", "Bærgården", "post@baergarden.no", "https://baergarden.no");
         db.prepare("UPDATE agents SET categories = ?, tags = ? WHERE id = 'ag-l'").run('["fruit"]', '["berries","self-pick","wine"]');
@@ -1078,6 +1078,13 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
         staleSurface = false;
         await cq.runCsChangeRequests(deps());
         eq([l3stale, R(l3.request.id).status], ["executed", "verified"], "cql9: an added category that is not on the card yet stays executed, and verifies once it shows");
+
+        const l4 = lc({ categories: ["berries"], about: "Ny tekst om bærgården" });
+        db.prepare("UPDATE agents SET categories = ? WHERE id = 'ag-l'").run('["berries","eggs","meat"]');
+        await cq.runCsChangeRequests(deps());
+        const about4 = (db.prepare("SELECT about FROM agent_knowledge WHERE agent_id = 'ag-l'").get() as any).about;
+        eq([R(l4.request.id).status, lists()[0], about4], ["failed", '["berries","eggs","meat"]', "Gammel tekst om gården"], "cql10: a list that changed after the request was filed is not overwritten, and nothing else is written either");
+        ok(String(R(l4.request.id).status_reason).includes("lista er endret"), "cql11: …with the reason");
       }
 
       // ── cqp1-cqp12: products (Daniel 2026-11-22: CS removes and renames products itself) ──

@@ -1221,7 +1221,9 @@ export function createChangeRequest(input: CreateChangeRequestInput, deps: { env
       ts,
       ts,
     );
-  addStep(id, "created", true, { authority: auth.authority, status, reason }, now);
+  // The lists as they were when asked: execution stops if they changed meanwhile.
+  const listsAtFiling = Object.fromEntries(Object.keys(changes).filter((k) => isListField(input.vertical, k)).map((k) => [k, textList(dbValue("rfb", target.id, k))]));
+  addStep(id, "created", true, { authority: auth.authority, status, reason, ...(Object.keys(listsAtFiling).length ? { lists: listsAtFiling } : {}) }, now);
   return { ok: true, dryRun: false, request: getChangeRequest(id)! };
 }
 
@@ -1530,6 +1532,18 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
   // A re-run after an interrupted attempt keeps the FIRST attempt's old
   // values: by now the database may already hold the new ones.
   const prior = parseJson<Record<string, { old: string | null; new?: unknown }>>(r.snapshot);
+  // A list field holds the whole new list, so a list that changed since the
+  // request was filed would lose that change: nothing is written then. (A
+  // re-run after an interrupted attempt has its own values stored.)
+  if (!prior) {
+    const filed = parseJson<Array<{ step: string; detail?: { lists?: Record<string, unknown> } }>>(r.steps)?.find((x) => x.step === "created")?.detail?.lists ?? {};
+    const changed = Object.keys(changes).filter((f) => isListField(r.vertical, f) && !sameJson(textList(dbValue("rfb", r.target_id, f)), filed[f]));
+    if (changed.length) {
+      addStep(r.id, "check_lists", false, { changed }, now);
+      setStatus(r.id, "failed", `lista er endret siden forespørselen kom: ${changed.join(", ")} (ingenting skrevet)`, {}, now, "executing");
+      return;
+    }
+  }
   // Products: planned against the list as stored NOW, before anything is
   // written. A list that changed since the request was filed (a product gone,
   // an owner product added) fails here with nothing written.
