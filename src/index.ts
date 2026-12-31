@@ -205,6 +205,7 @@ import adminOrderStatsRoutes, { adminOrderPageRouter } from "./routes/admin-orde
 import adminTestClaimFixtureRoutes from "./routes/admin-test-claim-fixture";
 import adminOwnerFeaturesInterestRoutes from "./routes/admin-owner-features-interest";
 import adminOwnerFeaturesSwitchProbeRoutes from "./routes/admin-owner-features-switch-probe";
+import { restoreInterruptedSwitchProbe } from "./owner-features/switch-probe";
 import adminGardssalgSwitchProbeRoutes from "./routes/admin-gardssalg-switch-probe";
 import adminGardssalgGuestContactSweepRoutes from "./routes/admin-gardssalg-guest-contact-sweep";
 import adminAgentsClaimBackfillRoutes from "./routes/admin-agents-claim-backfill";
@@ -3639,7 +3640,7 @@ if (process.env.DISPATCH_TICK_DISABLED === "1" || !dispatchRoutinesConfigured) {
 }
 
 // ─── Graceful shutdown ───────────────────────────────────────
-process.on("SIGTERM", () => { discoveryService.shutdown(); flushAiDeliveries(); flushAiClicks(); closeDb(); process.exit(0); });
-process.on("SIGINT", () => { discoveryService.shutdown(); flushAiDeliveries(); flushAiClicks(); closeDb(); process.exit(0); });
+process.on("SIGTERM", () => { discoveryService.shutdown(); flushAiDeliveries(); flushAiClicks(); restoreInterruptedSwitchProbe(); closeDb(); process.exit(0); });
+process.on("SIGINT", () => { discoveryService.shutdown(); flushAiDeliveries(); flushAiClicks(); restoreInterruptedSwitchProbe(); closeDb(); process.exit(0); });
 
 export default app;

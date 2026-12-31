@@ -28,6 +28,8 @@
  *             baseline re-check → FAIL «leser feilet»
  *   failure   an effect reader that throws → that row FAIL, still restored;
  *             a throw mid-run (after a flip) → ok:false, still restored
+ *   stop      a shutdown mid-run puts the fixture's stored choices back
+ *   loop      the event loop gets a turn between all readings and calls
  *   busy      a second concurrent run → 409 already_running
  *
  * Real router + services on the production schema in an in-memory DB.
@@ -657,6 +659,66 @@ export async function runAdminOwnerFeaturesSwitchProbeTests(opts: { log?: boolea
       assertEq(rawState(FIX), before, "fail-7: byte-identical after the abort (pause row gone)");
       realUntouched("fail-7b");
       assertTrue(!probe.isSwitchProbeRunning(), "fail-8: the run lock is released");
+    }
+
+    // ═══ Shutdown in the middle of a run ══════════════════════════════════
+    {
+      const before = rawState(FIX);
+      assertEq(probe.restoreInterruptedSwitchProbe(), false, "stop-1: no run → nothing to put back");
+      let hidden = false;
+      let put: boolean | null = null;
+      let atShutdown = "";
+      await probe.runSwitchProbe(FIX, {
+        db, maxWaitMs: 0,
+        afterFlip: (key, dir) => {
+          if (key !== "visibility.profile" || dir !== "off") return;
+          hidden = !!db.prepare("SELECT 1 FROM owner_profile_pause WHERE agent_id = ?").get(FIX);
+          put = probe.restoreInterruptedSwitchProbe(); // what SIGTERM does before process.exit
+          atShutdown = rawState(FIX);
+          throw new Error("process gone");
+        },
+      });
+      assertTrue(hidden, "stop-2: the shutdown came with the profile switched off");
+      assertEq(put, true, "stop-3: the shutdown hook put the choices back");
+      assertEq(atShutdown, before, "stop-4: byte-identical at shutdown, without the run's own finally");
+      assertEq([rawState(FIX), probe.restoreInterruptedSwitchProbe()], [before, false], "stop-5: after the run there is nothing left to put back");
+    }
+
+    // ═══ The event loop gets a turn (prod froze up to 30 s, 2026-12-30) ═══
+    {
+      // One tick per event-loop turn. Two surface readings in the same tick = no other request could run between them.
+      let tick = 0;
+      let on = true;
+      const count = () => { tick++; if (on) setImmediate(count); };
+      setImmediate(count);
+      let last = -1;
+      let readings = 0;
+      const shared: string[] = [];
+      const short: string[] = [];
+      const mark = (id: string) => {
+        if (db.inTransaction) return; // the requirement check reads inside its rolled-back transaction
+        readings++;
+        if (tick === last) shared.push(id);
+        last = tick;
+      };
+      const wrapped = Object.fromEntries(Object.entries(probe.defaultSwitchProbeReaders()).map(([id, def]) => [id, {
+        ...def,
+        read: async (ctx: any) => {
+          mark(id);
+          const t0 = tick;
+          const obs = await def.read(ctx);
+          // Several handler / tool calls in one reading: a turn before each of them.
+          if (id === "visibility.profile × mcp_search" && tick - t0 < Object.keys(obs.endpoints).length) short.push(id);
+          return obs;
+        },
+        ...(def.sync ? { sync: (ctx: any) => { mark(id); return def.sync!(ctx); } } : {}),
+      }]));
+      const r = await probe.runSwitchProbe(FIX, { db, maxWaitMs: 0, readers: wrapped });
+      on = false;
+      assertEq([r.ok, r.restored], [true, true], "loop-1: the run completes and restores");
+      assertTrue(readings > 200, `loop-2: the readings were counted (${readings})`);
+      assertEq([...new Set(shared)], [], "loop-3: never two surface readings in the same event-loop turn");
+      assertEq(short, [], "loop-4: a turn before every handler / tool call inside a reading");
     }
 
     // ═══ Side-effect cleanup deletes only the probe's own rows ════════════
