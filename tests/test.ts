@@ -59126,15 +59126,18 @@ runSerial(async () => {
 });
 
 // Shopping planner (A2A report 2026-12-31-handleliste-planlegger): reading a
-// list line as a food (S1), choosing the stops, and the plan with its REST
-// route (S2). The last one has its own in-memory database (restored in
-// finally), so serial.
+// list line as a food (S1), choosing the stops, the plan with its REST route
+// (S2), the lokal_plan_shopping tool (S3) and /handleliste (S4). The last
+// three have their own in-memory database (restored in finally), so serial.
 runSerial(async () => {
-  console.log("\n── shopping planner: list lines, stops and plans ──");
+  console.log("\n── shopping planner: list lines, stops, plans, the tool and the page ──");
   const suites: Array<[string, () => Promise<{ passed: number; failed: number; failures: string[] }>]> = [
     ["shopping-item-match", async () => (require("../src/utils/shopping-item-match.test") as typeof import("../src/utils/shopping-item-match.test")).runShoppingItemMatchTests({ log: false })],
+    ["shopping-list-lines", async () => (require("../src/utils/shopping-list-lines.test") as typeof import("../src/utils/shopping-list-lines.test")).runShoppingListLinesTests({ log: false })],
     ["shopping-trip", async () => (require("../src/services/shopping-trip.test") as typeof import("../src/services/shopping-trip.test")).runShoppingTripTests({ log: false })],
     ["shopping-planner", async () => (require("../src/services/shopping-planner.test") as typeof import("../src/services/shopping-planner.test")).runShoppingPlannerTests({ log: false })],
+    ["mcp-plan-shopping", async () => (require("../src/routes/mcp-plan-shopping.test") as typeof import("../src/routes/mcp-plan-shopping.test")).runMcpPlanShoppingTests({ log: false })],
+    ["handleliste-plan", async () => (require("../src/routes/handleliste-plan.test") as typeof import("../src/routes/handleliste-plan.test")).runHandelistePlanTests({ log: false })],
   ];
   for (const [name, run] of suites) {
     try {

@@ -825,6 +825,7 @@ export const RANKING_CODE_DOCUMENTED = {
       "PlanItemInput",
       "plan",
       "planShopping",
+      "readPlanItems",
       "shoppingPlanLimiter"
     ],
     "routes/mcp.ts": [

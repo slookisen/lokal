@@ -203,6 +203,11 @@ function readLines(items: readonly PlanItemInput[]): { lines: Line[]; dropped: s
   return { lines, dropped };
 }
 
+/** The items of a list as the planner reads them, for a page that also lets the customer choose per item. */
+export function readPlanItems(items: readonly PlanItemInput[]): Array<{ item: string; quantity?: string }> {
+  return readLines(items).lines.map((l) => ({ item: l.label, ...(l.quantity ? { quantity: l.quantity } : {}) }));
+}
+
 function driveWith(provider: RouteProvider | null, home: { lat: number; lng: number }): DriveTrip | null {
   if (!provider || provider.kind !== "road") return null;
   return async (stops) => {

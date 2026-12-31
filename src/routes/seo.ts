@@ -5866,7 +5866,7 @@ router.get([HANDELISTE_PATH_NO, HANDELISTE_PATH_EN], (req: Request, res: Respons
     const moved = inNewLook(lang, isRfbHandelV2Enabled()) ? handlelisteV2(page.content, sideLang(lang)) : null;
     res.send(shell(page.title, page.description, moved ?? page.content, {
       canonical: BASE_URL + localized,
-      ...(moved ? handlelisteV2Shell() : { extraCss: page.extraCss }),
+      ...(moved ? handlelisteV2Shell(page.planner) : { extraCss: page.extraCss }),
       lang,
       pathForAlternate: HANDELISTE_PATH_NO,
       alternateUrls: { no: BASE_URL + HANDELISTE_PATH_NO, en: BASE_URL + "/en" + HANDELISTE_PATH_EN },

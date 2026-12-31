@@ -38,7 +38,7 @@ import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../service
 import { runProductCatalogSync, normalizeName } from "../services/product-catalog-sync";
 import { withAutoConfirmNotices } from "../services/order-auto-confirm";
 import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, webshopShownProducerIds } from "../services/catalog-offers";
-import { planShopping, shoppingPlannerEnabled, type PlanItemInput } from "../services/shopping-planner";
+import { planShopping, readPlanItems, shoppingPlannerEnabled, type PlanItemInput } from "../services/shopping-planner";
 import { splitShoppingList } from "../utils/shopping-list-lines";
 import { shoppingPlanLimiter } from "../middleware/security";
 import { recordWebshopLinkShows } from "../services/webshop-link";
@@ -789,7 +789,8 @@ catalogRouter.post("/shopping-plan", (_req, _res, next) => (shoppingPlannerEnabl
       maxStops: num(body.max_stops),
       fulfilment: body.fulfilment === "delivery" ? "delivery" : "pickup",
     });
-    res.json({ success: true, ...plan });
+    // With a pasted text, the items as read come along (/handleliste: a producer per item).
+    res.json({ success: true, ...plan, ...(Array.isArray(body.items) ? {} : { items: readPlanItems(items) }) });
   } catch (err) {
     // The list and the place are the customer's: only the error itself is logged.
     console.error("[shopping-plan] failed:", err instanceof Error ? err.message : String(err));
