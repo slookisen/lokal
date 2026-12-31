@@ -4,7 +4,7 @@
  *
  * Used by the profile's «Hva folk søker etter» and the owner report's «Dette
  * spurte folk om da de fant deg» (profile-activity-service.ts), so the two
- * follow one rule. Two kinds of text are left out:
+ * follow one rule. Three kinds of text are left out:
  *
  *  1. Text nobody wrote. A click on a category button on a profile page
  *     searches for «<category label in lower case> <the producer's place>»
@@ -17,6 +17,8 @@
  *     The same words typed by a person in exactly that form cannot be told
  *     from a click, and are left out too. A button without a city («honning»)
  *     looks like any other search and is kept, and so does a single key («honey»).
+ *     Our own examples from the agent cards, tool texts and guides are left out
+ *     as well (config/rfb-example-queries.ts): assistants send them back as they are.
  *  2. A search for another place. The producer was only the best answer there
  *     was («reko-ring Rosendal» on a REKO ring in Tønsberg). A place counts as
  *     the producer's own when it is the same poststed or kommune, lies within
@@ -25,12 +27,16 @@
  *     Words from the producer's own name are no place («Voss Ysteri»). Only
  *     what is known counts against a term: when the distance cannot be told,
  *     the term stands, unless the two lie in fylker far from each other.
+ *  3. A place or a postal code and nothing more («Hamar», «2316 Hamar»): it
+ *     says where, not what anyone asked for. The producer's whole name is a
+ *     search for the producer and stands, also when that name is a place.
  *
  * Read only, no network. Runs on every profile page, over up to 300 terms, so
  * the producers are indexed once per call and each place is judged once.
  */
 
 import type Database from "better-sqlite3";
+import { isRfbExampleQuery } from "../config/rfb-example-queries";
 import { RFB_SEARCH_DISTRICTS, RFB_TOWN_PARTS } from "../config/rfb-search-districts";
 import { findKommune2024Matches } from "./fylke-2024-migration";
 import { FYLKE_BOUNDS, type Bounds } from "./fylke-bounds";
@@ -62,6 +68,10 @@ const WORD_AND_PLACE: ReadonlySet<string> = new Set([
   "ål", "gran", "sylte", "torsken", "silda", "ask", "selje",
   "sand", "fjell", "fjord", "seter", "dal", "vik", "runde", "marker", "fall",
 ]);
+
+/** Words that only tie places together or say what kind of place it is («i Hamar kommune», «Hamar og Stange»). */
+const PLACE_JOINERS: ReadonlySet<string> = new Set([...PLACE_PREPOSITIONS, "kommune", "og", "eller", "and", "or"]);
+const POSTAL_CODE = /^\d{4}$/;
 
 interface Point { lat: number; lng: number }
 interface Registry {
@@ -269,7 +279,7 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
 
   return (term) => {
     const text = oneSpace(term);
-    if (FIXED_PHRASES.has(text.toLowerCase())) return false;
+    if (FIXED_PHRASES.has(text.toLowerCase()) || isRfbExampleQuery(text)) return false;
     const listed = text.split(/, | — /);
     if (listed.length > 1 && listed.every((k) => STRUCTURED_KEYS.has(k))) return false;
     const tokens = tokenize(text);
@@ -280,6 +290,11 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     if (words.length > 0 && words.every((w) => OTHER_LABELS.has(w))) return false;
     if (isButtonText(text)) return false;
     const p = places.length > 0 ? producer() : null;
+    const onlyPlace = tokens.length > 0 && words.every((w) => PLACE_JOINERS.has(w) || POSTAL_CODE.test(w));
+    if (onlyPlace) {
+      const asked = new Set(tokens.map(placeKey));
+      if (!p || p.nameKeys.size === 0 || ![...p.nameKeys].every((k) => asked.has(k))) return false;
+    }
     if (!p) return true;
     const inName = (m: PlaceMatch) => tokenize(m.phrase).every((w) => p.nameKeys.has(placeKey(w)));
     // Beside a smaller place, a neighbouring fylke only says where that place is («honning Trysil, Innlandet»).

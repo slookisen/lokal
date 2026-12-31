@@ -18,9 +18,12 @@
  * (or cleared) explicitly and restored in finally.
  */
 
+import { readFileSync } from "fs";
 import http from "http";
+import { join } from "path";
 import express from "express";
 import Database from "better-sqlite3";
+import { BRAND_ENTITIES } from "../config/brand-entities";
 import * as initMod from "../database/init";
 import {
   OWNER_REPORT_PROMISE,
@@ -393,8 +396,8 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       ask("f1-honning", "Nærhetssøk", 8);
       ask("f1-honning", "honey, meat — organic", 7);
       ask("f1-honning", "honning", 2);
-      ask("f1-honning", "hønefoss", 1);
-      eq(shown("f1-honning"), ["honning", "hønefoss"], "phrases our own code writes are not listed");
+      ask("f1-honning", "honning hønefoss", 1);
+      eq(shown("f1-honning"), ["honning", "honning hønefoss"], "phrases our own code writes are not listed");
 
       ask("f1-marked", "annet Farsund", 9);
       ask("f1-marked", "annet kristiansand", 8);
@@ -410,9 +413,9 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       eq(shown("f1-navn"), ["voss ysteri", "ysteri voss sentrum"], "a place in the producer's own name is its name");
 
       ask("f1-to", "bær Mjøndalen/Drammen", 3);
-      ask("f1-to", "drammen", 2);
+      ask("f1-to", "bær drammen", 2);
       ask("f1-to", "bær larvik", 9);
-      eq(shown("f1-to"), ["drammen"], "a stored place that names two towns: both are its own");
+      eq(shown("f1-to"), ["bær drammen"], "a stored place that names two towns: both are its own");
 
       ask("f1-ukjent", "egg bodø", 2);
       ask("f1-ukjent", "nærhetssøk", 3);
@@ -428,7 +431,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       };
       // Keys and phrases the server stores; one key alone is a word a person can type.
       judge("f1-ukjent", ["honey", "egg, honning", "egg og ost"], ["honey, meat", "dairy, eggs", "local, fresh", "honey — local", "strukturert søk", "Strukturert søk", "annat", "other"]);
-      judge("f1-reko", ["røkt ål", "ål", "juletre gran", "honning moss", "tønsberg eller bergen", "egg oslo og tønsberg", "mat østlandet"],
+      judge("f1-reko", ["røkt ål", "ål", "juletre gran", "honning moss", "egg tønsberg eller bergen", "egg oslo og tønsberg", "mat østlandet"],
         ["egg kristiansand", "egg bergen", "mat vestlandet", "fisk lofoten", "fisk fosen", "egg troms"]);
       // Without coordinates: what cannot be told stands.
       at("f1-u1", "Potetgården", "Brandbu", null, null, ["vegetables"]);
@@ -532,6 +535,43 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       ask("f1-g3", "urter Klepp", 20);
       ask("f1-g3", "urter klepp", 10);
       eq(shown("f1-g3"), ["urter klepp", "Hjort", "kjøtt"], "a left-out button text does not hide a person's search");
+
+      // F2 rule 5: a place or a postal code alone says where, not what. Goods beside it, or the producer's whole name, stand.
+      at("f1-p1", "Hamar", "Hamar", 60.79, 11.07, ["meat"]);
+      judge("f1-fisk", ["fisk hamar", "mat hamar", "2316 potet", "gårdsbutikk i hamar"],
+        ["hamar", "Hamar", "i Hamar", "Hamar kommune", "hamar og stange", "nær hamar", "innlandet", "hedmarken", "2316", "2316 Hamar", "Hamar 2316"]);
+      judge("f1-p1", ["hamar", "Hamar"], ["stange", "2316"]);
+      judge("f1-ukjent", ["egg"], ["hamar", "2316"]);
+
+      // F2 rule 5: our own examples, however they are written. A person's search with the same goods and place stands.
+      const { RFB_EXAMPLE_QUERIES, isRfbExampleQuery } = require("../config/rfb-example-queries") as typeof import("../config/rfb-example-queries");
+      at("f1-e1", "Bigården", "Trondheim", 63.43, 10.4, ["honey"]);
+      at("f1-e2", "Osloparsellen", "Oslo", 59.91, 10.75, ["honey", "vegetables"]);
+      judge("f1-e1", ["finn honning nær Trondheim", "honning trondheim levering", "fersk ost Trondheim"],
+        ["finn honning med levering nær Trondheim", "Finn honning  med levering nær trondheim?", "«honning Trondheim»", "ost trondheim", "honey Trondheim."]);
+      judge("f1-e2", ["honning oslo", "lokale grønnsaker oslo"], ["honey Oslo", "honey oslo", "vegetables oslo", "local eggs", "vingård"]);
+      for (const t of RFB_EXAMPLE_QUERIES) ok(!searchedTermRule(db as any, "f1-ukjent")(t), `F2 rule 5: the example «${t}» is not shown`);
+      ask("f1-e1", "finn honning med levering nær Trondheim", 9);
+      ask("f1-e1", "Trondheim", 8);
+      ask("f1-e1", "lynghonning", 1);
+      eq(shown("f1-e1"), ["lynghonning"], "neither our own example nor a place alone is listed in the report");
+      eq(getProfileActivity(db as any, "f1-e1", "/produsent/x").topQueryTerms.map((t) => t.term), ["lynghonning"], "nor on the profile");
+
+      // Every example we publish is in the list, so a new one cannot come back as a question from people.
+      const source = (file: string): string => readFileSync(join(__dirname, "..", file), "utf8");
+      const quoted = (text: string): string[] => [...text.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+      const published: Record<string, string[]> = {
+        "agent card": [...source("services/marketplace-registry.ts").matchAll(/^\s*examples: \[([^\]]*)\]/gm)].flatMap((m) => quoted(m[1])),
+        "extended card": [...source("routes/a2a.ts").matchAll(/examples: \[("[^\]]*")\]/g)].flatMap((m) => quoted(m[1])).filter((t) => !t.startsWith("MCP tools/call") && !/^[\w\\]*$/.test(t)),
+        "lokal_search": [...(source("routes/mcp.ts").match(/Producer name, product query, or location search[^"]*Examples: ([^"]*?)\. May be/)?.[1] ?? "").matchAll(/'([^']+)'/g)].map((m) => m[1]),
+        "guide": [...source("routes/seo.ts").matchAll(/<div class="gma-examples">([\s\S]*?)<\/div>/g)].flatMap((m) => [...m[1].matchAll(/<li>["«](.*?)["»]<\/li>/g)].map((x) => x[1])),
+        "brand": [...(BRAND_ENTITIES.rfb.exampleQueries)],
+      };
+      const least: Record<string, number> = { "agent card": 7, "extended card": 3, "lokal_search": 3, "guide": 10, "brand": 3 };
+      for (const [where, texts] of Object.entries(published)) {
+        ok(texts.length >= least[where], `F2 rule 5: the examples of the ${where} are read (got ${texts.length})`);
+        for (const t of texts) ok(isRfbExampleQuery(t), `F2 rule 5: «${t}» (${where}) is in RFB_EXAMPLE_QUERIES`);
+      }
 
       // It runs on every profile page: many producers and 300 texts for other places must stay cheap.
       // The time is generous (a slow CI machine); the first version, which read every producer per text, took 250–650 ms.
