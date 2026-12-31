@@ -31,6 +31,7 @@
 
 import { norwegianTermsForEnglishProduct } from "../i18n/product-glossary";
 import { hasProtectedSearchClaim, isPlainSearchText } from "./search-claim-guard";
+import { productNameMatch } from "./product-name-match";
 import { quantityIsNonZero, splitEdgeQuantity } from "./query-quantity";
 
 export type ItemVerdict = "exact" | "variant" | null;
@@ -396,4 +397,19 @@ export function judgeShoppingItem(item: ShoppingItem, productName: string, categ
   if (!item.requires.every((r) => r.test(name))) return null;
   // What made it a variant is what was asked for («røkt laks», «lammelår»).
   return "exact";
+}
+
+/**
+ * An item this module does not know («reddik», «melk uten laktose»), against a
+ * product name: "exact" only when the name, or one part of a list in it, is
+ * the wanted text itself; a name that merely holds it as a word is "variant",
+ * so the buyer is asked. Nothing is taken out of the wanted text first.
+ */
+export function judgeUnknownItem(wanted: string, productName: string): ItemVerdict {
+  const want = (wanted.normalize("NFC").toLowerCase().match(WORD) ?? []).join(" ");
+  if (!want) return null;
+  const full = productName.normalize("NFC").toLowerCase().slice(0, 200);
+  if ((full.match(WORD) ?? []).join(" ") === want) return "exact";
+  if (!hasProtectedSearchClaim(wanted) && parseName(productName).parts.some((p) => p.join(" ") === want)) return "exact";
+  return productNameMatch(full, wanted) >= 2 ? "variant" : null;
 }

@@ -105,7 +105,7 @@ import { formatRfbDistanceLabel, shouldSuppressDistance } from "./geo-precision"
 import { PRODUCT_CATEGORY_KEYWORDS } from "./marketplace-registry";
 import { PLATFORM_CATEGORIES, PRODUCT_KEY_TO_PLATFORM } from "./search-enrich";
 import { splitQueryQuantity } from "../utils/query-quantity";
-import { readShoppingItem, judgeShoppingItem, type ShoppingItem, type ItemVerdict } from "../utils/shopping-item-match";
+import { readShoppingItem, judgeShoppingItem, judgeUnknownItem, type ShoppingItem, type ItemVerdict } from "../utils/shopping-item-match";
 import { containsOrganicClaim } from "./organic-claims";
 import { webshopLinkActiveFor, webshopBuyOnlineFor, type WebshopBuyOnline } from "./webshop-link";
 
@@ -518,6 +518,66 @@ function eligibleRowsNear(
   return rows;
 }
 
+/** One producer near the customer that may have an item on a shopping list (services/shopping-planner.ts). */
+export interface ItemCandidate {
+  verdict: "exact" | "variant";
+  product_id: string;
+  product_name: string;
+  price_nok: number | null;
+  unit: string | null;
+  availability: string;
+  producer_confirmed: boolean;
+  agent_id: string;
+  agent_name: string;
+  city: string | null;
+  /** The public position: coarse for a producer that hides its address. */
+  lat: number;
+  lng: number;
+  geo_precision: string | null;
+  is_verified: number;
+  distance_km: number;
+}
+
+/**
+ * Shopping planner S2: every eligible producer within `radiusKm` that lists
+ * `item`, one row each, its best. The same rows, visibility and row order as
+ * findOffers, without its page limit: the best pair of stops is often not
+ * among the five nearest. A category label («Egg» written by the enrichment)
+ * and a sold-out row are never "exact": the first is only a reason to ask, the
+ * second is left out.
+ */
+export function itemCandidatesNear(
+  db: any,
+  item: ShoppingItem,
+  position: { lat: number; lng: number },
+  radiusKm: number,
+  opts: { audience?: OwnerVisibilityAudience; now: Date },
+): ItemCandidate[] {
+  if (!item.product) return [];
+  const rows = eligibleRowsNear(db, position, radiusKm, likePatternsFor(item.key ? item.stems : [item.product], true), opts.audience);
+  const best = new Map<string, OfferCandidate>();
+  for (const r of rows) {
+    let verdict = item.key ? rowItemVerdict(item, r) : judgeUnknownItem(item.product, r.product_name);
+    if (!verdict) continue;
+    const dist = haversineDistanceKm(position.lat, position.lng, r.lat, r.lng);
+    if (dist > radiusKm) continue;
+    const fresh = orderPathStockFreshness(r, opts.now);
+    if (fresh.availability === "out_of_stock") continue;
+    if (isCategoryLabel({ name: r.product_name, hasPrice: r.price_nok != null, availabilitySource: r.availability_source })) verdict = "variant";
+    const x: OfferCandidate = { r, dist, match: verdict === "exact" ? 3 : 1, availability: fresh.availability, soft: {} };
+    const prev = best.get(r.agent_id);
+    // An exact row always beats an uncertain one; the producer's own row order decides the rest.
+    if (!prev || x.match > prev.match || (x.match === prev.match && compareOffersForProducer(x, prev, db) < 0)) best.set(r.agent_id, x);
+  }
+  return [...best.values()].sort(byDistance).map(({ r, dist, match, availability }) => ({
+    verdict: match === 3 ? "exact" : "variant",
+    product_id: r.product_id, product_name: r.product_name, price_nok: r.price_nok ?? null, unit: r.unit ?? null,
+    availability, producer_confirmed: isProducerStatedSource(r.availability_source),
+    agent_id: r.agent_id, agent_name: r.agent_name, city: r.city ?? null,
+    lat: r.lat, lng: r.lng, geo_precision: r.geo_precision, is_verified: r.is_verified, distance_km: dist,
+  }));
+}
+
 async function defaultGeocode(place: string): Promise<{ lat: number; lng: number } | null> {
   const g = await geocodingService.geocode(place);
   return g ? { lat: g.lat, lng: g.lng } : null;
@@ -528,9 +588,9 @@ async function defaultGeocode(place: string): Promise<{ lat: number; lng: number
  * them could be resolved. Explicit lat/lng always wins over `near` text —
  * same priority order lokal_search uses (fix 0g(i)).
  */
-async function resolvePosition(
-  params: FindOffersParams,
-  geocode: OffersGeocodeFn
+export async function resolvePosition(
+  params: Pick<FindOffersParams, "near" | "lat" | "lng">,
+  geocode: OffersGeocodeFn = defaultGeocode
 ): Promise<{ position: { lat: number; lng: number } | null; nearUnresolved: boolean }> {
   if (isValidLatLng(params.lat as number, params.lng as number)) {
     return { position: { lat: params.lat as number, lng: params.lng as number }, nearUnresolved: false };
@@ -555,7 +615,7 @@ async function resolvePosition(
  * line (findProducerOrderables). `dist` null: no position was given, so
  * neither a km figure nor a distance label is sent.
  */
-function offerProducerOf(
+export function offerProducerOf(
   db: any,
   r: { agent_id: string; agent_name: string; city: string | null; geo_precision: string | null; is_verified: number },
   dist: number | null,

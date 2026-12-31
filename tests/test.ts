@@ -59124,3 +59124,28 @@ runSerial(async () => {
     failures.push("opplevagent-sok: unexpected error: " + String(err?.message || err));
   }
 });
+
+// Shopping planner (A2A report 2026-12-31-handleliste-planlegger): reading a
+// list line as a food (S1), choosing the stops, and the plan with its REST
+// route (S2). The last one has its own in-memory database (restored in
+// finally), so serial.
+runSerial(async () => {
+  console.log("\n── shopping planner: list lines, stops and plans ──");
+  const suites: Array<[string, () => Promise<{ passed: number; failed: number; failures: string[] }>]> = [
+    ["shopping-item-match", async () => (require("../src/utils/shopping-item-match.test") as typeof import("../src/utils/shopping-item-match.test")).runShoppingItemMatchTests({ log: false })],
+    ["shopping-trip", async () => (require("../src/services/shopping-trip.test") as typeof import("../src/services/shopping-trip.test")).runShoppingTripTests({ log: false })],
+    ["shopping-planner", async () => (require("../src/services/shopping-planner.test") as typeof import("../src/services/shopping-planner.test")).runShoppingPlannerTests({ log: false })],
+  ];
+  for (const [name, run] of suites) {
+    try {
+      const r = await run();
+      passed += r.passed;
+      failed += r.failed;
+      for (const f of r.failures) failures.push(`${name}: ${f}`);
+      console.log(`  ${name}: ${r.passed} passed, ${r.failed} failed`);
+    } catch (err: any) {
+      failed++;
+      failures.push(`${name}: unexpected error: ` + String(err?.message || err));
+    }
+  }
+});

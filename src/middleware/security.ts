@@ -378,6 +378,20 @@ export const aiSjekkLimiter = rateLimit({
   message: { success: false, error: "For mange oppslag fra denne adressen. Prøv igjen om en time." },
 });
 
+/**
+ * Shopping planner (POST /api/marketplace/catalog/shopping-plan): one answer can
+ * use up to 8 driving routes of a monthly allowance shared with /reise. A person
+ * plans a handful of lists; generalLimiter counts the route too.
+ */
+export const shoppingPlanLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: sharedValidate,
+  message: { success: false, error: "For mange handlelister fra denne adressen. Prøv igjen om en time." },
+});
+
 export const profileRequestLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
   max: 10,

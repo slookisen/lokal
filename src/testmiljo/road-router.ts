@@ -20,23 +20,28 @@ export function inventedRoute(points: string): object | null {
   const stops = points.split(";").map((p) => p.split(",").map(Number));
   if (stops.length < 2 || stops.some((p) => p.length !== 2 || !p.every(Number.isFinite))) return null;
   const coordinates: number[][] = [stops[0]];
-  let metres = 0;
+  const legMetres: number[] = [];
   for (let i = 1; i < stops.length; i++) {
     const [[x0, y0], [x1, y1]] = [stops[i - 1], stops[i]];
     const narrow = Math.cos(((y0 + y1) / 2) * (Math.PI / 180));
-    metres += Math.hypot((x1 - x0) * narrow, y1 - y0) * 111_320 * LONGER;
+    legMetres.push(Math.hypot((x1 - x0) * narrow, y1 - y0) * 111_320 * LONGER);
     for (let s = 1; s <= 40; s++) {
       const t = s / 40;
       const bend = Math.sin(t * Math.PI * 3) * Math.sin(t * Math.PI) * 0.12;
       coordinates.push([x0 + (x1 - x0) * t - ((y1 - y0) * bend) / narrow, y0 + (y1 - y0) * t + (x1 - x0) * narrow * bend]);
     }
   }
+  const metres = legMetres.reduce((a, b) => a + b, 0);
   const modes = stops[stops.length - 1][0] < 11 ? ["driving", "ferry", "driving"] : ["driving"];
   return {
     code: "Ok",
     routes: [{
       distance: metres, duration: metres / METRES_PER_SECOND, geometry: { type: "LineString", coordinates },
-      legs: [{ steps: modes.map((mode) => ({ mode, distance: metres / modes.length, duration: metres / modes.length / METRES_PER_SECOND })) }],
+      // One leg per stretch, as the real services answer (the shopping planner reads their duration).
+      legs: legMetres.map((m) => ({
+        distance: m, duration: m / METRES_PER_SECOND,
+        steps: modes.map((mode) => ({ mode, distance: m / modes.length, duration: m / modes.length / METRES_PER_SECOND })),
+      })),
     }],
   };
 }
