@@ -29,7 +29,8 @@
  *     the term stands, unless the two lie in fylker far from each other.
  *  3. A place or a postal code and nothing more («Hamar», «2316 Hamar»): it
  *     says where, not what anyone asked for. The producer's whole name is a
- *     search for the producer and stands, also when that name is a place.
+ *     search for the producer and stands, also when that name is a place (but
+ *     not when the name is one of our own examples, as «Bjørndal Gård» is).
  *
  * Read only, no network. Runs on every profile page, over up to 300 terms, so
  * the producers are indexed once per call and each place is judged once.
@@ -69,9 +70,18 @@ const WORD_AND_PLACE: ReadonlySet<string> = new Set([
   "sand", "fjell", "fjord", "seter", "dal", "vik", "runde", "marker", "fall",
 ]);
 
-/** Words that only tie places together or say what kind of place it is («i Hamar kommune», «Hamar og Stange»). */
-const PLACE_JOINERS: ReadonlySet<string> = new Set([...PLACE_PREPOSITIONS, "kommune", "og", "eller", "and", "or"]);
-const POSTAL_CODE = /^\d{4}$/;
+/** A postal code, or the country («2316 Hamar», «Oslo, Norway»): a place too, which the gazetteer does not have. */
+const POSTAL_CODE_OR_COUNTRY = /^(?:\d{4}|norge|noreg|norway)$/;
+/** Words that say no more than the place before them («Hamar kommune», «Hamar og Stange»). First in a text, «and» is a duck. */
+const AFTER_PLACE: ReadonlySet<string> = new Set(["kommune", "sentrum", "by", "området", "og", "eller", "and", "or"]);
+
+/** Does the text name a place and nothing else? `inPlace`: the tokens that are part of a place name. */
+function namesOnlyPlaces(tokens: readonly string[], inPlace: ReadonlySet<number>): boolean {
+  const isPlace = (i: number): boolean => inPlace.has(i) || POSTAL_CODE_OR_COUNTRY.test(tokens[i] ?? "");
+  // «ved» is firewood as well as a preposition, so «ved Hamar» may ask for goods.
+  return tokens.some((_, i) => isPlace(i)) && tokens.every((w, i) => isPlace(i)
+    || (AFTER_PLACE.has(w) && isPlace(i - 1)) || (w !== "ved" && PLACE_PREPOSITIONS.has(w) && isPlace(i + 1)));
+}
 
 interface Point { lat: number; lng: number }
 interface Registry {
@@ -290,8 +300,7 @@ export function searchedTermRule(db: Database.Database, agentId: string): (term:
     if (words.length > 0 && words.every((w) => OTHER_LABELS.has(w))) return false;
     if (isButtonText(text)) return false;
     const p = places.length > 0 ? producer() : null;
-    const onlyPlace = tokens.length > 0 && words.every((w) => PLACE_JOINERS.has(w) || POSTAL_CODE.test(w));
-    if (onlyPlace) {
+    if (namesOnlyPlaces(tokens, inPlace)) {
       const asked = new Set(tokens.map(placeKey));
       if (!p || p.nameKeys.size === 0 || ![...p.nameKeys].every((k) => asked.has(k))) return false;
     }

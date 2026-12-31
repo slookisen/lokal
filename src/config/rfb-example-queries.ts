@@ -4,8 +4,9 @@
 // profile never show them as something people asked for (services/searched-terms-rule.ts, A2A dev-request
 // 2026-12-15-produsentloftet-p3, F2 rule 5).
 //
-// Write a new example here too. owner-monthly-report-job.test.ts reads the cards and the published texts and
-// fails when one of their examples is missing. The same words typed by a person cannot be told from the
+// Write a new example here too. owner-monthly-report-job.test.ts reads the two agent cards, lokal_search's
+// query text, the guide and brand-entities.ts, and fails when one of their examples is missing; the other
+// places below are not read. The same words typed by a person cannot be told from the
 // example and are left out with it. Only the whole text counts: «fersk honning Trondheim» is a person's search.
 
 import { CONVERSATION_EXAMPLES } from "./rfb-samtale-eksempler";
@@ -43,6 +44,13 @@ export const RFB_EXAMPLE_QUERIES: readonly string[] = [
   // routes/rfb-webmcp.ts
   "honning Trondheim",
   "lamb near Voss",
+  // routes/discovery.ts, llms.txt
+  "honning Oslo",
+  // i18n/locales, the first step on the older front page («økologisk kjøtt» names no place and is an ordinary search)
+  "grønnsaker i Oslo",
+  "vegetables in Oslo",
+  // SETUP-GUIDE.md
+  "finn lokal honning i Oslo",
   // routes/rfb-nye-forsider-tekster.ts, the films (the day's conversation on the front page is added below)
   "Hvem lager ost nær Undredal?",
   "Hvem selger honning nær Melhus?",

@@ -468,7 +468,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
         at(`${id}-u`, "Gården", city, null, null, []); // the same town without a coordinate of its own
         judge(`${id}-u`, stand, go);
       };
-      border("f1-n1", "Oslo", 59.91, 10.75, ["honning akershus", "honning oslo", "honning østfold", "mat østlandet"], ["honning agder", "honning vestland", "fisk nordland", "mat vestlandet", "fisk nord-norge"]);
+      border("f1-n1", "Oslo", 59.91, 10.75, ["honning akershus", "egg oslo", "honning østfold", "mat østlandet"], ["honning agder", "honning vestland", "fisk nordland", "mat vestlandet", "fisk nord-norge"]);
       border("f1-n2", "Larvik", 59.05, 10.03, ["honning telemark", "honning vestfold", "mat sørlandet"], ["honning trøndelag", "fisk rogaland"]);
       border("f1-n3", "Porsgrunn", 59.14, 9.66, ["honning vestfold", "honning telemark"], ["honning innlandet", "fisk nordland"]);
       border("f1-n4", "Kragerø", 58.87, 9.41, ["fisk agder", "fisk telemark"], ["fisk vestland", "fisk troms"]);
@@ -541,6 +541,9 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       judge("f1-fisk", ["fisk hamar", "mat hamar", "2316 potet", "gårdsbutikk i hamar"],
         ["hamar", "Hamar", "i Hamar", "Hamar kommune", "hamar og stange", "nær hamar", "innlandet", "hedmarken", "2316", "2316 Hamar", "Hamar 2316"]);
       judge("f1-p1", ["hamar", "Hamar"], ["stange", "2316"]);
+      // «and» is duck and «ved» is firewood: goods, unless «and» stands between two places. The country is a place.
+      judge("f1-fisk", ["and", "and hamar", "ved", "ved Hamar", "fersk and", "and og ved"],
+        ["Hamar and Stange", "Hamar, Norge", "Hamar Norway", "Norge", "norway", "i Norge", "2316 Hamar, Norway", "Hamar sentrum", "Hamar by"]);
       judge("f1-ukjent", ["egg"], ["hamar", "2316"]);
 
       // F2 rule 5: our own examples, however they are written. A person's search with the same goods and place stands.
@@ -549,7 +552,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       at("f1-e2", "Osloparsellen", "Oslo", 59.91, 10.75, ["honey", "vegetables"]);
       judge("f1-e1", ["finn honning nær Trondheim", "honning trondheim levering", "fersk ost Trondheim"],
         ["finn honning med levering nær Trondheim", "Finn honning  med levering nær trondheim?", "«honning Trondheim»", "ost trondheim", "honey Trondheim."]);
-      judge("f1-e2", ["honning oslo", "lokale grønnsaker oslo"], ["honey Oslo", "honey oslo", "vegetables oslo", "local eggs", "vingård"]);
+      judge("f1-e2", ["lokal honning oslo", "lokale grønnsaker oslo"], ["honning oslo", "grønnsaker i Oslo", "honey Oslo", "honey oslo", "vegetables oslo", "local eggs", "vingård"]);
       for (const t of RFB_EXAMPLE_QUERIES) ok(!searchedTermRule(db as any, "f1-ukjent")(t), `F2 rule 5: the example «${t}» is not shown`);
       ask("f1-e1", "finn honning med levering nær Trondheim", 9);
       ask("f1-e1", "Trondheim", 8);
