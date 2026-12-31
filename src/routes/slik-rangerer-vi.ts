@@ -83,6 +83,8 @@ import { FOR_PRODUSENTER_PATH, isForProdusenterPageEnabled } from "./rfb-for-pro
 import { FORSIDE } from "./opplevagent-bankpaa-tekster";
 import { GAA_UT, OPPLEVELSE } from "./opplevagent-gaa-ut-tekster";
 
+import { shoppingPlannerEnabled } from "../services/shopping-planner";
+import { MINUTES_PER_ITEM } from "../services/shopping-trip";
 import { publishedDateText, SLIK_RANGERER_VI_OPPDATERT_ENV } from "../services/produsentloftet";
 
 export { SLIK_RANGERER_VI_PATH } from "../services/produsentloftet";
@@ -143,6 +145,10 @@ function trustWeightItems(lang: "no" | "en"): string {
 export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = process.env): string {
   const en = lang === "en";
   const terms = localizedPath("/kjopsvilkar", lang);
+  // Shopping planner: only while SHOPPING_PLANNER_ENABLED is on. The rule is services/shopping-trip.ts.
+  const plan = !shoppingPlannerEnabled(env) ? "" : en
+    ? `\n    <p>When we make a shopping plan, we first find the producer that has the most of your items. We add a stop only when it gives you more items and costs at most ${MINUTES_PER_ITEM} minutes of extra driving per item. If two trips give you equally many items, the shortest comes first. Items we are not sure about do not count.</p>`
+    : `\n    <p>Når vi lager en handleplan, finner vi først produsenten som har flest av varene dine. Vi legger til et stopp bare når det gir deg flere varer og koster høyst ${MINUTES_PER_ITEM} minutter ekstra kjøring per vare. Gir to turer like mange varer, kommer den korteste først. Varer vi er usikre på, teller ikke.</p>`;
   const producers = isForProdusenterPageEnabled(env)
     ? localizedPath(FOR_PRODUSENTER_PATH, lang)
     : "/selger";
@@ -180,7 +186,7 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     </ul>
 
     <h2 id="offers">Shopping list and offers</h2>
-    <p>In the shopping list and the offers search, offers are ordered by distance from the place you give. Producers that have the product come before producers that are only in the right category. See the <a href="${terms}">terms of purchase</a>.</p>
+    <p>In the shopping list and the offers search, offers are ordered by distance from the place you give. Producers that have the product come before producers that are only in the right category. See the <a href="${terms}">terms of purchase</a>.</p>${plan}
 
     <h2 id="ai">AI assistants</h2>
     <p>When an AI assistant searches for you, it gets the results ordered in the same way as the search on the website. If the assistant asks for producers that are new since a date, the newest come first. What the assistant chooses to show you, it decides itself.</p>
@@ -224,7 +230,7 @@ export function renderSlikRangererViRfb(lang: Lang, env: NodeJS.ProcessEnv = pro
     </ul>
 
     <h2 id="tilbud">Handleliste og tilbud</h2>
-    <p>I handlelisten og tilbudssøket sorteres tilbudene etter avstand fra stedet du oppgir. Produsenter som har varen, kommer foran produsenter som bare står i riktig kategori. Se <a href="${terms}">kjøpsvilkårene</a>.</p>
+    <p>I handlelisten og tilbudssøket sorteres tilbudene etter avstand fra stedet du oppgir. Produsenter som har varen, kommer foran produsenter som bare står i riktig kategori. Se <a href="${terms}">kjøpsvilkårene</a>.</p>${plan}
 
     <h2 id="ai">AI-assistenter</h2>
     <p>Når en AI-assistent søker for deg, får den treffene sortert på samme måte som søket på nettsiden. Ber assistenten om produsenter som er nye siden en dato, kommer de nyeste først. Hva assistenten velger å vise deg, bestemmer den selv.</p>
@@ -319,6 +325,8 @@ export const RANKING_CODE_DOCUMENTED = {
   ],
   /** services/catalog-offers.ts: every sort (offers and category matches by distance; a producer's own product list by name). */
   rfbOfferSorts: [
+    // itemCandidatesNear(): the shopping planner's producers per item, nearest first; the plan itself is ranked in shopping-trip.ts.
+    "return [...best.values()].sort(byDistance)",
     "const offerRows = [...bestOffer.values()].sort(byDistance)",
     ".sort(byDistance)",
     ".sort((a, b) => a.product_name.trim().localeCompare(b.product_name.trim(), \"nb\") || a.product_id.localeCompare(b.product_id))",
@@ -633,7 +641,11 @@ export const RANKING_CODE_DOCUMENTED = {
     "experiences-seo.ts renderBoostedResultsHtml()": "c60c9241be6b28e1",
     "marketplace-registry.ts discover()": "6bc437b7e432ba95",
     "marketplace-registry.ts getActiveAgents()": "13caba68acd50f95",
-    "catalog-offers.ts findOffers()": "3cdfe6967c7d510a",
+    "catalog-offers.ts findOffers()": "b0d7ee5705c73d91",
+    // The shopping planner: which producers and stops a plan has («Når vi lager en handleplan …»).
+    "catalog-offers.ts itemCandidatesNear()": "b18084b37d5c922d",
+    "shopping-trip.ts compareTrips()": "d8190373a4eaf901",
+    "shopping-trip.ts bestTrips()": "808162053aab0b84",
     "rfb-search-widening.ts nearFirst()": "3a5565bfe43c498c",
   },
   /**
@@ -808,8 +820,20 @@ export const RANKING_CODE_DOCUMENTED = {
       "renderBoostedResultsHtml",
       "splitBoostedRows"
     ],
+    // «plan» is a shopping plan here (services/shopping-planner.ts), not something paid for.
+    "routes/marketplace-catalog.ts": [
+      "PlanItemInput",
+      "plan",
+      "planShopping",
+      "shoppingPlanLimiter"
+    ],
     "routes/mcp.ts": [
+      "RFB_PLAN_SENTENCE",
+      "lokal_plan_shopping",
       "pay_at_pickup",
+      "plan",
+      "planShopping",
+      "plans",
       "resolvePaymentsStripeClient"
     ],
     "routes/opplevelser.ts": [
@@ -840,6 +864,7 @@ export const RANKING_CODE_DOCUMENTED = {
       "featuredInfo",
       "featuredKnowledge",
       "featuredOrganicAllowed",
+      "planTool",
       "renderBetalingContent"
     ],
     // The plan for which venue is which place at bondensmarked.no: no payment, sort or score.

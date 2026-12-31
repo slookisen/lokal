@@ -269,7 +269,12 @@ export async function runAiLookupsTests(opts: { log?: boolean } = {}): Promise<T
     const lookup: string[] = [...AI_LOOKUP_MCP_TOOLS[v]];
     const other: string[] = [...NON_LOOKUP_MCP_TOOLS[v]];
     const listed = [...lookup, ...other].sort();
+    // lokal_plan_shopping is registered only with the shopping planner on; the lists name it always.
+    const prevPlanner = process.env.SHOPPING_PLANNER_ENABLED;
+    process.env.SHOPPING_PLANNER_ENABLED = "1";
     const registered = registeredMcpToolNames(v).slice().sort();
+    if (prevPlanner === undefined) delete process.env.SHOPPING_PLANNER_ENABLED;
+    else process.env.SHOPPING_PLANNER_ENABLED = prevPlanner;
     ok(eq(listed, registered), `e1-${v}: every registered MCP tool is sorted into lookup or not lookup, and nothing else is listed`, { listed, registered });
     ok(lookup.every((t) => !other.includes(t)), `e2-${v}: no tool is in both lists`);
   }

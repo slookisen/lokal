@@ -107,6 +107,7 @@ import { PLATFORM_CATEGORIES, PRODUCT_KEY_TO_PLATFORM } from "./search-enrich";
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { readShoppingItem, judgeShoppingItem, judgeUnknownItem, type ShoppingItem, type ItemVerdict } from "../utils/shopping-item-match";
 import { containsOrganicClaim } from "./organic-claims";
+import { withAutoConfirmNotices } from "./order-auto-confirm";
 import { webshopLinkActiveFor, webshopBuyOnlineFor, type WebshopBuyOnline } from "./webshop-link";
 
 const BASE_URL = process.env.BASE_URL || "https://rettfrabonden.com";
@@ -576,6 +577,25 @@ export function itemCandidatesNear(
     agent_id: r.agent_id, agent_name: r.agent_name, city: r.city ?? null,
     lat: r.lat, lng: r.lng, geo_precision: r.geo_precision, is_verified: r.is_verified, distance_km: dist,
   }));
+}
+
+/** What a buyer must see before ordering a row, as on an Offer. */
+export type OrderDetails = Pick<Offer, "food_info" | "stock_confirmed_at" | "needs_producer_confirmation" | "auto_confirm" | "auto_confirm_note">;
+
+/**
+ * Shopping planner S3: null when this row cannot be ordered here (the gate of
+ * the cart itself), else what the buyer is shown before ordering.
+ */
+export function orderDetailsOf(db: any, c: ItemCandidate, now: Date): OrderDetails | null {
+  const row = db.prepare("SELECT * FROM products WHERE id = ?").get(c.product_id);
+  if (!row || !isRowOrderableForRealOrder(db, row, now)) return null;
+  const food_info = foodInfoOf(row);
+  const [notice] = withAutoConfirmNotices([{ product_id: c.product_id, price_nok: c.price_nok, producer: { agent_id: c.agent_id, name: c.agent_name } }]);
+  return {
+    ...(food_info ? { food_info } : {}),
+    ...softExpiryFields(orderPathStockFreshness(row, now)),
+    ...(notice?.auto_confirm ? { auto_confirm: true as const, auto_confirm_note: notice.auto_confirm_note } : {}),
+  };
 }
 
 async function defaultGeocode(place: string): Promise<{ lat: number; lng: number } | null> {

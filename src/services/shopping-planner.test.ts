@@ -122,10 +122,21 @@ export async function runShoppingPlannerTests(opts: { log?: boolean } = {}): Pro
     ok(claim.status === "no_plan", "a claim nobody states is not covered by something simpler");
     eq((await plan(["egg", "12 egg", "eggs"])).items_total, 1, "the same food is counted once");
     const long = await plan(Array.from({ length: 30 }, (_, i) => `vare nummer ${String.fromCharCode(97 + i % 26)}${String.fromCharCode(97 + i)}`));
-    eq([long.items_total, long.items_dropped], [PLAN_ITEMS_MAX, 10], "a long list is cut, and it says so");
+    eq([long.items_total, long.items_dropped?.length], [PLAN_ITEMS_MAX, 10], "a long list is cut, and the rest is named");
+    const messy = await plan(["- [ ] ½ kg poteter", "2 store gulrøtter", "1 pk smør (til steking)"]);
+    eq(messy.plans[0]?.stops.flatMap((s) => s.items.map((l) => [l.item, l.quantity])).sort(), [["gulrøtter", "2"], ["poteter", "½ kg"], ["smør", "1 pk"]], "a list as people write it");
     eq((await plan([])).status, "needs_items", "an empty list");
     eq((await planShopping({ items: [{ name: "egg" }] }, { db, route: null })).status, "needs_place", "no place: ask, do not guess");
     eq((await planShopping({ items: [{ name: "egg" }], near: "Ingensteds" }, { db, route: null, geocode: async () => null })).status, "place_not_found", "an unknown place");
+    // A producer that takes orders: only the rows it stated itself can be ordered, with the food information shown first.
+    add("bestill", 3, [{ name: "Rømme", price: 45, source: "producer_dashboard" }, "Salami"]);
+    db.prepare("UPDATE agents SET is_verified = 1, order_notifications_opt_in = 1 WHERE id = 'bestill'").run();
+    db.prepare("UPDATE products SET allergens = ? WHERE id = 'bestill-0'").run(JSON.stringify(["melk"]));
+    const order = (await plan(["rømme", "salami"])).plans[0]!.stops[0]!;
+    eq([order.producer_id, order.can_order, order.items.map((l) => l.product_id ?? null)], ["bestill", true, ["bestill-0", null]], "only the producer's own row can be ordered");
+    ok(JSON.stringify(order.items[0]?.food_info?.allergens ?? null).includes("melk"), `allergens follow a row that can be ordered (${JSON.stringify(order.items[0]?.food_info)})`);
+    db.prepare("DELETE FROM products WHERE agent_id = 'bestill'").run();
+
     routes = 0;
     await plan(["poteter", "gulrot", "egg", "smør", "ost", "brød", "honning", "eplejuice"]);
     ok(routes <= 8, `at most 8 driving routes per answer (${routes})`);
@@ -153,6 +164,7 @@ export async function runShoppingPlannerTests(opts: { log?: boolean } = {}): Pro
     eq([r.status, r.json?.status, r.json?.plans?.[0]?.items_covered], [200, "ok", 2], "REST: a plan");
     eq(r.headers["cache-control"], "no-store", "REST: driving times are not kept by caches");
     eq((await post({ near: "Oslo" })).status, 400, "REST: no items");
+    eq((await post({ text: "Handleliste: 2 kg poteter, 12 egg", ...HOME })).json?.plans?.[0]?.items_covered, 2, "REST: a pasted text");
     eq((await post({ items: ["egg", 7, null, { name: 3 }] })).json?.status, "needs_place", "REST: odd entries are skipped, no place asks for one");
     const errors: string[] = [];
     console.error = (...a: unknown[]) => { errors.push(a.map(String).join(" ")); };

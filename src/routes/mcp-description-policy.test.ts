@@ -149,6 +149,7 @@ const ENV_VARIANTS: Readonly<Record<CatalogVertical, ReadonlyArray<Record<string
     { PAYMENTS_ENABLED: undefined, ORDER_AGENT_ACTIONS_ENABLED: undefined, ORDER_MESSAGES_ENABLED: undefined },
     { PAYMENTS_ENABLED: "1", ORDER_AGENT_ACTIONS_ENABLED: undefined, ORDER_MESSAGES_ENABLED: undefined },
     { PAYMENTS_ENABLED: undefined, ORDER_AGENT_ACTIONS_ENABLED: "1", ORDER_MESSAGES_ENABLED: "1" },
+    { PAYMENTS_ENABLED: undefined, ORDER_AGENT_ACTIONS_ENABLED: undefined, ORDER_MESSAGES_ENABLED: undefined, SHOPPING_PLANNER_ENABLED: "1" },
   ],
   dental: [{}],
   experiences: [{}],

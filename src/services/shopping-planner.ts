@@ -28,10 +28,11 @@
  */
 
 import { getDb } from "../database/init";
-import { readShoppingItem, SHOPPING_LINE_MAX_LENGTH, type ShoppingItem } from "../utils/shopping-item-match";
+import { SHOPPING_LINE_MAX_LENGTH, type ShoppingItem } from "../utils/shopping-item-match";
+import { readShoppingLine } from "../utils/shopping-list-lines";
 import {
-  itemCandidatesNear, offerProducerOf, resolvePosition, LOCATION_NOT_FOUND_NOTE,
-  type ItemCandidate, type OffersGeocodeFn,
+  itemCandidatesNear, offerProducerOf, orderDetailsOf, resolvePosition, LOCATION_NOT_FOUND_NOTE,
+  type ItemCandidate, type OffersGeocodeFn, type OrderDetails,
 } from "./catalog-offers";
 import type { OwnerVisibilityAudience } from "./agent-visibility";
 import { publicFieldChoicesForMany } from "../owner-features/enforce";
@@ -55,6 +56,7 @@ export const PLAN_ROUTES_MAX = 8;
 export const PLAN_BUDGET_SHARE = 0.7;
 const ROUTE_TIMEOUT_MS = 2500;
 const ASK_PER_ITEM = 2;
+const DROPPED_NAMED_MAX = 30;
 
 export function shoppingPlannerEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.SHOPPING_PLANNER_ENABLED === "1";
@@ -74,15 +76,19 @@ export interface PlanShoppingParams {
   audience?: OwnerVisibilityAudience;
 }
 
-export interface PlanLine {
+/** With `can_order`, the fields a buyer must see before ordering follow (food information, stock, binding order). */
+export interface PlanLine extends OrderDetails {
   item: string;
   quantity?: string;
   product: string;
-  product_id: string;
   price_nok?: number;
   unit?: string;
   /** The producer has confirmed the row itself. Absent: listed, not confirmed. */
   confirmed?: true;
+  /** This row can be ordered here (lokal_cart_add_item). Absent: contact the producer. */
+  can_order?: true;
+  /** With can_order: what lokal_cart_add_item takes. */
+  product_id?: string;
 }
 
 export interface PlanStop {
@@ -92,7 +98,7 @@ export interface PlanStop {
   items: PlanLine[];
   /** Uncertain hits at this stop: ask before relying on them. */
   ask?: PlanLine[];
-  /** True: can be ordered here (lokal_cart_create). False: contact the producer. */
+  /** True: at least one of the items can be ordered here. False: contact the producer. */
   can_order: boolean;
   phone?: string;
   delivery_text?: string;
@@ -131,8 +137,8 @@ export interface ShoppingPlanResult {
   plans: ShoppingPlan[];
   /** What the recommended plan does not cover. */
   not_covered: NotCovered[];
-  /** Items dropped because the list was longer than PLAN_ITEMS_MAX. */
-  items_dropped?: number;
+  /** Items not looked up, because the list was longer than PLAN_ITEMS_MAX. Ask again with these. */
+  items_dropped?: string[];
   note?: string;
 }
 
@@ -176,18 +182,21 @@ export function estimateMinutes(km: number): number {
 interface Line { read: ShoppingItem; label: string; quantity: string | null }
 
 /** The list as read: empty lines out, the same food once, at most PLAN_ITEMS_MAX. */
-function readLines(items: readonly PlanItemInput[]): { lines: Line[]; dropped: number } {
+function readLines(items: readonly PlanItemInput[]): { lines: Line[]; dropped: string[] } {
   const lines: Line[] = [];
   const seen = new Set<string>();
-  let dropped = 0;
+  const dropped: string[] = [];
   for (const input of items) {
     const name = String(input?.name ?? "").trim().slice(0, SHOPPING_LINE_MAX_LENGTH);
-    const read = readShoppingItem(name);
+    const read = readShoppingLine(name);
     if (!read.product) continue;
     const same = `${read.key ?? read.product.toLowerCase()}|${read.organic}|${read.requires.join()}`;
     if (seen.has(same)) continue;
-    if (lines.length >= PLAN_ITEMS_MAX) { dropped++; continue; }
     seen.add(same);
+    if (lines.length >= PLAN_ITEMS_MAX) {
+      if (dropped.length < DROPPED_NAMED_MAX) dropped.push(read.product);
+      continue;
+    }
     const quantity = String(input?.quantity ?? "").trim().slice(0, 20) || read.quantity;
     lines.push({ read, label: read.product, quantity });
   }
@@ -225,7 +234,7 @@ function defaultProvider(): RouteProvider | null {
 /** Plans a shopping list. Never throws for bad input; the status says what is missing. */
 export async function planShopping(params: PlanShoppingParams, deps: PlanShoppingDeps = {}): Promise<ShoppingPlanResult> {
   const { lines, dropped } = readLines(params.items ?? []);
-  const base = { items_total: lines.length, plans: [], not_covered: [], ...(dropped ? { items_dropped: dropped } : {}) };
+  const base = { items_total: lines.length, plans: [], not_covered: [], ...(dropped.length ? { items_dropped: dropped } : {}) };
   if (lines.length === 0) return { status: "needs_items", ...base, note: NOTES.needs_items };
 
   const { position, nearUnresolved } = await resolvePosition(params, deps.geocode);
@@ -296,7 +305,6 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
     item: lines[i]!.label,
     ...(lines[i]!.quantity ? { quantity: lines[i]!.quantity! } : {}),
     product: c.product_name,
-    product_id: c.product_id,
     ...(c.price_nok != null ? { price_nok: c.price_nok } : {}),
     ...(c.price_nok != null && c.unit ? { unit: c.unit } : {}),
     ...(c.producer_confirmed ? { confirmed: true as const } : {}),
@@ -315,11 +323,16 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
         const c = rowOf.get(`${id}\n${i}`);
         return !at[i] && c?.verdict === "variant" ? [lineOf(i, c)] : [];
       });
+      const items = at.flatMap((c, i): PlanLine[] => {
+        if (!c || c.agent_id !== id) return [];
+        const order = p.can_order ? orderDetailsOf(db, c, now) : null;
+        return [{ ...lineOf(i, c), ...(order ? { can_order: true as const, product_id: c.product_id, ...order } : {}) }];
+      });
       return {
         producer_id: id, name: p.name, place: p.city,
-        items: at.flatMap((c, i) => (c?.agent_id === id ? [lineOf(i, c)] : [])),
+        items,
         ...(ask.length ? { ask } : {}),
-        can_order: p.can_order,
+        can_order: items.some((l) => l.can_order),
         ...(p.phone ? { phone: p.phone } : {}),
         ...(p.delivery_text ? { delivery_text: p.delivery_text.slice(0, 160) } : {}),
         profile_url: p.profile_url,
@@ -372,4 +385,14 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
   const limits = delivery ? {} : { limits: { max_minutes: maxMinutes, max_stops: maxStops, ...(extended ? { extended: true as const } : {}) } };
   if (plans.length === 0) return { ...base, status: "no_plan", ...limits, not_covered, note: NOTES.no_plan };
   return { ...base, status: "ok", ...limits, plans, not_covered, note: delivery ? NOTES.delivery : NOTES.listed };
+}
+
+/**
+ * /handleliste with a list filled in, for a person to open. The list and the
+ * place are after «#»: a browser never sends that part, so they reach neither
+ * our server nor its logs, and the page takes them out of the address at once.
+ */
+export function shoppingListUrl(baseUrl: string, lines: readonly string[], place?: string | null): string {
+  const list = lines.slice(0, PLAN_ITEMS_MAX).map((l) => l.trim().slice(0, SHOPPING_LINE_MAX_LENGTH)).filter(Boolean).join("\n");
+  return `${baseUrl}/handleliste#varer=${encodeURIComponent(list)}${place?.trim() ? `&sted=${encodeURIComponent(place.trim())}` : ""}`;
 }

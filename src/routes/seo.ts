@@ -53,6 +53,7 @@ import { textEntries } from "../utils/text-entries";
 import { serializeJsonForScript } from "../services/safe-script-json";
 import { getConfig } from "../config/vertical-config";
 import { renderKjopsvilkarContent, KJOPSVILKAR_PATH } from "./rfb-kjopsvilkar";
+import { shoppingPlannerEnabled } from "../services/shopping-planner";
 import { renderSlikRangererViRfb, slikRangererViMeta, SLIK_RANGERER_VI_PATH } from "./slik-rangerer-vi";
 import { CLAIM_BANNER_REF, claimBannerText, isProdusentloftetEnabled, LOFTET_GREETING_CSS, loftetGreetingHtml } from "../services/produsentloftet";
 import { renderForProdusenterPage, FOR_PRODUSENTER_PATH, forProdusenterPageCss, isForProdusenterPageEnabled, forProdusenterSitemapPaths, forProducersNavHref, buildForProdusenterFaqLd } from "./rfb-for-produsenter";
@@ -3677,6 +3678,10 @@ const GUIDE_MAT_AI_CSS = `
 // (dev-request 2026-10-17-integrasjonstest-oppfolging, I-P / MCP2-02).
 export function buildMcpGuideFaqJsonLd(lang: Lang, url: string): any {
   const en = lang === "en";
+  // Shopping planner: only while SHOPPING_PLANNER_ENABLED is on.
+  const planTool = !shoppingPlannerEnabled() ? "" : en
+    ? " lokal_plan_shopping takes a whole shopping list and returns up to three round trips of nearby producers, with driving time;"
+    : " lokal_plan_shopping tar en hel handleliste og gir opptil tre rundturer til produsenter i nærheten, med kjøretid;";
   const qas: Array<{ q: string; a: string }> = en ? [
     {
       q: "Which AI assistants can I use to find local food producers?",
@@ -3684,7 +3689,7 @@ export function buildMcpGuideFaqJsonLd(lang: Lang, url: string): any {
     },
     {
       q: "What tools does the lokal MCP server expose?",
-      a: "lokal_search and lokal_discover find producers by name, product, or location; lokal_info returns a producer's listed products, with a price where the producer has stated one, and contact details; lokal_find_offers looks up, per shopping-list item, which nearby producers sell it and whether an order can be placed with them; lokal_geocode resolves Norwegian place names to coordinates; lokal_list_umbrellas, lokal_get_umbrella_members, and lokal_get_producer_affiliations cover markets (Bondens marked, REKO) and certifications (Debio); lokal_bm_next_markets lists upcoming market days; and a cart flow (lokal_cart_create, lokal_cart_add_item, lokal_cart_view, lokal_cart_submit, lokal_order_status) lets a pickup order be placed directly from the conversation.",
+      a: `lokal_search and lokal_discover find producers by name, product, or location; lokal_info returns a producer's listed products, with a price where the producer has stated one, and contact details; lokal_find_offers looks up, per shopping-list item, which nearby producers sell it and whether an order can be placed with them;${planTool} lokal_geocode resolves Norwegian place names to coordinates; lokal_list_umbrellas, lokal_get_umbrella_members, and lokal_get_producer_affiliations cover markets (Bondens marked, REKO) and certifications (Debio); lokal_bm_next_markets lists upcoming market days; and a cart flow (lokal_cart_create, lokal_cart_add_item, lokal_cart_view, lokal_cart_submit, lokal_order_status) lets a pickup order be placed directly from the conversation.`,
     },
     {
       q: "Does it cost anything to use the MCP server?",
@@ -3707,7 +3712,7 @@ export function buildMcpGuideFaqJsonLd(lang: Lang, url: string): any {
     },
     {
       q: "Hvilke verktøy har lokal MCP-serveren?",
-      a: "lokal_search og lokal_discover finner produsenter etter navn, produkt eller sted; lokal_info returnerer produktene og kontaktinfo for én produsent, med pris der produsenten har oppgitt den; lokal_find_offers finner, for hver vare på en handleliste, hvilke produsenter i nærheten som selger den og om du kan bestille hos dem; lokal_geocode slår opp norske stedsnavn som koordinater; lokal_list_umbrellas, lokal_get_umbrella_members og lokal_get_producer_affiliations dekker markeder (Bondens marked, REKO) og sertifiseringer (Debio); lokal_bm_next_markets lister kommende markedsdager; og en handlekurv-flyt (lokal_cart_create, lokal_cart_add_item, lokal_cart_view, lokal_cart_submit, lokal_order_status) lar deg legge inn en henteordre direkte fra samtalen.",
+      a: `lokal_search og lokal_discover finner produsenter etter navn, produkt eller sted; lokal_info returnerer produktene og kontaktinfo for én produsent, med pris der produsenten har oppgitt den; lokal_find_offers finner, for hver vare på en handleliste, hvilke produsenter i nærheten som selger den og om du kan bestille hos dem;${planTool} lokal_geocode slår opp norske stedsnavn som koordinater; lokal_list_umbrellas, lokal_get_umbrella_members og lokal_get_producer_affiliations dekker markeder (Bondens marked, REKO) og sertifiseringer (Debio); lokal_bm_next_markets lister kommende markedsdager; og en handlekurv-flyt (lokal_cart_create, lokal_cart_add_item, lokal_cart_view, lokal_cart_submit, lokal_order_status) lar deg legge inn en henteordre direkte fra samtalen.`,
     },
     {
       q: "Koster det noe å bruke MCP-serveren?",

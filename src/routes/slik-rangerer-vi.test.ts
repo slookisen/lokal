@@ -518,6 +518,10 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       "experience-store.ts searchGardssalgProviders(), from the query to the end": gsSearch.slice(Math.max(0, gsSearch.indexOf("  let rows = db"))),
       // Fourth review: the offers search computes the distance it sorts on in findOffers(), so the whole function is held.
       "catalog-offers.ts findOffers()": functionBody(offers, "export async function findOffers("),
+      // Shopping planner: the producers per item, and the choice of stops.
+      "catalog-offers.ts itemCandidatesNear()": functionBody(offers, "export function itemCandidatesNear("),
+      "shopping-trip.ts compareTrips()": functionBody(read("services/shopping-trip.ts"), "function compareTrips("),
+      "shopping-trip.ts bestTrips()": functionBody(read("services/shopping-trip.ts"), "export function bestTrips("),
       "experiences-seo.ts renderBoostedResultsHtml()": functionBody(oaSrc, "function renderBoostedResultsHtml("),
       // Fifth review: a reordering written without a sort (a list split with filter, a loop that pushes) inside the search or the list itself.
       "marketplace-registry.ts discover()": discover,
@@ -525,7 +529,7 @@ export async function runSlikRangererViTests(opts: { log?: boolean } = {}): Prom
       // Those near the place before those of all of Norway, when a search with few near it is widened.
       "rfb-search-widening.ts nearFirst()": functionBody(read("services/rfb-search-widening.ts"), "export function nearFirst("),
     };
-    ok(Object.values(rankingBodies).every((b) => b.length > 100), "c-20a: the fourteen ranking functions are found");
+    ok(Object.values(rankingBodies).every((b) => b.length > 100), "c-20a: the seventeen ranking functions are found");
     for (const [name, body] of Object.entries(rankingBodies)) {
       same(fingerprint(one(withoutComments(body))), (doc.rankingBodies as Record<string, string>)[name],
         `c-20: ${name} is as it was when the page was written (read the change against the page, then update the fingerprint)`);

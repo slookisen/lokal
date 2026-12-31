@@ -39,6 +39,7 @@ import { runProductCatalogSync, normalizeName } from "../services/product-catalo
 import { withAutoConfirmNotices } from "../services/order-auto-confirm";
 import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, webshopShownProducerIds } from "../services/catalog-offers";
 import { planShopping, shoppingPlannerEnabled, type PlanItemInput } from "../services/shopping-planner";
+import { splitShoppingList } from "../utils/shopping-list-lines";
 import { shoppingPlanLimiter } from "../middleware/security";
 import { recordWebshopLinkShows } from "../services/webshop-link";
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
@@ -755,7 +756,7 @@ catalogRouter.get("/offers", async (req: Request, res: Response) => {
 // shopping list to at most three round trips of local producers
 // (../services/shopping-planner.ts, also behind lokal_plan_shopping).
 //
-// Body: { items: (string | { name, quantity? })[], near? | lat? + lng?,
+// Body: { items: (string | { name, quantity? })[] | text: a pasted list, near? | lat? + lng?,
 //         max_minutes?, max_stops?, fulfilment?: "pickup" | "delivery" }
 //
 // POST, so where the customer is does not end up in addresses and access logs,
@@ -764,12 +765,13 @@ catalogRouter.get("/offers", async (req: Request, res: Response) => {
 catalogRouter.post("/shopping-plan", (_req, _res, next) => (shoppingPlannerEnabled() ? next() : next("route")), shoppingPlanLimiter, async (req: Request, res: Response) => {
   res.set("Cache-Control", "no-store");
   const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
-  if (!Array.isArray(body.items)) {
-    res.status(400).json({ success: false, error: "Mangler items (liste over varer)" });
+  const sent: unknown[] | null = Array.isArray(body.items) ? body.items : typeof body.text === "string" ? splitShoppingList(body.text) : null;
+  if (!sent) {
+    res.status(400).json({ success: false, error: "Mangler items (liste over varer) eller text" });
     return;
   }
   // Read a bounded number of lines; the planner itself says how many it left out.
-  const items: PlanItemInput[] = body.items.slice(0, 200).flatMap((x: unknown): PlanItemInput[] => {
+  const items: PlanItemInput[] = sent.slice(0, 200).flatMap((x: unknown): PlanItemInput[] => {
     if (typeof x === "string") return [{ name: x }];
     const o = x as { name?: unknown; quantity?: unknown } | null;
     if (!o || typeof o !== "object" || typeof o.name !== "string") return [];
