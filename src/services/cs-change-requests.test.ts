@@ -23,6 +23,8 @@
  *   cqo1-cqo6  opening hours (RFB): text written as a one-item list, locked,
  *              verified on the public card; day-and-time text; CR/LF and tab;
  *              clear; limits.
+ *   cql1-cql11 list fields (RFB): categories, tags, specialties — whole
+ *              list, written, locked, read back from the card; what is refused.
  *   cqp1-cqp12 products (RFB, dev-request 2026-11-22-cs-endringsforesporsel-
  *              kan-fjerne-og-rette-varer): remove / rename a named product —
  *              the rest of the list unchanged, lock on products, verified on
@@ -168,6 +170,7 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
           }
           // As the real write path: openingHours is stored only when it is a list.
           if (Array.isArray(body.openingHours)) db.prepare("UPDATE agent_knowledge SET opening_hours = ? WHERE agent_id = ?").run(JSON.stringify(body.openingHours), decodeURIComponent(m[1]));
+          if (Array.isArray(body.specialties)) db.prepare("UPDATE agent_knowledge SET specialties = ? WHERE agent_id = ?").run(JSON.stringify(body.specialties), decodeURIComponent(m[1]));
           // As mergeKnowledge: a products list replaces the stored one.
           if (Array.isArray(body.products)) db.prepare("UPDATE agent_knowledge SET products = ? WHERE agent_id = ?").run(JSON.stringify(body.products), decodeURIComponent(m[1]));
           return res(200, { success: true });
@@ -178,6 +181,12 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
           return res(200, { success: true });
         }
         if (/curated-fields$/.test(path)) return res(200, { success: true });
+        m = /^\/api\/marketplace\/agents\/([^/?]+)$/.exec(path);
+        if (m && method === "PATCH") {
+          // As updateAgent: a list is stored as JSON.
+          for (const k of ["categories", "tags", "city"]) if (body[k] !== undefined) db.prepare(`UPDATE agents SET ${k} = ? WHERE id = ?`).run(Array.isArray(body[k]) ? JSON.stringify(body[k]) : body[k], decodeURIComponent(m[1]));
+          return res(200, { success: true });
+        }
         m = /^\/api\/marketplace\/agents\/([^/?]+)\?force=1$/.exec(path);
         if (m && method === "DELETE") {
           if (deleteStatus !== 200) return res(deleteStatus, { error: "write paused" });
@@ -212,10 +221,12 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
         let m = /^\/api\/marketplace\/agents\/([^/]+)\/card$/.exec(path);
         if (m && cardDown) return r(503, "");
         if (m) {
-          const a = db.prepare(`SELECT a.id, a.name, k.phone, k.about, k.address, k.opening_hours, k.products FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?`).get(decodeURIComponent(m[1])) as any;
+          const a = db.prepare(`SELECT a.id, a.name, k.phone, k.about, k.address, k.opening_hours, k.products, k.specialties, a.categories, a.tags FROM agents a LEFT JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = ?`).get(decodeURIComponent(m[1])) as any;
           if (!a) return r(404, "{}");
           // As the real card: the stored opening hours list, when there is one.
-          const { opening_hours: oh, products: pr, ...rest } = a;
+          const { opening_hours: oh, products: pr, specialties, categories, tags, ...rest0 } = a;
+          const list = (raw: string | null) => JSON.parse(raw || "[]");
+          const rest = { ...rest0, specialties: list(specialties), "x-lokal": { categories: list(categories), tags: list(tags) } };
           const hours = oh ? JSON.parse(oh) : [];
           const prods = pr ? JSON.parse(pr) : [];
           const card0 = Array.isArray(hours) && hours.length ? { ...rest, openingHours: hours } : rest;
@@ -1019,6 +1030,61 @@ export function runCsChangeRequestsTests(opts: { log?: boolean } = {}): Promise<
           cq.openingHoursComparable(JSON.stringify(["Onsdag", "Fredag"])),
         ], [null, "", "Onsdag", dayRows, "Lørdag 10–14", JSON.stringify(["Onsdag", "Fredag"])],
           "cqo6: only a one-item text list (or plain text) compares as text; day rows stay their raw JSON");
+      }
+
+      // ── cql1-cql11: list fields (Daniel 2026-12-31: «Bær» instead of «Frukt») ──
+      {
+        mkAgent("ag-l", "Bærgården", "post@baergarden.no", "https://baergarden.no");
+        db.prepare("UPDATE agents SET categories = ?, tags = ? WHERE id = 'ag-l'").run('["fruit"]', '["berries","self-pick","wine"]');
+        db.prepare("UPDATE agent_knowledge SET specialties = ? WHERE agent_id = 'ag-l'").run('["Bringebær","Selvplukk"]');
+        const tL = mkThread("rfb", "post@baergarden.no");
+        const lc = (changes: Record<string, unknown>, apply = true) => create({ targetId: "ag-l", threadId: tL, requesterEmail: "post@baergarden.no", changes: changes as any, apply }) as any;
+        const lists = () => {
+          const a = db.prepare("SELECT a.categories, a.tags, k.specialties FROM agents a JOIN agent_knowledge k ON k.agent_id = a.id WHERE a.id = 'ag-l'").get() as any;
+          return [a.categories, a.tags, a.specialties];
+        };
+        const before = lists();
+        const bad = [
+          lc({ categories: ["berries", "bær"] }), lc({ categories: [] }), lc({ categories: "berries" }), lc({ categories: ["fruit", "fruit"] }),
+          lc({ tags: ["berries", "organic"] }), lc({ specialties: ["Bringebær", "Nytt"] }), lc({ about: ["liste"] }),
+          create({ vertical: "experiences", targetId: "ep-1", requesterEmail: "hei@siderivest.no", changes: { categories: ["berries"] } as any }) as any,
+        ];
+        eq(bad.map((b) => [b.status, b.error]), [[422, "invalid_value"], [422, "invalid_value"], [400, "invalid_value"], [422, "invalid_value"], [422, "invalid_value"], [422, "invalid_value"], [400, "invalid_value"], [422, "unsupported_fields"]],
+          "cql1: unknown category, empty categories, text for a list, a repeat, a new tag or specialty, a list for a text field, Opplevagent → refused");
+        ok(bad[0].detail.allowed.includes("berries") && lists().every((x, i) => x === before[i]), "cql2: the refusal lists the categories; nothing is written");
+        const dryL = lc({ categories: ["berries", "beverages"] }, false);
+        eq([dryL.dryRun, lists()], [true, before], "cql3: the dry run writes nothing");
+
+        const l1 = lc({ categories: ["berries", "beverages", "honey"], tags: ["berries", "wine"], specialties: ["Bringebær"] });
+        await cq.runCsChangeRequests(deps());
+        eq([R(l1.request.id).status, lists()], ["verified", ['["berries","beverages","honey"]', '["berries","wine"]', '["Bringebær"]']], "cql4: all three lists are written as asked and verified on the card");
+        const lcalls = calls.filter((c) => c.path.includes("/ag-l"));
+        eq([lcalls.find((c) => c.method === "PATCH")?.body, lcalls.filter((c) => /curated-fields$/.test(c.path)).map((c) => c.body.field)],
+          [{ categories: ["berries", "beverages", "honey"], tags: ["berries", "wine"] }, ["categories", "tags", "specialties"]], "cql5: written as lists through PATCH, and each field is locked");
+        eq(JSON.parse(R(l1.request.id).snapshot ?? "{}").categories?.old, '["fruit"]', "cql6: the snapshot keeps the earlier list");
+        eq(cq.describeChanges(R(l1.request.id).changes)[0], "categories: «berries, beverages, honey»", "cql7: the listing shows the list in plain text");
+
+        staleSurface = true;
+        const l2 = lc({ categories: ["berries"], tags: [] });
+        await cq.runCsChangeRequests(deps());
+        const l2stale = R(l2.request.id).status;
+        staleSurface = false;
+        await cq.runCsChangeRequests(deps());
+        eq([l2stale, R(l2.request.id).status, lists()[0]], ["verified", "verified", '["berries"]'], "cql8: a list that only loses entries, and an emptied one, verify when the card no longer shows them");
+        staleSurface = true;
+        const l3 = lc({ categories: ["berries", "eggs"] });
+        await cq.runCsChangeRequests(deps());
+        const l3stale = R(l3.request.id).status;
+        staleSurface = false;
+        await cq.runCsChangeRequests(deps());
+        eq([l3stale, R(l3.request.id).status], ["executed", "verified"], "cql9: an added category that is not on the card yet stays executed, and verifies once it shows");
+
+        const l4 = lc({ categories: ["berries"], about: "Ny tekst om bærgården" });
+        db.prepare("UPDATE agents SET categories = ? WHERE id = 'ag-l'").run('["berries","eggs","meat"]');
+        await cq.runCsChangeRequests(deps());
+        const about4 = (db.prepare("SELECT about FROM agent_knowledge WHERE agent_id = 'ag-l'").get() as any).about;
+        eq([R(l4.request.id).status, lists()[0], about4], ["failed", '["berries","eggs","meat"]', "Gammel tekst om gården"], "cql10: a list that changed after the request was filed is not overwritten, and nothing else is written either");
+        ok(String(R(l4.request.id).status_reason).includes("lista er endret"), "cql11: …with the reason");
       }
 
       // ── cqp1-cqp12: products (Daniel 2026-11-22: CS removes and renames products itself) ──
