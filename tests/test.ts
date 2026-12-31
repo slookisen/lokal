@@ -45,7 +45,7 @@ import conversationUiRouter, {
   splitSellerReply,
   renderTranscriptBody,
 } from "../src/routes/conversation-ui";
-import { swapOutModules, swappedOutModuleIds, withModulesSwappedOut } from "./module-cache";
+import { releaseStaleModuleCopies, swapOutModules, swappedOutModuleIds, withModulesSwappedOut } from "./module-cache";
 import { __setImportValuesHiddenForTesting } from "../src/services/dental-import-display";
 import { __setOutreachMxResolverForTesting } from "../src/services/outreach-microsoft-hold";
 
@@ -345,9 +345,12 @@ function giveDentalHelfoSources(db: { prepare(sql: string): { run(...args: unkno
 
 function runSerial(fn: () => Promise<void> | void): Promise<void> {
   const next = _serialChain.then(fn, fn);
-  _serialChain = next.then(() => {}, () => {});
+  // Between blocks: free the module copies the finished one re-required.
+  _serialChain = next.then(releaseStaleModuleCopies, releaseStaleModuleCopies);
   return next;
 }
+// Some blocks run a hundred suites or more, so also while a block runs.
+setInterval(releaseStaleModuleCopies, 2_000).unref();
 
 // Runs a synchronous block with its own :memory: db-factory DB for one
 // vertical. Unset, `<VERTICAL>_DB_PATH` makes db-factory fall back to the
@@ -17997,6 +18000,50 @@ console.log("\n── module-cache: swapped-out modules come back ──");
   const storeAfterOverlap = require("./fixtures/module-cache/store") as typeof import("./fixtures/module-cache/store");
   assertTrue(storeAfterOverlap.factoryToken === factory0.token && storeAfterOverlap.factoryToken !== taintToken,
     "mc-12: after overlapping swaps, no module bound to a discarded copy is left in require.cache");
+
+  // A copy that has left the cache is let go of, but not under an open swap.
+  const heldCopies = () => module.children.filter((c) => c.filename === storeId && require.cache[storeId] !== c).length;
+  delete require.cache[storeId];
+  const heldByNode = heldCopies();
+  const restoreOpen = swapOutFreshModules(["./fixtures/module-cache/factory"]);
+  releaseStaleModuleCopies();
+  const heldUnderSwap = heldCopies();
+  restoreOpen();
+  releaseStaleModuleCopies();
+  assertTrue(heldByNode > 0 && heldUnderSwap === heldByNode, "mc-13: old copies are held by this file, also while a block has a module swapped out");
+  assertEq(heldCopies(), 0, "mc-14: … and let go of when no block has");
+  assertTrue(module.children.some((c) => require.cache[c.filename] === c), "mc-15: modules in the cache stay in the list");
+
+  // A copy outside the cache is still reached as the parent of what it loaded.
+  delete require.cache[storeId];
+  delete require.cache[factoryId];
+  require("./fixtures/module-cache/store");
+  const firstStore = require.cache[storeId]!;
+  delete require.cache[storeId];
+  firstStore.children.push(factoryEntry0!);
+  releaseStaleModuleCopies();
+  assertTrue(require.cache[factoryId]!.parent === firstStore && !firstStore.children.includes(factoryEntry0!),
+    "mc-16: old copies are let go of there too");
+
+  // A store bound to a deleted factory, swapped out by two overlapping
+  // blocks: what is left afterwards must not depend on a release in between.
+  const leftAfter = (release: boolean) => {
+    delete require.cache[storeId];
+    require("./fixtures/module-cache/store");
+    const bound = require.cache[storeId];
+    delete require.cache[factoryId];
+    if (release) releaseStaleModuleCopies();
+    const restore1 = swapOutFreshModules(["./fixtures/module-cache/store"]);
+    require("./fixtures/module-cache/store");
+    const copy1 = require.cache[storeId];
+    const restore2 = swapOutFreshModules(["./fixtures/module-cache/store"]);
+    restore1();
+    restore2();
+    return require.cache[storeId] === bound ? "bound to the deleted factory" : require.cache[storeId] === copy1 ? "first block's copy" : "none";
+  };
+  assertEq(leftAfter(true), leftAfter(false), "mc-17: a release before overlapping swaps does not change what they leave in the cache");
+  require.cache[factoryId] = factoryEntry0;
+  delete require.cache[storeId];
 })();
 
 console.log("\n── PR-100: dental schema extension ──");

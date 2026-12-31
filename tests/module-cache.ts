@@ -25,6 +25,9 @@
  *     already restored; only this pass catches that.
  * Resetting the block's own db-factory copy stays the block's job: call
  * __resetDbFactoryForTesting() on the copy it required, not on a re-require.
+ *
+ * releaseStaleModuleCopies() frees the copies nobody can require any more.
+ * tests/test.ts calls it between blocks and every two seconds.
  */
 
 type CachedModule = NodeJS.Module;
@@ -53,6 +56,12 @@ function slots(): Map<string, Slot> {
 function overlap(): Overlap {
   const g = globalThis as { [key: symbol]: Overlap | undefined };
   return (g[Symbol.for("lokal.tests.moduleCacheOverlap")] ??= { open: 0, before: null });
+}
+
+/** Modules releaseStaleModuleCopies() took a stale copy out of the list of. */
+function released(): WeakSet<CachedModule> {
+  const g = globalThis as { [key: symbol]: WeakSet<CachedModule> | undefined };
+  return (g[Symbol.for("lokal.tests.moduleCacheReleased")] ??= new WeakSet());
 }
 
 /** Ids (from require.resolve) that a block still has swapped out. */
@@ -115,6 +124,35 @@ export function withModulesSwappedOut<T>(ids: readonly string[], fn: () => T): T
   return result;
 }
 
+/**
+ * Lets go of module copies that have left require.cache, so they can be
+ * garbage collected. Node keeps every module a file has ever required in that
+ * file's Module#children, also after the entry is deleted from require.cache:
+ * a test that re-requires a store 50 times holds 50 copies of the store and of
+ * all it loaded. After 15 minutes of the suite that was close to 2 GB.
+ *
+ * dropModulesBoundToStaleCopies() reads Module#children to find what is bound
+ * to a stale copy. So this does nothing while a swap is open, and records the
+ * modules it took a stale copy from: they are still bound to it.
+ */
+export function releaseStaleModuleCopies(): void {
+  if (overlap().open > 0) return;
+  const cache = require.cache;
+  const inCache = (m: CachedModule): boolean => cache[m.filename ?? m.id] === m;
+  // Copies outside the cache are still reached as the parent of a cached module.
+  const seen = new Set<CachedModule>();
+  const todo = Object.values(cache).filter((m): m is CachedModule => !!m);
+  for (let m = todo.pop(); m; m = todo.pop()) {
+    if (seen.has(m)) continue;
+    seen.add(m);
+    if (m.parent) todo.push(m.parent);
+    if (m.children?.some((c) => !inCache(c))) {
+      m.children = m.children.filter(inCache);
+      released().add(m);
+    }
+  }
+}
+
 function dropModulesBoundToStaleCopies(
   before: Map<string, CachedModule | undefined>,
   table: Map<string, Slot>,
@@ -130,7 +168,7 @@ function dropModulesBoundToStaleCopies(
     const known = memo.get(m);
     if (known !== undefined) return known;
     memo.set(m, false); // cycles
-    const stale = cache[key] !== m || (m.children ?? []).some((c) => boundToStale(c));
+    const stale = cache[key] !== m || released().has(m) || (m.children ?? []).some((c) => boundToStale(c));
     memo.set(m, stale);
     return stale;
   };
