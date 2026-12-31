@@ -63,7 +63,6 @@ const PLAN_COPY: Record<"no" | "en", Record<string, string>> = {
     drive_about: "omtrent {n} min kjøring tur–retur",
     drive_unknown: "Kjøretiden er ikke kjent akkurat nå.",
     about_note: "Minst ett stopp er bare kjent på stedsnivå, så kjøretiden er omtrentlig.",
-    price: "Kjente priser: {nok} kr for {n} av varene",
     ask: "Spør om: ",
     ask_line: "{item} (oppført som «{product}»)",
     missing: "Ikke med: ",
@@ -104,7 +103,6 @@ const PLAN_COPY: Record<"no" | "en", Record<string, string>> = {
     drive_about: "about {n} min driving, round trip",
     drive_unknown: "The driving time is not known right now.",
     about_note: "At least one stop is only known by its town, so the driving time is approximate.",
-    price: "Known prices: NOK {nok} for {n} of the items",
     ask: "Ask about: ",
     ask_line: "{item} (listed as “{product}”)",
     missing: "Not included: ",
@@ -178,9 +176,9 @@ export const PLAN_CSS = `
   .hl-plan{border:1px solid #e4e2da;border-radius:10px;padding:14px;margin:0 0 12px}
   .hl-plan.top{border-color:#2c5b3f;background:#f2f7f3}
   .hl-plan h3{font-size:1.05rem;margin:0 0 4px}
-  .hl-plan ol{margin:10px 0;padding-left:22px}
+  .hl-plan ol{list-style:decimal;margin:10px 0;padding-left:22px}
   .hl-plan li{margin:0 0 10px}
-  .hl-plan ul,.hl-rest{margin:4px 0;padding-left:18px;font-size:.9rem}
+  .hl-plan ul,.hl-rest{list-style:disc;margin:4px 0;padding-left:18px;font-size:.9rem}
   .hl-line{margin:0 0 10px}
   .hl-line label{display:inline-flex;align-items:center;gap:8px;font-size:.85rem;margin-top:4px}
   .hl-line input[type=number]{width:80px}
@@ -211,9 +209,12 @@ const SCRIPT_PLAN = String.raw`  // ── step 2: plans (shopping planner) ─�
   }
   function priceText(o){ return typeof o.price_nok === 'number' ? ' · ' + o.price_nok + ' kr' + (o.unit ? '/' + o.unit : '') : ''; }
   function wanted(it){ return (it.amount ? it.amount + ' ' : '') + it.term; }
+  // The product's name, when it says more than the item does; and the place, when the farm's name does not have it.
+  function asListed(sep, item, product){ return product && String(product).toLowerCase() !== String(item).toLowerCase() ? sep + product : ''; }
+  function farm(name, place){ name = String(name || ''); return name + (place && name.toLowerCase().indexOf(String(place).toLowerCase()) < 0 ? ', ' + place : ''); }
   function lineNode(c){
     var o = c.offer, name = String((o.producer || {}).name || '');
-    var box = mk('div', { cls: 'hl-line' }, [mk('div', { cls: 'hl-meta', text: wanted(c.item) + ' — ' + name + (o.product_name ? ': ' + o.product_name : '') + priceText(o) })]);
+    var box = mk('div', { cls: 'hl-line' }, [mk('div', { cls: 'hl-meta', text: wanted(c.item) + ' — ' + name + asListed(': ', c.item.term, o.product_name) + priceText(o) })]);
     if (!isOrderable(o)) return box;
     setQty(c);
     var q = mk('input', { type: 'number', min: '1', max: '99', value: String(c.item.qty), inputmode: 'numeric', autocomplete: 'off' });
@@ -266,7 +267,7 @@ const SCRIPT_PLAN = String.raw`  // ── step 2: plans (shopping planner) ─�
       var rest = mk('ul', { cls: 'hl-rest' });
       r.not_covered.forEach(function(x){
         var at = (x.producers || [])[0];
-        var why = fill(at ? P[x.reason] : P.not_listed, at ? { producer: at.name + (at.place ? ', ' + at.place + ',' : ''), product: at.product } : {});
+        var why = fill(at ? P[x.reason] : P.not_listed, at ? { producer: farm(at.name, at.place) + (farm(at.name, at.place) === at.name ? '' : ','), product: at.product } : {});
         var href = at && safeHref(at.profile_url);
         rest.appendChild(mk('li', null, [x.item + ': ' + why + ' ', href ? mk('a', { href: href, text: C.profile }) : null]));
       });
@@ -281,15 +282,14 @@ const SCRIPT_PLAN = String.raw`  // ── step 2: plans (shopping planner) ─�
     var card = mk('div', { cls: 'hl-plan' + (i === 0 ? ' top' : '') }, [mk('h3', { text: title }), mk('div', { cls: 'hl-meta', text: facts.join(' · ') })]);
     if (!delivery && plan.drive_minutes == null) card.appendChild(mk('div', { cls: 'hl-meta', text: P.drive_unknown }));
     if (!delivery && plan.drive_approximate) card.appendChild(mk('div', { cls: 'hl-meta', text: P.about_note }));
-    if (plan.known_price) card.appendChild(mk('div', { cls: 'hl-meta', text: fill(P.price, plan.known_price.items ? { nok: plan.known_price.nok, n: plan.known_price.items } : {}) }));
     var stops = mk('ol');
     plan.stops.forEach(function(s){
       var li = mk('li', null, [
-        mk('span', { cls: 'hl-name', text: String(s.name || '') + (s.place ? ', ' + s.place : '') }),
+        mk('span', { cls: 'hl-name', text: farm(s.name, s.place) }),
         mk('span', { cls: 'hl-badge' + (s.can_order ? '' : ' warn'), text: s.can_order ? C.can_order : C.contact_only })
       ]);
       var goods = mk('ul');
-      s.items.forEach(function(l){ goods.appendChild(mk('li', { text: wanted({ term: l.item, amount: l.quantity }) + ' — ' + l.product + priceText(l) })); });
+      s.items.forEach(function(l){ goods.appendChild(mk('li', { text: wanted({ term: l.item, amount: l.quantity }) + asListed(' — ', l.item, l.product) + priceText(l) })); });
       li.appendChild(goods);
       if (s.ask && s.ask.length) li.appendChild(mk('div', { cls: 'hl-meta', text: P.ask + s.ask.map(function(l){ return fill(P.ask_line, { item: l.item, product: l.product }); }).join(', ') }));
       if (s.delivery_text) li.appendChild(mk('div', { cls: 'hl-meta', text: C.producer_says + ' ' + s.delivery_text }));
@@ -364,6 +364,12 @@ const SCRIPT_PLAN = String.raw`  // ── step 2: plans (shopping planner) ─�
     });
     return true;
   }
+  function openLink(){
+    if (!fromLink()) return false;
+    show('hl-s1');
+    if (el('hl-list').value && el('hl-place').value) makePlan();
+    return true;
+  }
 
 `;
 
@@ -382,7 +388,7 @@ const SWAPS: Swap[] = [
   },
   { from: "function(){ show('hl-s2'); });", to: "function(){ useOwn(); show('hl-s2'); });" },
   { from: "clear(el('hl-rows')); if (el('hl-pre')) el('hl-pre').hidden = true; addRow('', 1); show('hl-s1');", to: "el('hl-list').value = ''; show('hl-s1');" },
-  { from: "    addRow('', 1);\n    if (saved &&", to: "    if (fromLink()) { show('hl-s1'); if (el('hl-list').value && el('hl-place').value) makePlan(); }\n    else if (saved &&" },
+  { from: "    addRow('', 1);\n    if (saved &&", to: "    // Also a new link opened in the same tab, which does not load the page again.\n    try { addEventListener('hashchange', openLink); } catch(_) {}\n    if (!openLink() && saved &&" },
 ];
 
 /**

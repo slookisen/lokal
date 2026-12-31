@@ -28,6 +28,7 @@ export async function runHandelistePlanTests(opts: { log?: boolean } = {}): Prom
   const g = globalThis as any;
   const prevLocation = Object.getOwnPropertyDescriptor(g, "location");
   const prevHistory = Object.getOwnPropertyDescriptor(g, "history");
+  const prevListen = Object.getOwnPropertyDescriptor(g, "addEventListener");
   const db = new Database(":memory:");
   const prevLog = console.log;
   let server: Server | null = null;
@@ -138,6 +139,8 @@ export async function runHandelistePlanTests(opts: { log?: boolean } = {}): Prom
     ok(/Anbefalt/.test(shown) && /4 av 5 varer/.test(shown) && /2 stopp/.test(shown), `the plan says what it covers (${shown})`);
     ok(/Kjøretiden er ikke kjent akkurat nå/.test(shown) && !/\d min kjøring/.test(shown), "no routing service: no driving time is made up");
     ok(/ikke bekreftet på lager/.test(shown) && /kaffe: ingen produsent i nærheten/.test(shown) && !/billigst|på lager\./i.test(shown.replace("ikke bekreftet på lager.", "")), "listed, not in stock; what nobody has is named; nothing is called cheapest");
+    ok(!/Kjente priser|sum|totalt/i.test(shown), "and no sum is shown before the amounts are settled");
+    ok(/2 kg poteter · 25 kr\/kg/.test(shown) && /honning — Lynghonning/.test(shown), "the product's name is shown when it says more than the item does");
     ok(shown.includes(EVIL), "a hostile farm name is shown as text");
     const label = open();
     await ask(label, "brød");
@@ -217,6 +220,13 @@ export async function runHandelistePlanTests(opts: { log?: boolean } = {}): Prom
     eq([linked.el("hl-list")!.value, linked.el("hl-place")!.value], ["2 kg poteter\nsmør & brød\n100 % eplejuice", "Oslo"], "a link fills in the list and the place");
     eq(replaced, ["/handleliste"], "and the list is taken out of the address");
     ok(await until(() => !linked.el("hl-s2")!.hidden), "the plan is made at once");
+    let changed: (() => void) | null = null;
+    g.addEventListener = (type: string, fn: () => void) => { if (type === "hashchange") changed = fn; };
+    g.location = { hash: "", pathname: "/handleliste", search: "" };
+    const same = open();
+    g.location = { hash: link.hash, pathname: "/handleliste", search: "" };
+    changed!();
+    ok(/poteter/.test(same.el("hl-list")!.value) && await until(() => !same.el("hl-s2")!.hidden), "a new link in the same tab works too");
     g.location = { hash: "#varer=%E0%A4%A&sted=Oslo", pathname: "/handleliste", search: "" };
     eq(open().el("hl-list")!.value, "", "a broken link gives an empty list, not an error");
     g.location = { hash: "", pathname: "/handleliste", search: "" };
@@ -246,7 +256,7 @@ export async function runHandelistePlanTests(opts: { log?: boolean } = {}): Prom
     console.log = prevLog;
     if (server) await new Promise<void>((resolve) => { server!.closeAllConnections?.(); server!.close(() => resolve()); });
     for (const f of FLAGS) { if (saved[f] === undefined) delete process.env[f]; else process.env[f] = saved[f]; }
-    for (const [k, d] of [["location", prevLocation], ["history", prevHistory]] as const) { if (d) Object.defineProperty(g, k, d); else delete g[k]; }
+    for (const [k, d] of [["location", prevLocation], ["history", prevHistory], ["addEventListener", prevListen]] as const) { if (d) Object.defineProperty(g, k, d); else delete g[k]; }
     notify.__setOrderNotifySendForTesting(null as any);
     notify.__setOrderNotifyTestDb(null as any);
     __setDbForTesting(prevDb as any);

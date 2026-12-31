@@ -77,9 +77,9 @@ const PLAN_CSS_V2 = `
   .hl2 select { width: 100%; min-height: 52px; padding: 12px 14px; border: 1px solid #7f8a6c; border-radius: 13px; background: #fffef9; color: var(--blekk); font: inherit; font-size: 18px; font-weight: 400; }
   .hl2 #hl-list { min-height: 220px; line-height: 1.5; }
   .hl-plan { margin: 0 0 16px; padding: 20px; border: 1px solid #a9af98; border-radius: 16px; background: #fffef9; } .hl-plan.top { border: 2px solid var(--blad); background: #f3f8ee; } .hl2 .hl-plan h3 { margin: 0 0 4px; }
-  .hl-plan ol { margin: 16px 0; padding-left: 24px; } .hl-plan ol > li { margin-bottom: 16px; } .hl-plan ol > li::marker { font-weight: 700; color: var(--gran); } .hl-plan .hl-badge { display: inline-block; margin-left: 10px; }
-  .hl-plan ul, .hl-rest { margin: 6px 0; padding-left: 20px; font-size: 17px; line-height: 1.5; } .hl-rest li { margin-bottom: 8px; }
-  .hl-links { display: flex; flex-wrap: wrap; gap: 0 20px; } .hl-links a, .hl-rest a { display: inline-flex; align-items: center; min-height: 44px; color: var(--blad); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+  .hl-plan ol { list-style: decimal; margin: 16px 0; padding-left: 26px; } .hl-plan ol > li { margin-bottom: 16px; } .hl-plan ol > li::marker { font-weight: 700; color: var(--gran); } .hl-plan .hl-badge { display: inline-block; margin-left: 10px; }
+  .hl-plan ul, .hl-rest { list-style: disc; margin: 6px 0; padding-left: 20px; font-size: 17px; line-height: 1.5; } .hl-rest li { margin-bottom: 8px; }
+  .hl-links { display: flex; flex-wrap: wrap; gap: 0 20px; } .hl-rest a { display: inline-block; margin-block: -11px; padding-block: 11px; } .hl-links a { display: inline-flex; align-items: center; min-height: 44px; } .hl-links a, .hl-rest a { color: var(--blad); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
   .hl-line { margin: 0 0 16px; } .hl-line label { display: inline-flex; align-items: center; gap: 12px; margin-top: 8px; font-size: 16px; font-weight: 600; } .hl2 .hl-line input[type=number] { width: 104px; }
   #hl-own { margin-top: 28px; padding-top: 4px; border-top: 1px solid var(--strek); }
 `;

@@ -13,8 +13,8 @@
  * - a producer «lists» an item. It is never said to be in stock unless the
  *   producer has confirmed the row (`confirmed`);
  * - an uncertain hit is under `ask`, never counted as covered;
- * - no plan is called cheapest: most rows have no price. `known_price` says
- *   how many items the sum covers;
+ * - no plan is called cheapest and no plan has a sum: most rows have no price,
+ *   and a price is per unit («kr/kg»), not for the amount in the list;
  * - driving time only from the road network. Without it `drive_minutes` is null
  *   and `drive_note` says so. When a stop is placed at a town and not at an
  *   address, the time is rounded to 5 minutes and marked approximate;
@@ -81,6 +81,7 @@ export interface PlanLine extends OrderDetails {
   item: string;
   quantity?: string;
   product: string;
+  /** For one `unit`, not for the amount in the list. */
   price_nok?: number;
   unit?: string;
   /** The producer has confirmed the row itself. Absent: listed, not confirmed. */
@@ -114,8 +115,6 @@ export interface ShoppingPlan {
   drive_minutes: number | null;
   drive_approximate?: true;
   drive_note?: string;
-  /** The sum of the known prices and how many items it covers. Absent: no price is known. */
-  known_price?: { nok: number; items: number };
   missing: string[];
 }
 
@@ -344,7 +343,6 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
       };
     });
     const approximate = trip.stops.some((id) => !isExactPrecision(anyRow(id).geo_precision));
-    const priced = at.filter((c): c is ItemCandidate => c?.price_nok != null);
     const minutes = trip.driven ? (approximate ? Math.max(5, Math.round(trip.minutes / 5) * 5) : Math.round(trip.minutes)) : null;
     return {
       best_for: [goal],
@@ -353,7 +351,6 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
       drive_minutes: minutes,
       ...(minutes !== null && approximate ? { drive_approximate: true as const, drive_note: NOTES.approximate } : {}),
       ...(minutes === null && !delivery ? { drive_note: NOTES.no_drive } : {}),
-      ...(priced.length ? { known_price: { nok: Math.round(priced.reduce((s, c) => s + c.price_nok!, 0) * 100) / 100, items: priced.length } } : {}),
       missing: lines.filter((_, i) => !at[i]).map((l) => l.label),
     };
   };

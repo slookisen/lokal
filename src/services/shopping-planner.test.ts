@@ -79,7 +79,7 @@ export async function runShoppingPlannerTests(opts: { log?: boolean } = {}): Pro
     eq(top.drive_minutes, 18, "driving time is the round trip on the road network");
     eq(top.missing, ["kaffe"], "what is missing is said");
     eq(list.not_covered, [{ item: "kaffe", reason: "not_listed" }], "an item nobody lists");
-    eq(top.known_price, { nok: 90, items: 2 }, "the known prices, and for how many items");
+    ok(!/known_price|total|sum/i.test(JSON.stringify(top)), "no sum: a price is per unit, not for the amount in the list");
     const lines = top.stops.flatMap((s) => s.items);
     eq(lines.find((l) => l.item === "poteter")?.quantity, "2 kg", "the quantity follows the item");
     eq(lines.filter((l) => l.confirmed).map((l) => l.item), ["egg"], "only the producer's own row is confirmed");
