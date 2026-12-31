@@ -84,6 +84,7 @@ import { isDisplayablePhone } from "../services/contact-normalizer";
 import { isJunkDescription, stripInternalNotes, normalizeProse, readableProse } from "../services/description-quality";
 import { getProfileActivity } from "../services/profile-activity-service";
 import { recordAiPageDelivery } from "../services/profile-ai-deliveries";
+import { recordAssistantOpen } from "../services/confirmed-assistant-opens";
 import { recordAiProfileClick } from "../services/profile-ai-clicks";
 import { aiClicksPfStatFor } from "../services/profile-ai-clicks-tile";
 import { aiAttributionClientJs } from "../services/contact-ai-attribution";
@@ -9019,6 +9020,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     const pageMetaDescription = buildProducerMetaDescription(agent.name, cityName, lang, safeDescription || aboutAsMetaDescription(safeAbout), primaryCategory, productsList.length);
 
     recordAiPageDelivery(req, res, "ai_page_profile", [agent.id]);
+    recordAssistantOpen(req, res, agent.id);
     recordAiProfileClick(req, res, agent.id);
     res.send(shell(
       pageTitle,

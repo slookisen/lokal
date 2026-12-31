@@ -56,7 +56,7 @@
 import crypto from "crypto";
 import { promises as dnsPromises } from "dns";
 
-export type AiReaderOperator = "google" | "microsoft" | "apple" | "openai" | "anthropic" | "perplexity";
+export type AiReaderOperator = "google" | "microsoft" | "apple" | "openai" | "anthropic" | "perplexity" | "duckduckgo";
 export type AiReaderVerifyMethod = "fcrdns" | "ip_list";
 
 export interface AiReaderEntry {
@@ -81,7 +81,8 @@ export type AiReaderIpListId =
   | "openai-chatgpt-user"
   | "anthropic-bots"
   | "perplexity-bot"
-  | "perplexity-user";
+  | "perplexity-user"
+  | "duckduckgo-duckassist";
 
 /**
  * The operators' published IP lists, one per fetcher where the operator
@@ -100,6 +101,10 @@ export type AiReaderIpListId =
  *               ClaudeBot, Claude-User and Claude-SearchBot). Not the API
  *               outbound ranges of platform.claude.com/docs/en/api/ip-addresses,
  *               which are for API tool calls, not the web crawlers.
+ *   duckduckgo  duckduckgo.com/duckduckgo-help-pages/results/duckassistbot
+ *               → duckassistbot.json. Used only for counting confirmed opens
+ *               (confirmed-assistant-opens.ts); DuckAssistBot has no entry in
+ *               AI_READER_REGISTRY, so its e-mail limit is the base one.
  */
 export const AI_READER_IP_LISTS: Readonly<Record<AiReaderIpListId, { operator: AiReaderOperator; url: string }>> = {
   "openai-gptbot": { operator: "openai", url: "https://openai.com/gptbot.json" },
@@ -108,6 +113,7 @@ export const AI_READER_IP_LISTS: Readonly<Record<AiReaderIpListId, { operator: A
   "anthropic-bots": { operator: "anthropic", url: "https://claude.com/crawling/bots.json" },
   "perplexity-bot": { operator: "perplexity", url: "https://www.perplexity.ai/perplexitybot.json" },
   "perplexity-user": { operator: "perplexity", url: "https://www.perplexity.ai/perplexity-user.json" },
+  "duckduckgo-duckassist": { operator: "duckduckgo", url: "https://duckduckgo.com/duckassistbot.json" },
 };
 
 /**
@@ -411,6 +417,12 @@ export class AiReaderIpLists {
     this.timeoutMs = opts.timeoutMs ?? IP_LIST_TIMEOUT_MS;
     this.maxBytes = Math.max(1, opts.maxBytes ?? IP_LIST_MAX_BYTES);
     this.onEvent = opts.onEvent;
+  }
+
+  /** Whether list `id` is loaded and not stale, so that contains() can answer true. Never fetches. */
+  isUsable(id: AiReaderIpListId): boolean {
+    const st = this.lists.get(id);
+    return !!st && st.prefixes !== null && this.now() - st.loadedAt <= IP_LIST_MAX_AGE_MS;
   }
 
   /** Whether `rawIp` lies in list `id` as loaded now (false when not loaded or stale). */

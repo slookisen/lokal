@@ -13,6 +13,7 @@ import { runTrafficHistoryJob, startTrafficHistoryScheduler } from "./services/t
 import { startKpiScheduler } from "./services/kpi-store";
 import { refreshSnapshotsAndFindings } from "./services/kpi-findings";
 import { flushAiDeliveries, startAiDeliveriesFlusher } from "./services/profile-ai-deliveries";
+import { flushAssistantOpens, startAssistantOpens } from "./services/confirmed-assistant-opens";
 import { aiProfileLinksForAiSearch } from "./middleware/ai-profile-links";
 import { flushAiClicks, startAiClicksFlusher } from "./services/profile-ai-clicks";
 import { runWalCheckpoints, getWalSizes } from "./services/wal-maintenance";
@@ -2020,6 +2021,9 @@ app.listen(Number(PORT), HOST, async (listenErr?: Error) => {
   // in-memory delivery counts are written as daily sums every minute and on
   // shutdown (below).
   startAiDeliveriesFlusher();
+  // Confirmed assistant opens (dev-request 2026-12-15-produsentloftet-p3…, F2.2):
+  // nothing is checked, fetched or counted before this call.
+  startAssistantOpens();
   // «Klikk fra AI-svar» (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil,
   // slice 2): the same minute flush + shutdown flush for clicks from AI answers.
   startAiClicksFlusher();
@@ -3639,7 +3643,7 @@ if (process.env.DISPATCH_TICK_DISABLED === "1" || !dispatchRoutinesConfigured) {
 }
 
 // ─── Graceful shutdown ───────────────────────────────────────
-process.on("SIGTERM", () => { discoveryService.shutdown(); flushAiDeliveries(); flushAiClicks(); closeDb(); process.exit(0); });
-process.on("SIGINT", () => { discoveryService.shutdown(); flushAiDeliveries(); flushAiClicks(); closeDb(); process.exit(0); });
+process.on("SIGTERM", () => { discoveryService.shutdown(); flushAiDeliveries(); flushAssistantOpens(); flushAiClicks(); closeDb(); process.exit(0); });
+process.on("SIGINT", () => { discoveryService.shutdown(); flushAiDeliveries(); flushAssistantOpens(); flushAiClicks(); closeDb(); process.exit(0); });
 
 export default app;
