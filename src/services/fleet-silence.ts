@@ -11,7 +11,11 @@
 //     (fleet_silent), or
 //   • the fleet runs but orchestrator-v3-controller (the per-routine detector
 //     itself) has been silent > FLEET_SILENCE_CONTROLLER_MAX_HOURS
-//     (controller_silent).
+//     (controller_silent), or
+//   • at least LATE_MIN_ROUTINES routines are more than LATE_AFTER_MIN past the
+//     time they normally start (late routines, dev-request
+//     2026-12-31-varsel-uteblitte-rutiner-paa-dagtid). On 31.12 no routine ran
+//     from 08:33Z to 14:09Z, far below both limits above. See computeLateRoutines.
 //
 // computeFleetSilence is pure (no DB, no Date.now(); the caller passes nowMs),
 // in the style of loop-health.ts. runFleetSilenceWatch / tickFleetSilenceWatch
@@ -253,6 +257,93 @@ export function buildFleetSilenceEmail(r: FleetSilenceResult): { subject: string
   return { subject, text };
 }
 
+// ─── Late routines (several planned routines missing at the same time) ─
+
+/** A planned start counts as late when this many minutes have passed with no run. */
+export const LATE_AFTER_MIN = 120;
+/** Planned starts older than this are not the same stop any more. */
+export const LATE_WINDOW_H = 12;
+/** One or two missing routines is the controller's job (missed_slot / cadence_drift). */
+export const LATE_MIN_ROUTINES = 3;
+/** Two starts this close to each other, a whole number of days apart, are the same planned time. */
+const SLOT_TOLERANCE_MIN = 45;
+/** A planned time is one the routine kept on at least this many of the 7 days before. */
+const SLOT_MIN_DAYS_OF_7 = 6;
+/** Newest planned start (LATE_WINDOW_H back) + 7 days before it + the tolerance, rounded up to whole days. */
+export const LATE_READ_WINDOW_H = 9 * 24;
+export const LATE_ALERT_KEY = "fleet-silence:late-routines";
+
+export interface PlannedRunLite extends FleetRunLite {
+  trigger_source: string;
+}
+
+export interface LateRoutine {
+  agent: string;
+  /** When the routine should have started (the oldest planned start it has missed in the window). */
+  expectedAt: string;
+  lastRunAt: string;
+}
+
+/**
+ * Pure: the routines that should have started more than LATE_AFTER_MIN ago and have not run since.
+ *
+ * The plan is not configured anywhere the server can read, so it is taken from the ledger: a time of day a
+ * routine was started by `cron` on at least 6 of the last 7 days, and on one of the last two. That leaves out
+ * what cannot be judged from one day to the next: weekday and weekly routines, and a routine whose plan just
+ * changed. A paused routine drops out when it has been away for two days; before that it counts, since a pause
+ * and a stop look the same in the ledger. FLEET_SILENCE_AGENTS leaves one out at once.
+ *
+ * Any run clears it, also one started by hand or by the loop-dispatcher: the question is whether the
+ * routine runs at all. A row is written when a run is finished, so a run that has been going for more than
+ * two hours looks late; one such routine alone gives no alert.
+ */
+export function computeLateRoutines(
+  runs: ReadonlyArray<PlannedRunLite>,
+  opts: { nowMs: number; claudeAgents?: readonly string[] },
+): LateRoutine[] {
+  const { nowMs } = opts;
+  const DAY = 24 * 3600_000;
+  const tol = SLOT_TOLERANCE_MIN * 60_000;
+  const oldest = nowMs - LATE_WINDOW_H * 3600_000;
+  const newest = nowMs - LATE_AFTER_MIN * 60_000;
+  const allow = new Set(opts.claudeAgents ?? DEFAULT_CLAUDE_ROUTINE_AGENTS);
+  const byAgent = new Map<string, { all: number[]; cron: number[] }>();
+  for (const r of runs) {
+    if (!allow.has(r.agent) || r.run_id.startsWith("firemarker-")) continue;
+    const t = Date.parse(r.started_at);
+    if (Number.isNaN(t) || t > nowMs) continue;
+    const a = byAgent.get(r.agent) ?? { all: [], cron: [] };
+    a.all.push(t);
+    if (r.trigger_source === "cron") a.cron.push(t);
+    byAgent.set(r.agent, a);
+  }
+
+  const late: LateRoutine[] = [];
+  for (const [agent, { all, cron }] of byAgent) {
+    const last = all.reduce((m, t) => Math.max(m, t), -Infinity);
+    const ranDaysBefore = (planned: number, days: number) => cron.some((t) => Math.abs(t - (planned - days * DAY)) <= tol);
+    const missed = cron
+      .flatMap((t) => [t + DAY, t + 2 * DAY])
+      .filter((planned) => planned >= oldest && planned < newest && last < planned - tol)
+      .filter((planned) => [1, 2, 3, 4, 5, 6, 7].filter((d) => ranDaysBefore(planned, d)).length >= SLOT_MIN_DAYS_OF_7);
+    if (missed.length === 0) continue;
+    late.push({ agent, expectedAt: new Date(Math.min(...missed)).toISOString(), lastRunAt: new Date(last).toISOString() });
+  }
+  return late.sort((a, b) => a.expectedAt.localeCompare(b.expectedAt) || a.agent.localeCompare(b.agent));
+}
+
+export function buildLateRoutinesEmail(late: readonly LateRoutine[]): { subject: string; text: string } {
+  const subject = `Flåtevakt: ${late.length} planlagte rutiner har ikke kjørt`;
+  const text =
+    `${late.length} planlagte Claude-rutiner er mer enn ${LATE_AFTER_MIN / 60} timer forsinket samtidig:\n\n` +
+    late.map((l) => `- ${l.agent}: skulle startet ${osloTime(l.expectedAt)}, kjørte sist ${osloTime(l.lastRunAt)}`).join("\n") +
+    `\n\nPlanen er lest av når rutinene har startet de siste sju dagene. En rutine som nettopp er satt på pause, kan derfor stå her i inntil to dager.\n\n` +
+    `Vanligste årsak: tom token-kvote, eller modell-/triggeroppsettet for rutinene på claude.ai/code/routines.\n\n` +
+    `Dette varselet sendes høyst én gang per døgn. Kjøringene til denne vakten: /admin/runs?agent=${FLEET_SILENCE_JOB}\n` +
+    `— Flåtevakten på serveren`;
+  return { subject, text };
+}
+
 // ─── Runner ───────────────────────────────────────────────────────────
 
 /**
@@ -280,6 +371,21 @@ export function readFleetRuns(agents: readonly string[], sinceHours: number, now
   return rows;
 }
 
+/** The rows computeLateRoutines needs: how each run was started, over a longer window than the silence check. */
+export function readPlannedRuns(agents: readonly string[], sinceHours: number, nowMs: number = Date.now()): PlannedRunLite[] {
+  if (agents.length === 0) return [];
+  return getDb()
+    .prepare(
+      `SELECT run_id, agent, trigger_source, started_at, finished_at FROM runs
+       WHERE agent IN (${agents.map(() => "?").join(",")})
+         AND run_id NOT LIKE 'firemarker-%'
+         AND started_at >= ?
+       ORDER BY started_at DESC
+       LIMIT 5000`,
+    )
+    .all(...agents, new Date(nowMs - sinceHours * 3600_000).toISOString()) as PlannedRunLite[];
+}
+
 function succeeded(r: unknown): boolean {
   return !!r && typeof r === "object" && (r as { success?: unknown }).success === true;
 }
@@ -294,6 +400,10 @@ export interface FleetSilenceRunResult {
   alert_key: string | null;
   /** null = no alert due (ok, or already alerted for this episode within 24 h). */
   alert_sent: boolean | null;
+  /** The routines that are late now, also when they are too few for an alert. */
+  late: LateRoutine[];
+  /** The late-routines alert; null = none due. */
+  late_alert_sent: boolean | null;
   envelope_recorded: boolean;
 }
 
@@ -302,6 +412,7 @@ export interface FleetSilenceDeps {
   send?: SendFn;
   adminEmail?: string | null;
   readRuns?: (sinceHours: number, nowMs: number) => ReadonlyArray<FleetRunLite>;
+  readPlanned?: (sinceHours: number, nowMs: number) => ReadonlyArray<PlannedRunLite>;
   env?: NodeJS.ProcessEnv;
   trigger?: "cron" | "manual";
 }
@@ -311,7 +422,7 @@ export async function runFleetSilenceWatch(deps: FleetSilenceDeps = {}): Promise
   const now = deps.now ?? new Date();
   const env = deps.env ?? process.env;
   const runId = `run-${runStamp(now)}-${FLEET_SILENCE_JOB}`;
-  const out: FleetSilenceRunResult = { run_id: runId, result: null, alert_key: null, alert_sent: null, envelope_recorded: false };
+  const out: FleetSilenceRunResult = { run_id: runId, result: null, alert_key: null, alert_sent: null, late: [], late_alert_sent: null, envelope_recorded: false };
   let b: EnvelopeBuilder | null = null;
   try {
     b = new EnvelopeBuilder({ run_id: runId, vertical: "rfb", agent: FLEET_SILENCE_JOB, trigger_source: deps.trigger ?? "cron" });
@@ -333,31 +444,45 @@ export async function runFleetSilenceWatch(deps: FleetSilenceDeps = {}): Promise
     out.result = r;
     const key = fleetSilenceAlertKey(r);
     out.alert_key = key;
-    if (key && alertDue(key, now)) {
+    const alert = async (alertKey: string, what: string, mail: { subject: string; text: string }): Promise<boolean> => {
       const adminEmail = (deps.adminEmail !== undefined ? deps.adminEmail : env.ADMIN_NOTIFICATION_EMAIL || "")?.trim() || "";
       if (!adminEmail) {
-        out.alert_sent = false;
-        b?.error("ADMIN_NOTIFICATION_EMAIL is not set — fleet-silence alert could not be sent", { status: r.status });
-        console.error(`[${FLEET_SILENCE_JOB}] ${r.status} (${r.silenceH} h) but ADMIN_NOTIFICATION_EMAIL is not set`);
-      } else {
-        const mail = buildFleetSilenceEmail(r);
-        const send = deps.send ?? ((o) => emailService.sendEmail(o as any));
-        try {
-          out.alert_sent = succeeded(await send({ to: adminEmail, subject: mail.subject, textContent: mail.text, omitAgentHeader: true }));
-        } catch (e: any) {
-          out.alert_sent = false;
-          b?.error(`alert send failed: ${String(e?.message ?? e)}`);
-        }
-        if (out.alert_sent) {
-          try {
-            recordAlerts([key], now);
-          } catch (e: any) {
-            b?.error(`recordAlerts failed: ${String(e?.message ?? e)}`);
-          }
-        } else {
-          b?.error("fleet-silence alert e-mail was not accepted by the mail relay", { status: r.status });
-        }
+        b?.error("ADMIN_NOTIFICATION_EMAIL is not set — fleet-silence alert could not be sent", { status: what });
+        console.error(`[${FLEET_SILENCE_JOB}] ${what} but ADMIN_NOTIFICATION_EMAIL is not set`);
+        return false;
       }
+      const send = deps.send ?? ((o) => emailService.sendEmail(o as any));
+      let sent = false;
+      try {
+        sent = succeeded(await send({ to: adminEmail, subject: mail.subject, textContent: mail.text, omitAgentHeader: true }));
+      } catch (e: any) {
+        b?.error(`alert send failed: ${String(e?.message ?? e)}`);
+      }
+      if (!sent) {
+        b?.error("fleet-silence alert e-mail was not accepted by the mail relay", { status: what });
+        return false;
+      }
+      try {
+        recordAlerts([alertKey], now);
+      } catch (e: any) {
+        b?.error(`recordAlerts failed: ${String(e?.message ?? e)}`);
+      }
+      return true;
+    };
+    if (key && alertDue(key, now)) {
+      out.alert_sent = await alert(key, `${r.status} (${r.silenceH} h)`, buildFleetSilenceEmail(r));
+    }
+    // On its own, so a fault here never takes the silence alert above with it.
+    try {
+      const readPlanned = deps.readPlanned ?? ((h: number, nowMs: number) => readPlannedRuns(cfg.claudeAgents, h, nowMs));
+      out.late = computeLateRoutines(readPlanned(LATE_READ_WINDOW_H, now.getTime()), { nowMs: now.getTime(), claudeAgents: cfg.claudeAgents });
+      // With the whole fleet silent, the alert above already says so.
+      if (out.late.length >= LATE_MIN_ROUTINES && r.status !== "fleet_silent" && alertDue(LATE_ALERT_KEY, now)) {
+        out.late_alert_sent = await alert(LATE_ALERT_KEY, `${out.late.length} late routines`, buildLateRoutinesEmail(out.late));
+      }
+    } catch (e: any) {
+      b?.error(`late-routines check threw: ${String(e?.message ?? e)}`);
+      console.error(`[${FLEET_SILENCE_JOB}] late-routines check failed:`, e);
     }
     b?.claim({
       type: "custom",
@@ -373,12 +498,15 @@ export async function runFleetSilenceWatch(deps: FleetSilenceDeps = {}): Promise
         last_controller_run_at: r.lastControllerRunAt,
         alert_key: key,
         alert_sent: out.alert_sent,
+        late_routines: out.late.map((l) => `${l.agent}@${l.expectedAt}`),
+        late_alert_sent: out.late_alert_sent,
       },
     });
     b?.notes(
       `status=${r.status} silenceH=${r.silenceH} fleetSilenceH=${r.fleetSilenceH} controllerSilenceH=${r.controllerSilenceH} ` +
         `lastClaude=${r.lastClaudeRunAt ?? "none"}(${r.lastClaudeAgent ?? "-"}) lastController=${r.lastControllerRunAt ?? "none"} ` +
-        `thresholds=${r.fleetMaxSilenceH}/${r.controllerMaxSilenceH}h counted=${r.countedRuns} alert_sent=${out.alert_sent}`,
+        `thresholds=${r.fleetMaxSilenceH}/${r.controllerMaxSilenceH}h counted=${r.countedRuns} alert_sent=${out.alert_sent} ` +
+        `late=${out.late.map((l) => l.agent).join(",") || "-"} late_alert_sent=${out.late_alert_sent}`,
     );
   } catch (e: any) {
     failed = true;
@@ -387,7 +515,7 @@ export async function runFleetSilenceWatch(deps: FleetSilenceDeps = {}): Promise
   }
   if (b) {
     try {
-      recordRun(b.finish(failed ? "failed" : out.alert_sent === false ? "partial" : "completed"));
+      recordRun(b.finish(failed ? "failed" : out.alert_sent === false || out.late_alert_sent === false ? "partial" : "completed"));
       out.envelope_recorded = true;
     } catch (e) {
       console.error(`[${FLEET_SILENCE_JOB}] recordRun failed:`, e);
