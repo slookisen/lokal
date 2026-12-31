@@ -58,6 +58,12 @@ function overlap(): Overlap {
   return (g[Symbol.for("lokal.tests.moduleCacheOverlap")] ??= { open: 0, before: null });
 }
 
+/** Modules releaseStaleModuleCopies() took a stale copy out of the list of. */
+function released(): WeakSet<CachedModule> {
+  const g = globalThis as { [key: symbol]: WeakSet<CachedModule> | undefined };
+  return (g[Symbol.for("lokal.tests.moduleCacheReleased")] ??= new WeakSet());
+}
+
 /** Ids (from require.resolve) that a block still has swapped out. */
 export function swappedOutModuleIds(): string[] {
   return [...slots()].filter(([, slot]) => slot.depth > 0).map(([id]) => id);
@@ -123,12 +129,11 @@ export function withModulesSwappedOut<T>(ids: readonly string[], fn: () => T): T
  * garbage collected. Node keeps every module a file has ever required in that
  * file's Module#children, also after the entry is deleted from require.cache:
  * a test that re-requires a store 50 times holds 50 copies of the store and of
- * all it loaded. Over the whole suite that was about 3 GB.
+ * all it loaded. After 15 minutes of the suite that was close to 2 GB.
  *
- * Does nothing while a swap is open: dropModulesBoundToStaleCopies() reads
- * Module#children to find what was loaded against a block's copies. Every
- * module in the cache when no swap is open is in the `before` of any later
- * swap, and those are never asked for their children.
+ * dropModulesBoundToStaleCopies() reads Module#children to find what is bound
+ * to a stale copy. So this does nothing while a swap is open, and records the
+ * modules it took a stale copy from: they are still bound to it.
  */
 export function releaseStaleModuleCopies(): void {
   if (overlap().open > 0) return;
@@ -141,7 +146,10 @@ export function releaseStaleModuleCopies(): void {
     if (seen.has(m)) continue;
     seen.add(m);
     if (m.parent) todo.push(m.parent);
-    if (m.children?.some((c) => !inCache(c))) m.children = m.children.filter(inCache);
+    if (m.children?.some((c) => !inCache(c))) {
+      m.children = m.children.filter(inCache);
+      released().add(m);
+    }
   }
 }
 
@@ -160,7 +168,7 @@ function dropModulesBoundToStaleCopies(
     const known = memo.get(m);
     if (known !== undefined) return known;
     memo.set(m, false); // cycles
-    const stale = cache[key] !== m || (m.children ?? []).some((c) => boundToStale(c));
+    const stale = cache[key] !== m || released().has(m) || (m.children ?? []).some((c) => boundToStale(c));
     memo.set(m, stale);
     return stale;
   };

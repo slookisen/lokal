@@ -18013,6 +18013,37 @@ console.log("\n── module-cache: swapped-out modules come back ──");
   assertTrue(heldByNode > 0 && heldUnderSwap === heldByNode, "mc-13: old copies are held by this file, also while a block has a module swapped out");
   assertEq(heldCopies(), 0, "mc-14: … and let go of when no block has");
   assertTrue(module.children.some((c) => require.cache[c.filename] === c), "mc-15: modules in the cache stay in the list");
+
+  // A copy outside the cache is still reached as the parent of what it loaded.
+  delete require.cache[storeId];
+  delete require.cache[factoryId];
+  require("./fixtures/module-cache/store");
+  const firstStore = require.cache[storeId]!;
+  delete require.cache[storeId];
+  firstStore.children.push(factoryEntry0!);
+  releaseStaleModuleCopies();
+  assertTrue(require.cache[factoryId]!.parent === firstStore && !firstStore.children.includes(factoryEntry0!),
+    "mc-16: old copies are let go of there too");
+
+  // A store bound to a deleted factory, swapped out by two overlapping
+  // blocks: what is left afterwards must not depend on a release in between.
+  const leftAfter = (release: boolean) => {
+    delete require.cache[storeId];
+    require("./fixtures/module-cache/store");
+    const bound = require.cache[storeId];
+    delete require.cache[factoryId];
+    if (release) releaseStaleModuleCopies();
+    const restore1 = swapOutFreshModules(["./fixtures/module-cache/store"]);
+    require("./fixtures/module-cache/store");
+    const copy1 = require.cache[storeId];
+    const restore2 = swapOutFreshModules(["./fixtures/module-cache/store"]);
+    restore1();
+    restore2();
+    return require.cache[storeId] === bound ? "bound to the deleted factory" : require.cache[storeId] === copy1 ? "first block's copy" : "none";
+  };
+  assertEq(leftAfter(true), leftAfter(false), "mc-17: a release before overlapping swaps does not change what they leave in the cache");
+  require.cache[factoryId] = factoryEntry0;
+  delete require.cache[storeId];
 })();
 
 console.log("\n── PR-100: dental schema extension ──");
