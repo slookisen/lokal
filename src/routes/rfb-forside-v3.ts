@@ -57,6 +57,8 @@ export interface RfbForsideV3Input {
   featured: V2Producer[];
   verifiedHref: string;
   selgerHref: string;
+  /** Links to the page for each kind of goods, or "" (RFB_VARELENKER_ENABLED). */
+  goodsLinksHtml?: string;
   faqHtml: string;
 }
 
@@ -209,6 +211,7 @@ export function renderRfbForsideV3(i: RfbForsideV3Input): string {
         </div>
         <a class="v3-knapp" href="${esc(i.selgerHref)}">${esc(T.bandButton)}</a>
       </section>
+      ${i.goodsLinksHtml ?? ""}
       ${i.faqHtml}
       <p class="v3-bildene">${esc(K.K19)} ${esc(K.K25)}.${groundCredit(lang)}</p>
     </div>
