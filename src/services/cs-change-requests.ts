@@ -56,7 +56,7 @@ import { normalizeName, parsePriceNok } from "./product-catalog-sync";
 import { PLATFORM_CATEGORIES } from "./search-enrich";
 import { gateOrganicProductsForWrite, hasValidDebioStatus, organicClaimGateEnabled, storableProse } from "./description-quality";
 import { readDebioVerified } from "./debio-approval";
-import { changeTextRefusal } from "./profile-text-write-gate";
+import { adminOrganicGate, changeTextRefusal } from "./profile-text-write-gate";
 import {
   applyGardssalgSetAddressUnit,
   applyGardssalgSetContentField,
@@ -138,10 +138,55 @@ const RFB_FIELDS: Record<string, { route: RfbRoute; key: string; lock: string; c
   // day-and-time form becomes day rows, any other text shows as written.
   // An empty value clears the hours.
   openingHours: { route: "knowledge", key: "openingHours", lock: "opening_hours", column: { table: "agent_knowledge", name: "opening_hours" }, max: 1000 },
+  // List fields (RFB_LIST_FIELDS below): the whole list, stored in the request as JSON text.
+  categories: { route: "patch", key: "categories", lock: "categories", column: { table: "agents", name: "categories" }, max: 2000 },
+  tags: { route: "patch", key: "tags", lock: "tags", column: { table: "agents", name: "tags" }, max: 4000 },
+  specialties: { route: "knowledge", key: "specialties", lock: "specialties", column: { table: "agent_knowledge", name: "specialties" }, max: 4000 },
 };
 
-/** The knowledge value a change request writes for an RFB field (opening hours are a list). */
+// ─── List fields (RFB) ───────────────────────────────────────────────
+// Daniel 2026-12-31: the owner of a berry farm asked for «Bær» instead of
+// «Frukt», and for «selvplukk» to go. The request gives the WHOLE list as it
+// should be: { "categories": ["berries", "beverages", "honey"] }.
+//   categories  the platform's keys plus «berries» (its own label, search and
+//               page), or an entry the profile already has; never empty.
+//   tags, specialties  entries can only be taken away, so every entry must
+//               already be on the profile; [] empties the list. A tag also
+//               places a profile on the sales-channel pages («self-pick» →
+//               Selvplukk); the matcher's next sweep follows.
+export const RFB_LIST_FIELDS = ["categories", "tags", "specialties"] as const;
+type RfbListField = (typeof RFB_LIST_FIELDS)[number];
+export const PROFILE_CATEGORIES: readonly string[] = [...PLATFORM_CATEGORIES, "berries"];
+
+function isListField(vertical: ChangeVertical, field: string): field is RfbListField {
+  return vertical === "rfb" && (RFB_LIST_FIELDS as readonly string[]).includes(field);
+}
+
+/** A list stored as JSON text, or null when it is not a list of texts. */
+function textList(raw: string | null | undefined): string[] | null {
+  try {
+    const v = JSON.parse(raw || "[]");
+    return Array.isArray(v) && v.every((x) => typeof x === "string") ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Why a requested list is refused, or null. */
+function listFieldRefusal(targetId: string, field: RfbListField, list: string[]): { reason: string; allowed?: readonly string[] } | null {
+  const stored = textList(dbValue("rfb", targetId, field));
+  if (stored === null) return { reason: "den lagrede lista kan ikke leses" };
+  if (new Set(list).size !== list.length) return { reason: "samme verdi to ganger" };
+  if (field === "categories" && list.length === 0) return { reason: "en profil må ha minst én kategori" };
+  const allowed = field === "categories" ? [...new Set([...PROFILE_CATEGORIES, ...stored])] : stored;
+  const unknown = list.filter((x) => !allowed.includes(x));
+  if (unknown.length) return { reason: `${field === "categories" ? "ukjent kategori" : "verdier kan bare tas bort, og disse står ikke på profilen"}: ${unknown.join(", ")}`, allowed };
+  return null;
+}
+
+/** The value a change request writes for an RFB field (opening hours and the list fields are lists). */
 function rfbKnowledgeValue(field: string, value: string): unknown {
+  if (isListField("rfb", field)) return textList(value) ?? [];
   if (field !== "openingHours") return value;
   const text = value.trim();
   return text ? [text] : [];
@@ -152,7 +197,7 @@ function rfbWriteBodies(changes: Record<string, string>): Record<RfbRoute, Recor
   const out: Record<RfbRoute, Record<string, unknown>> = { description: {}, patch: {}, knowledge: {} };
   for (const [f, v] of Object.entries(changes)) {
     const m = RFB_FIELDS[f];
-    out[m.route][m.key] = m.route === "knowledge" ? rfbKnowledgeValue(f, v) : v;
+    out[m.route][m.key] = m.route === "knowledge" || isListField("rfb", f) ? rfbKnowledgeValue(f, v) : v;
   }
   return out;
 }
@@ -605,7 +650,10 @@ export function describeChanges(raw: string | null | undefined): string[] {
   const { fields, products } = readChanges(raw);
   const clip = (s: string) => (s.length > 200 ? `${s.slice(0, 200)}…` : s);
   return [
-    ...Object.entries(fields).map(([k, v]) => (v.trim() === "" ? `tøm ${k}` : `${k}: «${clip(v)}»`)),
+    ...Object.entries(fields).map(([k, v]) => {
+      const text = (RFB_LIST_FIELDS as readonly string[]).includes(k) ? (textList(v) ?? [v]).join(", ") : v;
+      return text.trim() === "" ? `tøm ${k}` : `${k}: «${clip(text)}»`;
+    }),
     ...products.map((o) =>
       o.action === "remove"
         ? `fjern vare «${o.name}»`
@@ -952,7 +1000,8 @@ export interface CreateChangeRequestInput {
   threadId: string | null;
   requesterEmail: string;
   kind: ChangeKind;
-  changes?: Record<string, string>;
+  /** Text per field; a list of texts for the RFB list fields (RFB_LIST_FIELDS). */
+  changes?: Record<string, string | string[]>;
   /** RFB only: remove / rename named products (see «Products» above). */
   products?: unknown;
   evidence?: { messageId?: string | null; quote?: string | null } | null;
@@ -974,7 +1023,14 @@ export function createChangeRequest(input: CreateChangeRequestInput, deps: { env
   if (input.vertical === "dental" && input.kind === "removal") return { ok: false, status: 422, error: "dental_removal_goes_to_daniel" };
   const target = loadTarget(input.vertical, input.targetId);
   if (!target) return { ok: false, status: 404, error: "target_not_found" };
-  const changes = input.changes ?? {};
+  // A list is kept as JSON text, as the column holds it.
+  const changes: Record<string, string> = {};
+  for (const [k, v] of Object.entries(input.changes ?? {})) {
+    if (Array.isArray(v) !== isListField(input.vertical, k) && supportedFields(input.vertical).includes(k)) {
+      return { ok: false, status: 400, error: "invalid_value", detail: { field: k, expected: Array.isArray(v) ? "tekst" : "en liste med tekster" } };
+    }
+    changes[k] = Array.isArray(v) ? JSON.stringify(v) : v;
+  }
   // The id comes first: an added product names the request it came with.
   const id = `chg-${randomUUID()}`;
   let productOps: ProductOp[] = [];
@@ -1012,6 +1068,19 @@ export function createChangeRequest(input: CreateChangeRequestInput, deps: { env
     // Rett fra Bonden: a text the server's own write routes would refuse is
     // refused now, with their reason — not after it was filed.
     if (input.vertical === "rfb") {
+      const lists: Record<string, unknown> = {};
+      for (const k of keys) {
+        if (!isListField("rfb", k)) continue;
+        const list = textList(changes[k]) ?? [];
+        const why = listFieldRefusal(target.id, k, list);
+        if (why) return { ok: false, status: 422, error: "invalid_value", detail: { field: k, ...why } };
+        lists[k] = list;
+      }
+      // The write routes take organic words out of a list without saying so.
+      const organic = adminOrganicGate(target.id, lists);
+      if (organic && (organic.refused.length > 0 || organic.stripped.length > 0)) {
+        return { ok: false, status: 422, error: "text_refused", detail: { field: organic.refused[0]?.field ?? organic.stripped[0], reason: "økologisk uten Debio-status" } };
+      }
       const bodies = rfbWriteBodies(changes);
       const refused = changeTextRefusal(target.id, bodies.description, bodies.knowledge);
       if (refused) return { ok: false, status: 422, error: "text_refused", detail: refused };
@@ -1649,6 +1718,21 @@ async function executeProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promis
   await verifyProfileUpdate(getChangeRequest(r.id)!, deps);
 }
 
+/**
+ * A list field is read back from the public card, which the profile page and
+ * the search share their lists with: stored as asked, the entries that were
+ * added are there and those that were taken away are gone. (Compared per
+ * entry: the card leaves out words the profile may not show.)
+ */
+function verifyListField(agentId: string, field: RfbListField, wanted: string[], old: string[], card: any): "vises_paa_kortet" | "ikke_lagret" | "ikke_synlig_ennaa" | "vises_fortsatt" {
+  if (!sameJson(textList(dbValue("rfb", agentId, field)), wanted)) return "ikke_lagret";
+  if (!card) return "ikke_synlig_ennaa"; // unreadable: absence proves nothing
+  const raw = field === "specialties" ? card?.specialties : card?.["x-lokal"]?.[field];
+  const shown: unknown[] = Array.isArray(raw) ? raw : [];
+  if (wanted.some((x) => !old.includes(x) && !shown.includes(x))) return "ikke_synlig_ennaa";
+  return old.some((x) => !wanted.includes(x) && shown.includes(x)) ? "vises_fortsatt" : "vises_paa_kortet";
+}
+
 export async function verifyProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): Promise<boolean> {
   const now = deps.now ?? new Date();
   const { fields: changes, products: productOps } = readChanges(r.changes);
@@ -1683,6 +1767,11 @@ export async function verifyProfileUpdate(r: ChangeRequestRow, deps: ExecDeps): 
       const a = verifyAddressUnit(r.target_id, v, snapshot.address?.new, s.text);
       results[f] = a.result;
       all = all && a.ok;
+      continue;
+    }
+    if (isListField(r.vertical, f)) {
+      results[f] = verifyListField(r.target_id, f, textList(v) ?? [], textList(snapshot[f]?.old) ?? [], s.card);
+      all = all && results[f] === "vises_paa_kortet";
       continue;
     }
     const stored = dbValue(r.vertical, r.target_id, f) ?? "";
