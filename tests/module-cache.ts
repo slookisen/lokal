@@ -25,6 +25,9 @@
  *     already restored; only this pass catches that.
  * Resetting the block's own db-factory copy stays the block's job: call
  * __resetDbFactoryForTesting() on the copy it required, not on a re-require.
+ *
+ * releaseStaleModuleCopies() frees the copies nobody can require any more.
+ * tests/test.ts calls it between blocks and every two seconds.
  */
 
 type CachedModule = NodeJS.Module;
@@ -113,6 +116,33 @@ export function withModulesSwappedOut<T>(ids: readonly string[], fn: () => T): T
   }
   restore();
   return result;
+}
+
+/**
+ * Lets go of module copies that have left require.cache, so they can be
+ * garbage collected. Node keeps every module a file has ever required in that
+ * file's Module#children, also after the entry is deleted from require.cache:
+ * a test that re-requires a store 50 times holds 50 copies of the store and of
+ * all it loaded. Over the whole suite that was about 3 GB.
+ *
+ * Does nothing while a swap is open: dropModulesBoundToStaleCopies() reads
+ * Module#children to find what was loaded against a block's copies. Every
+ * module in the cache when no swap is open is in the `before` of any later
+ * swap, and those are never asked for their children.
+ */
+export function releaseStaleModuleCopies(): void {
+  if (overlap().open > 0) return;
+  const cache = require.cache;
+  const inCache = (m: CachedModule): boolean => cache[m.filename ?? m.id] === m;
+  // Copies outside the cache are still reached as the parent of a cached module.
+  const seen = new Set<CachedModule>();
+  const todo = Object.values(cache).filter((m): m is CachedModule => !!m);
+  for (let m = todo.pop(); m; m = todo.pop()) {
+    if (seen.has(m)) continue;
+    seen.add(m);
+    if (m.parent) todo.push(m.parent);
+    if (m.children?.some((c) => !inCache(c))) m.children = m.children.filter(inCache);
+  }
 }
 
 function dropModulesBoundToStaleCopies(

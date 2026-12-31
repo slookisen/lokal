@@ -45,7 +45,7 @@ import conversationUiRouter, {
   splitSellerReply,
   renderTranscriptBody,
 } from "../src/routes/conversation-ui";
-import { swapOutModules, swappedOutModuleIds, withModulesSwappedOut } from "./module-cache";
+import { releaseStaleModuleCopies, swapOutModules, swappedOutModuleIds, withModulesSwappedOut } from "./module-cache";
 import { __setImportValuesHiddenForTesting } from "../src/services/dental-import-display";
 import { __setOutreachMxResolverForTesting } from "../src/services/outreach-microsoft-hold";
 
@@ -345,9 +345,12 @@ function giveDentalHelfoSources(db: { prepare(sql: string): { run(...args: unkno
 
 function runSerial(fn: () => Promise<void> | void): Promise<void> {
   const next = _serialChain.then(fn, fn);
-  _serialChain = next.then(() => {}, () => {});
+  // Between blocks: free the module copies the finished one re-required.
+  _serialChain = next.then(releaseStaleModuleCopies, releaseStaleModuleCopies);
   return next;
 }
+// Some blocks run a hundred suites or more, so also while a block runs.
+setInterval(releaseStaleModuleCopies, 2_000).unref();
 
 // Runs a synchronous block with its own :memory: db-factory DB for one
 // vertical. Unset, `<VERTICAL>_DB_PATH` makes db-factory fall back to the
@@ -17997,6 +18000,19 @@ console.log("\n── module-cache: swapped-out modules come back ──");
   const storeAfterOverlap = require("./fixtures/module-cache/store") as typeof import("./fixtures/module-cache/store");
   assertTrue(storeAfterOverlap.factoryToken === factory0.token && storeAfterOverlap.factoryToken !== taintToken,
     "mc-12: after overlapping swaps, no module bound to a discarded copy is left in require.cache");
+
+  // A copy that has left the cache is let go of, but not under an open swap.
+  const heldCopies = () => module.children.filter((c) => c.filename === storeId && require.cache[storeId] !== c).length;
+  delete require.cache[storeId];
+  const heldByNode = heldCopies();
+  const restoreOpen = swapOutFreshModules(["./fixtures/module-cache/factory"]);
+  releaseStaleModuleCopies();
+  const heldUnderSwap = heldCopies();
+  restoreOpen();
+  releaseStaleModuleCopies();
+  assertTrue(heldByNode > 0 && heldUnderSwap === heldByNode, "mc-13: old copies are held by this file, also while a block has a module swapped out");
+  assertEq(heldCopies(), 0, "mc-14: … and let go of when no block has");
+  assertTrue(module.children.some((c) => require.cache[c.filename] === c), "mc-15: modules in the cache stay in the list");
 })();
 
 console.log("\n── PR-100: dental schema extension ──");
