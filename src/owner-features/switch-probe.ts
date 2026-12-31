@@ -97,6 +97,7 @@ import {
   type OwnerActor,
 } from "./changes";
 import { isSubjectAllowedForOwnerFeatures } from "./allowlist";
+import { newPageShare, RFB_FORSIDE_V3_FLAG } from "../services/rfb-nye-forsider-flags";
 import { isOwnerDailyCapEnabled, ORDER_OWNER_DAILY_CAP_FLAG } from "../services/order-cap-notice";
 import { ownerPilotFlagModes, type OwnerFlagMode, type OwnerPilotFlag } from "./owner-flag-mode";
 
@@ -1594,6 +1595,7 @@ const PLANNED_CHECKS = [
   "level_derived:<nivå> — etter nivået regnes nettopp dette nivået ut fra bryterne, uten unntak (T10)",
   "level_invariants:<nivå> — nivået endrer aldri comms.news eller visibility.profile, og orderGateReady slår aldri av en eier som har bestillinger på (T10)",
   "no_surface:<key> — live-nøkkel uten flater: skriving + endringslogg",
+  "no_surface:products.show_prices × listing_html — når den nye forsiden er på for alle: forsiden har ingen produsentkort, så raden måles ikke",
   "choice:<key> — hvert valg som tilbys skrives (og tilbake); flaten viser effekten av akkurat det valget",
   "public_stats_threshold — «Vis som offentlig»: statistikkflisene på profilsiden vises bare med minst PUBLIC_STATS_MIN_VIEWS sidevisninger fra mennesker siste 12 mnd (eierens «Sett»), prøvd på begge sider av terskelen",
   "restore — alt tilbake til startpunktet (eksakt)",
@@ -1607,6 +1609,7 @@ export function planSwitchProbe(db: any, agentId: string, env: NodeJS.ProcessEnv
     if (!kind) continue;
     const base = resolved.byKey[e.key]?.value ?? null;
     for (const s of e.surfaces) {
+      if (retiredSurface(env, e.key, s)) continue;
       for (const d of kind === "choice" || kind === "number" ? valueDirections(e, base) : directionsFor(kind, base)) {
         rows.push({ key: e.key, surface: s, direction: d, kind, reader: !!readers[caseId(e.key, s)] });
       }
@@ -1785,11 +1788,38 @@ function missingReaderRows(c: Ctx, e: OwnerFeatureEntry, surface: string, dirs: 
   }
 }
 
+/**
+ * The new RFB front page (RFB_FORSIDE_V3_ENABLED open for everyone) has no producer
+ * cards and shows no product price, so «products.show_prices × listing_html» has no
+ * surface to read. The row is left out and checkHomeWithoutCards proves the premise.
+ * With the old page (flag off, or open for only a share) the row is read as before.
+ */
+function retiredSurface(env: NodeJS.ProcessEnv, key: string, surface: string): boolean {
+  return key === "products.show_prices" && surface === "listing_html" && newPageShare(RFB_FORSIDE_V3_FLAG, env) === 100;
+}
+
+async function checkHomeWithoutCards(c: Ctx): Promise<void> {
+  if (!retiredSurface(c.env, "products.show_prices", "listing_html")) return;
+  const check = "no_surface:products.show_prices × listing_html";
+  try {
+    const home = visKit(c.readerCtx).handlers.home;
+    const r = await invokeHandler(c.readerCtx, home, probeReq(c.readerCtx, "/"));
+    const body = typeof r.body === "string" ? r.body : "";
+    const cards = body.split('class="pc pc-').length - 1;
+    const ok = r.status === 200 && body.length > 0 && cards === 0;
+    addCheck(c, { check, key: "products.show_prices", pass: ok, observed: `forsiden: HTTP ${r.status}, ${cards} produsentkort`,
+      ...(ok ? {} : { reason: "forsiden har produsentkort igjen (eller svarte ikke); pris på kortene må måles som egen rad" }) });
+  } catch (err: any) {
+    addCheck(c, { check, key: "products.show_prices", pass: false, observed: "—", reason: `kontrollen feilet: ${String(err?.message || err)}` });
+  }
+}
+
 /** switch: flip away from the baseline and back; every surface observed after each flip. */
 async function probeSwitch(c: Ctx, e: OwnerFeatureEntry, baseline: OwnerFeatureValue): Promise<void> {
   const dirs = directionsFor("switch", baseline);
-  const surfaces = e.surfaces.filter((s) => c.readers[caseId(e.key, s)]);
-  for (const s of e.surfaces) if (!c.readers[caseId(e.key, s)]) missingReaderRows(c, e, s, dirs);
+  const present = e.surfaces.filter((s) => !retiredSurface(c.env, e.key, s));
+  const surfaces = present.filter((s) => c.readers[caseId(e.key, s)]);
+  for (const s of present) if (!c.readers[caseId(e.key, s)]) missingReaderRows(c, e, s, dirs);
   const refs = new Map<string, SurfaceObservation | null>();
   /** Visibility surfaces that cannot see the fixture in the visible starting state → reason. */
   const unobservable = new Map<string, string>();
@@ -2516,6 +2546,7 @@ export async function runSwitchProbe(agentId: string, opts: SwitchProbeOptions =
       }
       restoreValues(c, baseline, liveEntries(env).map((x) => x.key));
     }
+    await checkHomeWithoutCards(c);
     checkComingSoon(c);
     checkRequirements(c);
     checkLevels(c, baseline);

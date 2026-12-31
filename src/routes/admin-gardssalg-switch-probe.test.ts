@@ -40,6 +40,7 @@ const FIX_NAME = "Probegard Sideri Testfixtur";
 const FIX_SLUG = "probegard-sideri-testfixtur";
 const OWNER = "eier@probegard.example.no";
 const SAVED_ENV = [
+  "OPPLEVAGENT_PROFIL_V2_ENABLED",
   "EXPERIENCES_DB_PATH", "OA_OWNER_FEATURES_ENABLED", "OWNER_FEATURES_ALLOWED_SUBJECTS", "OA_OWNER_FEATURES_SWITCH_PROBE_ENABLED",
   "BOOKING_DISPATCH_ENABLED", "ADMIN_KEY", "ANALYTICS_ADMIN_KEY", "OUTREACH_UNSUBSCRIBE_ENABLED", "UNSUBSCRIBE_TOKEN_SECRET",
 ];
@@ -342,6 +343,28 @@ export function runAdminGardssalgSwitchProbeTests(opts: { log?: boolean } = {}):
         assertTrue(r.ready_for_daniel_test === false && r.fail > 0, "broken-2: not ready");
         assertTrue(r.markdown.includes("[FUNN] oa-bryterprobe-booking-pause-booking-gate-on"), "broken-3: P1 finding for the row");
         assertEq([r.restored, rawState()], [true, s0], "broken-4: restored");
+      }
+
+      // ═══ The «Bank på» profile page (no #reserve-cta / #reserve-contact) ══
+      {
+        const s0 = rawState();
+        // The new page needs its packed files; they are built at deploy, so build them here.
+        const fs = require("node:fs") as typeof import("node:fs");
+        const path = require("node:path") as typeof import("node:path");
+        const folder = fs.mkdtempSync(path.join((require("node:os") as typeof import("node:os")).tmpdir(), "gs-probe-bankpaa-"));
+        const filer = require("../services/opplevagent-bankpaa-filer") as typeof import("../services/opplevagent-bankpaa-filer");
+        (require("../bankpaa/build.js") as { buildBankpaa: (out: string) => unknown }).buildBankpaa(folder);
+        filer.__setBankpaaDirForTesting(folder);
+        assertTrue(filer.bankpaaManifest() !== null, "v2-0: the new page can be served");
+        process.env.OPPLEVAGENT_PROFIL_V2_ENABLED = "1";
+        const r = await probe.runGardssalgSwitchProbe(FIX, { db, expDb, maxWaitMs: 0 });
+        const rows = r.rows.filter((x) => x.key === "booking.enabled" && x.surface === "profile_html");
+        assertEq(rows.map((x) => x.result), ["PASS", "PASS"], "v2-1: booking.enabled is read on the new profile page, both directions", { rows: rows.map((x) => x.observed) });
+        assertTrue(rows.some((x) => /Reserver besøk/.test(x.observed)) && rows.some((x) => /booking av/.test(x.observed)), "v2-2: form and contact box both seen");
+        assertEq([r.fail, r.not_observable, r.restored, rawState()], [0, 0, true, s0], "v2-3: 100 % and restored");
+        delete process.env.OPPLEVAGENT_PROFIL_V2_ENABLED;
+        filer.__setBankpaaDirForTesting(null);
+        fs.rmSync(folder, { recursive: true, force: true });
       }
 
       // ═══ Blind surface → IKKE OBSERVERBAR ═══════════════════════════════

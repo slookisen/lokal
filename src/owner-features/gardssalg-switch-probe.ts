@@ -948,8 +948,10 @@ const profileReserveReader: GardssalgSurfaceReader = async (ctx) => {
   // (dev-request 2026-11-06-opplevagent-meld-interesse-fjernes-mens-booking-av).
   // The exact id+class pair is matched because the contact form's submit
   // button also carries class="reserve-cta".
-  const live = h.includes('id="reserve-cta" class="reserve-cta"');
-  const seen = r.status === 200 && (live || h.includes('id="reserve-contact"'));
+  // The «Bank på» profile (OPPLEVAGENT_PROFIL_V2_ENABLED) has neither id: it shows
+  // the request form (#skjema) when booking is on and .kontakt-na when it is off.
+  const live = h.includes('id="reserve-cta" class="reserve-cta"') || h.includes('<form id="skjema"');
+  const seen = r.status === 200 && (live || h.includes('id="reserve-contact"') || h.includes('class="kontakt-na"'));
   const v = seen ? live : null;
   return { endpoints: { reserver_knapp: v }, requireAll: true, detail: seen ? (v ? "«Reserver besøk»" : "kontaktinfo (booking av)") : "testraden ikke sett" };
 };

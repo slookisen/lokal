@@ -47,6 +47,7 @@ const SAVED_ENV = [
   "OWNER_FEATURES_ENFORCE", "OWNER_PAUSE_ENABLED", "OWNER_VISIBILITY_ENFORCE_BY_ID", "OWNER_LOCK_ENFORCE_WRITES",
   "OUTREACH_UNSUBSCRIBE_ENABLED", "STOCK_CHECK_EMAIL_ENABLED", "OWNER_ORDERABILITY_PORTAL_ENABLED", "OWNER_ORDER_EMAIL_ENABLED", "RFB_DISABLE_ORDER_FOLLOWUPS", "UNSUBSCRIBE_TOKEN_SECRET",
   "OWNER_AUTO_UPDATES_ENABLED", "PRODUCT_AUTO_SYNC_ENABLED", "RFB_WEBSHOP_LINK_ENABLED",
+  "RFB_FORSIDE_V3_ENABLED",
   "ORDER_CAP_V2_ENABLED", "ORDER_OWNER_DAILY_CAP_ENABLED", "ORDER_CAP_PRODUCER_CEILING_PER_DAY",
   "ORDER_AUTO_CONFIRM_ENABLED", "ORDER_BUYER_RECEIPTS_ENABLED",
 ];
@@ -613,6 +614,24 @@ export async function runAdminOwnerFeaturesSwitchProbeTests(opts: { log?: boolea
       assertEq([flagOff.fail, flagOff.not_observable, flagOff.ready_for_daniel_test, flagOff.restored], [0, 0, true, true], "flags-11: flag off — the probe still reads 100 % (ready), restored");
       assertEq(rawState(FIX), before, "flags-12: restored byte-identical");
       setBaseEnv();
+      // The new front page open for everyone has no producer cards: the price row on the
+      // front page is not planned, and a check proves there are no cards.
+      {
+        const priceHome = (r: { rows: Array<{ key: string; surface: string }> }) => r.rows.filter((x) => x.key === "products.show_prices" && x.surface === "listing_html").length;
+        const cardCheck = "no_surface:products.show_prices × listing_html";
+        process.env.RFB_FORSIDE_V3_ENABLED = "1";
+        const v3 = await probe.runSwitchProbe(FIX, { db, maxWaitMs: 0 });
+        const chk = v3.checks.find((x) => x.check === cardCheck);
+        assertEq([priceHome(v3), chk?.result, /HTTP 200, 0 produsentkort/.test(chk?.observed ?? "")], [0, "PASS", true],
+          `v3-1: new front page → no price row on the front page, and the check passes (${chk?.observed})`);
+        assertEq([v3.fail, v3.not_observable, v3.ready_for_daniel_test, v3.restored], [0, 0, true, true], "v3-2: the run reads 100 %");
+        assertEq(probe.dryRunSwitchProbe(FIX, { db }).plan.rows.filter((x) => x.key === "products.show_prices" && x.surface === "listing_html").length, 0, "v3-3: the dry run plans no such row");
+        process.env.RFB_FORSIDE_V3_ENABLED = "50";
+        const half = await probe.runSwitchProbe(FIX, { db, maxWaitMs: 0 });
+        assertEq([priceHome(half), half.checks.some((x) => x.check === cardCheck)], [2, false], "v3-4: open for a share only → the old page is still shown, so the row is read as before");
+        delete process.env.RFB_FORSIDE_V3_ENABLED;
+        assertEq(rawState(FIX), before, "v3-5: restored byte-identical");
+      }
       // T17: with either flag off orders.daily_cap is planned as before, and the report names neither flag.
       for (const off of ["ORDER_OWNER_DAILY_CAP_ENABLED", "ORDER_CAP_V2_ENABLED"]) {
         delete process.env[off];
