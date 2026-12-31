@@ -50,6 +50,9 @@ export const AI_CITATION_PANEL_BOOT_DELAY_MS = 15 * 60 * 1000;
  *  in the free slot between the agents geocode (9 min) and the citation panel. Same pattern: waits for
  *  runExclusiveBootJob, then makes its calls outside the gate. */
 export const SEARCH_INSIGHTS_BOOT_DELAY_MS = 12 * 60 * 1000;
+/** Google numbers per profile for three whole months (services/profile-google-numbers.ts), right after
+ *  the job above and before the citation panel. Same pattern. */
+export const PROFILE_GOOGLE_BOOT_DELAY_MS = 13 * 60 * 1000;
 
 /** Resolve on the next macrotask so queued I/O and timers can run. */
 export function yieldToEventLoop(): Promise<void> {
