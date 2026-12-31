@@ -293,6 +293,9 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
         "ak2-02: the reason says which claims were not counted", a.reason);
       assertEq(a.mismatch_kind, null, "ak2-03: no mismatch_kind without a mismatch");
 
+      const one = await check(about, [["en tannpleier", null], ["fem tannhelsesekretærer", null]]);
+      assertEq([one.status, one.unsupported_claims], ["unverifiable", []], "ak2-06: \"en\" is a number too (Askim, 2026-12-31)", one.reason);
+
       const m = await check(`${about} Klinikken ble etablert i 1987.`, [["to tannleger", null], ["etablert i 1987", null]]);
       assertEq([m.status, m.unsupported_claims], ["mismatch", ["etablert i 1987"]], "ak2-04: one real finding beside it is still a mismatch, and only that one is listed", m.reason);
 
@@ -307,7 +310,8 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
       const invented = pagesMod.isInventedHeadCount;
       // As measured: the stored text names treatments and the fear of dentists.
       const about = "Tannhelsesenteret tilbyr kirurgi og tannregulering, og har lystgass for den som har tannlegeskrekk.";
-      for (const claim of ["Teamet består av tre tannleger", "fem tannhelsesekretærer", "3 tannleger og 5 sekretærer", "16 ansatte", "antall ansatte"])
+      for (const claim of ["Teamet består av tre tannleger", "fem tannhelsesekretærer", "3 tannleger og 5 sekretærer", "16 ansatte", "antall ansatte",
+        "en tannpleier", "Én tannpleier", "teamet har en tannpleier og ei sekretær"])
         assertEq(invented(claim, about), true, `head-count: "${claim}" is not in a text without a word about who works there`);
       for (const [claim, text] of [
         ["tre tannleger", "Hos oss møter du tannlegene våre."],
@@ -322,6 +326,13 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
         ["to eiere", "Gården drives av far og sønn."],
         ["1 tannlege", "Kari Vik driver klinikken alene."],
         ["tannleger", about], // no number
+        ["tannpleier", about],
+        ["en tannlege", about], // "tannlegeskrekk": not sure enough
+        ["en tannpleier", "Tannpleierteamet vårt tar seg god tid."],
+        ["en tannpleier", "Klinikken har egen tannpleier."],
+        ["en tannpleier og kirurg", about],
+        ["en av tannpleierne", about],
+        ["en erfaren tannpleier", about],
         ["tre behandlingsrom", about], // not people
         ["tre tannleger med spesialisering i kirurgi", about], // says more than a count
         ["tre tannleger fra Molde", about],

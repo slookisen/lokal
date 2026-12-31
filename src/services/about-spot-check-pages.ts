@@ -353,6 +353,8 @@ const HEAD_COUNT_FILLER = new Set([
   "talet", "tallet", "jobber", "arbeider", "klinikken", "klinikk", "tannklinikken", "bedriften", "virksomheten", "oss", "vi", "totalt",
 ]);
 
+const ONE_RE = /^(?:en|ei|ein|én|éin|ett|eitt)$/u;
+
 const wordsOf = (text: string): string[] =>
   [...(text || "").toLowerCase().normalize("NFC").matchAll(/[\p{L}\p{N}]+/gu)].map((m) => digitsOf(m[0]));
 
@@ -363,6 +365,10 @@ const wordsOf = (text: string): string[] =>
  * never mentions. True only when the claim is a head count and nothing else,
  * and the text has no word for anybody who works there and not that number.
  *
+ * "en tannpleier" (Askim again, 2026-12-31) says one of them works there, or
+ * that any does at all. So the text must not have that word inside another one
+ * either ("tannpleierteamet"; "en tannlege" beside "tannlegeskrekk").
+ *
  * Kept this narrow on purpose. Whether a rejected claim is in the text cannot
  * be settled by comparing words ("prisbelønte oster" / "prisvinnende", "mjølk" /
  * "melk", "laurdag" / "lørdager"): any other claim counts, as before.
@@ -371,8 +377,11 @@ export function isInventedHeadCount(claim: string, storedText: string): boolean 
   const own = wordsOf(claim);
   const numbers = own.filter((w) => /^\p{N}+$/u.test(w));
   const staff = own.filter((w) => STAFF_WORD_RE.test(w));
-  if (staff.length === 0 || (numbers.length === 0 && !own.includes("antall"))) return false;
+  if (staff.length === 0) return false;
+  const oneOfEach = own.every((w, i) => !staff.includes(w) || ONE_RE.test(own[i - 1] ?? ""));
+  if (numbers.length === 0 && !oneOfEach && !own.includes("antall")) return false;
   if (own.some((w) => !numbers.includes(w) && !staff.includes(w) && !HEAD_COUNT_FILLER.has(w))) return false;
   const stored = wordsOf(storedText);
-  return !stored.some((w) => numbers.includes(w) || STAFF_WORD_RE.test(w) || PEOPLE_WORD_RE.test(w));
+  return !stored.some((w) =>
+    numbers.includes(w) || STAFF_WORD_RE.test(w) || PEOPLE_WORD_RE.test(w) || (oneOfEach && staff.some((s) => w.includes(s))));
 }
