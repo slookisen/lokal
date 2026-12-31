@@ -330,7 +330,15 @@ export async function runAdminFieldSpotCheckJudgeTextTests(opts: { log?: boolean
         ["en tannlege", about], // "tannlegeskrekk": not sure enough
         ["en tannpleier", "Tannpleierteamet vårt tar seg god tid."],
         ["en tannpleier", "Klinikken har egen tannpleier."],
-        ["en tannpleier og kirurg", about],
+        ["en tannpleier og sekretær", about], // "sekretær" is no count
+        ["en eier", "Gården eies av Kari Vik og ligger ved fjorden."],
+        ["en leder", "Klinikken ledes av Kari Vik."],
+        ["en tannlege", "Klinikken drives av Kari Vik."],
+        ["en spesialist", "Klinikken er spesialisert innen rotfylling."],
+        ["en tanntekniker", "Klinikken har eget tannteknisk laboratorium."],
+        ["en lege", "Doktor Vik tar imot deg."],
+        ["1 eier", "Gården eies av Kari Vik og ligger ved fjorden."],
+        ["1 tannlege", about],
         ["en av tannpleierne", about],
         ["en erfaren tannpleier", about],
         ["tre behandlingsrom", about], // not people

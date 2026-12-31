@@ -344,16 +344,17 @@ function digitsOf(word: string): string {
  *  ("tannhelsesekretærer"; "tannlegeskrekk" is not one). */
 const STAFF_WORD_RE =
   /^[\p{L}]*(?:tannlege|lege|pleier|pleiar|sekretær|assistent|resepsjonist|spesialist|kirurg|ortoped|endodontist|periodontist|protetiker|protetikar|hygienist|tekniker|teknikar|behandler|behandlar|terapeut|student|vikar|leder|leiar|eier|eigar|ansatt|tilsett|medarbeider|medarbeidar|arbeider|arbeidar|kollega|kolleger|kollegaer|årsverk)(?:n|r|ne|s|ns|nes|en|er|ene|e|a|ar|ane|ens|ets)?$/u;
-/** Other ways a text can say who, or how many, are behind the business. */
+/** Other ways a text can say who, or how many, are behind the business
+ *  ("eies av Kari Vik" for "en eier", "spesialisert" for "en spesialist"). */
 const PEOPLE_WORD_RE =
-  /^(?:team\p{L}*|stab|staben|personale|personalet|personell|\p{L}*bemann\p{L}*|gjeng\p{L}*|folk|folka|\p{L}*person(?:er|ar)|mennesker|\p{L}*par(?:et)?|ektefolk|\p{L}*søsken\p{L}*|\p{L}*brør(?:ne)?|\p{L}*brødre(?:ne)?|\p{L}*søst(?:re|rene|rer)|\p{L}*syst(?:rer|rene)|famili\p{L}*|kompis\p{L}*|venner|vener|venninner|\p{L}*bonde\p{L}*|\p{L}*bønder|\p{L}*brukere?|\p{L}*brukar(?:ar)?|generasjon\p{L}*|kvinner|kvinnelige|menn|damer|jenter|gutter|fagfolk\p{L}*|far|faren|mor|moren|mora|sønn\p{L}*|son|sonen|sønene|datter\p{L}*|dotter\p{L}*|døtre\p{L}*|bror\p{L}*|søster|syster|foreldre\p{L}*|kona|kone|mann|mannen|samboer\p{L}*|alene|aleine|åleine|enmanns\p{L}*|einmanns\p{L}*)$/u;
+  /^(?:team\p{L}*|stab|staben|personale|personalet|personell|\p{L}*bemann\p{L}*|gjeng\p{L}*|folk|folka|\p{L}*person(?:er|ar)|mennesker|\p{L}*par(?:et)?|ektefolk|\p{L}*søsken\p{L}*|\p{L}*brør(?:ne)?|\p{L}*brødre(?:ne)?|\p{L}*søst(?:re|rene|rer)|\p{L}*syst(?:rer|rene)|famili\p{L}*|kompis\p{L}*|venner|vener|venninner|\p{L}*bonde\p{L}*|\p{L}*bønder|\p{L}*brukere?|\p{L}*brukar(?:ar)?|generasjon\p{L}*|kvinner|kvinnelige|menn|damer|jenter|gutter|fagfolk\p{L}*|far|faren|mor|moren|mora|sønn\p{L}*|son|sonen|sønene|datter\p{L}*|dotter\p{L}*|døtre\p{L}*|bror\p{L}*|søster|syster|foreldre\p{L}*|kona|kone|mann|mannen|samboer\p{L}*|eies|eiges|eid|eigd|ledes|leies|leiast|ledet|leia|drives|drivast|drevet|spesialis\p{L}*|doktor\p{L}*|dr|\p{L}*teknisk\p{L}*|alene|aleine|åleine|enmanns\p{L}*|einmanns\p{L}*)$/u;
 /** Words a head count may be put in without saying anything more. */
 const HEAD_COUNT_FILLER = new Set([
   "teamet", "team", "består", "av", "og", "samt", "har", "med", "er", "det", "på", "hos", "i", "en", "ei", "et", "én", "ett", "antall", "antallet",
   "talet", "tallet", "jobber", "arbeider", "klinikken", "klinikk", "tannklinikken", "bedriften", "virksomheten", "oss", "vi", "totalt",
 ]);
 
-const ONE_RE = /^(?:en|ei|ein|én|éin|ett|eitt)$/u;
+const ONE_RE = /^(?:en|ei|én|ett)$/u;
 
 const wordsOf = (text: string): string[] =>
   [...(text || "").toLowerCase().normalize("NFC").matchAll(/[\p{L}\p{N}]+/gu)].map((m) => digitsOf(m[0]));
@@ -365,8 +366,8 @@ const wordsOf = (text: string): string[] =>
  * never mentions. True only when the claim is a head count and nothing else,
  * and the text has no word for anybody who works there and not that number.
  *
- * "en tannpleier" (Askim again, 2026-12-31) says one of them works there, or
- * that any does at all. So the text must not have that word inside another one
+ * "en tannpleier" (Askim again, 2026-12-31) is one too. It can also mean that
+ * there is one at all, so the text must not have the word inside another one
  * either ("tannpleierteamet"; "en tannlege" beside "tannlegeskrekk").
  *
  * Kept this narrow on purpose. Whether a rejected claim is in the text cannot
@@ -383,5 +384,5 @@ export function isInventedHeadCount(claim: string, storedText: string): boolean 
   if (own.some((w) => !numbers.includes(w) && !staff.includes(w) && !HEAD_COUNT_FILLER.has(w))) return false;
   const stored = wordsOf(storedText);
   return !stored.some((w) =>
-    numbers.includes(w) || STAFF_WORD_RE.test(w) || PEOPLE_WORD_RE.test(w) || (oneOfEach && staff.some((s) => w.includes(s))));
+    numbers.includes(w) || STAFF_WORD_RE.test(w) || PEOPLE_WORD_RE.test(w) || staff.some((s) => w.includes(s)));
 }
