@@ -105,10 +105,15 @@ export async function runShoppingPlannerTests(opts: { log?: boolean } = {}): Pro
 
     const town = await plan(["brød"]);
     ok(town.plans[0]!.drive_minutes === 25 && town.plans[0]!.drive_approximate === true && !!town.plans[0]!.drive_note, `a stop placed at a town: rounded and marked (${town.plans[0]!.drive_minutes})`);
+    const near = await plan(["brød"], {}, roadAt(0.1));
+    eq([near.plans[0]!.drive_minutes, near.plans[0]!.same_area, near.plans[0]!.drive_approximate], [null, true, undefined], "a stop known only by the start's own town: no minutes");
+    ok(/samme område/.test(near.plans[0]!.drive_note!) && /same area/.test(near.plans[0]!.drive_note!), "and it says why");
     const noRoad = await plan(["poteter"], {}, null);
     ok(noRoad.plans[0]!.drive_minutes === null && !!noRoad.plans[0]!.drive_note, "without a routing service no driving time is given");
     const straight = await plan(["poteter"], {}, { id: "s", kind: "road", async fetchRoute() { return { polyline: [], distanceKm: null, durationMinutes: null, provider: "straight-line-capped", kind: "straight_line" }; } });
     eq(straight.plans[0]!.drive_minutes, null, "a straight line is never called driving time");
+    const noDelivery = await plan(["poteter"], { fulfilment: "delivery" });
+    ok(noDelivery.status === "no_plan" && /levering/.test(noDelivery.note!) && !/kjøretid|driving time/i.test(noDelivery.note!), "nobody delivers it: the advice is pickup, not a longer drive");
     const delivery = await plan(["honning", "poteter"], { fulfilment: "delivery" });
     eq([delivery.plans[0]?.stops.map((s) => s.producer_id), delivery.plans[0]?.drive_minutes, delivery.limits], [["frakt"], null, undefined], "delivery: only producers who mention it, no driving");
 

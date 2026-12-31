@@ -142,6 +142,22 @@ export async function runHandelistePlanTests(opts: { log?: boolean } = {}): Prom
     ok(!/Kjente priser|sum|totalt/i.test(shown), "and no sum is shown before the amounts are settled");
     ok(/2 kg poteter · 25 kr\/kg/.test(shown) && /honning — Lynghonning/.test(shown), "the product's name is shown when it says more than the item does");
     ok(shown.includes(EVIL), "a hostile farm name is shown as text");
+    for (const [fields, says, not] of [
+      [{ drive_minutes: null, same_area: true }, /I samme område som du oppga/, /\d min kjøring|ikke kjent akkurat nå/],
+      [{ drive_minutes: 45, drive_approximate: true }, /omtrent 45 min kjøring/, /I samme område/],
+      [{ drive_minutes: 18 }, /18 min kjøring/, /omtrent|I samme område/],
+    ] as const) {
+      const timed = runClient(plan.withPlannerScript(page.HANDELISTE_CLIENT_SCRIPT).script, copyOf(on.content), async (path: string, o: any = {}) => {
+        const r = await fetchImpl(path, o);
+        const answer: any = await r.json();
+        const plans = (answer.plans ?? answer.data?.plans) as any[] | undefined;
+        plans?.forEach((x) => Object.assign(x, fields));
+        return new Response(JSON.stringify(answer), { status: r.status, headers: { "Content-Type": "application/json" } });
+      });
+      await ask(timed, "2 kg poteter");
+      const text = timed.el("hl-plans")!.textContent;
+      ok(says.test(text) && !not.test(text), `driving time as the plan gives it: ${JSON.stringify(fields)}`);
+    }
     const label = open();
     await ask(label, "brød");
     ok(/Bare navn, Oslo, er oppført med «Brød»\. Spør om/.test(label.el("hl-plans")!.textContent), "a row that is only a category name is something to ask about, not something they have");

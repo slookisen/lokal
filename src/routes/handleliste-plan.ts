@@ -62,6 +62,7 @@ const PLAN_COPY: Record<"no" | "en", Record<string, string>> = {
     drive: "{n} min kjøring tur–retur",
     drive_about: "omtrent {n} min kjøring tur–retur",
     drive_unknown: "Kjøretiden er ikke kjent akkurat nå.",
+    same_area: "I samme område som du oppga. Vi kjenner ikke nøyaktig adresse, så kjøretiden er ikke beregnet.",
     about_note: "Minst ett stopp er bare kjent på stedsnivå, så kjøretiden er omtrentlig.",
     ask: "Spør om: ",
     ask_line: "{item} (oppført som «{product}»)",
@@ -102,6 +103,7 @@ const PLAN_COPY: Record<"no" | "en", Record<string, string>> = {
     drive: "{n} min driving, round trip",
     drive_about: "about {n} min driving, round trip",
     drive_unknown: "The driving time is not known right now.",
+    same_area: "In the same area as you entered. We do not know the exact address, so there is no driving time.",
     about_note: "At least one stop is only known by its town, so the driving time is approximate.",
     ask: "Ask about: ",
     ask_line: "{item} (listed as “{product}”)",
@@ -280,7 +282,7 @@ const SCRIPT_PLAN = String.raw`  // ── step 2: plans (shopping planner) ─�
     var facts = [fill(P.covered, { n: plan.items_covered, total: total }), plan.stops.length === 1 ? P.stop_one : fill(P.stops, { n: plan.stops.length })];
     if (!delivery && plan.drive_minutes != null) facts.push(fill(plan.drive_approximate ? P.drive_about : P.drive, { n: plan.drive_minutes }));
     var card = mk('div', { cls: 'hl-plan' + (i === 0 ? ' top' : '') }, [mk('h3', { text: title }), mk('div', { cls: 'hl-meta', text: facts.join(' · ') })]);
-    if (!delivery && plan.drive_minutes == null) card.appendChild(mk('div', { cls: 'hl-meta', text: P.drive_unknown }));
+    if (!delivery && plan.drive_minutes == null) card.appendChild(mk('div', { cls: 'hl-meta', text: plan.same_area ? P.same_area : P.drive_unknown }));
     if (!delivery && plan.drive_approximate) card.appendChild(mk('div', { cls: 'hl-meta', text: P.about_note }));
     var stops = mk('ol');
     plan.stops.forEach(function(s){

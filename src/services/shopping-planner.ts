@@ -17,7 +17,8 @@
  *   and a price is per unit («kr/kg»), not for the amount in the list;
  * - driving time only from the road network. Without it `drive_minutes` is null
  *   and `drive_note` says so. When a stop is placed at a town and not at an
- *   address, the time is rounded to 5 minutes and marked approximate;
+ *   address, the time is rounded to 5 minutes and marked approximate,
+ *   and left out when the stops are in the start's own area;
  * - no e-mail addresses (the profile and lokal_info have them, with their own
  *   guard), and nothing is ordered here.
  *
@@ -114,6 +115,8 @@ export interface ShoppingPlan {
   /** Round trip from the customer and back. Null: not known (see drive_note). */
   drive_minutes: number | null;
   drive_approximate?: true;
+  /** The stops are in the start's own area, and one is only known by its town: a time would be the distance between two town centres. */
+  same_area?: true;
   drive_note?: string;
   missing: string[];
 }
@@ -149,13 +152,18 @@ export interface PlanShoppingDeps {
   route?: RouteProvider | null;
 }
 
+/** A shorter round trip than this to a stop known only by its town says nothing about the drive. */
+const SAME_AREA_MINUTES = 10;
+
 const NOTES = {
   needs_items: "Handlelisten er tom. / The shopping list is empty.",
   needs_place: "Spør kunden hvor de er (sted eller adresse). Ikke gjett. / Ask the customer where they are (place or address). Do not guess.",
   no_plan: "Ingen produsent innen rekkevidde fører varene. Prøv lengre kjøretid. / No producer in reach lists the items. Try a longer driving time.",
+  no_delivery: "Ingen produsent som nevner levering eller frakt, har varene oppført. Henting kan gi flere treff. / No producer that mentions delivery or shipping lists the items. Pickup may find more.",
   listed: "Varene er oppført hos produsenten, ikke bekreftet på lager. Ring før dere kjører. / The items are listed by the producer, not confirmed in stock. Call before driving.",
   delivery: "Produsentene nevner levering eller frakt selv. Avtal vilkår og pris med dem. / The producers mention delivery or shipping themselves. Agree terms and price with them.",
   no_drive: "Kjøretiden er ikke kjent akkurat nå. / The driving time is not known right now.",
+  same_area: "Kjøretiden er ikke beregnet: stoppene ligger i samme område som startstedet, og minst ett er bare kjent på stedsnivå. / No driving time: the stops are in the same area as the start, and at least one is only known by its town.",
   approximate: "Omtrentlig: minst ett stopp er bare kjent på stedsnivå. / Approximate: at least one stop is only known by its town.",
 } as const;
 
@@ -343,14 +351,15 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
       };
     });
     const approximate = trip.stops.some((id) => !isExactPrecision(anyRow(id).geo_precision));
-    const minutes = trip.driven ? (approximate ? Math.max(5, Math.round(trip.minutes / 5) * 5) : Math.round(trip.minutes)) : null;
+    const sameArea = trip.driven && approximate && trip.minutes < SAME_AREA_MINUTES;
+    const minutes = !trip.driven || sameArea ? null : approximate ? Math.round(trip.minutes / 5) * 5 : Math.round(trip.minutes);
     return {
       best_for: [goal],
       items_covered: bitCount(trip.exact),
       stops,
       drive_minutes: minutes,
       ...(minutes !== null && approximate ? { drive_approximate: true as const, drive_note: NOTES.approximate } : {}),
-      ...(minutes === null && !delivery ? { drive_note: NOTES.no_drive } : {}),
+      ...(sameArea ? { same_area: true as const, drive_note: NOTES.same_area } : minutes === null && !delivery ? { drive_note: NOTES.no_drive } : {}),
       missing: lines.filter((_, i) => !at[i]).map((l) => l.label),
     };
   };
@@ -385,7 +394,7 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
   });
 
   const limits = delivery ? {} : { limits: { max_minutes: maxMinutes, max_stops: maxStops, ...(extended ? { extended: true as const } : {}) } };
-  if (plans.length === 0) return { ...base, status: "no_plan", ...limits, not_covered, note: NOTES.no_plan };
+  if (plans.length === 0) return { ...base, status: "no_plan", ...limits, not_covered, note: delivery ? NOTES.no_delivery : NOTES.no_plan };
   return { ...base, status: "ok", ...limits, plans, not_covered, note: delivery ? NOTES.delivery : NOTES.listed };
 }
 

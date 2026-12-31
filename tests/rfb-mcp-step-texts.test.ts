@@ -32,6 +32,7 @@ const EXPECTED: Record<string, [string, string]> = {
   lokal_bm_next_markets: ["Ser etter Bondens marked …", "Fant markedsdager"],
   lokal_geocode: ["Finner stedet …", "Fant stedet"],
   lokal_find_offers: ["Ser etter varer å kjøpe …", "Fant tilbud"],
+  lokal_plan_shopping: ["Lager handleplan …", "Handleplanen er klar"],
   lokal_cart_create: ["Lager handlekurv …", "Handlekurven er klar"],
   lokal_cart_add_item: ["Legger i kurven …", "Kurven er oppdatert"],
   lokal_cart_view: ["Henter handlekurven …", "Hentet handlekurven"],
@@ -47,10 +48,12 @@ const MUTATING = [
   "lokal_order_cancel", "lokal_order_picked_up", "lokal_order_message",
 ];
 
-/** tools/list of the RFB MCP as a client gets it, with every tool registered (order actions on). */
+/** tools/list of the RFB MCP as a client gets it, with every tool registered (order actions and the shopping planner on). */
 async function liveTools(): Promise<Array<{ name: string; _meta?: Record<string, unknown> }>> {
   const prev = process.env.ORDER_AGENT_ACTIONS_ENABLED;
+  const prevPlanner = process.env.SHOPPING_PLANNER_ENABLED;
   process.env.ORDER_AGENT_ACTIONS_ENABLED = "1";
+  process.env.SHOPPING_PLANNER_ENABLED = "1";
   try {
     const { registerTools } = require("../src/routes/mcp") as typeof import("../src/routes/mcp");
     const server = new McpServer({ name: "rfb-step-texts", version: "0.0.0" });
@@ -68,6 +71,8 @@ async function liveTools(): Promise<Array<{ name: string; _meta?: Record<string,
   } finally {
     if (prev === undefined) delete process.env.ORDER_AGENT_ACTIONS_ENABLED;
     else process.env.ORDER_AGENT_ACTIONS_ENABLED = prev;
+    if (prevPlanner === undefined) delete process.env.SHOPPING_PLANNER_ENABLED;
+    else process.env.SHOPPING_PLANNER_ENABLED = prevPlanner;
   }
 }
 
@@ -82,7 +87,7 @@ export async function runRfbMcpStepTextsTests(opts: { log?: boolean } = {}): Pro
   };
 
   const tools = await liveTools();
-  check(tools.length >= 18, `rfb-st-0: all ${tools.length} registered tools enumerated (>= 18)`);
+  check(tools.length >= 19, `rfb-st-0: all ${tools.length} registered tools enumerated (>= 19)`);
 
   // 1. Every registered tool has both non-empty step texts.
   for (const t of tools) {
@@ -100,7 +105,7 @@ export async function runRfbMcpStepTextsTests(opts: { log?: boolean } = {}): Pro
     check(t?._meta?.[INVOKED] === invoked, `rfb-st-2: ${name} invoked is «${invoked}»`);
   }
   check([...byName.keys()].sort().join(",") === Object.keys(EXPECTED).sort().join(","),
-    "rfb-st-2b: the registered tools are exactly the 18 tools with expected texts");
+    "rfb-st-2b: the registered tools are exactly the 19 tools with expected texts");
   const { RFB_TOOL_STEP_TEXTS } = require("../src/routes/mcp") as typeof import("../src/routes/mcp");
   check(Object.entries(EXPECTED).every(([n, [a, b]]) => RFB_TOOL_STEP_TEXTS[n]?.invoking === a && RFB_TOOL_STEP_TEXTS[n]?.invoked === b)
     && Object.keys(RFB_TOOL_STEP_TEXTS).length === Object.keys(EXPECTED).length,
