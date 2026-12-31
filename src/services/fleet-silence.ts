@@ -287,10 +287,11 @@ export interface LateRoutine {
 /**
  * Pure: the routines that should have started more than LATE_AFTER_MIN ago and have not run since.
  *
- * The plan is not configured anywhere the server can read, so it is taken from the ledger: a time of day a
- * routine was started by `cron` on at least 6 of the last 7 days, and on one of the last two. That leaves out
- * what cannot be judged from one day to the next: weekday and weekly routines, and a routine whose plan just
- * changed. A paused routine drops out when it has been away for two days; before that it counts, since a pause
+ * The plan is taken from the ledger, so the check needs no list that someone must keep up to date: a time of
+ * day a routine was started by `cron` on at least 6 of the last 7 days, and on one of the last two. That leaves
+ * out weekday and weekly routines, and a routine that has missed two of the last seven days. A routine moved to
+ * an earlier time has had its run already: it is late only with fewer cron starts in the last 24 hours than in
+ * the same hours one or two days before. A paused routine drops out when it has been away for two days; before that it counts, since a pause
  * and a stop look the same in the ledger. FLEET_SILENCE_AGENTS leaves one out at once.
  *
  * Any run clears it, also one started by hand or by the loop-dispatcher: the question is whether the
@@ -322,6 +323,8 @@ export function computeLateRoutines(
   for (const [agent, { all, cron }] of byAgent) {
     const last = all.reduce((m, t) => Math.max(m, t), -Infinity);
     const ranDaysBefore = (planned: number, days: number) => cron.some((t) => Math.abs(t - (planned - days * DAY)) <= tol);
+    const startsUpTo = (end: number) => cron.filter((t) => t > end - DAY && t <= end).length;
+    if (startsUpTo(nowMs) >= Math.max(startsUpTo(nowMs - DAY), startsUpTo(nowMs - 2 * DAY))) continue;
     const missed = cron
       .flatMap((t) => [t + DAY, t + 2 * DAY])
       .filter((planned) => planned >= oldest && planned < newest && last < planned - tol)
@@ -430,6 +433,7 @@ export async function runFleetSilenceWatch(deps: FleetSilenceDeps = {}): Promise
     console.error(`[${FLEET_SILENCE_JOB}] envelope builder failed:`, e);
   }
   let failed = false;
+  let lateFailed = false;
   try {
     const cfg = resolveFleetSilenceConfig(env);
     const readRuns = deps.readRuns ?? ((h: number, nowMs: number) => readFleetRuns(cfg.claudeAgents, h, nowMs));
@@ -481,6 +485,7 @@ export async function runFleetSilenceWatch(deps: FleetSilenceDeps = {}): Promise
         out.late_alert_sent = await alert(LATE_ALERT_KEY, `${out.late.length} late routines`, buildLateRoutinesEmail(out.late));
       }
     } catch (e: any) {
+      lateFailed = true;
       b?.error(`late-routines check threw: ${String(e?.message ?? e)}`);
       console.error(`[${FLEET_SILENCE_JOB}] late-routines check failed:`, e);
     }
@@ -515,7 +520,7 @@ export async function runFleetSilenceWatch(deps: FleetSilenceDeps = {}): Promise
   }
   if (b) {
     try {
-      recordRun(b.finish(failed ? "failed" : out.alert_sent === false || out.late_alert_sent === false ? "partial" : "completed"));
+      recordRun(b.finish(failed ? "failed" : out.alert_sent === false || out.late_alert_sent === false || lateFailed ? "partial" : "completed"));
       out.envelope_recorded = true;
     } catch (e) {
       console.error(`[${FLEET_SILENCE_JOB}] recordRun failed:`, e);

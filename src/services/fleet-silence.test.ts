@@ -11,7 +11,7 @@
  *              episode alerts again, a failed send is not recorded, missing
  *              admin address, run-envelope as fleet-silence-watch, flag off →
  *              no-op, 30-min throttle, the default ledger reader.
- *   fl1-fl19   late routines (dev-request 2026-12-31-varsel-uteblitte-rutiner-paa-dagtid):
+ *   fl1-fl23   late routines (dev-request 2026-12-31-varsel-uteblitte-rutiner-paa-dagtid):
  *              the ledger of 22.–31.12 replayed, the stop on 31.12 and the days before it.
  *
  * Standalone:
@@ -294,7 +294,22 @@ export function runFleetSilenceTests(opts: { log?: boolean } = {}): Promise<Test
       eq([l2.result?.status, l2.late.length, l2.late_alert_sent, sends.length - n1], ["fleet_silent", 3, null, 1], "fl18: the whole fleet silent → only the alert that says so");
       db.prepare("DELETE FROM cs_alert_log").run();
       const l3 = await fsm.runFleetSilenceWatch({ ...at11, now: new Date("2026-12-31T11:03:00Z"), send, readRuns: () => [], readPlanned: () => { throw new Error("db gone"); } });
-      eq([l3.alert_sent, l3.late_alert_sent, rowOf(l3.run_id)?.status], [true, null, "completed"], "fl19: a fault in the late check leaves the silence alert alone");
+      eq([l3.alert_sent, l3.late_alert_sent, rowOf(l3.run_id)?.status], [true, null, "partial"], "fl19: a fault in the late check leaves the silence alert alone, and shows in the envelope");
+
+      const at1050 = Date.parse("2026-12-31T10:50:00Z");
+      const n2 = sends.length;
+      const l4 = await fsm.runFleetSilenceWatch({ now: new Date(at1050), send, env: envOn, readPlanned: () => seenAt(at1050, byHand) });
+      eq([l4.late.length, l4.late_alert_sent, sends.length - n2], [2, null, 0], "fl20: two late routines → no e-mail");
+
+      // Four daily routines, planned 09:00Z until day 10, then at `hour`.
+      const moved = (hour: number) => ["platform-verifier", "rfb-supervisor", "dental-agent-enrichment", "daniel-daily-brief"].flatMap((agent) =>
+        Array.from({ length: 12 }, (_, d) => ({ run_id: `run-${agent}-${d}`, agent, trigger_source: "cron", started_at: new Date(Date.UTC(2026, 10, 1 + d, d < 10 ? 9 : hour)).toISOString() })));
+      const mostLate = (hour: number) => Math.max(...Array.from({ length: 96 }, (_, i) => Date.UTC(2026, 10, 11, 0, 30 * i)).map((t) =>
+        fsm.computeLateRoutines(moved(hour).filter((r) => Date.parse(r.started_at) <= t), { nowMs: t }).length));
+      eq([mostLate(8), mostLate(6), mostLate(10)], [0, 0, 0], "fl21: four routines moved 1 h or 3 h earlier, or 1 h later → none is late, that day or the next");
+      eq(mostLate(15), 4, "fl22: …moved 6 h later they are late until they start, as the plan is not known yet");
+      const gone = moved(9).filter((r) => r.started_at < "2026-11-11");
+      eq(["2026-11-11T11:30:00Z", "2026-11-12T11:30:00Z", "2026-11-13T11:30:00Z"].map((t) => fsm.computeLateRoutines(gone, { nowMs: Date.parse(t) }).length), [4, 4, 0], "fl23: four routines that stop or are paused → late for two days, then not");
     } catch (err: any) {
       failed++;
       failures.push("unexpected error: " + String(err?.stack || err));
