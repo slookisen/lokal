@@ -127,6 +127,18 @@ export async function runAiAgentRollupTests(opts: { log?: boolean } = {}): Promi
     ins.run("/new", "h12:Mozilla/5.0 GPTBot/1.2", ago(1), 0, "dental");
     const rawRfb = computeAiAgentBreakdown(testDb as any, 72, 400, "rfb", now).raw.map((x) => x.agent);
     assertEq(rawRfb, ["ChatGPT-User", "OAI-SearchBot"], "breakdown raw: owner row and other vertical excluded");
+    // B8: distinct pages the agent got, and how many of them are /mat/ pages
+    const page = testDb.prepare(
+      `INSERT INTO analytics_page_views (path, source, session_id, created_at, is_owner, vertical_id, status_code)
+       VALUES (?, 'direct', 'h20:Mozilla/5.0 PerplexityBot/1.0', ?, ?, ?, ?)`);
+    for (const [path, status, vertical, owner] of [
+      ["/mat/honning/trondelag", 200, "rfb", 0], ["/mat/honning/trondelag", 200, "rfb", 0], ["/en/mat/honning/trondelag", 304, "rfb", 0],
+      ["/mat/ost/voss", 404, "rfb", 0], ["/produsent/x", 200, "rfb", 0], ["/matkurs", 200, "rfb", 0],
+      ["/mat/egg/oslo", 200, "rfb", 1], ["/mat/egg/bergen", 200, "dental", 0], ["/mat/uten-status", null, "rfb", 0],
+    ] as Array<[string, number | null, string, number]>) page.run(path, ago(1), owner, vertical, status);
+    const pp = computeAiAgentBreakdown(testDb as any, 72, 400, "rfb", now).raw.find((x) => x.agent === "PerplexityBot");
+    assertEq(pp ? [pp.views, pp.pages, pp.matPages] : null, [7, 4, 2],
+      "breakdown raw: distinct pages with status 200/304 and the /mat/ ones; 404, owner and other vertical not counted");
     // rollup side only counts days strictly before the oldest raw day
     testDb.prepare("INSERT INTO page_view_ai_agent_daily (day, agent, vertical_id, view_count, session_count) VALUES (?, 'GPTBot', 'rfb', 9, 9)")
       .run(ago(1).slice(0, 10));

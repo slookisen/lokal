@@ -23,6 +23,7 @@ import {
   CITATION_PANEL_INSTRUCTION,
   GEMINI_API_BASE,
   MAX_CITED_URLS,
+  MAX_SEEN_URLS,
   OPENAI_RESPONSES_URL,
   PERPLEXITY_SONAR_URL,
   answerSnippetOf,
@@ -355,6 +356,14 @@ export async function runEnginesTests(opts: { log?: boolean } = {}): Promise<Tes
       t(!JSON.stringify(c.body).includes(FAKE_KEYS.ANTHROPIC_API_KEY) && !c.url.includes(FAKE_KEYS.ANTHROPIC_API_KEY), "A3: the key is only in the header");
       t(!!r && r.citedUrls.join(" ") === "https://www.rettfrabonden.com/produsent/lia-gard https://visitnorway.no/x" && r.answerSnippet === "Her er noen forslag.",
         "A4: cited URLs come from the text citations, distinct, in order");
+      {
+        const body = answerFor("anthropic", ["https://visitnorway.no/x"]) as any;
+        body.content[1].content.push({ type: "web_search_result", url: "https://www.rettfrabonden.com/mat/honning/trondelag", title: "t", encrypted_content: "x" });
+        const sr = okOf(await run("anthropic", stubFetch(() => ({ status: 200, body }))));
+        t(!!sr && JSON.stringify(sr.seenUrls) === JSON.stringify(["https://visitnorway.no/x", "https://www.rettfrabonden.com/mat/honning/trondelag"]) &&
+          JSON.stringify(sr.citedUrls) === JSON.stringify(["https://visitnorway.no/x"]),
+          "A4b (B8): seen = every search result, cited = only what the text cites");
+      }
       t(!!r && close(r.costUsd, (10_000 * 0.1 + 400 * 0.5) / 1e6 + 0.01), "A5: cost = tokens at $0.10/$0.50 per MTok + $0.01 per search");
       const ap = byId("anthropic").price!;
       t(close(citationCallCostUsd(ap, { inputTokens: 120_000, outputTokens: 1_000, searches: 2 }), (120_000 * 0.5 + 1_000 * 2.5) / 1e6 + 0.02) &&
@@ -409,8 +418,37 @@ export async function runEnginesTests(opts: { log?: boolean } = {}): Promise<Tes
         "O1: POST /v1/responses, Bearer key, web_search tool (Norway, max 3), not stored at OpenAI");
       t(JSON.stringify(c.body.reasoning) === JSON.stringify({ effort: "low" }) && c.body.max_output_tokens === 25_000,
         "O1b (B3): reasoning.effort and max_output_tokens come from the config (low, 25 000)");
+      t(JSON.stringify(c.body.include) === JSON.stringify(["web_search_call.action.sources"]), "O1c (B8): the searches' whole source list is asked for");
+      t(!!r && !("seenUrls" in r), "O2b (B8): searches without a source list -> seenUrls absent (unknown), never an empty list");
       t(!!r && r.citedUrls.length === 2 && r.citedUrls[0].startsWith("https://www.opplevagent.no/"), "O2: cited URLs from url_citation annotations");
       t(!!r && close(r.costUsd, (8_000 * 0.1 + 300 * 0.5) / 1e6 + 2 * 0.01), "O3: cost = tokens at $0.10/$0.50 per MTok + $0.01 per web_search_call");
+      {
+        const withSources = answerFor("openai", ["https://example.com/a"]) as any;
+        withSources.output = [
+          { type: "web_search_call", id: "ws_0", status: "completed", action: { type: "search", queries: ["q"], sources: [
+            { type: "url", url: "https://example.com/a" }, { type: "url", url: "https://www.rettfrabonden.com/mat/honning/trondelag" }, { type: "api", name: "oai-weather" },
+          ] } },
+          { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "open_page", url: "https://hanen.no/x" } },
+          { type: "web_search_call", id: "ws_2", status: "completed", action: { type: "find_in_page", url: "https://hanen.no/x", pattern: "p" } },
+          { type: "web_search_call", id: "ws_3", status: "failed", action: { type: "search", queries: ["q"] } },
+          withSources.output[1],
+        ];
+        const sr = okOf(await run("openai", stubFetch(() => ({ status: 200, body: withSources }))));
+        t(!!sr && JSON.stringify(sr.seenUrls) === JSON.stringify(["https://example.com/a", "https://www.rettfrabonden.com/mat/honning/trondelag", "https://hanen.no/x"]) &&
+          JSON.stringify(sr.citedUrls) === JSON.stringify(["https://example.com/a"]) && close(sr.costUsd, (8_000 * 0.1 + 300 * 0.5) / 1e6 + 4 * 0.01),
+          "O2c (B8): seen = the sources and the opened page, distinct, apart from cited; a failed search takes nothing away; the cost is unchanged");
+        const partly = JSON.parse(JSON.stringify(withSources));
+        partly.output[3].status = "completed";
+        const pr2 = okOf(await run("openai", stubFetch(() => ({ status: 200, body: partly }))));
+        t(!!pr2 && !("seenUrls" in pr2), "O2d (B8): one finished search without its sources makes the whole list unknown");
+        const none = answerFor("openai", []) as any;
+        none.output.shift();
+        const nr = okOf(await run("openai", stubFetch(() => ({ status: 200, body: none }))));
+        t(!!nr && JSON.stringify(nr.seenUrls) === "[]", "O2e (B8): no search -> an empty list, not unknown");
+        const many = Array.from({ length: MAX_SEEN_URLS + 5 }, (_, i) => ({ type: "url", url: `https://a.no/${i}` }));
+        const mr = okOf(await run("openai", stubFetch(() => ({ status: 200, body: { ...withSources, output: [{ type: "web_search_call", status: "completed", action: { type: "search", sources: many } }, withSources.output[4]] } }))));
+        t(!!mr && mr.seenUrls!.length === MAX_SEEN_URLS && MAX_SEEN_URLS > MAX_CITED_URLS, "O2f (B8): at most MAX_SEEN_URLS are kept, more than the cap on cited URLs");
+      }
       const op = byId("openai").price!;
       t(close(citationCallCostUsd(op, { inputTokens: 300_000, outputTokens: 1_000, searches: 3 }), (300_000 * 0.2 + 1_000 * 0.75) / 1e6 + 0.03) &&
         close(citationCallCostUsd(op, { inputTokens: 272_000, outputTokens: 0, searches: 0 }), (272_000 * 0.1) / 1e6),

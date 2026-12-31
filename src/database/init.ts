@@ -7669,9 +7669,16 @@ function initSchema(db: Database.Database): void {
         answer_snippet TEXT,
         cost_usd REAL NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
+        seen_urls TEXT,
+        seen_self INTEGER,
         UNIQUE (week, engine, prompt_id)
       )
     `);
+    // 2026-09-24-ai-sok-bli-svaret-rfb, B8: the pages the engine looked at, cited
+    // or not (JSON array), and whether one is ours. NULL = not reported. Additive.
+    const have = new Set((db.prepare(`PRAGMA table_info(ai_citation_results)`).all() as Array<{ name: string }>).map((c) => c.name));
+    if (!have.has("seen_urls")) db.exec(`ALTER TABLE ai_citation_results ADD COLUMN seen_urls TEXT`);
+    if (!have.has("seen_self")) db.exec(`ALTER TABLE ai_citation_results ADD COLUMN seen_self INTEGER`);
   } catch (err) {
     console.error("Migration ai_citation_results failed:", err);
   }
