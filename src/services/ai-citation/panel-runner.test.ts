@@ -74,7 +74,7 @@ function fakeEngine(
   };
 }
 
-const answer = (urls: string[], costUsd = 0.05, extra: { citedDomains?: string[] } = {}): CitationRunResult =>
+const answer = (urls: string[], costUsd = 0.05, extra: { citedDomains?: string[]; seenUrls?: string[] } = {}): CitationRunResult =>
   ({ ok: true, citedUrls: urls, answerSnippet: "Et kort svar.", costUsd, ...extra });
 
 /** Insert a stored result directly (seeding earlier weeks / months). */
@@ -340,6 +340,42 @@ export async function runPanelRunnerTests(opts: { log?: boolean } = {}): Promise
         "V9: no week -> the current week; an empty week has no share");
     }
 
+    // ── looked at, apart from cited (ai-sok B8) ──
+    {
+      const db = newDb();
+      // A table from before B8, with a stored week.
+      db.exec(AI_CITATION_RESULTS_DDL.replace(/\s+seen_urls TEXT,\s+seen_self INTEGER,/, ""));
+      db.prepare("INSERT INTO ai_citation_results (week, engine, prompt_id, vertical, status, cited_urls, cited_domains, hit_self, created_at) VALUES ('2026-W42', 'openai', 'p1', 'rfb', 'ok', '[]', '[]', 1, '2026-10-13T10:00:00.000Z')").run();
+      const own = "https://www.rettfrabonden.com/mat/lam/innlandet";
+      const o = fakeEngine("openai", (p) => p.startsWith("Gårds")
+        ? answer(["https://hanen.no/a"], 0.01, { seenUrls: ["https://hanen.no/a", own] })
+        : p.startsWith("Hval") ? answer(["https://opplevagent.no/x"], 0.01, { seenUrls: ["https://visitnorway.no/b"] })
+        : answer(["https://legelisten.no/x"], 0.01, { seenUrls: [] }));
+      const g = fakeEngine("gemini", () => answer(["https://www.rettfrabonden.com/x"], 0.01));
+      await runCitationPanel({ db, week: WEEK, prompts: PROMPTS, engines: [o, g], caps: CAPS, now });
+      const rows = rowsOf(db);
+      const of = (engine: string, id: string) => rows.find((r) => r.engine === engine && r.prompt_id === id);
+      t(of("openai", "p1").seen_self === 1 && of("openai", "p1").hit_self === 0 && JSON.parse(of("openai", "p1").seen_urls).length === 2,
+        "S1: our page was looked at but not cited: seen_self 1, hit_self 0, the whole list stored (columns added to an older table)");
+      t(of("openai", "p2").seen_self === 1 && of("openai", "p2").hit_self === 1, "S2: a cited page counts as looked at, also when the engine's list lacks it");
+      t(of("openai", "p3").seen_self === 0 && of("openai", "p3").seen_urls === "[]" && of("gemini", "p1").seen_self === null && of("gemini", "p1").seen_urls === null,
+        "S3: an empty list is stored as 0; an engine that does not report is NULL");
+      const view = (week: string) => getAiCitationWeekView({ db, week, now: NOW, env: {} as NodeJS.ProcessEnv, engines: [o, g], prompts: PROMPTS });
+      const v = view(WEEK);
+      const seen = (vw: ReturnType<typeof view>, e: string) => JSON.stringify(vw.engines.find((x) => x.engine === e)!.seen);
+      t(seen(v, "openai") === JSON.stringify({ prompts: 3, hits: 2, share: 0.6667 }) && v.engines.find((e) => e.engine === "openai")!.hits === 1 &&
+        seen(v, "gemini") === JSON.stringify({ prompts: 0, hits: 0, share: null }),
+        "S4 (B8.1): the view has looked at and cited apart; an engine without a list has share null, not 0");
+      t(seen(view("2026-W42"), "openai") === JSON.stringify({ prompts: 0, hits: 0, share: null }), "S5: a week from before the change is not measured, not 0");
+      t(JSON.stringify(v.verticals.find((x) => x.vertical === "rfb")!.seen_by_engine) === JSON.stringify({ openai: { prompts: 1, hits: 1, share: 1 }, gemini: { prompts: 0, hits: 0, share: null } }),
+        "S6: the same per vertical");
+      const r1 = v.results.find((r) => r.engine === "openai" && r.prompt_id === "p1")!;
+      const rg = v.results.find((r) => r.engine === "gemini")!;
+      t(r1.seen_self === true && r1.seen_count === 2 && JSON.stringify(r1.seen_own_urls) === JSON.stringify([own]) && !JSON.stringify(r1).includes("seen_urls") &&
+        rg.seen_self === null && rg.seen_count === null && rg.seen_own_urls === null,
+        "S7: a result has the count and our own URLs of the pages looked at, or null");
+    }
+
     // ── init.ts creates the same table ──
     {
       const initMod = require("../../database/init") as typeof import("../../database/init");
@@ -355,6 +391,12 @@ export async function runPanelRunnerTests(opts: { log?: boolean } = {}): Promise
       });
       t(shape(viaInit) === shape(viaModule) && shape(viaInit).includes('"prompt_id"') && shape(viaInit).includes('"unique":1'),
         "DB1: init.ts and the module create the same table and unique (week, engine, prompt_id)");
+      const older = newDb();
+      older.exec(AI_CITATION_RESULTS_DDL.replace(/\s+seen_urls TEXT,\s+seen_self INTEGER,/, ""));
+      const before = shape(older);
+      initMod.__initSchemaForTesting(older);
+      const names = (older.prepare("PRAGMA table_info(ai_citation_results)").all() as { name: string }[]).map((c) => c.name);
+      t(!before.includes("seen_urls") && names.includes("seen_urls") && names.includes("seen_self"), "DB2 (B8): init.ts adds the two columns to an existing table");
     }
   } catch (err: any) {
     failed++;

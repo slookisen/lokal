@@ -18,6 +18,12 @@
 // clinic's OWN website is not "us" and is not a hit; it shows up among the
 // cited domains like any other site.
 //
+// Cited is not the same as looked at: ChatGPT and Claude read many more pages
+// than they cite. When the engine reports them (engines.ts seenUrls), the whole
+// list is stored too (seen_urls) with seen_self = one of our domains was among
+// the pages seen or cited. NULL = not reported (Perplexity, Gemini, and every
+// answer before this was added), which the view keeps apart from 0.
+//
 // Idempotent per week: each (week, engine, question) is stored once (UNIQUE,
 // INSERT OR IGNORE) and never asked again, so a week is never run twice; a run
 // that was paused (panel-job.ts: a blocked window) or cut off resumes with the
@@ -186,6 +192,7 @@ export type AiCitationStatus = "ok" | "error" | "skipped_cost_cap";
  * Same DDL as database/init.ts (kept identical; a test compares them), so either path is enough.
  * Additive. status: ok | error (reason = the engine's fixed code) | skipped_cost_cap (reason
  * run_cap / month_cap). cited_urls / cited_domains are JSON arrays. created_at is ISO UTC.
+ * seen_urls (JSON array) / seen_self: the pages the engine looked at; NULL = not reported.
  */
 export const AI_CITATION_RESULTS_DDL = `CREATE TABLE IF NOT EXISTS ai_citation_results (
         week TEXT NOT NULL,
@@ -200,6 +207,8 @@ export const AI_CITATION_RESULTS_DDL = `CREATE TABLE IF NOT EXISTS ai_citation_r
         answer_snippet TEXT,
         cost_usd REAL NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
+        seen_urls TEXT,
+        seen_self INTEGER,
         UNIQUE (week, engine, prompt_id)
       )`;
 
@@ -208,6 +217,10 @@ const ensuredDbs = new WeakSet<object>();
 export function ensureAiCitationResultsTable(db: Db): void {
   if (ensuredDbs.has(db)) return;
   db.exec(AI_CITATION_RESULTS_DDL);
+  // A table from before B8 lacks the two nullable columns (init.ts adds them the same way).
+  const have = new Set((db.prepare("PRAGMA table_info(ai_citation_results)").all() as { name: string }[]).map((c) => c.name));
+  if (!have.has("seen_urls")) db.exec("ALTER TABLE ai_citation_results ADD COLUMN seen_urls TEXT");
+  if (!have.has("seen_self")) db.exec("ALTER TABLE ai_citation_results ADD COLUMN seen_self INTEGER");
   ensuredDbs.add(db);
 }
 
@@ -224,6 +237,8 @@ interface ResultRow {
   answerSnippet: string | null;
   costUsd: number;
   createdAt: string;
+  /** Absent: the engine did not report what it looked at (stored as NULL). */
+  seen?: { urls: string[]; self: boolean };
 }
 
 /** Insert one result; false when (week, engine, prompt_id) is already stored. */
@@ -231,13 +246,14 @@ function insertResult(db: Db, r: ResultRow): boolean {
   const info = db
     .prepare(
       `INSERT OR IGNORE INTO ai_citation_results
-         (week, engine, prompt_id, vertical, status, reason, cited_urls, cited_domains, hit_self, answer_snippet, cost_usd, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (week, engine, prompt_id, vertical, status, reason, cited_urls, cited_domains, hit_self, answer_snippet, cost_usd, created_at, seen_urls, seen_self)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       r.week, r.engine, r.promptId, r.vertical, r.status, r.reason,
       JSON.stringify(r.citedUrls), JSON.stringify(r.citedDomains), r.hitSelf ? 1 : 0,
       r.answerSnippet, r.costUsd, r.createdAt,
+      r.seen ? JSON.stringify(r.seen.urls) : null, r.seen ? (r.seen.self ? 1 : 0) : null,
     );
   return info.changes > 0;
 }
@@ -356,10 +372,13 @@ export async function runCitationPanel(opts: CitationPanelRunOptions): Promise<C
     const cost = finiteUsd(r.costUsd);
     if (r.ok) {
       const domains = citedDomainsOf(r.citedDomains ?? r.citedUrls);
+      const hitSelf = ownBrandsCited(r.citedUrls, domains).length > 0;
       insertResult(db, {
         ...base, status: "ok", reason: null, citedUrls: r.citedUrls, citedDomains: domains,
-        hitSelf: ownBrandsCited(r.citedUrls, domains).length > 0, answerSnippet: r.answerSnippet,
+        hitSelf, answerSnippet: r.answerSnippet,
         costUsd: cost, createdAt: now().toISOString(),
+        // A cited page was looked at, also when the engine leaves it out of its list.
+        ...(r.seenUrls ? { seen: { urls: r.seenUrls, self: hitSelf || ownBrandsCited(r.seenUrls, []).length > 0 } } : {}),
       });
       s.ok++;
     } else {
@@ -397,6 +416,8 @@ interface StoredResult {
   answer_snippet: string | null;
   cost_usd: number;
   created_at: string;
+  seen_urls: string | null;
+  seen_self: number | null;
 }
 
 function jsonList(s: string): string[] {
@@ -431,9 +452,12 @@ function defaultDb(): Db {
  * GET /admin/analytics/ai-citations: one ISO week (default: the current one). Per engine: the
  * model, active (model priced and key set), answered questions, hits on our domains and that
  * share (also last week's and the change, for the week-over-week view), errors,
- * skipped_cost_cap, cost and the top-5 cited domains. Per vertical: our hits per engine and the top-10 cited domains (the competitor
+ * skipped_cost_cap, cost and the top-5 cited domains; `seen` is the same count for the pages the
+ * engine looked at, cited or not: `prompts` = answers that reported them (0 = not measured, share
+ * null), `hits` = of those, the ones where our site was looked at. Per vertical (also `seen_by_engine`): our hits per engine and the top-10 cited domains (the competitor
  * picture). `results` is one entry per question and engine (what the visibility routine writes
- * to visibility-reports/citations/<week>.jsonl). `cost_usd_total` is the week's stored cost.
+ * to visibility-reports/citations/<week>.jsonl); of the pages looked at it holds the count and our
+ * own URLs, the full list stays in the table. `cost_usd_total` is the week's stored cost.
  * Read-only, no network.
  */
 export function getAiCitationWeekView(opts: {
@@ -462,7 +486,14 @@ export function getAiCitationWeekView(opts: {
   const parse = (r: StoredResult) => {
     const urls = jsonList(r.cited_urls);
     const domains = jsonList(r.cited_domains);
-    return { ...r, urls, domains, brands: ownBrandsCited(urls, domains) };
+    const seen = r.seen_urls === null ? null : jsonList(r.seen_urls);
+    return { ...r, urls, domains, brands: ownBrandsCited(urls, domains), seen };
+  };
+  type Row = ReturnType<typeof parse>;
+  const seenOf = (list: readonly Row[], engine: string) => {
+    const known = list.filter((r) => r.engine === engine && r.seen !== null);
+    const hits = known.filter((r) => r.seen_self === 1).length;
+    return { prompts: known.length, hits, share: share(hits, known.length) };
   };
   const rows = (select.all(week) as StoredResult[]).map(parse);
   const prev = previousWeek ? (select.all(previousWeek) as StoredResult[]).map(parse) : [];
@@ -487,6 +518,7 @@ export function getAiCitationWeekView(opts: {
       errors: mine.filter((r) => r.status === "error").length,
       skipped_cost_cap: mine.filter((r) => r.status === "skipped_cost_cap").length,
       cost_usd: usd(mine.reduce((sum, r) => sum + r.cost_usd, 0)),
+      seen: seenOf(answered, e.engine),
       top_domains: topDomains(answered, TOP_DOMAINS_PER_ENGINE),
     };
   });
@@ -500,6 +532,7 @@ export function getAiCitationWeekView(opts: {
       prompts: prompts.filter((p) => p.vertical === vertical).length,
       answers: answered.length,
       hits_by_engine: hitsByEngine,
+      seen_by_engine: Object.fromEntries(engines.map((e) => [e.engine, seenOf(answered, e.engine)])),
       top_domains: topDomains(answered, TOP_DOMAINS_PER_VERTICAL),
     };
   });
@@ -527,6 +560,9 @@ export function getAiCitationWeekView(opts: {
       cited_domains: r.domains,
       hit_self: r.hit_self === 1,
       own_brands: r.brands,
+      seen_self: r.seen === null ? null : r.seen_self === 1,
+      seen_count: r.seen === null ? null : r.seen.length,
+      seen_own_urls: r.seen === null ? null : r.seen.filter((u) => ownBrandOfHost(u) !== null),
       answer_snippet: r.answer_snippet,
       cost_usd: usd(r.cost_usd),
       created_at: r.created_at,
