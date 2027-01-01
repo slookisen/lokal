@@ -42,6 +42,7 @@ import { logPlacesCall, getPlacesUsageThisMonth, getPlacesRatingFieldCallsThisMo
 import { getDb as getVerticalDb } from "../database/db-factory";
 import { findOrgnumberByName } from "../services/brreg-client";
 import { checkBrregNameHitAddress } from "../services/brreg-address-guard";
+import { RFB_PLACES_COLUMNS, rfbPlacesDisplayEnabled, shownRfbFieldProvenance, type RfbPlacesRow } from "../services/rfb-places-display";
 import { rfbPlaceMatchEntity, pickRfbPlace, rfbPlacesTextQuery, formatPlacesMatchGuardLog, placesFieldMask, googleRatingFetchEnabled, placesAddressFetchEnabled, withoutPlacesAddressField } from "../services/places-match";
 import { isDisplayablePhone, national8, stripLeadingContactLabel, stripAddressLeadingNoise, looksLikeDateText, classifyPhoneForWrite } from "../services/contact-normalizer";
 import { validOwnerOrgNr } from "../services/debio-register-client";
@@ -138,11 +139,14 @@ export function buildPlaceDetailsRequest(
 // including search-listing rows) so this stays scoped to the two
 // entity-detail endpoints below. Returns undefined when there's nothing to
 // summarize; callers must omit the `provenance` key entirely in that case.
-function getAgentProvenanceSummary(agentId: string): ProvenanceSummary | undefined {
+// Slice A4-R (rfb-places-display.ts): without the sources of a field the
+// public answer hides, unless `storedView` (the owner's or admin's own read).
+function getAgentProvenanceSummary(agentId: string, storedView = false): ProvenanceSummary | undefined {
   const db = getDb();
+  const placesRule = !storedView && rfbPlacesDisplayEnabled();
   const row = db
-    .prepare("SELECT field_provenance, last_verified_at FROM agent_knowledge WHERE agent_id = ?")
-    .get(agentId) as { field_provenance?: string | null; last_verified_at?: string | null } | undefined;
+    .prepare(`SELECT ${placesRule ? RFB_PLACES_COLUMNS : "field_provenance"}, last_verified_at FROM agent_knowledge WHERE agent_id = ?`)
+    .get(agentId) as (RfbPlacesRow & { field_provenance?: string | null; last_verified_at?: string | null }) | undefined;
   if (!row) return undefined;
   let parsed: Record<string, unknown> | null = null;
   if (row.field_provenance) {
@@ -153,6 +157,7 @@ function getAgentProvenanceSummary(agentId: string): ProvenanceSummary | undefin
       /* tolerate junk JSON, same convention as admin-knowledge.ts */
     }
   }
+  if (placesRule) parsed = shownRfbFieldProvenance(parsed, row);
   return buildProvenanceSummary(parsed, row.last_verified_at ?? null);
 }
 
@@ -1884,6 +1889,14 @@ router.get("/agents/:id/info", (req: Request, res: Response) => {
   // exactly this agent (an owner keeps their /selger editor), still read it.
   const claimToken = (req.headers["x-claim-token"] as string) || "";
   const isOwnerRead = !!claimToken && knowledgeService.getClaimByToken(claimToken)?.agentId === agentId;
+  // Slice A4-R: the owner and admin read the contact fields as stored, every
+  // other caller as the public sees them (rfb-places-display.ts). The answer
+  // then depends on the two headers, so no shared cache may keep it.
+  const storedView = isOwnerRead || isAdminRead(req);
+  if (rfbPlacesDisplayEnabled()) {
+    res.vary(["X-Admin-Key", "X-Claim-Token"]);
+    res.set("Cache-Control", "private");
+  }
   const INFO_VIEW = { claimTestFixtureInfo: true, allowMergedDuplicate: isOwnerRead || isAdminRead(req) };
   if (marketplaceRegistry.isQuarantinedFromPublicView(agentId, INFO_VIEW)) {
     // S1b punkt 6 (OWNER_PAUSE_ENABLED): the owner of a paused profile still
@@ -1901,7 +1914,7 @@ router.get("/agents/:id/info", (req: Request, res: Response) => {
   // The owner's own /selger editor (X-Claim-Token for exactly this agent)
   // reads the full stored record — see S2c-1 below; økologi S0 likewise
   // (ownerView: the stored certifications/specialties/products unfiltered).
-  let info = knowledgeService.getAgentInfo(agentId, { ownerView: isOwnerRead });
+  let info = knowledgeService.getAgentInfo(agentId, { ownerView: isOwnerRead, storedContact: storedView });
   if (!info) {
     res.status(404).json({ success: false, error: "Agent ikke funnet" });
     return;
@@ -1919,7 +1932,7 @@ router.get("/agents/:id/info", (req: Request, res: Response) => {
   // dev-request 2026-07-13-proveniens-transparens-side, slice 2: additive
   // entity-level provenance summary — omitted entirely when there's nothing
   // to summarize (never emitted as null/empty).
-  const provenance = getAgentProvenanceSummary(agentId);
+  const provenance = getAgentProvenanceSummary(agentId, storedView);
   // I-I: additive display rows for the opening hours (openingHoursDisplayRows
   // above), after every existing field and, like `provenance`, omitted when
   // there are none; the existing fields are byte-identical.
@@ -2999,7 +3012,8 @@ router.put("/agents/:id/knowledge", async (req: Request, res: Response) => {
     // Recalculate trust score — completeness signal changes with every update
     const newTrustScore = trustScoreService.update(agentId);
 
-    const updated = knowledgeService.getAgentInfo(agentId);
+    // The owner's or admin's own write: the contact fields as stored (A4-R).
+    const updated = knowledgeService.getAgentInfo(agentId, { storedContact: true });
     res.json({
       success: true,
       message: isAdmin ? "Kunnskapsdata beriket (auto)" : "Kunnskapsdata oppdatert",

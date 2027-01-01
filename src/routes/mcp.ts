@@ -25,6 +25,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import { marketplaceRegistry, type DiscoverMeta } from "../services/marketplace-registry";
 import { knowledgeService, parseProductPrice, productPriceText, isProductHeader, isProductNoise } from "../services/knowledge-service";
+import { rfbPlacesDisplayEnabled } from "../services/rfb-places-display";
 import { isDebioVerifiedValue, isOrganicClaimUmbrella } from "../services/organic-claims";
 import { slugify } from "../utils/slug";
 import { textEntries } from "../utils/text-entries";
@@ -1240,6 +1241,14 @@ export function buildLokalInfoCard(agentId: string, opts: { clientIdentity?: str
     sections.push(`\n---\n_${meta.disclaimer}${src}_`);
   }
 
+  // A stored phone the owner hides is not asked for. One that only the Places
+  // rule hides (slice A4-R) is: the owner can give it, and it is then shown.
+  // getAgentInfo leaves such a phone out, so what is stored is read here.
+  const phoneHiddenByChoice = contactHidden || (!!ownerChoices && !ownerChoices.phone);
+  const storedPhone = phoneHiddenByChoice && rfbPlacesDisplayEnabled()
+    ? knowledgeService.getKnowledge(agent.id)?.phone
+    : rawKnowledge?.phone;
+
   return {
     agentId: agent.id,
     name: agent.name,
@@ -1255,7 +1264,7 @@ export function buildLokalInfoCard(agentId: string, opts: { clientIdentity?: str
       // says are not listed products) do not count: the check then lists «varer» as missing.
       products: /(^|\n)## Produkter \(/.test(productSection),
     },
-    phoneHidden: isDisplayablePhone(rawKnowledge?.phone) && (contactHidden || !isDisplayablePhone(k.phone)),
+    phoneHidden: isDisplayablePhone(storedPhone) && (contactHidden || !isDisplayablePhone(k.phone)),
   };
 }
 

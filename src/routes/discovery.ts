@@ -423,7 +423,7 @@ router.get("/llms-full.txt", (_req: Request, res: Response) => {
       lines.push(``);
       for (const a of cityAgents) {
         const cats = Array.isArray(a.categories) ? a.categories : (typeof a.categories === "string" ? JSON.parse(a.categories || "[]") : []);
-        const k = knowledgeService.getKnowledge(a.id);
+        const k = knowledgeService.getPublicKnowledge(a.id);
         const parts: string[] = [`- **${a.name}**`];
         if (cats.length) parts.push(`Kategorier: ${cats.join(", ")}`);
         if (k?.website) parts.push(`Web: ${k.website}`);

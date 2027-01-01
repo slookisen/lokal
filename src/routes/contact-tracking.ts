@@ -23,7 +23,7 @@
  * :kind is a closed selector — "website" or "external:<type>" — checked
  * against a fixed regex BEFORE it ever touches a lookup. It is never
  * parsed as, decoded into, or concatenated with a URL. The actual redirect
- * target comes exclusively from `knowledgeService.getKnowledge(agentId)`
+ * target comes exclusively from `knowledgeService.getPublicKnowledge(agentId)`
  * (agent_knowledge.website / .externalLinks[].url), i.e. data this agent's
  * owner/enrichment pipeline already stored server-side. No query
  * parameter, header, or request body is ever consulted for the target.
@@ -86,7 +86,7 @@ function agentExists(agentId: string): boolean {
  * value doesn't parse as an absolute http(s) URL).
  */
 function resolveRedirectUrl(agentId: string, kind: string): string | null {
-  const knowledge = knowledgeService.getKnowledge(agentId);
+  const knowledge = knowledgeService.getPublicKnowledge(agentId);
   if (!knowledge) return null;
 
   let candidate: string | undefined;
