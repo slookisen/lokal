@@ -19,8 +19,10 @@
  * never delays a page. The address is used for that check and for the
  * in-memory repeat key (a hash), and is never stored.
  *
- * Repeats: the same address and User-Agent opening the same profile again
- * within ASSISTANT_OPEN_DEDUP_MS counts once, as for «Med i AI-søk».
+ * Repeats: the same address and User-Agent opening the same profile again with
+ * the same outcome within ASSISTANT_OPEN_DEDUP_MS counts once, as for «Med i
+ * AI-søk». The outcome is part of it so that an open we could not check (no_list)
+ * does not hide a confirmed one right after.
  *
  * assistant_open_checks_daily keeps the outcome of every check. Without it a
  * list we failed to fetch (no_list) would look like a day with no opens.
@@ -70,6 +72,7 @@ const pendingChecks = new Map<string, number>();
 const seen = new Map<string, number>();
 
 let lists: AiReaderIpLists | null = null;
+let clock: () => number = Date.now;
 let flushTimer: NodeJS.Timeout | null = null;
 let waiting = 0;
 const running = new Set<Promise<void>>();
@@ -84,8 +87,8 @@ function logListEvent(e: IpListEvent): void {
 }
 
 /** True when this open is a repeat inside the window; otherwise remembers it. */
-function isRepeat(ip: string, userAgent: string, vertical: string, profileId: string, nowMs: number): boolean {
-  const key = crypto.createHash("sha256").update([ip, userAgent, vertical, profileId].join("\n")).digest("base64url").slice(0, 24);
+function isRepeat(ip: string, userAgent: string, vertical: string, profileId: string, outcome: AssistantOpenOutcome, nowMs: number): boolean {
+  const key = crypto.createHash("sha256").update([ip, userAgent, vertical, profileId, outcome].join("\n")).digest("base64url").slice(0, 24);
   const until = seen.get(key);
   if (until !== undefined && until > nowMs) return true;
   seen.delete(key); // re-inserted last, so the oldest keys stay first
@@ -123,10 +126,10 @@ export function recordAssistantOpen(req: Request, res: Response, profileId: stri
     const ip = req.ip || "";
     res.once("finish", () => {
       if (!((res.statusCode >= 200 && res.statusCode < 300) || res.statusCode === 304)) return;
-      const nowMs = Date.now();
+      const nowMs = clock();
       const task = checkOutcome(from, hit.list, ip)
         .then((outcome) => {
-          if (isRepeat(ip, userAgent, vertical, profileId, nowMs)) return;
+          if (isRepeat(ip, userAgent, vertical, profileId, outcome, nowMs)) return;
           const day = utcDay(nowMs);
           add(pendingChecks, [vertical, day, hit.assistant, outcome]);
           if (outcome === "confirmed") add(pendingOpens, [vertical, profileId, day, hit.assistant]);
@@ -169,9 +172,10 @@ export function flushAssistantOpens(db: Db = getDb()): number {
 }
 
 /** Turns the counting on (index.ts). The shutdown handlers call flushAssistantOpens once more. */
-export function startAssistantOpens(opts: { fetcher?: AiReaderIpListFetcher } = {}): void {
+export function startAssistantOpens(opts: { fetcher?: AiReaderIpListFetcher; now?: () => number } = {}): void {
   if (lists) return;
-  lists = new AiReaderIpLists({ fetcher: opts.fetcher, onEvent: logListEvent });
+  clock = opts.now ?? Date.now;
+  lists = new AiReaderIpLists({ fetcher: opts.fetcher, now: clock, onEvent: logListEvent });
   flushTimer = setInterval(() => { flushAssistantOpens(); }, ASSISTANT_OPEN_FLUSH_MS);
   flushTimer.unref?.();
 }
@@ -218,6 +222,7 @@ export function __resetAssistantOpensForTesting(): void {
   if (flushTimer) clearInterval(flushTimer);
   flushTimer = null;
   lists = null;
+  clock = Date.now;
   pendingOpens.clear();
   pendingChecks.clear();
   seen.clear();

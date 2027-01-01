@@ -59124,3 +59124,22 @@ runSerial(async () => {
     failures.push("opplevagent-sok: unexpected error: " + String(err?.message || err));
   }
 });
+
+// Producer pages opened by ChatGPT, Claude and others for someone who asked,
+// confirmed against the assistants' own address lists (A2A dev-request
+// 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut, F2.2). Swaps getDb()
+// and admin keys (restored in finally), so serial. No network.
+runSerial(async () => {
+  console.log("\n── confirmed-assistant-opens: opens confirmed by the assistant's own address list ──");
+  try {
+    const { runConfirmedAssistantOpensTests } = require("../src/services/confirmed-assistant-opens.test") as typeof import("../src/services/confirmed-assistant-opens.test");
+    const r = await runConfirmedAssistantOpensTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("confirmed-assistant-opens: " + f);
+    console.log(`  confirmed-assistant-opens: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("confirmed-assistant-opens: unexpected error: " + String(err?.message || err));
+  }
+});
