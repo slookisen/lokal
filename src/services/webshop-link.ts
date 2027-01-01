@@ -34,6 +34,7 @@
 // webshop_link_clicks) — each only after webshopLinkActiveFor() says yes.
 
 import { domainToUnicode } from "url";
+import { rfbPlacesDisplayEnabled } from "./rfb-places-display";
 import type { OwnerFeatureStorageAdapter, OwnerFeatureValue } from "../owner-features/registry";
 
 /** The «Mine valg» key of the switch. */
@@ -270,6 +271,13 @@ function linkedProductOf(r: WebshopProductDbRow, producerTypes: string[], websit
   return link ? { productId: r.id, fetchedAt: r.fetched_at ?? null, nameNorm: r.name_norm ?? null, ...link } : null;
 }
 
+/** The producer's stored website, or null when the public surfaces hide it (slice A4-R, rfb-places-display.ts). */
+export function shownWebsite(db: any, agentId: string, website: string | null): string | null {
+  if (!website || !rfbPlacesDisplayEnabled()) return website;
+  const ks = require("./knowledge-service") as typeof import("./knowledge-service");
+  return ks.rfbPlacesHiddenFieldsOf([agentId], db).get(agentId)?.has("website") ? null : website;
+}
+
 /** Every catalog row of the producer that passes the link rule, in name order. Never writes. */
 export function webshopLinkedProducts(db: any, agentId: string): WebshopLinkedProduct[] {
   const agent = db
@@ -279,7 +287,8 @@ export function webshopLinkedProducts(db: any, agentId: string): WebshopLinkedPr
         WHERE a.id = ?`,
     )
     .get(agentId) as { categories: string | null; tags: string | null; website: string | null } | undefined;
-  if (!agent || !agent.website) return [];
+  const website = shownWebsite(db, agentId, agent?.website ?? null);
+  if (!agent || !website) return [];
   const producerTypes = producerTypesOf(agent.categories, agent.tags);
   const rows = db
     .prepare(
@@ -292,7 +301,7 @@ export function webshopLinkedProducts(db: any, agentId: string): WebshopLinkedPr
     .all(agentId, ...WEBSHOP_LINK_SOURCES) as WebshopProductDbRow[];
   const out: WebshopLinkedProduct[] = [];
   for (const r of rows) {
-    const linked = linkedProductOf(r, producerTypes, agent.website);
+    const linked = linkedProductOf(r, producerTypes, website);
     if (linked) out.push(linked);
   }
   return out;
@@ -316,8 +325,9 @@ export function webshopProductLink(db: any, agentId: string, productId: string):
     .get(productId, agentId) as
     | (WebshopProductDbRow & { agent_categories: string | null; agent_tags: string | null; website: string | null })
     | undefined;
-  if (!r || !r.website) return null;
-  return linkedProductOf(r, producerTypesOf(r.agent_categories, r.agent_tags), r.website);
+  const website = shownWebsite(db, agentId, r?.website ?? null);
+  if (!r || !website) return null;
+  return linkedProductOf(r, producerTypesOf(r.agent_categories, r.agent_tags), website);
 }
 
 /** The `hasWebshopLinks` condition: at least one confirmed product passes the link rule. */

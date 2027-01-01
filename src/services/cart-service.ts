@@ -258,7 +258,7 @@ function webshopCartRefusal(db: any, agentId: string, productId: string): string
   let linked = null;
   try { linked = svc.webshopProductLink(db, agentId, productId); } catch { /* no link: T12 */ }
   if (linked) return svc.webshopCartRefusalWithLink(name, svc.webshopProductRedirectUrl(agentId, productId));
-  const link = svc.webshopShopDomain(producer?.website)
+  const link = svc.webshopShopDomain(svc.shownWebsite(db, agentId, producer?.website ?? null))
     ? svc.webshopWebsiteRedirectUrl(agentId)
     : `${HANDOFF_BASE_URL}/produsent/${slugify(name)}`;
   return svc.webshopCartRefusalWithoutLink(name, link);
@@ -1351,10 +1351,15 @@ function buildHandoffMessage(lines: Array<{ name: string; qty: number; unit?: st
   return `Hei! Jeg fant deg på Rett fra Bonden og ønsker å bestille: ${itemText}. Har du dette tilgjengelig, og hvordan kan jeg få hentet det?`;
 }
 
-/** The producer's public contact details (agent_knowledge), as on the profile page. Never throws. */
+/**
+ * The producer's public contact details (agent_knowledge), as on the profile
+ * page, for an order (confirmation, status, receipt, order card). Slice A4-R:
+ * the address is the stored one also when the profile hides it, because the
+ * buyer needs it in the order; the phone follows the profile. Never throws.
+ */
 export function producerContact(agentId: string, agentName: string): ProducerContact {
   let info: any = null;
-  try { info = knowledgeService.getAgentInfo(agentId) ?? null; } catch { info = null; }
+  try { info = knowledgeService.getAgentInfo(agentId, { orderAddress: true }) ?? null; } catch { info = null; }
   const k = info?.knowledge ?? null;
   const address = k?.address ? formatAddressLine(k.address, k.postalCode, info?.agent?.city) : "";
   return {

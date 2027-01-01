@@ -995,7 +995,7 @@ router.get("/agents/:id/agent.json", (req: Request, res: Response) => {
   }
 
   // Enrich with knowledge data so buyer-agents get the full picture
-  const knowledge = knowledgeService.getKnowledge(req.params.id as string);
+  const knowledge = knowledgeService.getPublicKnowledge(req.params.id as string);
   if (knowledge) {
     // PR-95: fetch debio_verified flag for cert-relabelling consistency
     const debioRow = getDb()

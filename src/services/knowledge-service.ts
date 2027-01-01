@@ -21,6 +21,8 @@ import {
   trackClaimAssessment,
 } from "./claim-assessment";
 import { isInferenceSource } from "./cross-source-validator";
+import { RFB_PLACES_COLUMNS, rfbPlacesDisplayEnabled, rfbPlacesHiddenFields, shownRfbKnowledge, type RfbPlacesRow } from "./rfb-places-display";
+import type { PlacesDisplayField } from "./places-display-policy";
 
 // ─── PR-95 (2026-06-01): Debio cert relabelling ──────────────────────
 //
@@ -999,6 +1001,25 @@ export function findRegisterSiblingMatch(
   return null;
 }
 
+/**
+ * Slice A4-R: the contact fields hidden for each of `agentIds` (see
+ * rfb-places-display.ts), in one query, for surfaces that do not read
+ * getAgentInfo(). A profile with nothing hidden is not in the map. Switch off:
+ * an empty map and no query.
+ */
+export function rfbPlacesHiddenFieldsOf(agentIds: readonly string[], db: any = getDb()): Map<string, ReadonlySet<PlacesDisplayField>> {
+  const out = new Map<string, ReadonlySet<PlacesDisplayField>>();
+  if (agentIds.length === 0 || !rfbPlacesDisplayEnabled()) return out;
+  const rows = db
+    .prepare(`SELECT agent_id, ${RFB_PLACES_COLUMNS} FROM agent_knowledge WHERE agent_id IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify([...new Set(agentIds)])) as Array<RfbPlacesRow & { agent_id: string }>;
+  for (const row of rows) {
+    const hidden = rfbPlacesHiddenFields(row);
+    if (hidden.size > 0) out.set(row.agent_id, hidden);
+  }
+  return out;
+}
+
 /** A season row of a producer without a valid Debio status (a copy). */
 export function publicSeason<T extends SeasonalProduct>(season: T, agentName: string): T {
   // A stored entry may be plain text (the product), not an object.
@@ -1015,8 +1036,28 @@ class KnowledgeService {
   // Integration test 2026-10-17 (I-F): a JSON column that does not parse is
   // read as empty and logged (jsonColumn), so one bad row no longer throws out
   // of lokal_info, a whole lokal_search answer or llms-full.txt.
+  // As stored: a public surface reads getPublicKnowledge() or getAgentInfo().
   getKnowledge(agentId: string): AgentKnowledge | null {
-    const row = this.selectKnowledgeRow(agentId);
+    return this.readableKnowledge(this.selectKnowledgeRow(agentId));
+  }
+
+  /**
+   * getKnowledge() for a public surface: without an address, phone, website or
+   * opening hours that only Google Places gives, or that are marked wrong
+   * (slice A4-R, rfb-places-display.ts). Never write the result back.
+   * `keepAddress`: the address as stored (the buyer's order, producerContact
+   * in cart-service.ts). Switch off: the same as getKnowledge().
+   */
+  getPublicKnowledge(agentId: string, opts: { keepAddress?: boolean } = {}): AgentKnowledge | null {
+    if (!rfbPlacesDisplayEnabled()) return this.getKnowledge(agentId);
+    const row = this.selectKnowledgeRow(agentId, ", field_provenance, verification_review_reason");
+    const knowledge = this.readableKnowledge(row);
+    if (!knowledge) return null;
+    const shown = shownRfbKnowledge(knowledge, row);
+    return opts.keepAddress ? { ...shown, address: knowledge.address } : shown;
+  }
+
+  private readableKnowledge(row: any): AgentKnowledge | null {
     if (!row) return null;
     // HTML codes a scrape left in the stored about are decoded for every
     // reader (A2A card, llms-full.txt, page cards …). Read-side only, and not
@@ -1027,13 +1068,13 @@ class KnowledgeService {
     return knowledge;
   }
 
-  private selectKnowledgeRow(agentId: string): any {
+  private selectKnowledgeRow(agentId: string, moreColumns = ""): any {
     return getDb().prepare(`SELECT agent_id, address, postal_code, website, phone, email,
       opening_hours, products, about, specialties, certifications, payment_methods,
       delivery_options, google_rating, google_review_count, tripadvisor_rating,
       external_reviews, external_links, images, seasonality, delivery_radius, min_order_value,
       data_source, auto_sources, last_enriched_at,
-      owner_updated_at, preferences, curated_fields FROM agent_knowledge WHERE agent_id = ?`).get(agentId);
+      owner_updated_at, preferences, curated_fields${moreColumns} FROM agent_knowledge WHERE agent_id = ?`).get(agentId);
   }
 
   // ─── Get structured info response for buyer agents ────────
@@ -1047,12 +1088,18 @@ class KnowledgeService {
   // 2026-10-17.md §4.2). Only the site's own pages ask for it with
   // withGoogleRating, and RATING_DISPLAY_MODE (structured-data-policy.ts)
   // decides whether they show it.
-  getAgentInfo(agentId: string, opts: { withGoogleRating?: boolean; ownerView?: boolean; debioSwitchOff?: boolean } = {}): AgentInfoResponse | null {
+  //
+  // Slice A4-R (same dev-request): the contact fields are getPublicKnowledge's.
+  // `storedContact` gives them as stored, for the owner's own read (ownerView
+  // implies it) and for admin; `orderAddress` only the address, for an order.
+  getAgentInfo(agentId: string, opts: { withGoogleRating?: boolean; ownerView?: boolean; debioSwitchOff?: boolean; storedContact?: boolean; orderAddress?: boolean } = {}): AgentInfoResponse | null {
     const db = getDb();
     const agent = db.prepare("SELECT * FROM agents WHERE id = ?").get(agentId) as any;
     if (!agent) return null;
 
-    const knowledge = this.getKnowledge(agentId);
+    const knowledge = opts.ownerView || opts.storedContact
+      ? this.getKnowledge(agentId)
+      : this.getPublicKnowledge(agentId, { keepAddress: opts.orderAddress });
     const isClaimed = this.isAgentClaimed(agentId);
 
     const dataSource = knowledge?.dataSource || "auto";

@@ -36,12 +36,22 @@
  * spends no budget. CONTACT_FORM_RFB off: the flag is not read and every
  * function behaves as before.
  *
+ * Slice A4-R (dev-request 2026-10-16-rfb-strukturerte-data-tredjepartsrating-
+ * og-places-treffvakt): a stored reply also holds the address, phone, website
+ * and opening hours of the day it was written. With
+ * RFB_PLACES_DISPLAY_ENABLED on, the line of a field the profile hides now
+ * (rfb-places-display.ts) is left out of the stored conversations on the same
+ * answers (withoutHiddenContactLines). A new reply never has the line. Off:
+ * nothing is read or changed.
+ *
  * Nothing here logs; the guard logs ids and counts only.
  */
 
 import type { Request, Response } from "express";
 import { emailRevealGuardEnabled, emailWithheldIds } from "./email-reveal-guard";
-import { knowledgeService } from "./knowledge-service";
+import { knowledgeService, rfbPlacesHiddenFieldsOf } from "./knowledge-service";
+import { rfbPlacesDisplayEnabled } from "./rfb-places-display";
+import type { PlacesDisplayField } from "./places-display-policy";
 import { getDb } from "../database/init";
 import { contactFormEnabled, contactFormOnlyIds } from "./contact-form-only";
 
@@ -53,8 +63,15 @@ const EMAIL_LINE_RE = /^\s*✉/u;
  * oss:» in replies stored before it.
  */
 const CONTACT_HEADERS = new Set(["Kontakt:", "Kontakt oss:"]);
-/** The other contact lines generateSellerResponse writes under the header: 📍 📞 🌐. */
-const CONTACT_LINE_RE = /^\s*(\u{1F4CD}|\u{1F4DE}|\u{1F310})/u;
+/** The contact lines generateSellerResponse writes under the header: 📍 📞 🌐 ✉. */
+const CONTACT_LINE_RE = /^\s*(\u{1F4CD}|\u{1F4DE}|\u{1F310}|✉)/u;
+/** The line generateSellerResponse writes for each field of the Places rule. */
+const PLACES_FIELD_LINE_RE: Record<PlacesDisplayField, RegExp> = {
+  address: /^\s*\u{1F4CD}/u,
+  phone: /^\s*\u{1F4DE}/u,
+  website: /^\s*\u{1F310}/u,
+  opening_hours: /^\s*\u{1F550} Åpningstider:/u,
+};
 
 type MsgLike = { senderRole?: string; senderAgentId?: string | null; content?: unknown; metadata?: unknown };
 type ConvLike = { sellerAgentId?: string | null; messages?: MsgLike[] };
@@ -77,9 +94,15 @@ function emailsOnLines(content: string): string[] {
  * without a ✉️ line is returned as given.
  */
 export function withoutEmailLines(content: string): string {
+  return withoutLines(content, [EMAIL_LINE_RE]);
+}
+
+/** withoutEmailLines for the lines matching any of `dropped`. */
+function withoutLines(content: string, dropped: readonly RegExp[]): string {
   const lines = content.split("\n");
-  if (!lines.some((l) => EMAIL_LINE_RE.test(l))) return content;
-  const kept = lines.filter((l) => !EMAIL_LINE_RE.test(l));
+  const drop = (l: string) => dropped.some((re) => re.test(l));
+  if (!lines.some(drop)) return content;
+  const kept = lines.filter((l) => !drop(l));
   const out: string[] = [];
   for (let i = 0; i < kept.length; i++) {
     const line = kept[i]!;
@@ -151,6 +174,23 @@ function messageWithoutEmail<M extends MsgLike>(msg: M, emails: string[]): M {
   return out;
 }
 
+/** Slice A4-R (above): the conversations without the lines of the fields each seller's profile hides; `convs` as given while the switch is off. */
+function withoutHiddenContactLines<C extends ConvLike>(convs: C[]): C[] {
+  if (!rfbPlacesDisplayEnabled()) return convs;
+  const hiddenOf = rfbPlacesHiddenFieldsOf(convs.map((c) => (c ? producerOf(c) : null)).filter((p): p is string => !!p));
+  if (hiddenOf.size === 0) return convs;
+  return convs.map((c) => {
+    const hidden = hiddenOf.get((c && producerOf(c)) || "");
+    if (!hidden || !Array.isArray(c.messages)) return c;
+    const dropped = [...hidden].map((field) => PLACES_FIELD_LINE_RE[field]);
+    return {
+      ...c,
+      messages: c.messages.map((m) =>
+        m && m.senderRole === "seller" && typeof m.content === "string" ? { ...m, content: withoutLines(m.content, dropped) } : m),
+    };
+  });
+}
+
 /** The producer a conversation's seller messages belong to: its seller agent (else a seller message's sender). */
 function producerOf(conv: ConvLike): string | null {
   if (conv.sellerAgentId) return conv.sellerAgentId;
@@ -184,7 +224,8 @@ function carriesEmail(conv: ConvLike, cache: Map<string, string | null>): boolea
  * counted in list order). Switch on: Cache-Control: private (also with no
  * e-mail in the answer). Switch off: `convs` as given, headers untouched.
  */
-export function guardConversationEmails<C extends ConvLike>(req: Request, res: Response, convs: C[]): C[] {
+export function guardConversationEmails<C extends ConvLike>(req: Request, res: Response, stored: C[]): C[] {
+  const convs = withoutHiddenContactLines(stored);
   const guardOn = emailRevealGuardEnabled("rfb");
   // S-D2: the contact-form-only sellers (null with CONTACT_FORM_RFB off).
   const flagged = flaggedSellers(convs);
@@ -288,7 +329,8 @@ export function conversationListLimit(raw: unknown): number {
  * no budget spent — for HTML that is the same for every visitor (/samtaler,
  * the front page showcase). Switch off: `convs` as given.
  */
-export function withoutSellerEmailAlways<C extends ConvLike>(convs: C[]): C[] {
+export function withoutSellerEmailAlways<C extends ConvLike>(stored: C[]): C[] {
+  const convs = withoutHiddenContactLines(stored);
   if (emailRevealGuardEnabled("rfb")) {
     const cache = new Map<string, string | null>();
     return convs.map((c) => conversationWithoutEmail(c, cache));
