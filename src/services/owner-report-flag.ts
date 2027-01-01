@@ -12,6 +12,9 @@
 
 export const OWNER_MONTHLY_REPORT_SEND_FLAG = "OWNER_MONTHLY_REPORT_SEND_ENABLED";
 
+/** Where the report's numbers come from: in the e-mail, and under the same numbers on the owner's pages. */
+export const OWNER_REPORT_SOURCES_TEXT = "Tallene kommer fra Google og fra assistenter vi har bekreftet. Andre roboter er ikke med.";
+
 /** Read fresh on every call. */
 export function isOwnerMonthlyReportSendEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const v = env[OWNER_MONTHLY_REPORT_SEND_FLAG];

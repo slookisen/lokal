@@ -18,6 +18,8 @@
 // tab keeps its own, older texts in selger.html).
 
 import type { OwnerStats } from "../services/owner-stats-service";
+import type { OwnerReportFigures } from "../services/owner-report-figures";
+import { ownerReportFiguresHtml } from "./report-figures";
 
 /**
  * Every text the page shows. `readFailed` is new in T15d; the rest started as
@@ -103,6 +105,8 @@ export interface OwnerStatsPageModel {
   stats: OwnerStats | null;
   /** «now» for the 30-day trend and «siden <dato>» (the tab uses the browser clock). */
   nowMs: number;
+  /** The quarterly report's numbers, in a card of their own at the top. None while the report is not sent. */
+  reportFigures?: OwnerReportFigures | null;
 }
 
 const DAY_MS = 86_400_000;
@@ -342,10 +346,11 @@ export function renderOwnerStatsSections(m: OwnerStatsPageModel): string {
 
 /** The whole page body: the <h1> card and the sections (the route wraps it in the theme and the shell). */
 export function renderOwnerStatsPageBody(m: OwnerStatsPageModel): string {
+  const figures = ownerReportFiguresHtml(m.reportFigures, { level: 2, noteClass: "ow-st-hint", esc });
   return `<style>${OWNER_STATS_PAGE_CSS}</style>
       <div class="ep-card">
         <h1>${esc(OWNER_STATS_PAGE_TEXTS.title)}</h1>
-      </div>
+      </div>${figures ? `\n      <div class="ep-card ow-st-card" data-stats="report">${figures}</div>` : ""}
       ${renderOwnerStatsSections(m)}
     `;
 }

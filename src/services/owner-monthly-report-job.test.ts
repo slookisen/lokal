@@ -16,6 +16,7 @@
  *   the period (three whole months, a quarter's end, none before 2027-03), the
  *   lines, unknown against 0, the assistants' coverage, Google not final, and
  *   that Google's addresses are looked up once per run;
+ *   F2.5  «Mine valg» and «Statistikk» show the e-mail's own lines;
  *   plus the guards (blocklist, bounce, quarantine, Microsoft hold), the
  *   ledger (never twice), the control copy, the tick's window and the flag.
  *
@@ -37,7 +38,6 @@ import {
   OWNER_REPORT_SUGGESTION_HEADING,
   OWNER_REPORT_SUGGESTIONS,
   OWNER_REPORT_FIRST_MONTH,
-  OWNER_REPORT_SOURCES_TEXT,
   buildOwnerMonthlyReport,
   defaultReportMonth,
   osloMonthOf,
@@ -62,8 +62,11 @@ import {
   type OwnerReportMail,
 } from "./owner-monthly-report-job";
 import { ensureOwnerReportSendsSchema, reserveOwnerReportSend } from "./owner-report-ledger";
-import { OWNER_MONTHLY_REPORT_SEND_FLAG, isOwnerMonthlyReportSendEnabled, REPORT_MICROSOFT_NOTE, REPORT_TODAY_ON, REPORT_TODAY_UNSUBSCRIBED, reportAnswerOn, reportMicrosoftHoldOn, reportTodayOn } from "./owner-report-flag";
+import { OWNER_MONTHLY_REPORT_SEND_FLAG, OWNER_REPORT_SOURCES_TEXT, isOwnerMonthlyReportSendEnabled, REPORT_MICROSOFT_NOTE, REPORT_TODAY_ON, REPORT_TODAY_UNSUBSCRIBED, reportAnswerOn, reportMicrosoftHoldOn, reportTodayOn } from "./owner-report-flag";
 import { ownerReportMissingFields, renderOwnerMonthlyReport } from "./owner-monthly-report";
+import { ownerReportFigures } from "./owner-report-figures";
+import { OWNER_REPORT_FIGURES_TEXTS } from "../owner-ui/report-figures";
+import { renderOwnerStatsPageBody } from "../owner-ui/stats-page";
 import { ownerProfileFieldBlank } from "../owner-features/blank-field";
 import { ownerProfileTip, renderOwnerFeaturesPageBody } from "../owner-features/page";
 import { resolveOwnerFeatures } from "../owner-features/resolve";
@@ -71,7 +74,7 @@ import { processResendWebhookEvent } from "./resend-webhook";
 import { OWNER_REPORT_DELIVERY_WINDOW_HOURS } from "./owner-monthly-report-job";
 import { renderForProdusenterPage } from "../routes/rfb-for-produsenter";
 import { agentIdOfProfileSlug, ensureProfileGoogleTables, ownersGoogleView } from "./profile-google-numbers";
-import { ownerFeatureRegistryFor } from "../owner-features/registry";
+import { ownerFeatureEntryForEnv, ownerFeatureRegistryFor } from "../owner-features/registry";
 import { REPORT_ANSWER_ON } from "./owner-report-flag";
 import ownerReportPreviewRouter, { __setOwnerReportPreviewDbForTesting } from "../routes/admin-owner-report-preview";
 import ownerMonthlyReportAdminRouter, { __setOwnerMonthlyReportAdminForTesting } from "../routes/admin-owner-monthly-report";
@@ -803,11 +806,16 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       agent("j-twin", "Bakken gård");
       claim.run("cl-twin", "j-twin", "eier@tvilling.example", "verified", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z");
       let lookups = 0;
-      const slugs = new Map<string, number>();
+      // Every read of the stored Google pages, whoever does it: a producer that reads them for itself is one more.
+      let googleReads = 0;
+      const prepare = db.prepare;
+      (db as any).prepare = function (sql: string) { if (/FROM profile_google_pages/.test(sql)) googleReads++; return prepare.call(this, sql); };
       const twins = await runOwnerMonthlyReport({
         trigger: "admin", apply: false, month: MONTH, db: db as any, now, mxResolver, env: {},
-        agentIdOf: (slug) => { lookups++; slugs.set(slug, (slugs.get(slug) ?? 0) + 1); return slug === "bakken-gard" ? "j-a" : agentIdOfProfileSlug(slug); },
+        agentIdOf: (slug) => { lookups++; return slug === "bakken-gard" ? "j-a" : agentIdOfProfileSlug(slug); },
       });
+      delete (db as any).prepare;
+      ok(googleReads === 1 && twins.rows.length > 3, `cost: a run reads Google's pages once, whatever the number of producers (got ${googleReads} for ${twins.rows.length})`);
       const tw = row(twins, "j-twin")!;
       ok(tw.google_impressions === null && tw.google_clicks === null && tw.google_ai_impressions === null && tw.assistant_opens === 0 && row(twins, "j-a")?.google_impressions === 2652,
         `twins: the other profile is unknown, never 0 (got ${JSON.stringify(tw)})`);
@@ -837,6 +845,9 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       // Google's numbers missing or not final: an apply run sends and reserves nothing, the dry run says it.
       const settled = "2027-04-09T09:00:00.000Z";
       const stop = async (label: string, want: RegExp) => {
+        let stoppedLookups = 0;
+        await tickOwnerMonthlyReport({ db: db as any, now: new Date("2027-04-10T10:00:00Z"), env: ONQ, send, mxResolver, controlRecipients: ["kontroll@example.test"], agentIdOf: () => { stoppedLookups++; return null; } });
+        ok(stoppedLookups === 0, `google, ${label}: a stopped run looks up no address (got ${stoppedLookups})`);
         const run = await tickAt("2027-04-10T10:00:00Z");
         ok(run?.blocked === "google_not_final" && run.sent === 0 && run.rows.length === 0 && want.test(run.note) && run.note.startsWith("Ingenting er sendt."), `google, ${label}: the send is stopped and says why (got ${run?.blocked} «${run?.note}»)`);
         ok(sentMails.length === 0 && !db.prepare("SELECT 1 FROM owner_report_sends LIMIT 1").get(), `google, ${label}: nothing sent, nothing reserved`);
@@ -856,6 +867,71 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       const none = await stop("both missing", /mangler tallene fra Google-søk og tallene fra Googles AI-svar/);
       ok(none.google === null && row(none, "j-a")?.google_impressions === null && row(none, "j-a")?.outcome === "would_send" && row(none, "j-a")?.lines.join() === "assistants", "google, both missing: the dry run shows what is known");
       for (const kind of ["search", "ai"]) googlePeriod(MONTH, kind, settled);
+
+      // ── F2.5: the same numbers on the owner's own pages ────────────────
+      const nameOf = (id: string) => (db.prepare("SELECT name FROM agents WHERE id = ?").get(id) as { name: string }).name;
+      const figures = (id: string, nowMs = NOW) => ownerReportFigures(db as any, { id, name: nameOf(id) }, { nowMs });
+      const mailed = (id: string, month = MONTH, nowMs = NOW) => buildOwnerMonthlyReport(db as any, id, parseReportMonth(month, nowMs)!, { nowMs })!;
+      setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, undefined);
+      ok(figures("j-a") === null, "F2.5: flag off → nothing on the owner's pages");
+      setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, "1");
+
+      // An earlier name, and a producer merged into this one: both addresses count for j-a, in the e-mail and on the page.
+      agent("j-merged", "Gamle Bakken");
+      db.prepare("UPDATE agents SET is_active = 0, merged_into = 'j-a' WHERE id = 'j-merged'").run();
+      agentIdOfProfileSlug("finnes-ikke"); // the registry makes the alias table at its first lookup
+      db.prepare("INSERT INTO agent_slug_aliases (old_slug, agent_id) VALUES ('bakken-for', 'j-a'), ('gamle-bakken-for', 'j-merged')").run();
+      googlePage("search", "/produsent/gamle-bakken", 1, 100);
+      googlePage("search", "/en/produsent/bakken-for/", 1, 20);
+      googlePage("ai", "/produsent/gamle-bakken-for", 0, 3);
+      ok(mailed("j-a").numbers.search?.impressions === 2772 && mailed("j-a").numbers.ai?.impressions === 134, `F2.5: the fixture's other addresses count in the e-mail (got ${JSON.stringify(mailed("j-a").numbers)})`);
+      const ids = (db.prepare("SELECT id FROM agents WHERE vertical_id = 'rfb' AND is_active = 1").all() as { id: string }[]).map((r) => r.id);
+      const differ = ids.filter((id) => JSON.stringify(figures(id)?.lines) !== JSON.stringify(mailed(id).lines.map((l) => l.text)));
+      ok(ids.length > 5 && ids.some((id) => mailed(id).lines.length === 3) && ids.some((id) => mailed(id).lines.length === 0) && differ.length === 0, `F2.5: the owner's page has the e-mail's lines for every producer (${ids.length}; differs: ${differ.join()})`);
+      ok(figures("j-a")?.periodLabel === "januar–mars 2027", "F2.5: the period is named");
+      const asked: string[] = [];
+      ownerReportFigures(db as any, { id: "j-a", name: nameOf("j-a") }, { nowMs: NOW, agentIdOf: (slug) => { asked.push(slug); return agentIdOfProfileSlug(slug); } });
+      ok([...new Set(asked)].sort().join() === "bakken-for,bakken-gard,gamle-bakken,gamle-bakken-for", `F2.5: a page request looks up this producer's addresses only (got ${asked.join()})`);
+
+      // Google's numbers for the newest quarter are not final: the quarter before, when that one is; else nothing.
+      googlePeriod(MONTH, "ai", "2027-04-05T09:00:00.000Z");
+      ok(figures("j-a") === null, "F2.5: no quarter with final numbers → nothing");
+      for (const kind of ["search", "ai"]) googlePeriod("2026-12", kind, "2027-01-09T09:00:00.000Z", "2026-10-01", "2026-12-31");
+      googlePage("search", "/produsent/bakken-gard", 6, 700, "2026-12");
+      const before = figures("j-a");
+      ok(before?.periodLabel === "oktober–desember 2026" && before.lines.join() === mailed("j-a", "2026-12").lines.map((l) => l.text).join() && before.lines[0].includes("700 ganger"), `F2.5: until the new quarter is final the page shows the one before (got ${JSON.stringify(before)})`);
+      googlePeriod(MONTH, "ai", settled);
+      ok(figures("j-a")?.periodLabel === "januar–mars 2027", "F2.5: final → the new quarter");
+
+      // The two pages.
+      const valg = (id: string, stats: unknown = undefined) => renderOwnerFeaturesPageBody({
+        agent: { id, name: id }, resolved: resolveOwnerFeatures("rfb", id, { db: db as any }), level: null, showIntro: false, notice: null, confirm: null, levelPreview: null,
+        log: { rows: [], page: 1, pages: 1, total: 0 }, statsHref: "/x", interest: new Set<string>(), stats, reportFigures: figures(id),
+      } as any);
+      const stat = (id: string) => renderOwnerStatsPageBody({ stats: null, nowMs: NOW, reportFigures: figures(id) });
+      const small = ids.find((id) => mailed(id).lines.length === 0)!;
+      for (const [page, html, none] of [["Mine valg", valg("j-a", null), valg(small, null)], ["Statistikk", stat("j-a"), stat(small)]] as const) {
+        ok(mailed("j-a").lines.every((l) => html.includes(`<li>${l.text}</li>`)) && html.includes("Slik ble profilen funnet januar–mars 2027</h") && html.includes(`${OWNER_REPORT_SOURCES_TEXT} ${OWNER_REPORT_FIGURES_TEXTS.same}`), `F2.5: «${page}» shows the lines, the period and where the numbers come from`);
+        ok(none.includes(OWNER_REPORT_FIGURES_TEXTS.none) && !none.includes(OWNER_REPORT_FIGURES_TEXTS.same), `F2.5: «${page}» says so when there is too little to show`);
+      }
+      ok(renderOwnerStatsPageBody({ stats: null, nowMs: NOW, reportFigures: null }) === renderOwnerStatsPageBody({ stats: null, nowMs: NOW }) && !renderOwnerStatsPageBody({ stats: null, nowMs: NOW }).includes("Slik ble profilen"), "F2.5: nothing to show → «Statistikk» is as before");
+      const entry = ownerFeatureRegistryFor("rfb").find((x) => x.key === "notify.report")!;
+      ok(ownerFeatureEntryForEnv(entry, ONQ).description.no.includes("vist i Google") && ownerFeatureEntryForEnv(entry, {}).description.no === "Visninger, med i AI-svar og klikk, sendt på e-post.", "F2.5: «Mine valg» describes the report as it is now; flag off, the text from before");
+      for (const t of Object.values(OWNER_REPORT_FIGURES_TEXTS)) ok(!/[—–]/.test(t), `text rule: no dash in «${t.slice(0, 40)}…»`);
+
+      // A read that fails takes the numbers away, never the page.
+      const logged = console.error;
+      console.error = () => undefined;
+      try {
+        ok(ownerReportFigures(db as any, { id: "j-a", name: nameOf("j-a") }, { nowMs: NOW, agentIdOf: () => { throw new Error("nede"); } }) === null, "F2.5: a failed read → nothing, no error on the page");
+      } finally { console.error = logged; }
+
+      // As it was, for the rest of this file.
+      setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, undefined);
+      db.prepare("DELETE FROM profile_google_pages WHERE month = '2026-12' OR page LIKE '%gamle-bakken%' OR page LIKE '%bakken-for%'").run();
+      db.prepare("DELETE FROM profile_google_periods WHERE month = '2026-12'").run();
+      db.prepare("DELETE FROM agent_slug_aliases").run();
+      db.prepare("DELETE FROM agents WHERE id = 'j-merged'").run();
     }
 
     // ── apply needs the flag ─────────────────────────────────────────────
