@@ -316,6 +316,7 @@ router.get("/utm", (req: Request, res: Response) => {
  * ai-sok B5: views per AI agent (OAI-SearchBot vs ChatGPT-User vs GPTBot, …)
  * from raw rows (`raw`, last `hours`, max 168) and, separately, from the
  * nightly rollup (`rollup`, rolled-up days within the last `days`, max 400).
+ * `raw` rows also have `pages` and `matPages`: distinct pages the agent got.
  */
 router.get("/ai-agents", (req: Request, res: Response) => {
   try {

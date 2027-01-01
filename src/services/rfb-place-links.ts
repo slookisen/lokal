@@ -7,12 +7,21 @@
 // and prints the blocks. Pure, so it is tested without a database.
 //
 // On unless RFB_STEDSLENKER_ENABLED is 0 / false / off / no.
+//
+// The producers' profiles, the front page and /kategori/<slug> link to the
+// goods pages too (A2A dev-request 2026-09-24-ai-sok-bli-svaret-rfb, slice B9),
+// behind RFB_VARELENKER_ENABLED: off unless it is 1 / true.
 
 import { haversineDistanceKm, isPlausibleNorwayCoord } from "./geo-distance";
 import type { MatCategory } from "./rfb-mat-landing";
 
 export function isRfbPlaceLinksEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return !["0", "false", "off", "no"].includes((env.RFB_STEDSLENKER_ENABLED ?? "").trim().toLowerCase());
+}
+
+/** The links to the goods pages from the profiles, the front page and /kategori/<slug>. They need the switch above as well. */
+export function isRfbGoodsLinksEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return ["1", "true"].includes((env.RFB_VARELENKER_ENABLED ?? "").trim().toLowerCase());
 }
 
 /** A place needs this many producers before other pages link to it. Its own page exists with one. */
@@ -37,6 +46,8 @@ export interface PlaceEntry {
 export interface GoodsAtPlace {
   category: MatCategory;
   placeSlug: string;
+  /** The place's name as the page's own title has it. */
+  placeName: string;
   producers: number;
 }
 
@@ -143,6 +154,24 @@ export function nearbyPlaces(
     .sort((a, b) => a.km - b.km || byName(a.p, b.p))
     .slice(0, max)
     .map((x) => x.p);
+}
+
+export const GOODS_LINKS_PER_PRODUCER = 3;
+
+/**
+ * The goods pages a producer's profile links to: for each of its own goods the page for its own
+ * place, or for its fylke when the place has none. When that gives fewer than `max`, the fylke
+ * pages of the goods that got their own place. `placeSlugs` is placeSlugsForCity(): place, then fylke.
+ */
+export function goodsPagesForProducer(
+  goods: readonly GoodsAtPlace[],
+  categorySlugs: readonly string[],
+  placeSlugs: readonly string[],
+  max = GOODS_LINKS_PER_PRODUCER,
+): GoodsAtPlace[] {
+  const pages = categorySlugs.map((category) =>
+    placeSlugs.flatMap((place) => goods.find((g) => g.category.slug === category && g.placeSlug === place) ?? []));
+  return [...pages.flatMap((p) => p.slice(0, 1)), ...pages.flatMap((p) => p.slice(1))].slice(0, max);
 }
 
 /** Where else to find the same goods from a place: its own fylke, then the nearest places. From a fylke: the places in it, then the other fylker. */

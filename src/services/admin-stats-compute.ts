@@ -289,6 +289,13 @@ export interface AiAgentRow {
   sessions: number;
 }
 
+/** B8: the raw side also counts the distinct pages the agent got (status 200 or 304). */
+export interface AiAgentRawRow extends AiAgentRow {
+  pages: number;
+  /** Of those, the goods-and-place landing pages (/mat/…, also in English). */
+  matPages: number;
+}
+
 /** Hard caps: the raw side runs one instr() CASE per row on the main thread. */
 export const AI_AGENT_RAW_MAX_HOURS = 168;
 export const AI_AGENT_ROLLUP_MAX_DAYS = 400;
@@ -304,7 +311,8 @@ function aiAgentRow(agent: string, views: number, sessions: number): AiAgentRow 
  * excluded, all status codes (a fetch is a fetch), same token rule as the
  * nightly rollup (aiAgentTokenCaseSql). Two separate, non-overlapping views:
  *  - raw: the last `hours` (<= AI_AGENT_RAW_MAX_HOURS) of analytics_page_views;
- *    sessions are distinct over the window.
+ *    sessions are distinct over the window, and so are pages / matPages (a page
+ *    is a path: pass `vertical`, or the same path on two sites counts once).
  *  - rollup: page_view_ai_agent_daily for the last `days`
  *    (<= AI_AGENT_ROLLUP_MAX_DAYS), whole days strictly before the raw table's
  *    oldest surviving day; sessions are a sum of per-day distinct sessions.
@@ -312,23 +320,26 @@ function aiAgentRow(agent: string, views: number, sessions: number): AiAgentRow 
  */
 export function computeAiAgentBreakdown(
   db: Db, hours: number, days: number, vertical: string | undefined, nowMs: number,
-): { raw: AiAgentRow[]; rollup: AiAgentRow[]; rollupFromDay: string; rollupBeforeDay: string | null } {
+): { raw: AiAgentRawRow[]; rollup: AiAgentRow[]; rollupFromDay: string; rollupBeforeDay: string | null } {
   const h = Math.max(1, Math.min(AI_AGENT_RAW_MAX_HOURS, Math.floor(hours) || 24));
   const d = Math.max(1, Math.min(AI_AGENT_ROLLUP_MAX_DAYS, Math.floor(days) || 90));
   const cutoff = new Date(nowMs - h * 3600 * 1000).toISOString().replace("T", " ").slice(0, 19);
   const V = vertical ? " AND vertical_id = ?" : "";
   const vp: string[] = vertical ? [vertical] : [];
   const raw = (db.prepare(`
-    SELECT agent, COUNT(*) AS views, COUNT(DISTINCT session_id) AS sessions
+    SELECT agent, COUNT(*) AS views, COUNT(DISTINCT session_id) AS sessions,
+           COUNT(DISTINCT page) AS pages,
+           COUNT(DISTINCT CASE WHEN page LIKE '/mat/%' OR page LIKE '/en/mat/%' THEN page END) AS mat_pages
     FROM (
-      SELECT ${aiAgentTokenCaseSql("session_id")} AS agent, session_id
+      SELECT ${aiAgentTokenCaseSql("session_id")} AS agent, session_id,
+             CASE WHEN status_code IN (200, 304) THEN path END AS page
       FROM analytics_page_views
       WHERE created_at > ? AND (is_owner IS NULL OR is_owner = 0)${V}
     )
     WHERE agent IS NOT NULL
     GROUP BY agent
-  `).all(cutoff, ...vp) as Array<{ agent: string; views: number; sessions: number }>)
-    .map((r) => aiAgentRow(r.agent, r.views, r.sessions));
+  `).all(cutoff, ...vp) as Array<{ agent: string; views: number; sessions: number; pages: number; mat_pages: number }>)
+    .map((r): AiAgentRawRow => ({ ...aiAgentRow(r.agent, r.views, r.sessions), pages: r.pages, matPages: r.mat_pages }));
   const oldestRaw = ((db.prepare(
     "SELECT MIN(created_at) AS d FROM analytics_page_views"
   ).get() as { d: string | null } | undefined)?.d || "").slice(0, 10) || null;

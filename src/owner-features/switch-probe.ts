@@ -70,6 +70,12 @@
 // it stays (a leak, never an over-delete). `side_effects.left_after_run`
 // counts the fixture's rows from the run window that are still there (an
 // indicator: it can include another admin's as-public views of the fixture).
+//
+// Event loop: every handler, tool and reader here is synchronous work that
+// settles in microtasks, so a run without real pauses froze the server for up
+// to 30 s (2026-12-30). The run therefore yields (yieldToEventLoop, a macrotask)
+// before each handler / tool call, each reader and each step of the checks. A
+// yield never stands inside a transaction or inside captureSync.
 
 import { getDb } from "../database/init";
 import {
@@ -98,6 +104,7 @@ import {
 } from "./changes";
 import { isSubjectAllowedForOwnerFeatures } from "./allowlist";
 import { isOwnerDailyCapEnabled, ORDER_OWNER_DAILY_CAP_FLAG } from "../services/order-cap-notice";
+import { yieldToEventLoop } from "../services/boot-job-gate";
 import { ownerPilotFlagModes, type OwnerFlagMode, type OwnerPilotFlag } from "./owner-flag-mode";
 
 const VERTICAL = "rfb" as const;
@@ -738,7 +745,8 @@ function probeReq(ctx: ProbeReaderContext, path: string, o: { method?: "GET" | "
 }
 
 /** Runs one route handler in-process with a capturing response (nothing goes on the wire). */
-function invokeHandler(ctx: ProbeReaderContext, handler: Function, req: any): Promise<HandlerResult> {
+async function invokeHandler(ctx: ProbeReaderContext, handler: Function, req: any): Promise<HandlerResult> {
+  await yieldToEventLoop();
   return new Promise((resolve) => {
     let settled = false;
     const headers: Record<string, string> = {};
@@ -837,11 +845,13 @@ function visKit(ctx: ProbeReaderContext): VisKit {
     tool: async (name, args) => {
       const h = tools.get(name);
       if (!h) throw new Error(`MCP tool not registered: ${name}`);
+      await yieldToEventLoop();
       return String((await captureSync(ctx, () => h(args, extra())))?.content?.[0]?.text ?? "");
     },
     resource: async (name, uri) => {
       const h = resources.get(name);
       if (!h) throw new Error(`MCP resource not registered: ${name}`);
+      await yieldToEventLoop();
       return captureSync(ctx, () => h(uri, extra()));
     },
     buildSitemapXml: () => seoMod.buildSitemapXml(),
@@ -1645,6 +1655,26 @@ export interface SwitchProbeOptions {
 export type ProbeWriteFn = typeof setOwnerFeatureValue;
 
 let running = false;
+/** The run in progress, from its snapshot until its own restore: what a shutdown must put back. */
+let inProgress: { db: any; agentId: string; snap: FixtureSnapshot } | null = null;
+
+/**
+ * Shutdown hook (index.ts SIGTERM / SIGINT): the process exits without running
+ * the `finally` of a run in progress, so the fixture's stored choices are put
+ * back here, synchronously. No run → does nothing. Never throws.
+ */
+export function restoreInterruptedSwitchProbe(): boolean {
+  const run = inProgress;
+  if (!run) return false;
+  try {
+    restoreSnapshot(run.db, run.agentId, run.snap);
+    inProgress = null;
+    return true;
+  } catch (e: any) {
+    console.error("[switch-probe] restore at shutdown failed:", e);
+    return false;
+  }
+}
 
 export function isSwitchProbeRunning(): boolean {
   return running;
@@ -1723,6 +1753,7 @@ function changeLogged(c: Ctx, key: string, value: OwnerFeatureValue, beforeId: n
 }
 
 async function readSafe(def: SurfaceReaderDef, rc: ProbeReaderContext): Promise<{ obs: SurfaceObservation | null; error: string | null }> {
+  await yieldToEventLoop();
   try {
     return { obs: await def.read(rc), error: null };
   } catch (e: any) {
@@ -2062,12 +2093,13 @@ async function probeGuarantee(c: Ctx, e: OwnerFeatureEntry): Promise<void> {
 }
 
 /** Every key's resolved value + every sync effect reader — what a change looks like from outside. */
-function effectSignature(c: Ctx): string {
+async function effectSignature(c: Ctx): Promise<string> {
   const r = resolvedNow(c);
   const sig: Record<string, unknown> = {};
   for (const e of liveEntries(c.env)) sig[e.key] = r.byKey[e.key]?.value ?? null;
   for (const [id, def] of Object.entries(c.readers)) {
     if (!def.sync) continue;
+    await yieldToEventLoop();
     try { sig[id] = def.sync(c.readerCtx).endpoints; } catch (err: any) { sig[id] = `error: ${String(err?.message || err)}`; }
   }
   return JSON.stringify(sig);
@@ -2131,19 +2163,19 @@ function otherValue(e: OwnerFeatureEntry, current: OwnerFeatureValue): OwnerFeat
   }
 }
 
-function checkComingSoon(c: Ctx): void {
+async function checkComingSoon(c: Ctx): Promise<void> {
   const r0 = resolvedNow(c);
   for (const e of OWNER_FEATURE_REGISTRY.filter((x) => ownerFeatureStatus(x, c.env) === "coming_soon")) {
     const cur = r0.byKey[e.key];
     const value = otherValue(e, cur?.value ?? null);
     const fp0 = settingsFingerprint(c.db, c.agentId);
-    const sig0 = effectSignature(c);
+    const sig0 = await effectSignature(c);
     const before = maxAuditId(c.db, c.agentId);
     const w = probeWrite(c, e.key, value);
     const status = putStatusFor(w);
     const after = resolvedNow(c).byKey[e.key];
     const noEffect = settingsFingerprint(c.db, c.agentId) === fp0 && maxAuditId(c.db, c.agentId) === before
-      && sameValue(after?.value, cur?.value) && effectSignature(c) === sig0;
+      && sameValue(after?.value, cur?.value) && (await effectSignature(c)) === sig0;
     const refused = w.kind === "blocked" && w.block === "coming_soon";
     addCheck(c, {
       check: `coming_soon:${e.key}`, key: e.key, pass: refused && noEffect,
@@ -2164,9 +2196,10 @@ class CheckRollback extends Error {
  * it is kept): a key requirement switched off through the write path, or the
  * fixture's is_verified badge cleared (isVerifiedBadge).
  */
-function checkRequirements(c: Ctx): void {
+async function checkRequirements(c: Ctx): Promise<void> {
   for (const e of liveEntries(c.env)) {
     if (entryKind(e) !== "switch" || e.requires.length === 0) continue;
+    await yieldToEventLoop();
     const req = e.requires.find((r) => r === "isVerifiedBadge") ?? e.requires.find((r) => !!findOwnerFeature(r));
     if (!req) {
       addCheck(c, { check: `requirement_unmet:${e.key}`, key: e.key, pass: false, observed: "—", reason: `kravet (${e.requires.join(", ")}) kan ikke gjøres uoppfylt i proben` });
@@ -2210,18 +2243,18 @@ function checkRequirements(c: Ctx): void {
 }
 
 /** Each level gives the same effect as setting its switches one by one; «Angre» on the level restores the start. */
-function checkLevels(c: Ctx, baseline: ResolvedOwnerFeatures): void {
-  const sig0 = effectSignature(c);
+async function checkLevels(c: Ctx, baseline: ResolvedOwnerFeatures): Promise<void> {
+  const sig0 = await effectSignature(c);
   for (const level of OWNER_LEVELS) {
     const keys = level.values.map(([k]) => k).filter((k) => findOwnerFeature(k)?.status === "live");
     restoreValues(c, baseline, keys);
     for (const [k, v] of level.values) {
       if (findOwnerFeature(k)?.status === "live") probeWrite(c, k, v);
     }
-    const single = effectSignature(c);
+    const single = await effectSignature(c);
     restoreValues(c, baseline, keys);
     const out = applyOwnerLevel(VERTICAL, c.agentId, level.key, SWITCH_PROBE_ACTOR, { db: c.db, env: c.env });
-    const viaLevel = effectSignature(c);
+    const viaLevel = await effectSignature(c);
     const skipped = out.kind === "ok" ? out.skipped.map((s) => s.key) : [];
     addCheck(c, {
       check: `level:${level.key}`, pass: out.kind === "ok" && skipped.length === 0 && single === viaLevel,
@@ -2230,7 +2263,7 @@ function checkLevels(c: Ctx, baseline: ResolvedOwnerFeatures): void {
     });
     if (out.kind === "ok" && out.batchId) {
       const u = undoOwnerChange(VERTICAL, c.agentId, out.batchId, SWITCH_PROBE_ACTOR, { db: c.db, env: c.env });
-      const back = effectSignature(c) === sig0;
+      const back = (await effectSignature(c)) === sig0;
       addCheck(c, {
         check: `undo:level:${level.key}`, pass: u.kind === "ok" && back,
         observed: `«Angre» → ${u.kind}; ${back ? "effekten er som ved start" : "effekten er IKKE som ved start"}`,
@@ -2273,7 +2306,7 @@ const LEVEL_INVARIANT_KEYS = ["comms.news", "visibility.profile"] as const;
  *                     (cross-check cleared, rolled back) and the level applied
  *                     again leaves orders on and writes nothing.
  */
-function checkLevelsT10(c: Ctx, baseline: ResolvedOwnerFeatures): void {
+async function checkLevelsT10(c: Ctx, baseline: ResolvedOwnerFeatures): Promise<void> {
   const allKeys = liveEntries(c.env).map((e) => e.key);
   for (const level of OWNER_LEVELS) {
     restoreValues(c, baseline, allKeys);
@@ -2281,10 +2314,10 @@ function checkLevelsT10(c: Ctx, baseline: ResolvedOwnerFeatures): void {
     // level_preview
     const stored0 = JSON.stringify(snapshotFixture(c.db, c.agentId));
     const audit0 = maxAuditId(c.db, c.agentId);
-    const sig0 = effectSignature(c);
+    const sig0 = await effectSignature(c);
     const before = resolvedNow(c);
     const p = previewOwnerLevel(VERTICAL, c.agentId, level.key, o);
-    const noWrite = JSON.stringify(snapshotFixture(c.db, c.agentId)) === stored0 && maxAuditId(c.db, c.agentId) === audit0 && effectSignature(c) === sig0;
+    const noWrite = JSON.stringify(snapshotFixture(c.db, c.agentId)) === stored0 && maxAuditId(c.db, c.agentId) === audit0 && (await effectSignature(c)) === sig0;
     const hard = p?.requirements?.hard ?? [];
     const switchesOn = level.values.some(([k, v]) => k === "orders.enabled" && v === true) && before.byKey["orders.enabled"]?.value !== true;
     const gate = gateWithOrdersOn(c);
@@ -2353,17 +2386,17 @@ async function checkUndoSingle(c: Ctx, baseline: ResolvedOwnerFeatures): Promise
       for (const [s, d] of asyncDefs) out[s] = (await readSafe(d!, c.readerCtx)).obs?.endpoints ?? "error";
       return JSON.stringify(out);
     };
-    const sig0 = effectSignature(c);
+    const sig0 = await effectSignature(c);
     const async0 = await readAll();
     const ch = applyOwnerSingleChange(VERTICAL, c.agentId, e.key, !b.value, SWITCH_PROBE_ACTOR, { db: c.db, env: c.env });
-    const moved = effectSignature(c) !== sig0;
+    const moved = (await effectSignature(c)) !== sig0;
     if (ch.result.kind !== "ok" || !ch.batchId) {
       addCheck(c, { check: `undo:single:${e.key}`, key: e.key, pass: false, observed: `endring → ${putStatusFor(ch.result)}`, reason: "kunne ikke endre bryteren før angre" });
       restoreValues(c, baseline, [e.key, ...cleared]);
       continue;
     }
     const u = undoOwnerChange(VERTICAL, c.agentId, ch.batchId, SWITCH_PROBE_ACTOR, { db: c.db, env: c.env });
-    const back = effectSignature(c) === sig0;
+    const back = (await effectSignature(c)) === sig0;
     const asyncBack = asyncDefs.length === 0 || (await readAll()) === async0;
     addCheck(c, {
       check: `undo:single:${e.key}`, key: e.key, pass: moved && u.kind === "ok" && back && asyncBack,
@@ -2492,8 +2525,10 @@ export async function runSwitchProbe(agentId: string, opts: SwitchProbeOptions =
     c.readers = { ...defaultSwitchProbeReaders(), ...(opts.readers || {}) };
     c.readerCtx = readerContext(db, agentId, env);
     snap = snapshotFixture(db, agentId);
+    inProgress = { db, agentId, snap };
     const baseline = resolvedNow(c);
     for (const e of liveEntries(env)) {
+      await yieldToEventLoop();
       const kind = entryKind(e);
       const b = baseline.byKey[e.key]?.value ?? null;
       if (e.surfaces.length === 0) {
@@ -2516,10 +2551,10 @@ export async function runSwitchProbe(agentId: string, opts: SwitchProbeOptions =
       }
       restoreValues(c, baseline, liveEntries(env).map((x) => x.key));
     }
-    checkComingSoon(c);
-    checkRequirements(c);
-    checkLevels(c, baseline);
-    checkLevelsT10(c, baseline);
+    await checkComingSoon(c);
+    await checkRequirements(c);
+    await checkLevels(c, baseline);
+    await checkLevelsT10(c, baseline);
     await checkUndoSingle(c, baseline);
     await checkPublicStatsThreshold(c);
   } catch (e: any) {
@@ -2540,6 +2575,7 @@ export async function runSwitchProbe(agentId: string, opts: SwitchProbeOptions =
     } catch (e: any) {
       error = error ? `${error}; side effects: ${String(e?.message || e)}` : `side effects: ${String(e?.message || e)}`;
     }
+    inProgress = null;
     running = false;
   }
   c.checks.push({
