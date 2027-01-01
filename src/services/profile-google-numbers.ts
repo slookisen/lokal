@@ -19,11 +19,13 @@
 //
 // A producer is told these numbers, so an answer that may be wrong is a failed
 // fetch and leaves what is stored: a list with no producer page at all, a row
-// without numbers, and a list that may be cut short.
+// without numbers, a list that may be cut short, and a second fetch of a month
+// with far fewer impressions than the first (another Search Console property
+// that covers only part of the site, for example).
 //
-// Read-only towards Google, same key and switches as search-insights.ts.
-// Nothing is sent and no report reads this yet. Read at
-// GET /admin/analytics/search-insights?view=owners.
+// Read-only towards Google, same key and switches as search-insights.ts. Read
+// by the owner report (services/owner-monthly-report.ts, slices F2.3 and F2.4)
+// and at GET /admin/analytics/search-insights?view=owners.
 
 import type Database from "better-sqlite3";
 import { SEARCH_CONSOLE_CHECK_INTERVAL_MS, SEARCH_CONSOLE_DOMAINS, SEARCH_CONSOLE_WEEK_LAG_DAYS, type SearchConsoleFailure } from "../config/search-consoles";
@@ -59,6 +61,8 @@ export const PROFILE_GOOGLE_KEEP_PERIODS = 16;
  * whole. Two: Google stops at 50 000 rows, and a list that fills both answers may have been cut there.
  */
 export const PROFILE_GOOGLE_MAX_REQUESTS = 2;
+/** A new fetch of a stored month with fewer impressions than this share of what is stored is a failed fetch. */
+export const PROFILE_GOOGLE_MIN_SHARE_OF_STORED = 0.8;
 
 export type ProfileGoogleKind = "search" | "ai";
 const KINDS: Readonly<Record<ProfileGoogleKind, (typeof SEARCH_INSIGHT_KINDS)["page"]>> = {
@@ -218,6 +222,12 @@ function fetchedAt(db: Db, month: string, kind: ProfileGoogleKind): string | nul
   return row?.fetched_at ?? null;
 }
 
+/** Is the new list so much smaller than the stored one that it cannot be the same numbers, only settled? */
+function totalDropped(db: Db, month: string, kind: ProfileGoogleKind, rows: readonly SearchInsightRow[]): boolean {
+  const stored = (db.prepare("SELECT COALESCE(SUM(impressions), 0) AS n FROM profile_google_pages WHERE month = ? AND kind = ?").get(month, kind) as { n: number }).n;
+  return rows.reduce((n, r) => n + r.impressions, 0) < stored * PROFILE_GOOGLE_MIN_SHARE_OF_STORED;
+}
+
 /**
  * One run: fetch what the target period is missing. The two kinds are stored apart, so one failing
  * leaves the other; what was stored stays until a new fetch works. With nothing missing: no call.
@@ -252,8 +262,9 @@ export async function runProfileGoogleJob(opts: ProfileGoogleRunOptions): Promis
     const property = check.matches[RFB.domain];
     if (!property || !gscHasAccess(property)) return done({ month: period.month, failure: { status: "no_access", reason: "no_property" } });
     for (const kind of missing) {
-      const r = await fetchPages(check.accessToken, property.siteUrl, period, kind, deps);
+      let r = await fetchPages(check.accessToken, property.siteUrl, period, kind, deps);
       await yieldToEventLoop();
+      if (r.ok && totalDropped(db, period.month, kind, r.rows)) r = { ok: false, failure: { status: "error", reason: "total_dropped" } };
       if (r.ok) storePeriod(db, period, kind, r.rows, now().toISOString());
       kinds[kind] = r.ok ? "stored" : r.failure;
     }
@@ -323,68 +334,103 @@ export function storedProfileGooglePeriod(db: Db, month?: string): StoredProfile
   return { ...period, fetchedAt: at, provisional };
 }
 
+/** Pages and impressions of one kind. */
+export interface ProfileGoogleUnmatched { pages: number; impressions: number }
+
 /**
- * Sums per producer for a stored period. The Norwegian and the English address, and an earlier name,
- * count as the same profile; `agentIdOf` gives null for a slug that leads to no profile. A producer
- * that is not in the map had no page Google lists: 0 when the kind was fetched, else unknown.
+ * Sums per producer for a stored period, and what led to no profile. The Norwegian and the English
+ * address, and an earlier name, count as the same profile; `agentIdOf` gives null for a slug that
+ * leads to no profile. A producer that is not in the map had no page Google lists: 0 when the kind
+ * was fetched, else unknown.
  */
-export function profileGoogleNumbers(db: Db, month: string, agentIdOf: (slug: string) => string | null): Map<string, ProfileGoogleNumbers> {
+function profileGoogleSums(db: Db, month: string, agentIdOf: (slug: string) => string | null) {
   ensureProfileGoogleTables(db);
   const rows = db
     .prepare("SELECT kind, page, clicks, impressions FROM profile_google_pages WHERE month = ? ORDER BY impressions DESC, kind, page")
     .all(month) as ProfileGoogleNumbers["pages"];
   const ids = new Map<string, string | null>();
-  const out = new Map<string, ProfileGoogleNumbers>();
+  const numbers = new Map<string, ProfileGoogleNumbers>();
+  const unmatched: Record<ProfileGoogleKind, ProfileGoogleUnmatched> = { search: { pages: 0, impressions: 0 }, ai: { pages: 0, impressions: 0 } };
   for (const r of rows) {
     const slug = profileSlugOf(r.page);
     if (!slug) continue;
     if (!ids.has(slug)) ids.set(slug, agentIdOf(slug));
     const id = ids.get(slug);
-    if (!id) continue;
-    const n = out.get(id) ?? { search: { clicks: 0, impressions: 0 }, ai: { clicks: 0, impressions: 0 }, pages: [] };
+    if (!id) {
+      unmatched[r.kind].pages++;
+      unmatched[r.kind].impressions += r.impressions;
+      continue;
+    }
+    const n = numbers.get(id) ?? { search: { clicks: 0, impressions: 0 }, ai: { clicks: 0, impressions: 0 }, pages: [] };
     n[r.kind].clicks += r.clicks;
     n[r.kind].impressions += r.impressions;
     n.pages.push(r);
-    out.set(id, n);
+    numbers.set(id, n);
   }
-  return out;
+  return { numbers, unmatched };
 }
 
-/**
- * `view=owners`: the numbers for each producer in `owners`, most seen first. No network. Two active
- * profiles can have the same name and so the same address; it shows one of them, and the other's
- * numbers are unknown, not 0.
- */
+export function profileGoogleNumbers(db: Db, month: string, agentIdOf: (slug: string) => string | null): Map<string, ProfileGoogleNumbers> {
+  return profileGoogleSums(db, month, agentIdOf).numbers;
+}
+
+/** The profile an address leads to today, also from an earlier name. Reads the app's own database, as the profile page does. */
+export function agentIdOfProfileSlug(slug: string): string | null {
+  // Required lazily: the registry is large, and the owner report is read from modules it imports.
+  const { marketplaceRegistry } = require("./marketplace-registry") as typeof import("./marketplace-registry");
+  return (marketplaceRegistry.getAgentBySlugIncludingUmbrellas(slug) ?? marketplaceRegistry.resolveAgentSlugAlias(slug))?.id ?? null;
+}
+
+export interface ProfileGoogleReader {
+  /** null = the month is not stored: every number is unknown. */
+  period: StoredProfileGooglePeriod | null;
+  /** What Google lists that leads to no profile; null = the kind was not fetched. */
+  unmatched: Record<ProfileGoogleKind, ProfileGoogleUnmatched | null>;
+  /**
+   * One producer's numbers; null = unknown. Two active profiles can have the same name and so the
+   * same address; it shows one of them, and the other's numbers are unknown, not 0.
+   */
+  of(producer: { id: string; name: string }): { search: ProfileGoogleSum | null; ai: ProfileGoogleSum | null; pages: ProfileGoogleNumbers["pages"] };
+}
+
+/** Reads a stored period once (every address is looked up here), for any number of producers. No network. */
+export function readProfileGoogle(db: Db, month: string | undefined, agentIdOf: (slug: string) => string | null = agentIdOfProfileSlug): ProfileGoogleReader {
+  const period = storedProfileGooglePeriod(db, month);
+  if (!period) return { period, unmatched: { search: null, ai: null }, of: () => ({ search: null, ai: null, pages: [] }) };
+  const { numbers, unmatched } = profileGoogleSums(db, period.month, agentIdOf);
+  const fetched = period.fetchedAt;
+  return {
+    period,
+    unmatched: { search: fetched.search ? unmatched.search : null, ai: fetched.ai ? unmatched.ai : null },
+    of: (producer) => {
+      const n = numbers.get(producer.id);
+      const ownAddress = agentIdOf(slugify(producer.name)) === producer.id;
+      const sum = (kind: ProfileGoogleKind) => (fetched[kind] && ownAddress ? n?.[kind] ?? { clicks: 0, impressions: 0 } : null);
+      return { search: sum("search"), ai: sum("ai"), pages: n?.pages ?? [] };
+    },
+  };
+}
+
+/** `view=owners`: the numbers for each producer in `owners`, most seen first. No network. */
 export function ownersGoogleView(
   db: Db,
   q: { month?: string; limit: number },
   owners: readonly { id: string; name: string }[],
-  agentIdOf: (slug: string) => string | null,
+  agentIdOf: (slug: string) => string | null = agentIdOfProfileSlug,
 ) {
-  const period = storedProfileGooglePeriod(db, q.month);
-  const numbers = period ? profileGoogleNumbers(db, period.month, agentIdOf) : new Map<string, ProfileGoogleNumbers>();
-  const zero = { clicks: 0, impressions: 0 };
-  const rows = period
+  const google = readProfileGoogle(db, q.month, agentIdOf);
+  const rows = google.period
     ? owners
-        .map((o) => {
-          const n = numbers.get(o.id);
-          const ownAddress = agentIdOf(slugify(o.name)) === o.id;
-          return {
-            agentId: o.id,
-            name: o.name,
-            search: period.fetchedAt.search && ownAddress ? n?.search ?? zero : null,
-            ai: period.fetchedAt.ai && ownAddress ? n?.ai ?? zero : null,
-            pages: n?.pages ?? [],
-          };
-        })
+        .map((o) => ({ agentId: o.id, name: o.name, ...google.of(o) }))
         .sort((a, b) => (b.search?.impressions ?? 0) - (a.search?.impressions ?? 0) || a.name.localeCompare(b.name, "nb"))
     : [];
   return {
     domain: RFB.domain,
-    period,
+    period: google.period,
     lastRun,
+    unmatched: google.unmatched,
     total: rows.length,
     rows: rows.slice(0, q.limit),
-    note: "whole months in Google's own days (Pacific Time); null = unknown (not fetched, or another profile has the address), 0 = Google lists no page for the profile; an AI impression is counted in `search` too",
+    note: "whole months in Google's own days (Pacific Time); null = unknown (not fetched, or another profile has the address), 0 = Google lists no page for the profile; an AI impression is counted in `search` too; `unmatched` = producer addresses Google lists that lead to no profile today",
   };
 }

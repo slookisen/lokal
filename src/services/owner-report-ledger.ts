@@ -1,6 +1,6 @@
 // ─── owner_report_sends: one row per producer and month ─────────────────────
 // A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut (P3-3).
-// The monthly owner report's ledger: a send is reserved here (agent, month)
+// The quarterly owner report's ledger (month = the quarter's last): a send is reserved here (agent, month)
 // before it is made, so a month is never sent twice to the same producer.
 // Holds no address: agent, month, status and the transport's message id.
 //

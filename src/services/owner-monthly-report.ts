@@ -1,30 +1,28 @@
-// ─── Monthly owner report e-mail: TEMPLATE only (no sending) ────────────────
-// dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S5-3. The owner-feature
-// registry entry `notify.report` (surface email:owner_monthly_report, default
-// monthly) promises a monthly e-mail with views, «med i AI-søk» and clicks and
-// a link to «Mine valg». This module only RENDERS that e-mail for one
-// producer and one calendar month. Nothing here sends, schedules or writes:
-// the first edition is approved by Daniel, and any send-out is Daniel's own,
-// via POST /admin/crm/compose.
+// ─── Quarterly owner report e-mail: TEMPLATE only (no sending) ──────────────
+// dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S5-3, rebuilt in A2A
+// dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut, F2.3 and
+// F2.4. This module only READS the numbers and RENDERS the e-mail for one
+// producer. Nothing here sends, schedules or writes; the send job is
+// owner-monthly-report-job.ts. («Monthly» in the names is from before: the
+// report goes out once a quarter.)
 //
-// Numbers — no new tracking; the same tables and filters as the owner's
-// Statistikk tab (owner-stats-service.ts) and the 12-month tiles
-// (profile-year-compute.ts), cut to the month's UTC days:
+// Period: the three whole months ending in `month` (YYYY-MM), which is also
+// the ledger's key. Only a quarter's last month is ever sent.
 //
-//   views       people's profile page views. Days still in the raw tables
-//               (from the raw floor, profileYearRawFrom) come from
-//               analytics_page_views via readPathViewGroups (class 'human',
-//               owner rows out, 2xx/304); older days from agent_view_daily
-//               (legacy bucket out), never before AGENT_VIEW_CLASSIFIED_SINCE.
-//   aiSearches  «Med i AI-søk»: profile_ai_deliveries for vertical 'rfb', from
-//               aiDeliveriesCountingSince() on.
-//   clicks      contact_clicks, is_bot = 0, through countContactClicksByKind
-//               (the same helper the Statistikk tab and the partner report use).
+// Numbers, each from a source that does not count robots as people:
 //
-// A number whose source does not cover the month is left out of the e-mail
-// (never shown as 0); a number that covers only part of it says «fra <dato>».
-// The comparison with the previous month is shown only when both months are
-// fully covered.
+//   search      shown and clicked in Google Search, and
+//   ai          shown in Google's AI answers: profile-google-numbers.ts, the
+//               stored Google numbers for exactly these three months. Google
+//               counts an AI impression in `search` too, so the two are never
+//               added together.
+//   assistants  the profile opened by ChatGPT or Claude for someone who asked,
+//               from an address on the assistant's own list:
+//               confirmed-assistant-opens-compute.ts.
+//
+// An unknown number is null and gives no line, never 0. A number below its
+// threshold gives no line either, and with no line left there is no report
+// (`no_lines`).
 //
 // Unsubscribe: a stateless signed token for this agent with its OWN purpose
 // string (avmeld-service.serverSignatureFor), so neither an /avmeld token nor
@@ -41,9 +39,11 @@ import { notRemovedSql } from "./removed-products";
 import type Database from "better-sqlite3";
 import { serverSignatureFor } from "./avmeld-service";
 import { customerRuleSql } from "./customer-rule";
-import { countContactClicksByKind, readPathViewGroups } from "./owner-stats-service";
+import { readPathViewGroups } from "./owner-stats-service";
 import { AGENT_VIEW_CLASSIFIED_SINCE, profileYearRawFrom } from "./profile-year-compute";
-import { aiDeliveriesCountingSince } from "./profile-ai-deliveries-compute";
+import type { ConfirmedAssistant } from "./confirmed-assistant-opens";
+import { assistantOpensCoverage, confirmedOpensOf, type AssistantOpensCoverage } from "./confirmed-assistant-opens-compute";
+import { profileGooglePeriod, readProfileGoogle, type ProfileGoogleReader, type ProfileGoogleSum } from "./profile-google-numbers";
 import { isAnalyticsRollupReadEnabled } from "./analytics-rollup-boundary";
 import { LEGACY_AGENT_VIEW_SOURCE } from "../database/analytics-sql";
 import { getOwnerFeature, ownerFeatureRegistryFor, ownerFeatureStatus, type OwnerFeatureEntry, type OwnerFeatureStatus } from "../owner-features/registry";
@@ -69,15 +69,18 @@ const MONTHS_NB = [
   "juli", "august", "september", "oktober", "november", "desember",
 ];
 
-// ── Month helpers ───────────────────────────────────────────────────────────
-export interface ReportMonth {
-  /** 'YYYY-MM'. */
+// ── Period helpers ──────────────────────────────────────────────────────────
+/** The first report that may be sent: January–March 2027. Before it, confirmed assistants were not counted. */
+export const OWNER_REPORT_FIRST_MONTH = "2027-03";
+
+export interface ReportPeriod {
+  /** The last of the three months, 'YYYY-MM'. */
   month: string;
-  /** First UTC day 'YYYY-MM-DD'. */
+  /** First day of the first month, 'YYYY-MM-DD'. */
   from: string;
-  /** Last UTC day 'YYYY-MM-DD' (inclusive). */
+  /** Last day of `month` (inclusive). */
   to: string;
-  /** «oktober 2026». */
+  /** «januar–mars 2027», or «november 2026–januar 2027» across a year change. */
   label: string;
 }
 
@@ -85,10 +88,16 @@ function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
 
-function monthOf(year: number, month1: number): ReportMonth {
-  const last = new Date(Date.UTC(year, month1, 0)).getUTCDate();
-  const m = `${year}-${pad2(month1)}`;
-  return { month: m, from: `${m}-01`, to: `${m}-${pad2(last)}`, label: `${MONTHS_NB[month1 - 1]} ${year}` };
+function periodOf(month: string): ReportPeriod {
+  const { start, end } = profileGooglePeriod(month);
+  const name = (day: string) => MONTHS_NB[parseInt(day.slice(5, 7), 10) - 1];
+  const [y1, y2] = [start.slice(0, 4), end.slice(0, 4)];
+  return { month, from: start, to: end, label: `${name(start)}${y1 === y2 ? "" : ` ${y1}`}–${name(end)} ${y2}` };
+}
+
+/** Is `month` a quarter's last month? Only such a report is sent. */
+export function isQuarterEndMonth(month: string): boolean {
+  return /-(03|06|09|12)$/.test(month);
 }
 
 /** The current calendar month in Europe/Oslo, 'YYYY-MM'. */
@@ -105,23 +114,25 @@ export function previousMonth(month: string): string {
   return m === 1 ? `${y - 1}-12` : `${y}-${pad2(m - 1)}`;
 }
 
-/** Default report month: the previous calendar month in Europe/Oslo. */
+/** Default report month: the last month of the latest finished quarter (Europe/Oslo). */
 export function defaultReportMonth(nowMs: number = Date.now()): string {
-  return previousMonth(osloMonthOf(nowMs));
+  let month = previousMonth(osloMonthOf(nowMs));
+  while (!isQuarterEndMonth(month)) month = previousMonth(month);
+  return month;
 }
 
 /**
- * 'YYYY-MM' → the month, or null when malformed, before MIN_YEAR or after the
- * current Oslo month (the current month is allowed; it is marked partial).
+ * 'YYYY-MM' → the three months ending in it, or null when malformed, before
+ * MIN_YEAR or after the current Oslo month (the current month is allowed; it
+ * is marked partial).
  */
-export function parseReportMonth(raw: unknown, nowMs: number = Date.now()): ReportMonth | null {
+export function parseReportMonth(raw: unknown, nowMs: number = Date.now()): ReportPeriod | null {
   if (typeof raw !== "string") return null;
   const m = MONTH_RE.exec(raw);
   if (!m) return null;
-  const year = parseInt(m[1], 10);
-  if (year < MIN_YEAR) return null;
+  if (parseInt(m[1], 10) < MIN_YEAR) return null;
   if (raw > osloMonthOf(nowMs)) return null;
-  return monthOf(year, parseInt(m[2], 10));
+  return periodOf(raw);
 }
 
 function addDaysIso(day: string, n: number): string {
@@ -227,18 +238,20 @@ export function undoOwnerReportUnsubscribe(db: Db, agentId: string, detail: stri
   })();
 }
 
-// ── Metrics ─────────────────────────────────────────────────────────────────
+// ── Numbers ─────────────────────────────────────────────────────────────────
 export interface MonthMetric {
   value: number;
-  /** null = the whole month is covered; else the first day counted. */
+  /** null = the whole period is covered; else the first day counted. */
   countedFrom: string | null;
 }
 
-export interface MonthMetrics {
-  /** null = no source covers this month (the line is left out). */
-  views: MonthMetric | null;
-  aiSearches: MonthMetric | null;
-  clicks: (MonthMetric & { byKind: Record<string, number> }) | null;
+/** One producer's numbers for the period, below the thresholds too. null = unknown, never 0. */
+export interface OwnerReportNumbers {
+  search: ProfileGoogleSum | null;
+  ai: ProfileGoogleSum | null;
+  assistants: MonthMetric | null;
+  /** Days an assistant's list was missing: with any, `assistants` is a minimum. */
+  assistantUnknownDays: number;
 }
 
 function tableExists(db: Db, name: string): boolean {
@@ -246,9 +259,12 @@ function tableExists(db: Db, name: string): boolean {
 }
 
 /**
- * People's profile page views for agentId/path over the UTC days m.from..m.to
- * (see the header for the sources). null = no source covers the range.
- * Exported for the S5-5 milestone e-mail (cumulative total). Read only.
+ * People's profile page views for agentId/path over the UTC days m.from..m.to.
+ * Days still in the raw tables (from profileYearRawFrom) come from
+ * analytics_page_views via readPathViewGroups (class 'human', owner rows out,
+ * 2xx/304); older days from agent_view_daily (legacy bucket out), never before
+ * AGENT_VIEW_CLASSIFIED_SINCE. null = no source covers the range. For the S5-5
+ * milestone e-mail (cumulative total); the owner report does not use it. Read only.
  */
 export function readProfileViews(db: Db, agentId: string, path: string, m: { from: string; to: string }, nowMs: number): MonthMetric | null {
   const rawFrom = profileYearRawFrom(db, nowMs);
@@ -282,50 +298,45 @@ export function readProfileViews(db: Db, agentId: string, path: string, m: { fro
   return { value, countedFrom: firstCovered > m.from ? firstCovered : null };
 }
 
-function readAiSearches(db: Db, agentId: string, m: ReportMonth): MonthMetric | null {
-  if (!tableExists(db, "profile_ai_deliveries")) return null;
-  const since = aiDeliveriesCountingSince();
-  if (since > m.to) return null;
-  const start = m.from > since ? m.from : since;
-  const r = db.prepare(
-    `SELECT COALESCE(SUM(count), 0) AS n FROM profile_ai_deliveries
-      WHERE vertical_id = 'rfb' AND profile_id = ? AND day >= ? AND day <= ?`,
-  ).get(agentId, start, m.to) as { n: number };
-  return { value: r.n, countedFrom: start > m.from ? start : null };
+/** The assistants the report names. */
+const REPORT_ASSISTANTS: readonly ConfirmedAssistant[] = ["chatgpt", "claude"];
+
+/** What every producer's numbers for one period are read from. */
+export interface OwnerReportSources {
+  google: ProfileGoogleReader;
+  assistants: AssistantOpensCoverage;
 }
 
 /**
- * The first UTC day contact_clicks holds a row for anyone: the day the click
- * tracking started in this database. null = the table has never recorded a
- * click, so no month is covered. (FUNN s5-3-klikk-nedre-grense: without this
- * bound a month before the tracking started read as «0 trykk».)
+ * Reads the period's sources once. A run for many producers passes the result
+ * to every buildOwnerMonthlyReport: looking up every address Google lists is
+ * the expensive part. `agentIdOf` = the profile an address leads to (default:
+ * the app's own registry). Read only.
  */
-export function contactClicksCountingSince(db: Db): string | null {
-  const r = db.prepare("SELECT MIN(created_at) AS d FROM contact_clicks").get() as { d: string | null } | undefined;
-  const day = String(r?.d ?? "").slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null;
-}
-
-function readClicks(db: Db, agentId: string, m: ReportMonth): MonthMetrics["clicks"] {
-  if (!tableExists(db, "contact_clicks")) return null;
-  const since = contactClicksCountingSince(db);
-  if (since === null || since > m.to) return null;
-  const rows = countContactClicksByKind(db, agentId, { from: m.from > since ? m.from : since, to: m.to });
-  const byKind: Record<string, number> = {};
-  let value = 0;
-  for (const r of rows) {
-    byKind[r.kind] = r.count;
-    value += r.count;
-  }
-  return { value, countedFrom: since > m.from ? since : null, byKind };
-}
-
-/** All three numbers for one producer and one month. Read only. */
-export function readMonthMetrics(db: Db, agentId: string, path: string, m: ReportMonth, nowMs: number): MonthMetrics {
+export function readOwnerReportSources(db: Db, period: ReportPeriod, agentIdOf?: (slug: string) => string | null): OwnerReportSources {
   return {
-    views: readProfileViews(db, agentId, path, m, nowMs),
-    aiSearches: readAiSearches(db, agentId, m),
-    clicks: readClicks(db, agentId, m),
+    google: readProfileGoogle(db, period.month, agentIdOf),
+    assistants: tableExists(db, "assistant_open_checks_daily") && tableExists(db, "confirmed_assistant_opens_daily")
+      ? assistantOpensCoverage(db, period, REPORT_ASSISTANTS)
+      : { countingSince: null, counted: false, unknownDays: 0 },
+  };
+}
+
+/** Are both Google numbers fetched after Google stopped changing them? A report is sent only then. */
+export function ownerReportGoogleFinal(google: ProfileGoogleReader): boolean {
+  return google.period !== null && !google.period.provisional;
+}
+
+function readOwnerReportNumbers(db: Db, producer: { id: string; name: string }, period: ReportPeriod, sources: OwnerReportSources): OwnerReportNumbers {
+  const { search, ai } = sources.google.of(producer);
+  const { countingSince, counted, unknownDays } = sources.assistants;
+  return {
+    search,
+    ai,
+    assistants: counted
+      ? { value: confirmedOpensOf(db, producer.id, period, REPORT_ASSISTANTS), countedFrom: countingSince && countingSince > period.from ? countingSince : null }
+      : null,
+    assistantUnknownDays: unknownDays,
   };
 }
 
@@ -338,16 +349,13 @@ export interface OwnerMonthlyReportEmail {
 
 export interface OwnerMonthlyReportInput {
   producerName: string;
-  month: ReportMonth;
-  metrics: MonthMetrics;
-  /** The previous month's numbers; a line compares only when both are fully covered. */
-  previous: MonthMetrics | null;
+  numbers: OwnerReportNumbers;
   mineValgUrl: string;
   /** null when no signing secret is configured (no one-click link). */
   unsubscribeUrl: string | null;
   /**
    * The send edition (Produsentløftet P3, T9): the two additions and the
-   * promise line. Absent/null = the S5-3 template exactly as before.
+   * promise line. Absent/null = the e-mail without them.
    */
   extras?: OwnerReportExtras | null;
 }
@@ -368,7 +376,7 @@ export const OWNER_REPORT_SUGGESTIONS: ReadonlyArray<{ field: OwnerReportSuggest
 ];
 
 export interface OwnerReportExtras {
-  /** Up to three things people searched for when they found the profile this month. */
+  /** Up to three things people searched for when they found the profile in the three months. */
   searches: string[];
   /** One suggestion from a field the profile lacks; null when none is missing. */
   suggestion: { field: OwnerReportSuggestionField; text: string; url: string } | null;
@@ -405,12 +413,12 @@ export function ownerPortalUrl(agentId: string): string {
 }
 
 /**
- * Reads the two additions for one producer and month. The searches are the
- * profile panel's own (same table, same public allow-list), cut to the month;
+ * Reads the two additions for one producer and period. The searches are the
+ * profile panel's own (same table, same public allow-list), cut to the period;
  * a term with an organic claim is shown only where the profile shows it
  * (Debio status shown). Read only.
  */
-export function readOwnerReportExtras(db: Db, agentId: string, m: ReportMonth, opts: { frequencyChoice: boolean }): OwnerReportExtras {
+export function readOwnerReportExtras(db: Db, agentId: string, m: ReportPeriod, opts: { frequencyChoice: boolean }): OwnerReportExtras {
   let searches: string[] = [];
   try {
     const agent = db.prepare("SELECT id, debio_verified FROM agents WHERE id = ?").get(agentId) as { id?: unknown; debio_verified?: unknown } | undefined;
@@ -443,52 +451,55 @@ export function headerSafe(s: string): string {
   return s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
-interface Line {
-  label: string;
+/** From this many a number is shown; a smaller one says too little. */
+export const OWNER_REPORT_MIN_SEARCH = 5;
+export const OWNER_REPORT_MIN_SEARCH_CLICKS = 5;
+export const OWNER_REPORT_MIN_AI = 10;
+export const OWNER_REPORT_MIN_ASSISTANTS = 5;
+
+export const OWNER_REPORT_SOURCES_TEXT = "Tallene kommer fra Google og fra assistenter vi har bekreftet. Andre roboter er ikke med.";
+
+/** `search_with_clicks` = the search line with its second sentence. */
+export type OwnerReportLineKind = "search" | "search_with_clicks" | "ai" | "assistants";
+
+export interface OwnerReportLine {
+  kind: OwnerReportLineKind;
   value: number;
-  note: string | null;
+  text: string;
 }
 
-function compareNote(cur: MonthMetric, prev: MonthMetric | null | undefined): string | null {
-  if (!prev || cur.countedFrom !== null || prev.countedFrom !== null) return null;
-  if (cur.value === prev.value) return "samme som måneden før";
-  return `${nbNum(prev.value)} måneden før`;
-}
-
-function linesFor(input: OwnerMonthlyReportInput): Line[] {
-  const { metrics: cur, previous: prev } = input;
-  const out: Line[] = [];
-  const add = (label: string, metric: MonthMetric | null, prevMetric: MonthMetric | null | undefined) => {
-    if (!metric) return;
-    const notes: string[] = [];
-    if (metric.countedFrom) notes.push(`telt fra ${shortDate(metric.countedFrom)}`);
-    const cmp = compareNote(metric, prevMetric);
-    if (cmp) notes.push(cmp);
-    out.push({ label, value: metric.value, note: notes.length ? notes.join(", ") : null });
-  };
-  add("Besøk på profilen", cur.views, prev?.views);
-  add("Med i treffene til AI-assistenter", cur.aiSearches, prev?.aiSearches);
-  add("Trykk på telefon, e-post eller nettside", cur.clicks, prev?.clicks);
-  return out;
+/** Pure: the lines the e-mail has for these numbers, highest first. [] = no report. */
+export function ownerReportLines(n: OwnerReportNumbers): OwnerReportLine[] {
+  const lines: OwnerReportLine[] = [];
+  if (n.search && n.search.impressions >= OWNER_REPORT_MIN_SEARCH) {
+    const clicks = n.search.clicks >= OWNER_REPORT_MIN_SEARCH_CLICKS;
+    lines.push({
+      kind: clicks ? "search_with_clicks" : "search",
+      value: n.search.impressions,
+      text: `Vist i Google-søk: ${nbNum(n.search.impressions)} ganger.${clicks ? ` ${nbNum(n.search.clicks)} ganger gikk noen videre til siden din.` : ""}`,
+    });
+  }
+  if (n.ai && n.ai.impressions >= OWNER_REPORT_MIN_AI) {
+    lines.push({ kind: "ai", value: n.ai.impressions, text: `Vist i Googles AI-svar: ${nbNum(n.ai.impressions)} ganger.` });
+  }
+  if (n.assistants && n.assistants.value >= OWNER_REPORT_MIN_ASSISTANTS) {
+    const since = n.assistants.countedFrom ? ` (telt fra ${shortDate(n.assistants.countedFrom)})` : "";
+    lines.push({ kind: "assistants", value: n.assistants.value, text: `Åpnet av ChatGPT eller Claude for noen som spurte: ${nbNum(n.assistants.value)} ganger${since}.` });
+  }
+  return lines.sort((a, b) => b.value - a.value);
 }
 
 /** Pure: the e-mail for already-read numbers. */
 export function renderOwnerMonthlyReport(input: OwnerMonthlyReportInput): OwnerMonthlyReportEmail {
   const name = String(input.producerName ?? "").trim() || "profilen din";
-  const monthLabel = input.month.label;
-  const subject = headerSafe(`Profilen din i ${monthLabel} – Rett fra Bonden`);
-  const lines = linesFor(input);
-  const allZero = lines.length > 0 && lines.every((l) => l.value === 0);
-
-  const intro = `Her er tallene for ${name} på Rett fra Bonden i ${monthLabel}.`;
-  const zeroNote = "Det var stille denne måneden. Det er vanlig for en profil som er ny eller lite kjent. Oppdaterte varer og åpningstider gjør det lettere for folk og AI-assistenter å finne deg.";
-  const noData = "Vi har ingen tall for denne måneden ennå.";
+  const subject = headerSafe(`Slik blir ${name} funnet – Rett fra Bonden`);
+  const lines = ownerReportLines(input.numbers);
+  const intro = `Slik ble ${name} funnet gjennom Rett fra Bonden de siste tre månedene.`;
 
   // Plain text.
-  const textLines: string[] = ["Hei!", "", intro, ""];
-  if (lines.length === 0) textLines.push(noData);
-  for (const l of lines) textLines.push(`- ${l.label}: ${nbNum(l.value)}${l.note ? ` (${l.note})` : ""}`);
-  if (allZero) textLines.push("", zeroNote);
+  const textLines: string[] = ["Hei!", "", intro];
+  // Without a line the e-mail is only ever seen in a preview (`no_lines`).
+  if (lines.length) textLines.push("", ...lines.map((l) => `- ${l.text}`), "", OWNER_REPORT_SOURCES_TEXT);
   const extras = input.extras ?? null;
   const searches = extras ? extras.searches.map((s) => headerSafe(String(s))).filter((s) => s.length > 0).slice(0, 3) : [];
   if (searches.length) textLines.push("", OWNER_REPORT_SEARCHES_HEADING, ...searches.map((s) => `- ${s}`));
@@ -509,11 +520,9 @@ export function renderOwnerMonthlyReport(input: OwnerMonthlyReportInput): OwnerM
   const text = textLines.join("\n") + "\n";
 
   // HTML (every interpolated value escaped).
-  const rows = lines
-    .map((l) => `<tr><td style="padding:6px 12px 6px 0">${esc(l.label)}</td><td style="padding:6px 0;font-weight:600;text-align:right">${esc(nbNum(l.value))}</td></tr>`
-      + (l.note ? `<tr><td colspan="2" style="padding:0 0 6px;color:#555;font-size:13px">${esc(l.note)}</td></tr>` : ""))
-    .join("");
-  const table = lines.length ? `<table role="presentation" style="border-collapse:collapse;margin:12px 0">${rows}</table>` : `<p>${esc(noData)}</p>`;
+  const linesHtml = lines.length
+    ? `<ul style="margin:12px 0;padding-left:20px">${lines.map((l) => `<li>${esc(l.text)}</li>`).join("")}</ul>\n<p>${esc(OWNER_REPORT_SOURCES_TEXT)}</p>\n`
+    : "";
   const frequencyLink = extras && !extras.frequencyChoice ? "" : `<a href="${esc(input.mineValgUrl)}" style="color:#555">Endre hvor ofte du får rapporten</a>`;
   const unsubLink = input.unsubscribeUrl ? `<a href="${esc(input.unsubscribeUrl)}" style="color:#555">Ikke send flere rapporter</a>` : "";
   const unsub = input.unsubscribeUrl ? ` · ${unsubLink}` : "";
@@ -529,9 +538,7 @@ export function renderOwnerMonthlyReport(input: OwnerMonthlyReportInput): OwnerM
 <div style="max-width:560px;margin:0 auto;padding:24px 16px">
 <p>Hei!</p>
 <p>${esc(intro)}</p>
-${table}
-${allZero ? `<p>${esc(zeroNote)}</p>` : ""}
-${searchesHtml}${suggestionHtml}<p><a href="${esc(input.mineValgUrl)}" style="color:#2D5016">Se mer og bestem selv i «Mine valg»</a></p>
+${linesHtml}${searchesHtml}${suggestionHtml}<p><a href="${esc(input.mineValgUrl)}" style="color:#2D5016">Se mer og bestem selv i «Mine valg»</a></p>
 ${promiseHtml}<p>Hilsen Rett fra Bonden</p>
 <hr style="border:none;border-top:1px solid #ddd;margin:24px 0 12px">
 <p style="color:#555;font-size:13px">Du får denne e-posten fordi du eier profilen ${esc(name)} på Rett fra Bonden.<br>
@@ -549,19 +556,24 @@ export type WouldSendReason =
   | "not_owner"
   | "inactive"
   | "no_signing_secret"
+  | "no_lines"
   | "setting_unreadable";
 
 export interface OwnerMonthlyReport extends OwnerMonthlyReportEmail {
   agentId: string;
   producerName: string;
-  month: ReportMonth;
+  month: ReportPeriod;
   /** True when the month is the current (unfinished) Oslo month. */
   partialMonth: boolean;
-  metrics: MonthMetrics;
-  previous: MonthMetrics;
+  /** Every number, also those below the threshold. */
+  numbers: OwnerReportNumbers;
+  /** The lines the e-mail has. */
+  lines: OwnerReportLine[];
+  /** The stored Google period the numbers are from; null = not stored. */
+  google: ProfileGoogleReader["period"];
   mineValgUrl: string;
   unsubscribeUrl: string | null;
-  /** The two additions when this is the send edition; null = the S5-3 template. */
+  /** The two additions when this is the send edition; null = without them. */
   extras: OwnerReportExtras | null;
   notifyReport: string | null;
   /** The entry's run-time status (coming_soon = owners cannot change it yet; the default applies, except a recipient's unsubscribe). */
@@ -596,15 +608,34 @@ export function ownerReportUnsubscribeUrl(agentId: string): string | null {
   return token ? `${ownerEmailPublicBase()}${OWNER_REPORT_UNSUB_PATH}${token}` : null;
 }
 
+/** The numbers and lines as the dry run and the admin preview show them. */
+export function ownerReportNumbersView(report: Pick<OwnerMonthlyReport, "numbers" | "lines">) {
+  const n = report.numbers;
+  return {
+    /** null = unknown, never 0. */
+    google_impressions: n.search ? n.search.impressions : null,
+    google_clicks: n.search ? n.search.clicks : null,
+    google_ai_impressions: n.ai ? n.ai.impressions : null,
+    assistant_opens: n.assistants ? n.assistants.value : null,
+    /** The first day counted, when that is after the period's first day. */
+    assistant_counted_from: n.assistants ? n.assistants.countedFrom : null,
+    /** With any, assistant_opens is a minimum. */
+    assistant_unknown_days: n.assistantUnknownDays,
+    /** The lines the e-mail has, in its order. */
+    lines: report.lines.map((l) => l.kind),
+  };
+}
+
 /**
- * Reads and renders the report for one producer and month. null = unknown
- * agent. Read only: SELECTs, no writes, no sending.
+ * Reads and renders the report for one producer and period. null = unknown
+ * agent. `sources` = readOwnerReportSources for the same period; without it
+ * they are read here. Read only: SELECTs, no writes, no sending.
  */
 export function buildOwnerMonthlyReport(
   db: Db,
   agentId: string,
-  month: ReportMonth,
-  opts: { nowMs?: number; registry?: OwnerFeatureEntry[]; extras?: boolean } = {},
+  month: ReportPeriod,
+  opts: { nowMs?: number; registry?: OwnerFeatureEntry[]; extras?: boolean; sources?: OwnerReportSources } = {},
 ): OwnerMonthlyReport | null {
   const nowMs = opts.nowMs ?? Date.now();
   const row = db.prepare(
@@ -614,10 +645,9 @@ export function buildOwnerMonthlyReport(
   if (!row) return null;
 
   const producerName = String(row.name ?? "");
-  const path = ownerProfilePath(producerName);
-  const metrics = readMonthMetrics(db, agentId, path, month, nowMs);
-  const prevMonth = monthOfString(previousMonth(month.month));
-  const previous = readMonthMetrics(db, agentId, path, prevMonth, nowMs);
+  const sources = opts.sources ?? readOwnerReportSources(db, month);
+  const numbers = readOwnerReportNumbers(db, { id: agentId, name: producerName }, month, sources);
+  const lines = ownerReportLines(numbers);
   const mineValgUrl = ownerMineValgReportUrl(agentId);
   const unsubscribeUrl = ownerReportUnsubscribeUrl(agentId);
 
@@ -630,14 +660,15 @@ export function buildOwnerMonthlyReport(
     settingOk = false;
   }
   const isOwner = row.owned === 1;
-  const quarterEnd = /-(03|06|09|12)$/.test(month.month);
   let wouldSendReason: WouldSendReason = "would_send_if_sending_existed";
   if (!isOwner) wouldSendReason = "not_owner";
   else if (row.is_active !== 1) wouldSendReason = "inactive";
   else if (!settingOk) wouldSendReason = "setting_unreadable";
   else if (notifyReport === "off") wouldSendReason = "notify_report_off";
-  else if (notifyReport === "quarterly" && !quarterEnd) wouldSendReason = "quarterly_not_due";
+  // Once a quarter for everyone: the choice «månedlig» has no report of its own.
+  else if (!isQuarterEndMonth(month.month)) wouldSendReason = "quarterly_not_due";
   else if (!unsubscribeUrl) wouldSendReason = "no_signing_secret";
+  else if (lines.length === 0) wouldSendReason = "no_lines";
 
   const notifyReportStatus = ownerFeatureStatus(getOwnerFeature("notify.report", opts.registry ?? ownerFeatureRegistryFor("rfb")));
   // The send edition (T9): when the send flag is on, or when the caller asks
@@ -649,15 +680,16 @@ export function buildOwnerMonthlyReport(
   // ikke bygget ennå»), which is the wrong place to land from a report that
   // has just arrived. Without the additions the link is as before.
   const linkUrl = extras && !extras.frequencyChoice ? mineValgUrl.replace(/#.*$/, "") : mineValgUrl;
-  const email = renderOwnerMonthlyReport({ producerName, month, metrics, previous, mineValgUrl: linkUrl, unsubscribeUrl, extras });
+  const email = renderOwnerMonthlyReport({ producerName, numbers, mineValgUrl: linkUrl, unsubscribeUrl, extras });
   return {
     ...email,
     agentId,
     producerName,
     month,
     partialMonth: month.month === osloMonthOf(nowMs),
-    metrics,
-    previous,
+    numbers,
+    lines,
+    google: sources.google.period,
     // The link the e-mail above carries, so a copy rendered from this object
     // (the control copy) and the admin preview's `links` show the same one.
     mineValgUrl: linkUrl,
@@ -669,9 +701,4 @@ export function buildOwnerMonthlyReport(
     wouldSend: wouldSendReason === "would_send_if_sending_existed",
     wouldSendReason,
   };
-}
-
-function monthOfString(month: string): ReportMonth {
-  const [y, m] = month.split("-").map((s) => parseInt(s, 10));
-  return monthOf(y, m);
 }

@@ -1,7 +1,8 @@
-// ─── Monthly owner report: the send job ─────────────────────────────────────
+// ─── Quarterly owner report: the send job ───────────────────────────────────
 // A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut (P3-3).
-// Sends the S5-3 report (services/owner-monthly-report.ts, with the T9
-// additions) once per calendar month to producers who have an owner.
+// Sends the report (services/owner-monthly-report.ts, with the T9 additions)
+// once a quarter to producers who have an owner. `month` is the quarter's last
+// month; no report before OWNER_REPORT_FIRST_MONTH is ever sent.
 //
 // Off by default. Without `apply` this module only READS: it lists who would
 // get the e-mail, the numbers each would see and why everyone else is left
@@ -9,15 +10,18 @@
 // send is reserved in owner_report_sends (agent, month) BEFORE it is made, so
 // a month is never sent twice to the same producer, whatever fails afterwards.
 //
+// Nothing is sent or reserved while Google's numbers for the period are
+// missing or may still change (`blocked: google_not_final`); they settle around
+// day 8-9 of the month after, so the tick's window is open to day 20.
+//
 // Who gets it (all must hold):
 //   • the profile has an owner by the shared customer rule and is active;
 //   • the profile is not quarantined from public view (delisted, not vetted,
 //     hidden test row) — the owner's own pause is not a reason by itself;
-//   • notify.report is not «aldri»; «hvert kvartal» only after a quarter's
-//     last month; a signing secret exists (no report without the one-click
-//     unsubscribe link);
-//   • the month has at least one profile view or one AI delivery (a report of
-//     zeros is not sent);
+//   • notify.report is not «aldri», and the month is a quarter's last one;
+//     a signing secret exists (no report without the one-click unsubscribe
+//     link);
+//   • at least one number is high enough to be shown (else `no_lines`);
 //   • an address that belongs to the owner: the address of the newest
 //     verified claim, else the profile's address when ownership was granted
 //     without a claim row (the address that logs in to the owner pages);
@@ -36,13 +40,20 @@
 
 import type Database from "better-sqlite3";
 import {
+  OWNER_REPORT_FIRST_MONTH,
   buildOwnerMonthlyReport,
   defaultReportMonth,
+  isQuarterEndMonth,
   osloMonthOf,
+  ownerReportGoogleFinal,
+  ownerReportNumbersView,
   parseReportMonth,
+  previousMonth,
+  readOwnerReportSources,
   renderOwnerMonthlyReport,
   type OwnerMonthlyReport,
-  type ReportMonth,
+  type OwnerReportLineKind,
+  type ReportPeriod,
 } from "./owner-monthly-report";
 import { OWNER_MONTHLY_REPORT_SEND_FLAG, isOwnerMonthlyReportSendEnabled } from "./owner-report-flag";
 import { customerRuleSql } from "./customer-rule";
@@ -56,10 +67,12 @@ type Db = Database.Database;
 export const OWNER_REPORT_JOB = "owner-monthly-report";
 /** Thrown by a send (apply) for the current month. */
 export const OWNER_REPORT_MONTH_NOT_FINISHED = "month_not_finished";
+/** Thrown by a send (apply) for a month before OWNER_REPORT_FIRST_MONTH. */
+export const OWNER_REPORT_BEFORE_FIRST = "before_first_report";
 export const OWNER_REPORT_REPLY_TO = "kontakt@rettfrabonden.com";
-/** The tick sends on these days of the month after the report month (Europe/Oslo). */
+/** The tick sends on these days of the month after the quarter (Europe/Oslo). */
 export const OWNER_REPORT_SEND_FROM_DAY = 2;
-export const OWNER_REPORT_SEND_UNTIL_DAY = 10;
+export const OWNER_REPORT_SEND_UNTIL_DAY = 20;
 /** ... and inside these hours (Europe/Oslo): from 08:00 up to, not including, 18:00. */
 export const OWNER_REPORT_SEND_FROM_HOUR = 8;
 export const OWNER_REPORT_SEND_UNTIL_HOUR = 18;
@@ -125,7 +138,7 @@ export function ownerReportAddressSuppressed(db: Db, agentId: string, email: str
 // ── The run ─────────────────────────────────────────────────────────────────
 export type OwnerReportOutcome = "would_send" | "sent" | "failed" | "skipped" | "held" | "already";
 
-export interface OwnerReportRunRow {
+export interface OwnerReportRunRow extends ReturnType<typeof ownerReportNumbersView> {
   agent_id: string;
   producer_name: string;
   outcome: OwnerReportOutcome;
@@ -135,10 +148,6 @@ export interface OwnerReportRunRow {
   recipient?: string;
   address_source?: OwnerReportAddressSource;
   notify_report: string | null;
-  /** null = no source covers the month (the line is left out of the e-mail). */
-  views: number | null;
-  ai_deliveries: number | null;
-  clicks: number | null;
   searches: number;
   suggestion: string | null;
 }
@@ -146,10 +155,14 @@ export interface OwnerReportRunRow {
 export interface OwnerReportRunResult {
   job: typeof OWNER_REPORT_JOB;
   month: string;
+  /** The three whole months the numbers are for. */
+  period: { from: string; to: string };
   apply: boolean;
   trigger: "tick" | "admin";
   /** OWNER_MONTHLY_REPORT_SEND_ENABLED at the time of the run. */
   enabled: boolean;
+  /** When Google's numbers were fetched and whether they may still change; null = not stored. */
+  google: OwnerMonthlyReport["google"];
   /** The outreach lane's Microsoft hold, which this e-mail follows. */
   microsoft_hold: boolean;
   owners: number;
@@ -161,8 +174,11 @@ export interface OwnerReportRunResult {
   skipped: number;
   skipped_by_reason: Record<string, number>;
   control_copies: number;
-  /** Set when an apply run sent nothing for a reason that is not about one producer. */
-  blocked?: "no_control_recipient";
+  /**
+   * Set when an apply run sent nothing for a reason that is not about one
+   * producer. A dry run has `google_not_final` too: a send now would be stopped.
+   */
+  blocked?: "no_control_recipient" | "google_not_final";
   truncated: boolean;
   rows: OwnerReportRunRow[];
   note: string;
@@ -222,14 +238,19 @@ function quarantined(db: Db, agentId: string): boolean {
   }
 }
 
-function numberOf(m: { value: number } | null): number | null {
-  return m ? m.value : null;
+function googleNotFinalNote(google: OwnerMonthlyReport["google"]): string {
+  const missing = [
+    ...(google?.fetchedAt.search ? [] : ["tallene fra Google-søk"]),
+    ...(google?.fetchedAt.ai ? [] : ["tallene fra Googles AI-svar"]),
+  ];
+  return `Google-tallene for perioden er ikke klare: ${missing.length ? `vi mangler ${missing.join(" og ")}` : "Google kan fortsatt endre dem"}. `
+    + "De er vanligvis klare rundt dag 9 i måneden etter kvartalet.";
 }
 
 export async function runOwnerMonthlyReport(opts: {
   trigger: "tick" | "admin";
   apply?: boolean;
-  /** YYYY-MM; default the previous calendar month (Europe/Oslo). */
+  /** YYYY-MM, the last of the three months; default the latest finished quarter (Europe/Oslo). */
   month?: string;
   /** Only these producers (admin: a first send to one owner). */
   agentIds?: string[];
@@ -241,6 +262,8 @@ export async function runOwnerMonthlyReport(opts: {
   controlRecipients?: string[];
   /** Tests only: the MX lookup behind the Microsoft hold. */
   mxResolver?: MxResolverSeam;
+  /** The profile an address leads to; default the app's own registry, which reads the app's database and not `db`. */
+  agentIdOf?: (slug: string) => string | null;
 }): Promise<OwnerReportRunResult> {
   const env = opts.env ?? process.env;
   const now = opts.now ?? new Date();
@@ -248,13 +271,14 @@ export async function runOwnerMonthlyReport(opts: {
   const db = opts.db ?? (require("../database/init") as typeof import("../database/init")).getDb();
   const apply = opts.apply === true;
   const enabled = isOwnerMonthlyReportSendEnabled(env);
-  const month: ReportMonth | null = parseReportMonth(opts.month ?? defaultReportMonth(nowMs), nowMs);
+  const month: ReportPeriod | null = parseReportMonth(opts.month ?? defaultReportMonth(nowMs), nowMs);
   if (!month) throw new Error("invalid month");
   if (apply && !enabled) throw new Error(`${OWNER_MONTHLY_REPORT_SEND_FLAG} is off`);
   // A send uses up the month for the owner, so it takes a finished month only
   // (the admin route answers 400 before it gets here; the tick asks for the
   // previous month). The dry run still accepts the current month.
   if (apply && month.month >= osloMonthOf(nowMs)) throw new Error(OWNER_REPORT_MONTH_NOT_FINISHED);
+  if (apply && month.month < OWNER_REPORT_FIRST_MONTH) throw new Error(OWNER_REPORT_BEFORE_FIRST);
   const limit = Math.max(1, Math.min(opts.limit ?? OWNER_REPORT_RUN_LIMIT_DEFAULT, 5000));
   const send = opts.send ?? ownerReportDefaultSender;
   if (apply) ensureOwnerReportSendsSchema(db);
@@ -262,14 +286,36 @@ export async function runOwnerMonthlyReport(opts: {
   const holdOn = ownerReportMicrosoftHoldOn(db);
   const hold: MicrosoftHoldCheck | null = holdOn ? createMicrosoftHoldCheck({ db, persist: apply, now: () => now, ...(opts.mxResolver ? { resolver: opts.mxResolver } : {}) }) : null;
 
+  // Once per run: every address Google lists is looked up here.
+  const sources = readOwnerReportSources(db, month, opts.agentIdOf);
+  const google = sources.google.period;
+
   const out: OwnerReportRunResult = {
-    job: OWNER_REPORT_JOB, month: month.month, apply, trigger: opts.trigger, enabled, microsoft_hold: holdOn,
+    job: OWNER_REPORT_JOB, month: month.month, period: { from: month.from, to: month.to }, apply, trigger: opts.trigger, enabled, google, microsoft_hold: holdOn,
     owners: 0, would_send: 0, sent: 0, failed: 0, held: 0, already: 0, skipped: 0, skipped_by_reason: {},
     control_copies: 0, truncated: false, rows: [],
     note: apply
       ? "Sendt til eierne under «sent». Hver sending er reservert i owner_report_sends før den ble gjort."
       : "Tørrkjøring: ingenting er sendt og ingenting er skrevet. «would_send» er de som får rapporten når jobben kjøres med sending.",
   };
+
+  // Google's numbers are missing or may still change: nothing is sent and
+  // nothing is reserved. The dry run lists everyone and says the same.
+  if (!ownerReportGoogleFinal(sources.google)) {
+    if (apply && isQuarterEndMonth(month.month)) {
+      out.blocked = "google_not_final";
+      out.note = `Ingenting er sendt. ${googleNotFinalNote(google)}`;
+      console.log(`[owner-report] month=${out.month} nothing sent: Google's numbers are missing or not final`);
+      return out;
+    }
+    if (!apply) {
+      out.blocked = "google_not_final";
+      out.note += ` ${googleNotFinalNote(google)} En sending nå ville blitt stoppet.`;
+    }
+  }
+  if (!apply && month.month < OWNER_REPORT_FIRST_MONTH) {
+    out.note += ` Denne perioden kan ikke sendes: den første rapporten gjelder ${OWNER_REPORT_FIRST_MONTH}.`;
+  }
 
   const only = Array.isArray(opts.agentIds) ? opts.agentIds.map((s) => String(s)).filter((s) => s.length > 0 && s.length <= 200) : null;
   const owners = db.prepare(
@@ -307,7 +353,7 @@ export async function runOwnerMonthlyReport(opts: {
     if (handled >= limit) { out.truncated = true; break; }
     let report: OwnerMonthlyReport | null;
     try {
-      report = buildOwnerMonthlyReport(db, id, month, { nowMs, extras: true });
+      report = buildOwnerMonthlyReport(db, id, month, { nowMs, extras: true, sources });
     } catch (err) {
       console.error(`[owner-report] build failed agent=${id}:`, err instanceof Error ? err.message : "error");
       report = null;
@@ -319,9 +365,7 @@ export async function runOwnerMonthlyReport(opts: {
       producer_name: report.producerName,
       outcome: "would_send",
       notify_report: report.notifyReport,
-      views: numberOf(report.metrics.views),
-      ai_deliveries: numberOf(report.metrics.aiSearches),
-      clicks: numberOf(report.metrics.clicks),
+      ...ownerReportNumbersView(report),
       searches: report.extras ? report.extras.searches.length : 0,
       suggestion: report.extras?.suggestion ? report.extras.suggestion.field : null,
     };
@@ -329,7 +373,6 @@ export async function runOwnerMonthlyReport(opts: {
 
     if (!report.wouldSend) { skip(row, report.wouldSendReason); continue; }
     if (quarantined(db, id)) { skip(row, "quarantined"); continue; }
-    if ((row.views ?? 0) === 0 && (row.ai_deliveries ?? 0) === 0) { skip(row, "no_activity"); continue; }
     const rcpt = resolveOwnerReportRecipient(db, id);
     if (!rcpt) { skip(row, "no_owner_address"); continue; }
     row.recipient = rcpt.email;
@@ -410,7 +453,7 @@ export async function runOwnerMonthlyReport(opts: {
   if (controlCopyOf) {
     const r = controlCopyOf.report;
     const copy = renderOwnerMonthlyReport({
-      producerName: r.producerName, month: r.month, metrics: r.metrics, previous: r.previous,
+      producerName: r.producerName, numbers: r.numbers,
       mineValgUrl: r.mineValgUrl, unsubscribeUrl: null, extras: r.extras,
     });
     const lead = `Kontrollkopi av rapporten til ${r.producerName}. Avmeldingslenken er tatt ut av kopien.`;
@@ -443,7 +486,7 @@ function osloParts(now: Date): { day: number; hour: number } {
   return { day: get("day"), hour: get("hour") % 24 };
 }
 
-/** The tick's send window: days 2–10 of the month after the report month, 08–18 Oslo time. */
+/** The tick's send window: days 2–20 of a month, 08–18 Oslo time. */
 export function ownerReportSendWindowOpen(now: Date): boolean {
   const { day, hour } = osloParts(now);
   return day >= OWNER_REPORT_SEND_FROM_DAY && day <= OWNER_REPORT_SEND_UNTIL_DAY
@@ -452,17 +495,20 @@ export function ownerReportSendWindowOpen(now: Date): boolean {
 
 /**
  * One tick (src/index.ts, hourly): a no-op while the flag is off or the send
- * window is closed; else the previous month's report to everyone not yet in
- * the ledger for that month.
+ * window is closed, and unless the month that just ended is a quarter's last
+ * one (an owner who joins in February does not get December's report then);
+ * else that quarter's report to everyone not yet in the ledger for it.
  */
 export async function tickOwnerMonthlyReport(
-  opts: { now?: Date; db?: Db; env?: NodeJS.ProcessEnv; send?: OwnerReportSender; controlRecipients?: string[]; mxResolver?: MxResolverSeam } = {},
+  opts: { now?: Date; db?: Db; env?: NodeJS.ProcessEnv; send?: OwnerReportSender; controlRecipients?: string[]; mxResolver?: MxResolverSeam; agentIdOf?: (slug: string) => string | null } = {},
 ): Promise<OwnerReportRunResult | null> {
   const env = opts.env ?? process.env;
   if (!isOwnerMonthlyReportSendEnabled(env)) return null;
   const now = opts.now ?? new Date();
   if (!ownerReportSendWindowOpen(now)) return null;
-  return runOwnerMonthlyReport({ ...opts, now, env, trigger: "tick", apply: true });
+  const month = previousMonth(osloMonthOf(now.getTime()));
+  if (!isQuarterEndMonth(month) || month < OWNER_REPORT_FIRST_MONTH) return null;
+  return runOwnerMonthlyReport({ ...opts, now, env, month, trigger: "tick", apply: true });
 }
 
 // ── What a month's send-out led to (AK5) ────────────────────────────────────
@@ -581,13 +627,22 @@ function cell(v: unknown): string {
   return String(v ?? "").replace(/\|/g, "/").replace(/[\r\n]+/g, " ");
 }
 
+const LINE_NAMES: Record<OwnerReportLineKind, string> = {
+  search: "Google-søk",
+  search_with_clicks: "Google-søk med klikk",
+  ai: "Googles AI-svar",
+  assistants: "ChatGPT eller Claude",
+};
+
 export function ownerReportRunMarkdown(r: OwnerReportRunResult): string {
   const num = (n: number | null) => (n === null ? "–" : String(n));
   const lines: string[] = [
-    `# Månedsrapport til eiere: ${r.apply ? "sending" : "tørrkjøring"} for ${r.month}`,
+    `# Kvartalsrapport til eiere: ${r.apply ? "sending" : "tørrkjøring"} for ${r.month}`,
     "",
     r.note,
     "",
+    `- Periode: ${r.period.from} til ${r.period.to}`,
+    `- Google-tallene: ${!r.google ? "ikke hentet" : r.google.provisional ? "ikke endelige" : "endelige"}`,
     `- Flagget ${OWNER_MONTHLY_REPORT_SEND_FLAG}: ${r.enabled ? "på" : "av"}`,
     `- Sperren for Microsoft-mottakere: ${r.microsoft_hold ? "på" : "av"}`,
     `- Profiler med eier: ${r.owners}`,
@@ -596,11 +651,13 @@ export function ownerReportRunMarkdown(r: OwnerReportRunResult): string {
     `- Har alt fått den for måneden: ${r.already}`,
     `- Får den ikke: ${r.skipped}${Object.keys(r.skipped_by_reason).length ? ` (${Object.entries(r.skipped_by_reason).sort().map(([k, v]) => `${k}: ${v}`).join(", ")})` : ""}`,
     "",
-    "| Produsent | Utfall | Grunn | Mottaker | Adresse fra | Besøk | Med i AI-søk | Trykk | Søk | Forslag |",
-    "|---|---|---|---|---|---|---|---|---|---|",
+    "Tallene står her også når de er for små til å vises i e-posten. «–» er ukjent, ikke null. «Linjer i e-posten» er det eieren får se. Har åpningene ukjente dager, er tallet et minstetall.",
+    "",
+    "| Produsent | Utfall | Grunn | Mottaker | Adresse fra | Vist i Google-søk | Klikk fra Google-søk | Vist i Googles AI-svar | Åpnet av ChatGPT eller Claude | Telt fra | Ukjente dager | Linjer i e-posten | Søk | Forslag |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
   ];
   for (const row of r.rows) {
-    lines.push(`| ${cell(row.producer_name)} | ${row.outcome} | ${cell(row.reason ?? "")} | ${cell(row.recipient ?? "")} | ${row.address_source ?? ""} | ${num(row.views)} | ${num(row.ai_deliveries)} | ${num(row.clicks)} | ${row.searches} | ${row.suggestion ?? ""} |`);
+    lines.push(`| ${cell(row.producer_name)} | ${row.outcome} | ${cell(row.reason ?? "")} | ${cell(row.recipient ?? "")} | ${row.address_source ?? ""} | ${num(row.google_impressions)} | ${num(row.google_clicks)} | ${num(row.google_ai_impressions)} | ${num(row.assistant_opens)} | ${row.assistant_counted_from ?? ""} | ${row.assistant_unknown_days} | ${row.lines.map((l) => LINE_NAMES[l]).join(", ")} | ${row.searches} | ${row.suggestion ?? ""} |`);
   }
   if (r.truncated) lines.push("", "Lista er kuttet ved grensen for én kjøring.");
   return lines.join("\n") + "\n";

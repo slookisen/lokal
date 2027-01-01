@@ -223,14 +223,17 @@ export async function runRapportAvmeldTests(opts: { log?: boolean } = {}): Promi
     ok(audits("ra-c").length === 0, "POST: other agents untouched");
 
     // The report builder sees «off».
-    const oct = parseReportMonth("2026-10", NOW)!;
-    const rA = buildOwnerMonthlyReport(db as any, "ra-a", oct, { nowMs: NOW })!;
+    const sep = parseReportMonth("2026-09", NOW)!;
+    // Something to show, so the unsubscribe is the only reason left.
+    db.prepare("INSERT INTO assistant_open_checks_daily (vertical_id, day, assistant, outcome, count) VALUES ('rfb', '2026-09-02', 'chatgpt', 'confirmed', 18)").run();
+    for (const id of ["ra-a", "ra-b", "ra-c"]) db.prepare("INSERT INTO confirmed_assistant_opens_daily (vertical_id, profile_id, day, assistant, count) VALUES ('rfb', ?, '2026-09-02', 'chatgpt', 6)").run(id);
+    const rA = buildOwnerMonthlyReport(db as any, "ra-a", sep, { nowMs: NOW })!;
     ok(rA.notifyReport === "off" && rA.notifyReportStatus === "coming_soon" && rA.wouldSend === false && rA.wouldSendReason === "notify_report_off",
       "report: after the unsubscribe, would_send false / notify_report_off");
-    const rC = buildOwnerMonthlyReport(db as any, "ra-c", oct, { nowMs: NOW })!;
+    const rC = buildOwnerMonthlyReport(db as any, "ra-c", sep, { nowMs: NOW })!;
     ok(rC.notifyReport === "monthly" && rC.wouldSend === true, "report: an agent that did not unsubscribe is unchanged");
     // And once the entry goes live, the stored off is the owner's value.
-    const rLive = buildOwnerMonthlyReport(db as any, "ra-a", oct, { nowMs: NOW, registry: live })!;
+    const rLive = buildOwnerMonthlyReport(db as any, "ra-a", sep, { nowMs: NOW, registry: live })!;
     ok(rLive.notifyReport === "off" && rLive.wouldSendReason === "notify_report_off", "report: entry live → stored off still applies");
 
     // An admin lock is reported (409), not silently ignored.

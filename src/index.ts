@@ -3568,12 +3568,13 @@ if (process.env.RFB_DISABLE_ORDER_FOLLOWUPS !== "1") {
   setInterval(stockCheckTick, 60 * 60_000);
 }
 
-// ─── Produsentløftet P3: the monthly owner report ───────────────────────────
+// ─── Produsentløftet P3: the quarterly owner report ───────────────────────────
 // A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut. Hourly
 // tick, registered only while OWNER_MONTHLY_REPORT_SEND_ENABLED is on (default
-// off: no timer, nothing sent). The tick itself sends only on days 2–10 of
-// the month, 08–18 Oslo time, the previous month's report, to owners not yet
-// in the ledger for that month (services/owner-monthly-report-job.ts).
+// off: no timer, nothing sent). The tick itself sends only on days 2–20 of
+// the month after a quarter, 08–18 Oslo time, the report for that quarter,
+// once Google's numbers for it are final, to owners not yet in the ledger for
+// it (services/owner-monthly-report-job.ts). The first is January–March 2027.
 if (process.env.OWNER_MONTHLY_REPORT_SEND_ENABLED === "1" || process.env.OWNER_MONTHLY_REPORT_SEND_ENABLED === "true") {
   const ownerReportTick = trackJob("owner-monthly-report", async () => {
     try {

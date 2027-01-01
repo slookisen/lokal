@@ -1,10 +1,10 @@
-// ─── Flag for the monthly owner report send-out ─────────────────────────────
+// ─── Flag for the quarterly owner report send-out ─────────────────────────────
 // A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut.
 // One flag, off by default. Off: nothing is sent (no tick is registered, the
-// admin run refuses `apply`), the admin preview renders the S5-3 template as
-// before, and every page text is unchanged. On ("1" / "true"): the monthly
-// job sends (services/owner-monthly-report-job.ts), and the e-mail carries
-// the two additions and the promise line (T9).
+// admin run refuses `apply`), the admin preview leaves the two additions and
+// the promise line (T9) out, and every page text is unchanged. On ("1" /
+// "true"): the job sends once a quarter (services/owner-monthly-report-job.ts),
+// and the e-mail carries them.
 //
 // A module with no imports at load: the owner-feature registry reads the flag
 // for the «today» text, and the registry must not import the report module
@@ -46,8 +46,8 @@ export const REPORT_MICROSOFT_NOTE = {
  * built; the text says which part exists and which does not.
  */
 export const REPORT_TODAY_ON = {
-  no: "Vi sender rapporten på e-post én gang i måneden, i måneder med besøk eller AI-treff. Du melder deg av nederst i e-posten. Å velge hvor ofte er ikke bygget ennå.",
-  en: "We send the report by e-mail once a month, in months with visits or AI results. You unsubscribe at the bottom of the e-mail. Choosing how often is not built yet.",
+  no: "Vi sender rapporten på e-post én gang i kvartalet. Den viser hvor ofte profilen er vist i Google-søk og i Googles AI-svar, og hvor ofte ChatGPT eller Claude har åpnet den for noen som spurte. Er det for lite å vise, sender vi ingen e-post. Du melder deg av nederst i e-posten. Å velge hvor ofte er ikke bygget ennå.",
+  en: "We send the report by e-mail once a quarter. It shows how often the profile was shown in Google Search and in AI answers from Google, and how often ChatGPT or Claude opened it for someone who asked. If there is too little to show, we send no e-mail. You unsubscribe at the bottom of the e-mail. Choosing how often is not built yet.",
 } as const;
 
 /** The same row for an owner who has unsubscribed (routes through owner-features/page.ts). */
@@ -64,13 +64,12 @@ export function reportTodayOn(holdOn: boolean = reportMicrosoftHoldOn()): { no: 
 
 /**
  * Produsentløftet P3-5: the answer to «Får jeg en rapport på e-post?» while
- * the monthly report is being sent (OWNER_MONTHLY_REPORT_SEND_ENABLED on).
- * Flag off: the answer as before. The second number is named as the e-mail
- * names it («Med i treffene til AI-assistenter»).
+ * the report is being sent (OWNER_MONTHLY_REPORT_SEND_ENABLED on). Flag off:
+ * the answer as before. The numbers are named as the e-mail names them.
  */
 export const REPORT_ANSWER_ON = {
-  no: "Ja, hvis du har tatt over profilen og ikke har meldt deg av. Én gang i måneden får du en e-post med besøk på profilen, hvor ofte den var med i treffene til AI-assistenter, og trykk på telefon, e-post eller nettside. Måneder uten besøk og uten AI-treff får du ingen e-post. Du melder deg av nederst i e-posten.",
-  en: "Yes, if you have taken over the profile and have not unsubscribed. Once a month you get an e-mail with visits to your profile, how often it was among the results AI assistants got, and taps on phone, e-mail or website. In months with no visits and no AI results you get no e-mail. You unsubscribe at the bottom of the e-mail.",
+  no: "Ja, hvis du har tatt over profilen og ikke har meldt deg av. Én gang i kvartalet får du en e-post om hvor ofte profilen er vist i Google-søk og i Googles AI-svar, og hvor ofte ChatGPT eller Claude har åpnet den for noen som spurte. Er det for lite å vise, får du ingen e-post. Du melder deg av nederst i e-posten.",
+  en: "Yes, if you have taken over the profile and have not unsubscribed. Once a quarter you get an e-mail about how often your profile was shown in Google Search and in AI answers from Google, and how often ChatGPT or Claude opened it for someone who asked. If there is too little to show, you get no e-mail. You unsubscribe at the bottom of the e-mail.",
 } as const;
 
 /** The answer with the reservation for Microsoft addresses while the hold is on. */

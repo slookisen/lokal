@@ -1,5 +1,5 @@
 /**
- * admin-owner-report-preview.test.ts — monthly owner report e-mail template +
+ * admin-owner-report-preview.test.ts — quarterly owner report e-mail template +
  * admin-only preview (dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S5-3).
  * Service-level render checks on a fixed clock, then
  * GET /admin/agents/:id/owner-report-preview over a real express app on an
@@ -17,10 +17,15 @@ import {
   buildOwnerMonthlyReport,
   defaultReportMonth,
   makeOwnerReportUnsubToken,
+  ownerProfilePath,
   parseReportMonth,
+  readOwnerReportSources,
+  readProfileViews,
   renderOwnerMonthlyReport,
   verifyOwnerReportUnsubToken,
 } from "../services/owner-monthly-report";
+import { ensureProfileGoogleTables } from "../services/profile-google-numbers";
+import { slugify } from "../utils/slug";
 import { ownerFeatureRegistryFor } from "../owner-features/registry";
 import ownerReportPreviewRouter, { __setOwnerReportPreviewDbForTesting } from "./admin-owner-report-preview";
 
@@ -32,8 +37,10 @@ export interface TestSummary {
 
 const CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 const CLAUDE_USER = "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-User/1.0; +Claude-User@anthropic.com)";
-// Fixed clock: 23 Nov 2026, 12:00 UTC → default month 2026-10.
-const NOW = Date.parse("2026-11-23T12:00:00Z");
+// Fixed clock: 23 May 2027, 12:00 UTC → default month 2027-03 (the latest finished quarter).
+const NOW = Date.parse("2027-05-23T12:00:00Z");
+// readProfileViews (the milestone e-mail's number) is read on a clock of its own, near its rows.
+const VIEWS_NOW = Date.parse("2026-11-23T12:00:00Z");
 
 export async function runOwnerReportPreviewTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
@@ -60,14 +67,15 @@ export async function runOwnerReportPreviewTests(opts: { log?: boolean } = {}): 
   setEnv("ANALYTICS_ADMIN_KEY", undefined);
   setEnv("UNSUBSCRIBE_TOKEN_SECRET", "owner-report-preview-test-secret");
   setEnv("APP_URL", "https://report.example.test");
-  setEnv("PROFILE_AI_DELIVERIES_COUNTING_SINCE", "2026-09-01");
   setEnv("ANALYTICS_ROLLUP_READ", undefined);
 
   const db = new Database(":memory:");
   let server: http.Server | null = null;
   try {
     initMod.__initSchemaForTesting(db as any);
-    __setOwnerReportPreviewDbForTesting(db as any);
+    // The registry's own slug lookup reads the app's database; this one reads the test's.
+    const agentIdOf = (slug: string) => (db.prepare("SELECT id, name FROM agents ORDER BY id").all() as Array<{ id: string; name: string }>).find((a) => slugify(a.name) === slug)?.id ?? null;
+    __setOwnerReportPreviewDbForTesting(db as any, { agentIdOf, now: () => NOW });
 
     const insertAgent = db.prepare(
       `INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, vertical_id, claimed_at, is_active, catalog_hidden)
@@ -101,19 +109,19 @@ export async function runOwnerReportPreviewTests(opts: { log?: boolean } = {}): 
     pv.run(pathA, `s6:${CLAUDE_USER}`, 0, "2026-10-17 09:00:00"); // AI search: not a person
     pv.run(pathA, `s7:${CHROME_UA}`, 0, "2026-10-09 09:00:00"); // before the raw floor: stored part covers it
 
-    const click = db.prepare("INSERT INTO contact_clicks (agent_id, kind, session_id, is_bot, created_at) VALUES (?, ?, ?, ?, ?)");
-    click.run("rp-a", "phone", "c1", 0, "2026-10-03 10:00:00");
-    click.run("rp-a", "phone", "c2", 0, "2026-10-31 22:00:00");
-    click.run("rp-a", "website", "c3", 0, "2026-10-14 10:00:00");
-    click.run("rp-a", "phone", "c4", 1, "2026-10-14 10:00:00"); // bot
-    click.run("rp-a", "phone", "c5", 0, "2026-11-01 00:00:00"); // November
-    click.run("rp-a", "email", "c6", 0, "2026-09-10 10:00:00"); // September
-
-    const deliv = db.prepare("INSERT INTO profile_ai_deliveries (vertical_id, profile_id, day, channel, ai_vendor, count) VALUES (?, ?, ?, 'mcp', 'claude', ?)");
-    deliv.run("rfb", "rp-a", "2026-10-02", 4);
-    deliv.run("rfb", "rp-a", "2026-10-30", 2);
-    deliv.run("gardssalg", "rp-a", "2026-10-02", 9); // other vertical
-    deliv.run("rfb", "rp-a", "2026-08-30", 9); // before counting started
+    // Google's numbers for January–March 2027, final, and the assistants' opens.
+    ensureProfileGoogleTables(db as any);
+    for (const kind of ["search", "ai"]) db.prepare("INSERT INTO profile_google_periods VALUES ('2027-03', ?, '2027-01-01', '2027-03-31', '2027-04-09T09:00:00.000Z')").run(kind);
+    const google = db.prepare("INSERT INTO profile_google_pages (month, kind, page, clicks, impressions) VALUES (?, ?, 'https://rettfrabonden.com' || ?, ?, ?)");
+    google.run("2027-03", "search", "/produsent/bakken-gard", 6, 300);
+    google.run("2027-03", "search", "/en/produsent/bakken-gard", 1, 12);
+    google.run("2027-03", "ai", "/produsent/bakken-gard", 0, 44);
+    google.run("2026-12", "search", "/produsent/bakken-gard", 90, 9000); // another period
+    google.run("2027-03", "search", "/produsent/script-alert-1-script-gard-co", 0, 20);
+    google.run("2027-03", "search", "/produsent/av-gard", 0, 20);
+    google.run("2027-03", "search", "/produsent/ikke-eid", 0, 20);
+    db.prepare("INSERT INTO assistant_open_checks_daily (vertical_id, day, assistant, outcome, count) VALUES ('rfb', '2027-01-02', 'chatgpt', 'confirmed', 60)").run();
+    db.prepare("INSERT INTO confirmed_assistant_opens_daily (vertical_id, profile_id, day, assistant, count) VALUES ('rfb', 'rp-a', '2027-01-02', 'chatgpt', 58)").run();
 
     db.prepare(
       `INSERT INTO owner_feature_settings (vertical, subject_id, key, value_json, set_by, admin_locked, set_at)
@@ -121,36 +129,36 @@ export async function runOwnerReportPreviewTests(opts: { log?: boolean } = {}): 
     ).run();
 
     // ── Month parsing ────────────────────────────────────────────────────
-    ok(defaultReportMonth(NOW) === "2026-10", "month: default = previous Oslo month");
+    ok(defaultReportMonth(NOW) === "2027-03", "month: default = the last month of the latest finished quarter");
     ok(defaultReportMonth(Date.parse("2026-12-31T23:30:00Z")) === "2026-12", "month: Oslo is already in January at 23:30 UTC 31 Dec");
-    ok(defaultReportMonth(Date.parse("2027-01-15T12:00:00Z")) === "2026-12", "month: January → previous December");
-    const oct = parseReportMonth("2026-10", NOW);
-    ok(!!oct && oct.from === "2026-10-01" && oct.to === "2026-10-31" && oct.label === "oktober 2026", "month: 2026-10 → 1–31 Oct, «oktober 2026»");
-    ok(parseReportMonth("2024-02", NOW)?.to === "2024-02-29", "month: leap February");
-    for (const bad of ["2026-13", "2026-00", "2026-1", "26-10", "abc", "", "2026-10-01", "2019-12", "2026-12"]) {
+    ok(defaultReportMonth(Date.parse("2027-02-15T12:00:00Z")) === "2026-12", "month: February → December");
+    const q1 = parseReportMonth("2027-03", NOW);
+    ok(!!q1 && q1.from === "2027-01-01" && q1.to === "2027-03-31" && q1.label === "januar–mars 2027", "month: 2027-03 → 1 Jan – 31 March, «januar–mars 2027»");
+    const feb = parseReportMonth("2024-02", NOW);
+    ok(feb?.from === "2023-12-01" && feb.to === "2024-02-29" && feb.label === "desember 2023–februar 2024", "month: across a year change, leap February");
+    for (const bad of ["2026-13", "2026-00", "2026-1", "26-10", "abc", "", "2026-10-01", "2019-12", "2027-06"]) {
       ok(parseReportMonth(bad, NOW) === null, `month: «${bad}» rejected`);
     }
     ok(parseReportMonth(123 as unknown, NOW) === null, "month: non-string rejected");
-    ok(parseReportMonth("2026-11", NOW) !== null, "month: current month allowed (partial)");
+    ok(parseReportMonth("2027-05", NOW) !== null, "month: current month allowed (partial)");
 
-    // ── Normal month ─────────────────────────────────────────────────────
-    const r = buildOwnerMonthlyReport(db as any, "rp-a", oct!, { nowMs: NOW })!;
+    // ── The milestone e-mail's views (readProfileViews) ──────────────────
+    const viewsOf = (from: string, to: string) => readProfileViews(db as any, "rp-a", ownerProfilePath("Bakken Gård"), { from, to }, VIEWS_NOW);
+    const octViews = viewsOf("2026-10-01", "2026-10-31");
+    ok(octViews?.value === 3 + 4, "views: 3 stored (5 Oct) + 4 raw people's views (owner, AI, Nov, pre-floor raw, legacy, post-floor stored out)");
+    ok(octViews?.countedFrom === "2026-10-04", "views: counted from 4 Oct (classification start), not the whole month");
+    ok(viewsOf("2026-09-01", "2026-09-30") === null && viewsOf("2025-03-01", "2025-03-31") === null, "views: no source for the range → null");
+
+    // ── A period with every number ───────────────────────────────────────
+    const build = (id: string, period = q1!, opts: Parameters<typeof buildOwnerMonthlyReport>[3] = {}) =>
+      buildOwnerMonthlyReport(db as any, id, period, { nowMs: NOW, sources: readOwnerReportSources(db as any, period, agentIdOf), ...opts });
+    const r = build("rp-a")!;
     ok(!!r, "build: known agent");
-    ok(r.metrics.views?.value === 3 + 4, "views: 3 stored (5 Oct) + 4 raw people's views (owner, AI, Nov, pre-floor raw, legacy, post-floor stored out)");
-    ok(r.metrics.views?.countedFrom === "2026-10-04", "views: counted from 4 Oct (classification start), not the whole month");
-    ok(r.metrics.clicks?.value === 3 && r.metrics.clicks.byKind.phone === 2 && r.metrics.clicks.byKind.website === 1, "clicks: 3 (bot, Nov and Sep out)");
-    ok(r.metrics.aiSearches?.value === 6 && r.metrics.aiSearches.countedFrom === null, "AI searches: 6 (rfb only, whole month)");
-    ok(r.previous.clicks?.value === 1 && r.previous.aiSearches?.value === 0, "previous month: 1 click, 0 AI searches");
-    ok(r.previous.views === null, "previous month: views have no source for September → null");
-    ok(r.subject === "Profilen din i oktober 2026 – Rett fra Bonden", "render: subject");
-    ok(r.text.includes("Bakken Gård") && r.text.includes("oktober 2026"), "render: name and month in the text");
-    ok(r.text.includes("- Besøk på profilen: 7 (telt fra 4. oktober)"), "render: partial views line says «telt fra»");
-    ok(r.text.includes("- Med i treffene til AI-assistenter: 6 (0 måneden før)"), "render: AI line compares with the previous month");
-    // Produsentløftet P3 (FUNN s5-3-klikk-nedre-grense): the click tracking's
-    // first row is 10 Sep, so September is only partly covered and October is
-    // not compared with it.
-    ok(r.previous.clicks?.countedFrom === "2026-09-10" && r.metrics.clicks?.countedFrom === null, "clicks: September counted from the first tracked day, October whole");
-    ok(r.text.includes("- Trykk på telefon, e-post eller nettside: 3\n"), "render: clicks line does not compare with a month the tracking only partly covers");
+    ok(r.numbers.search?.impressions === 312 && r.numbers.search.clicks === 7 && r.numbers.ai?.impressions === 44, "numbers: Google's for this period only, both addresses");
+    ok(r.numbers.assistants?.value === 58 && r.numbers.assistants.countedFrom === "2027-01-02" && r.numbers.assistantUnknownDays === 0, "numbers: confirmed opens, counted from 2 January");
+    ok(r.subject === "Slik blir Bakken Gård funnet – Rett fra Bonden", "render: subject");
+    ok(r.text.includes("Slik ble Bakken Gård funnet gjennom Rett fra Bonden de siste tre månedene.\n\n- Vist i Google-søk: 312 ganger. 7 ganger gikk noen videre til siden din.\n- Åpnet av ChatGPT eller Claude for noen som spurte: 58 ganger (telt fra 2. januar).\n- Vist i Googles AI-svar: 44 ganger.\n\nTallene kommer fra Google"),
+      `render: the lines, highest first (got ${r.text.slice(0, 500)})`);
     ok(r.text.includes("https://report.example.test/eier/rp-a/valg#"), "render: link to «Mine valg» (/eier/:id/valg)");
     ok(r.html.includes('href="https://report.example.test/eier/rp-a/valg#'), "render: HTML link to «Mine valg»");
     ok(!/NaN|undefined|Infinity/.test(r.text + r.html), "render: no NaN/undefined/Infinity");
@@ -181,7 +189,7 @@ export async function runOwnerReportPreviewTests(opts: { log?: boolean } = {}): 
       delete process.env.ADMIN_KEY;
       try {
         ok(makeOwnerReportUnsubToken("rp-a") === null && verifyOwnerReportUnsubToken(tok) === null, "token: no secret → none minted, none verified (fail closed)");
-        const noSecret = buildOwnerMonthlyReport(db as any, "rp-a", oct!, { nowMs: NOW })!;
+        const noSecret = build("rp-a")!;
         ok(noSecret.unsubscribeUrl === null && noSecret.wouldSend === false && noSecret.wouldSendReason === "no_signing_secret"
           && !noSecret.html.includes("rapport-avmeld"), "no secret: no one-click link, would_send false");
       } finally {
@@ -190,53 +198,50 @@ export async function runOwnerReportPreviewTests(opts: { log?: boolean } = {}): 
       }
     }
 
-    // ── Zero month ───────────────────────────────────────────────────────
-    const z = buildOwnerMonthlyReport(db as any, "rp-zero", oct!, { nowMs: NOW })!;
-    ok(z.metrics.clicks?.value === 0 && z.metrics.aiSearches?.value === 0 && (z.metrics.views?.value ?? 0) === 0, "zero: all numbers 0");
-    ok(z.text.includes("Det var stille denne måneden"), "zero: friendly quiet-month sentence");
+    // ── Nothing to show ──────────────────────────────────────────────────
+    const z = build("rp-zero")!;
+    ok(z.numbers.search?.impressions === 0 && z.numbers.ai?.impressions === 0 && z.numbers.assistants?.value === 0, "zero: Google does not list the profile and nobody opened it: 0, not unknown");
+    ok(z.lines.length === 0 && z.wouldSend === false && z.wouldSendReason === "no_lines" && !z.text.includes("- "), "zero: no line, and no report (no_lines)");
     ok(!/NaN|undefined|Infinity/.test(z.text + z.html), "zero: no NaN/undefined/Infinity");
-    ok(z.text.includes("- Med i treffene til AI-assistenter: 0 (samme som måneden før)"), "zero: equal months say «samme som måneden før»");
-    // A month with no source at all for views/AI: those lines are left out, never shown as 0.
-    const old = buildOwnerMonthlyReport(db as any, "rp-a", parseReportMonth("2025-03", NOW)!, { nowMs: NOW })!;
-    ok(old.metrics.views === null && old.metrics.aiSearches === null, "no source: views and AI searches null for March 2025");
-    ok(!old.text.includes("Besøk på profilen") && !old.text.includes("Med i treffene"), "no source: lines omitted from the e-mail");
-    ok(old.metrics.clicks === null && !old.text.includes("Trykk på telefon"), "no source: clicks before the tracking started are left out, never shown as 0");
-    // Pure render with no lines at all.
+    // A period with no source at all: every number is unknown, never 0.
+    const old = build("rp-a", parseReportMonth("2025-03", NOW)!)!;
+    ok(old.numbers.search === null && old.numbers.ai === null && old.numbers.assistants === null && old.google === null && old.wouldSendReason === "no_lines", "no source: unknown, and no report");
     const empty = renderOwnerMonthlyReport({
-      producerName: "", month: oct!, metrics: { views: null, aiSearches: null, clicks: null }, previous: null,
+      producerName: "", numbers: { search: { clicks: 0, impressions: 5 }, ai: null, assistants: null, assistantUnknownDays: 0 },
       mineValgUrl: "https://x.test/eier/a/valg", unsubscribeUrl: null,
     });
-    ok(empty.text.includes("Vi har ingen tall for denne måneden ennå") && !/NaN|undefined/.test(empty.text + empty.html), "render: no numbers → one sentence, no NaN");
+    ok(empty.subject === "Slik blir profilen din funnet – Rett fra Bonden" && !/NaN|undefined|null/.test(empty.text + empty.html), "render: a profile without a name");
 
     // ── HTML escaping ────────────────────────────────────────────────────
-    const x = buildOwnerMonthlyReport(db as any, "rp-xss", oct!, { nowMs: NOW })!;
+    const x = build("rp-xss")!;
     ok(!x.html.includes("<script>alert(1)") && x.html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), "escape: <script> in the name is escaped");
     ok(x.html.includes("&quot;Gård&quot; &amp; Co") && !x.html.includes('"Gård" & Co'), "escape: quotes and ampersand escaped");
     ok(!/[\r\n]/.test(x.subject), "escape: subject has no line breaks");
 
     // ── would_send reasons ───────────────────────────────────────────────
-    const plainR = buildOwnerMonthlyReport(db as any, "rp-plain", oct!, { nowMs: NOW })!;
+    const plainR = build("rp-plain")!;
     ok(plainR.wouldSend === false && plainR.wouldSendReason === "not_owner", "would_send: not an owner → false, not_owner");
     // notify.report is coming_soon today. S5-4: a stored «off» (the entry's
     // recipientOptOut) is still honoured — an unsubscribe is never ignored.
-    const offToday = buildOwnerMonthlyReport(db as any, "rp-off", oct!, { nowMs: NOW })!;
+    const offToday = build("rp-off")!;
     ok(offToday.notifyReportStatus === "coming_soon" && offToday.notifyReport === "off" && offToday.wouldSendReason === "notify_report_off",
       "would_send: coming_soon entry with a stored «off» → off honoured (S5-4)");
     // Any other stored value is not applied while coming_soon (the default is).
     db.prepare(`UPDATE owner_feature_settings SET value_json = '"quarterly"' WHERE subject_id = 'rp-off'`).run();
-    const qToday = buildOwnerMonthlyReport(db as any, "rp-off", oct!, { nowMs: NOW })!;
+    const qToday = build("rp-off")!;
     ok(qToday.notifyReport === "monthly" && qToday.wouldSend === true, "would_send: coming_soon entry with a stored «quarterly» → default monthly applies");
     db.prepare(`UPDATE owner_feature_settings SET value_json = '"off"' WHERE subject_id = 'rp-off'`).run();
     // With the entry live, the owner's «off» is honoured (information only).
     const liveRegistry = ownerFeatureRegistryFor("rfb").map((e) => (e.key === "notify.report" ? { ...e, status: "live" as const, liveFlag: undefined } : e));
-    const offR = buildOwnerMonthlyReport(db as any, "rp-off", oct!, { nowMs: NOW, registry: liveRegistry })!;
+    const offR = build("rp-off", q1!, { registry: liveRegistry })!;
     ok(offR.notifyReport === "off" && offR.wouldSend === false && offR.wouldSendReason === "notify_report_off", "would_send: notify.report=off → false, notify_report_off");
     db.prepare(`UPDATE owner_feature_settings SET value_json = '"quarterly"' WHERE subject_id = 'rp-off'`).run();
-    const q = buildOwnerMonthlyReport(db as any, "rp-off", oct!, { nowMs: NOW, registry: liveRegistry })!;
-    const qSep = buildOwnerMonthlyReport(db as any, "rp-off", parseReportMonth("2026-09", NOW)!, { nowMs: NOW, registry: liveRegistry })!;
-    ok(q.wouldSendReason === "quarterly_not_due" && qSep.wouldSend === true, "would_send: quarterly → only for a quarter's last month");
+    const q = build("rp-off", q1!, { registry: liveRegistry })!;
+    const apr = parseReportMonth("2027-04", NOW)!;
+    ok(q.notifyReport === "quarterly" && q.wouldSend === true && build("rp-off", apr, { registry: liveRegistry })!.wouldSendReason === "quarterly_not_due", "would_send: quarterly → only for a quarter's last month");
+    ok(build("rp-a", apr)!.notifyReport === "monthly" && build("rp-a", apr)!.wouldSendReason === "quarterly_not_due", "would_send: and the same for «månedlig»");
     db.prepare(`UPDATE owner_feature_settings SET value_json = '"off"' WHERE subject_id = 'rp-off'`).run();
-    ok(buildOwnerMonthlyReport(db as any, "nope", oct!, { nowMs: NOW }) === null, "build: unknown agent → null");
+    ok(build("nope") === null, "build: unknown agent → null");
 
     // ── Route ────────────────────────────────────────────────────────────
     const app = express();
@@ -269,32 +274,33 @@ export async function runOwnerReportPreviewTests(opts: { log?: boolean } = {}): 
     const before = counts();
     const c0 = changes();
 
-    ok((await call(`${base}?month=2026-10`, null)).status === 403, "route: admin key required (403)");
-    ok((await call(`${base}?month=2026-10`, "wrong")).status === 403, "route: wrong key → 403");
-    ok((await call("/admin/agents/nope/owner-report-preview?month=2026-10")).status === 404, "route: unknown agent → 404");
+    ok((await call(`${base}?month=2027-03`, null)).status === 403, "route: admin key required (403)");
+    ok((await call(`${base}?month=2027-03`, "wrong")).status === 403, "route: wrong key → 403");
+    ok((await call("/admin/agents/nope/owner-report-preview?month=2027-03")).status === 404, "route: unknown agent → 404");
     for (const bad of ["2026-13", "2026-1", "abc", "2099-01"]) {
       ok((await call(`${base}?month=${bad}`)).status === 400, `route: month «${bad}» → 400`);
     }
-    ok((await call(`${base}?month=2026-10&format=xml`)).status === 400, "route: unknown format → 400");
-    const j = await call(`${base}?month=2026-10`);
-    ok(j.status === 200 && j.body?.month === "2026-10" && j.body?.agent_id === "rp-a", "route: JSON 200 for the month");
+    ok((await call(`${base}?month=2027-03&format=xml`)).status === 400, "route: unknown format → 400");
+    const j = await call(`${base}?month=2027-03`);
+    ok(j.status === 200 && j.body?.month === "2027-03" && j.body?.agent_id === "rp-a", "route: JSON 200 for the month");
     ok(typeof j.body?.subject === "string" && typeof j.body?.text === "string" && typeof j.body?.html === "string", "route: JSON carries subject/text/html");
-    ok(j.body?.metrics?.clicks?.value === 3 && j.body?.would_send === true && j.body?.sending === "none", "route: numbers, would_send, sending none");
+    ok(JSON.stringify(j.body?.numbers) === JSON.stringify({ google_impressions: 312, google_clicks: 7, google_ai_impressions: 44, assistant_opens: 58, assistant_counted_from: "2027-01-02", assistant_unknown_days: 0, lines: ["search_with_clicks", "assistants", "ai"] })
+      && j.body?.google?.provisional === false && !("metrics" in j.body) && !("previous_month" in j.body) && j.body?.would_send === true && j.body?.sending === "none", "route: numbers, would_send, sending none");
     ok(j.body?.unsubscribe?.route_live === true && typeof j.body?.links?.unsubscribe === "string", "route: unsubscribe link + route_live true (S5-4)");
     ok(j.headers["cache-control"] === "no-store", "route: no-store");
     const d = await call(base);
-    ok(d.status === 200 && d.body?.month === defaultReportMonth(), "route: default month = previous Oslo month");
-    const h = await call(`${base}?month=2026-10&format=html`);
+    ok(d.status === 200 && d.body?.month === "2027-03" && d.body?.period?.from === "2027-01-01" && d.body?.period?.to === "2027-03-31", "route: default month = the latest finished quarter, with its period");
+    const h = await call(`${base}?month=2027-03&format=html`);
     ok(h.status === 200 && String(h.headers["content-type"]).startsWith("text/html") && h.text.includes("Bakken Gård"), "route: format=html serves the e-mail HTML");
-    const t = await call(`${base}?month=2026-10&format=text`);
+    const t = await call(`${base}?month=2027-03&format=text`);
     ok(t.status === 200 && String(t.headers["content-type"]).startsWith("text/plain") && t.text.startsWith("Hei!"), "route: format=text serves the plain text");
-    const offJ = await call("/admin/agents/rp-off/owner-report-preview?month=2026-10");
+    const offJ = await call("/admin/agents/rp-off/owner-report-preview?month=2027-03");
     ok(offJ.status === 200 && offJ.body?.notify_report_status === "coming_soon" && offJ.body?.notify_report === "off",
       "route: JSON reports notify.report value and its coming_soon status");
-    const plainJ = await call("/admin/agents/rp-plain/owner-report-preview?month=2026-10");
+    const plainJ = await call("/admin/agents/rp-plain/owner-report-preview?month=2027-03");
     ok(plainJ.body?.would_send === false && plainJ.body?.reason === "not_owner", "route: non-owner → would_send false");
-    ok((await call(`${base}?month=2026-10`, KEY, "POST")).status === 404, "route: no POST (nothing to send)");
-    const xh = await call("/admin/agents/rp-xss/owner-report-preview?month=2026-10&format=html");
+    ok((await call(`${base}?month=2027-03`, KEY, "POST")).status === 404, "route: no POST (nothing to send)");
+    const xh = await call("/admin/agents/rp-xss/owner-report-preview?month=2027-03&format=html");
     ok(!xh.text.includes("<script>alert(1)"), "route: html preview escapes the name");
 
     ok(changes() === c0 && counts() === before, "route: no DB writes (total_changes and row counts unchanged)");
