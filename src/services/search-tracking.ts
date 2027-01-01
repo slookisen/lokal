@@ -76,7 +76,7 @@ export function clampQueryText(q: unknown): string {
 
 /** MCP tools that search a catalogue (tools/call params.name). */
 export const MCP_SEARCH_TOOLS = [
-  "lokal_search", "lokal_discover", "lokal_find_offers",
+  "lokal_search", "lokal_discover", "lokal_find_offers", "lokal_plan_shopping",
   "tannlege_search", "tannlege_akutt",
   "discover_experiences", "discover_gardssalg",
 ] as const;

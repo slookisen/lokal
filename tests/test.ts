@@ -12000,9 +12000,11 @@ console.log("\n── vcard: CHARSET params + RFC 6266 Content-Disposition ─�
   // og-kjoperagent, Fase B1 adds lokal_order_cancel and lokal_order_picked_up,
   // registered only with ORDER_AGENT_ACTIONS_ENABLED on (default off: 15 listed).
   // Updated from 17 → 18: Fase B2 adds lokal_order_message, behind the same switch.
+  // Updated from 18 → 19: dev-request 2026-12-31-handleliste-planlegger adds
+  // lokal_plan_shopping, registered only with SHOPPING_PLANNER_ENABLED on.
   const toolCount = (mcpSrc.match(/server\.registerTool\(/g) || []).length;
-  assertEq(toolCount, 18,
-    "phase5.11-a7: src/routes/mcp.ts registers exactly 18 tools (4 base + 3 umbrella + 1 BM events from PR-56 + 1 geocode from PR-76 + 5 cart + 1 lokal_find_offers from Slice 0 + 2 buyer order tools behind ORDER_AGENT_ACTIONS_ENABLED from Fase B1 + lokal_order_message from Fase B2)");
+  assertEq(toolCount, 19,
+    "phase5.11-a7: src/routes/mcp.ts registers exactly 19 tools (4 base + 3 umbrella + 1 BM events from PR-56 + 1 geocode from PR-76 + 5 cart + 1 lokal_find_offers from Slice 0 + 2 buyer order tools behind ORDER_AGENT_ACTIONS_ENABLED from Fase B1 + lokal_order_message from Fase B2 + lokal_plan_shopping behind SHOPPING_PLANNER_ENABLED)");
 
   // (4) DB-direct pattern: getDb() imported (no HTTP loopback for new tools)
   assertTrue(
@@ -59122,5 +59124,33 @@ runSerial(async () => {
   } catch (err: any) {
     failed++;
     failures.push("opplevagent-sok: unexpected error: " + String(err?.message || err));
+  }
+});
+
+// Shopping planner (A2A report 2026-12-31-handleliste-planlegger): reading a
+// list line as a food (S1), choosing the stops, the plan with its REST route
+// (S2), the lokal_plan_shopping tool (S3) and /handleliste (S4). The last
+// three have their own in-memory database (restored in finally), so serial.
+runSerial(async () => {
+  console.log("\n── shopping planner: list lines, stops, plans, the tool and the page ──");
+  const suites: Array<[string, () => Promise<{ passed: number; failed: number; failures: string[] }>]> = [
+    ["shopping-item-match", async () => (require("../src/utils/shopping-item-match.test") as typeof import("../src/utils/shopping-item-match.test")).runShoppingItemMatchTests({ log: false })],
+    ["shopping-list-lines", async () => (require("../src/utils/shopping-list-lines.test") as typeof import("../src/utils/shopping-list-lines.test")).runShoppingListLinesTests({ log: false })],
+    ["shopping-trip", async () => (require("../src/services/shopping-trip.test") as typeof import("../src/services/shopping-trip.test")).runShoppingTripTests({ log: false })],
+    ["shopping-planner", async () => (require("../src/services/shopping-planner.test") as typeof import("../src/services/shopping-planner.test")).runShoppingPlannerTests({ log: false })],
+    ["mcp-plan-shopping", async () => (require("../src/routes/mcp-plan-shopping.test") as typeof import("../src/routes/mcp-plan-shopping.test")).runMcpPlanShoppingTests({ log: false })],
+    ["handleliste-plan", async () => (require("../src/routes/handleliste-plan.test") as typeof import("../src/routes/handleliste-plan.test")).runHandelistePlanTests({ log: false })],
+  ];
+  for (const [name, run] of suites) {
+    try {
+      const r = await run();
+      passed += r.passed;
+      failed += r.failed;
+      for (const f of r.failures) failures.push(`${name}: ${f}`);
+      console.log(`  ${name}: ${r.passed} passed, ${r.failed} failed`);
+    } catch (err: any) {
+      failed++;
+      failures.push(`${name}: unexpected error: ` + String(err?.message || err));
+    }
   }
 });

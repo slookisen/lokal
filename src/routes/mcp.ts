@@ -18,6 +18,7 @@ import { mcpPackageVersion } from "../config/mcp-versions";
 import { withProducerInstructions } from "../services/produsent-ai-flater";
 import { isRfbAiSjekkEnabled } from "../services/veier-inn-flags";
 import { Router, Request, Response } from "express";
+import rateLimit from "express-rate-limit";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -32,6 +33,7 @@ import { areGenericCategoryNames, isGenericCategoryName, isCategoryLabel } from 
 import { openingHoursText } from "../utils/opening-hours";
 import { addAiUtmParams, aiClientFromHeaders, detectAiClient, sourceClientLabel } from "../utils/url-utm";
 import { tagMcpToolResults } from "../middleware/ai-profile-links";
+import { googleRangesAwareMax, isSideEffectToolCall, mcpPrimaryKey, sendMcpRateLimited } from "../middleware/mcp-rate-limit";
 import { getDb } from "../database/init";
 import { isDisplayablePhone } from "../services/contact-normalizer";
 import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/description-quality";
@@ -47,6 +49,8 @@ import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../service
 import { withAutoConfirmNotices } from "../services/order-auto-confirm";
 import { isOrderAutoConfirmEnabled } from "../services/order-lifecycle";
 import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, webshopShownProducerIds, type FindOffersResult } from "../services/catalog-offers";
+import { planShopping, shoppingListUrl, shoppingPlannerEnabled } from "../services/shopping-planner";
+import { isHandelisteEnabled } from "./handleliste-page";
 import { WEBSHOP_T7_NB, webshopLinkActiveFor, webshopLinkedProducts, webshopFetchedDate, webshopProductRedirectUrl, webshopShopDomain, webshopInfoHeader, webshopSearchLine, recordWebshopLinkShows } from "../services/webshop-link";
 import { splitQueryQuantity } from "../utils/query-quantity";
 import { formatAddressLine } from "../utils/address-format";
@@ -1091,6 +1095,7 @@ export const RFB_TOOL_STEP_TEXTS: Readonly<Record<string, { invoking: string; in
   lokal_bm_next_markets: { invoking: "Ser etter Bondens marked …", invoked: "Fant markedsdager" },
   lokal_geocode: { invoking: "Finner stedet …", invoked: "Fant stedet" },
   lokal_find_offers: { invoking: "Ser etter varer å kjøpe …", invoked: "Fant tilbud" },
+  lokal_plan_shopping: { invoking: "Lager handleplan …", invoked: "Handleplanen er klar" },
   lokal_cart_create: { invoking: "Lager handlekurv …", invoked: "Handlekurven er klar" },
   lokal_cart_add_item: { invoking: "Legger i kurven …", invoked: "Kurven er oppdatert" },
   lokal_cart_view: { invoking: "Henter handlekurven …", invoked: "Hentet handlekurven" },
@@ -1277,6 +1282,9 @@ export function registerTools(
   // lokal_order_status say (in its description) that messages[] is quoted
   // data; with ORDER_AGENT_ACTIONS_ENABLED alone its definition is unchanged.
   const orderMessagesOn = agentActionsOn && isOrderMessagesEnabled();
+  // Shopping planner S3: lokal_plan_shopping, and lokal_find_offers pointing to
+  // it for a whole list. Off (default): the contract is unchanged.
+  const plannerOn = shoppingPlannerEnabled();
 
   // C1-B3 (dev-request 2026-11-12-rfb-c1-claude-knapp-sporing-gjenkjenning):
   // the session's client from its User-Agent, except that a generic SDK UA
@@ -2191,7 +2199,9 @@ export function registerTools(
     "lokal_find_offers",
     {
       title: "Find local food to buy",
-      description: "Use when the user wants to buy one local food item or a shopping list (handleliste) from Norwegian producers and has a place or coordinates. Returns matching listed products from up to five nearby producers per item, nearest first, with contact info and whether an order can be placed through the platform (can_order). Broad alternatives do not confirm the requested product, stock or price. Read-only; creates no cart and contacts no producer." + (autoConfirmOn ? AUTO_CONFIRM_TOOL_NOTES.offers : ""),
+      description: (plannerOn
+        ? "Use when the user wants to buy one local food item from Norwegian producers, or compare the producers of an item, and has a place or coordinates. For a shopping list (handleliste) or a recipe, use lokal_plan_shopping. Returns"
+        : "Use when the user wants to buy one local food item or a shopping list (handleliste) from Norwegian producers and has a place or coordinates. Returns") + " matching listed products from up to five nearby producers per item, nearest first, with contact info and whether an order can be placed through the platform (can_order). Broad alternatives do not confirm the requested product, stock or price. Read-only; creates no cart and contacts no producer." + (autoConfirmOn ? AUTO_CONFIRM_TOOL_NOTES.offers : ""),
       inputSchema: {
         items: z.array(z.string()).min(1).describe("Search terms/item names to find offers for, e.g. ['poteter', 'honning', 'egg']."),
         near: z.string().optional().describe("Norwegian place name to search near (geocoded automatically). Supply this OR lat/lng."),
@@ -2278,6 +2288,58 @@ export function registerTools(
       // I-Y2: the JSON stays the list of results; the note is its own part.
       if (items.length > MAX_OFFER_ITEMS) content.push({ type: "text" as const, text: offersItemsOmittedText(items) });
       return { content };
+    })
+  );
+
+  // Shopping planner S3 (services/shopping-planner.ts): the whole list in one
+  // call. Registered only with SHOPPING_PLANNER_ENABLED on.
+  if (plannerOn) server.registerTool(
+    "lokal_plan_shopping",
+    {
+      title: "Plan a local food shopping trip",
+      description: "Use when the user has a shopping list (handleliste), a recipe or several food items and wants to get them from local producers in Norway. Send the whole list in one call. Returns up to three round trips: the producers to visit in driving order, the items each one lists, driving time for the whole round trip, contact details, and the items no plan covers. An item is listed by the producer, not confirmed in stock, unless it has confirmed. Items under ask are uncertain: tell the user to ask the producer. If the user's place is unknown, ask for it first. Read-only: orders nothing and contacts no producer. Items with can_order have a product_id and can be ordered with lokal_cart_create and lokal_cart_add_item when the user says yes.",
+      inputSchema: {
+        items: z.array(z.string()).min(1).describe("The whole shopping list, one food per entry, with the amount if known, e.g. ['2 kg poteter', '12 egg', 'smør']. At most 20 are planned per call."),
+        near: z.string().optional().describe("Where the user starts from: a Norwegian place name or address (geocoded automatically). Supply this OR lat/lng."),
+        lat: z.number().min(-90).max(90).optional().describe("User's latitude (WGS84). Supply together with lng."),
+        lng: z.number().min(-180).max(180).optional().describe("User's longitude (WGS84). Must be supplied together with lat."),
+        max_minutes: z.number().min(10).max(240).optional().describe("Longest driving time for the whole round trip, in minutes. Leave out unless the user gave a limit; the default is 60, or 90 where producers are far apart."),
+        max_stops: z.number().int().min(1).max(3).optional().describe("Most producers to visit. Default 3."),
+        fulfilment: z.enum(["pickup", "delivery"]).optional().describe("'delivery' only when the user wants the food delivered or shipped: then only producers that mention delivery are returned, without driving time. Default 'pickup'."),
+      },
+      _meta: rfbToolStepMeta("lokal_plan_shopping"),
+      annotations: {
+        title: "Plan a local food shopping trip",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        // Open world: `near` is geocoded and the route is asked from a routing service.
+        openWorldHint: true,
+      },
+    },
+    guardToolHandler("lokal_plan_shopping", async ({ items, near: nearAsSent, lat, lng, max_minutes, max_stops, fulfilment }, extra) => {
+      if (Array.isArray(items) && items.length > MCP_MAX_SHOPPING_ITEMS) {
+        return mcpListTooLongResult("items", MCP_MAX_SHOPPING_ITEMS, items.length);
+      }
+      const near = capName(nearAsSent);
+      const foreign = foreignPlaceIn(near);
+      if (foreign) return outsideNorwayAnswer(foreign);
+      const hasCoords = isValidLatLng(lat as number, lng as number);
+      const plan = await planShopping({
+        items: items.map((name) => ({ name })),
+        ...(hasCoords ? { lat, lng } : { near }),
+        maxMinutes: max_minutes,
+        maxStops: max_stops,
+        fulfilment,
+        audience: "ai",
+      });
+      deliver("lokal_plan_shopping", { items, near, lat, lng, max_minutes, max_stops, fulfilment }, extra, [...new Set([
+        ...plan.plans.flatMap((p) => p.stops.map((s) => s.producer_id)),
+        ...plan.not_covered.flatMap((n) => (n.producers ?? []).map((p) => p.producer_id)),
+      ])]);
+      // The page takes the list from the address (after «#», never sent to us).
+      const list_url = isHandelisteEnabled() && plan.items_total > 0 ? { list_url: shoppingListUrl(process.env.BASE_URL || "https://rettfrabonden.com", items, near) } : {};
+      return { content: [{ type: "text" as const, text: JSON.stringify({ ...plan, ...list_url }) }] };
     })
   );
 
@@ -2831,6 +2893,9 @@ export const RFB_MCP_INSTRUCTIONS_PREPAY = RFB_MCP_INSTRUCTIONS.replace(
   "only charged when the producer confirms. Every other pickup order is paid to the producer at pickup. ",
 );
 
+const RFB_SEARCH_SENTENCE = "Search with lokal_search. ";
+const RFB_PLAN_SENTENCE = "For a shopping list, a recipe or several items, call lokal_plan_shopping once with the whole list. ";
+
 /**
  * The instructions for a new MCP server: unchanged unless PAYMENTS_ENABLED=1.
  * «Produsentløftet» P5-2: with PRODUSENT_INSTRUKS_ENABLED on, the answer to a
@@ -2838,7 +2903,9 @@ export const RFB_MCP_INSTRUCTIONS_PREPAY = RFB_MCP_INSTRUCTIONS.replace(
  * => the same string as before (services/produsent-ai-flater.ts).
  */
 export function rfbMcpInstructions(): string {
-  return withProducerInstructions(isPaymentsEnabled() ? RFB_MCP_INSTRUCTIONS_PREPAY : RFB_MCP_INSTRUCTIONS, "rfb");
+  const base = isPaymentsEnabled() ? RFB_MCP_INSTRUCTIONS_PREPAY : RFB_MCP_INSTRUCTIONS;
+  // Shopping planner S3: only with SHOPPING_PLANNER_ENABLED on.
+  return withProducerInstructions(shoppingPlannerEnabled() ? base.replace(RFB_SEARCH_SENTENCE, RFB_SEARCH_SENTENCE + RFB_PLAN_SENTENCE) : base, "rfb");
 }
 
 /**
@@ -2923,6 +2990,27 @@ async function getOrCreateSession(
 }
 
 // ─── Routes ─────────────────────────────────────────────────
+
+// Shopping planner: lokal_plan_shopping has its own quota on top of the chain in
+// index.ts, the same number as shoppingPlanLimiter (the web page's). One answer
+// can use up to 8 driving routes. Keyed like the primary quota: per session, so
+// the users behind one ChatGPT address do not share it. In the protocol version
+// without sessions they do, and get five times as many, as in MODERN_ERA_MAX.
+// Skipped for every other request. What the planner may use of the month's
+// routes, whoever asks, is in services/shopping-planner.ts (planRoutesByNow).
+export const PLAN_SHOPPING_LIMIT = { windowMs: 60 * 60 * 1000, max: 60, sharedMax: 300 } as const;
+const PLAN_SHOPPING_TOOLS: ReadonlySet<string> = new Set(["lokal_plan_shopping"]);
+const planShoppingKey = (req: Request): string => mcpPrimaryKey(req, hasMcpSession);
+router.use(rateLimit({
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { trustProxy: false, creationStack: false },
+  handler: sendMcpRateLimited,
+  windowMs: PLAN_SHOPPING_LIMIT.windowMs,
+  max: googleRangesAwareMax((req) => (planShoppingKey(req).startsWith("modern:") ? PLAN_SHOPPING_LIMIT.sharedMax : PLAN_SHOPPING_LIMIT.max), planShoppingKey),
+  keyGenerator: planShoppingKey,
+  skip: (req) => !shoppingPlannerEnabled() || !isSideEffectToolCall(req.body, PLAN_SHOPPING_TOOLS),
+}));
 
 // POST /mcp — Main MCP message handler (JSON-RPC over HTTP)
 router.post("/", async (req: Request, res: Response) => {

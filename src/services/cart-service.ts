@@ -1117,6 +1117,47 @@ export function chooseCartWishOffer(
   return { success: true, wish: updated };
 }
 
+export interface CartWishEntry { term: string; qty: number; unitHint?: string | null; productId?: string | null; agentId?: string | null }
+
+/**
+ * Shopping planner S4: several wishes with their choices, all or none. Each
+ * goes through addCartWish() and chooseCartWishOffer(), so every gate there
+ * holds. A product that is refused as not confirmed by its producer becomes a
+ * contact choice for `agentId`, and the refusal is returned in `notes`.
+ */
+export function addCartWishList(
+  cartId: string,
+  entries: readonly CartWishEntry[]
+): { success: true; wishes: CartWish[]; notes: string[] } | { success: false; status: number; error: string } {
+  const db = _cartTestDb ?? getDb();
+  const wishes: CartWish[] = [];
+  const notes: string[] = [];
+  let refused: { success: false; status: number; error: string } | null = null;
+  try {
+    db.transaction(() => {
+      for (const w of entries) {
+        const added = addCartWish(cartId, w.term, w.qty, w.unitHint);
+        let result: WishResult = added;
+        if (added.success && w.productId) {
+          result = chooseCartWishOffer(cartId, added.wish.id, { productId: w.productId, qty: w.qty });
+          if (!result.success && result.status === 422 && result.error.startsWith("not_producer_confirmed") && w.agentId) {
+            notes.push(result.error);
+            result = chooseCartWishOffer(cartId, added.wish.id, { agentId: w.agentId, mode: "contact" });
+          }
+        } else if (added.success && w.agentId) {
+          result = chooseCartWishOffer(cartId, added.wish.id, { agentId: w.agentId, mode: "contact" });
+        }
+        if (!result.success) { refused = result; throw new Error("wish refused"); }
+        wishes.push(result.wish);
+      }
+    })();
+  } catch (err) {
+    if (refused) return refused;
+    throw err;
+  }
+  return { success: true, wishes, notes };
+}
+
 export function deleteCartWish(cartId: string, wishId: string): UpdateItemResult {
   const db = _cartTestDb ?? getDb();
 

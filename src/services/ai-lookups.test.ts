@@ -40,7 +40,7 @@ import * as initMod from "../database/init";
 import { AI_LOOKUP_MCP_TOOLS, NON_LOOKUP_MCP_TOOLS, computeAiLookupBreakdown, computeAiLookups, computeQueryStats } from "./search-stats-compute";
 import { computeTrafficStats } from "./traffic-stats-compute";
 import { mcpUsageLogger } from "./mcp-usage-logger";
-import { registeredMcpToolNames } from "./mcp-tool-manifest";
+import { registeredMcpToolDefinitions } from "./mcp-tool-manifest";
 import { a2aLookupCaps, a2aLookupCountable, a2aResultHasData, isNoIntentText } from "./a2a-traffic-classifier";
 
 export interface TestSummary {
@@ -269,7 +269,12 @@ export async function runAiLookupsTests(opts: { log?: boolean } = {}): Promise<T
     const lookup: string[] = [...AI_LOOKUP_MCP_TOOLS[v]];
     const other: string[] = [...NON_LOOKUP_MCP_TOOLS[v]];
     const listed = [...lookup, ...other].sort();
-    const registered = registeredMcpToolNames(v).slice().sort();
+    // lokal_plan_shopping is registered only with the shopping planner on; the lists name it always.
+    const prevPlanner = process.env.SHOPPING_PLANNER_ENABLED;
+    process.env.SHOPPING_PLANNER_ENABLED = "1";
+    const registered = registeredMcpToolDefinitions(v).map((t) => t.name).sort(); // not the memoised list: an earlier suite may have built it with the planner off
+    if (prevPlanner === undefined) delete process.env.SHOPPING_PLANNER_ENABLED;
+    else process.env.SHOPPING_PLANNER_ENABLED = prevPlanner;
     ok(eq(listed, registered), `e1-${v}: every registered MCP tool is sorted into lookup or not lookup, and nothing else is listed`, { listed, registered });
     ok(lookup.every((t) => !other.includes(t)), `e2-${v}: no tool is in both lists`);
   }

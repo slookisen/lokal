@@ -110,8 +110,32 @@ export interface RouteResult {
   distanceKm: number | null;
   /** Driving duration in minutes, per the provider. Null for a straight line. */
   durationMinutes: number | null;
+  /**
+   * Minutes per leg (from → via → … → to), when the provider gives them. The
+   * shopping planner compares legs; nothing else reads it. Left out otherwise.
+   */
+  legMinutes?: number[];
   provider: string;
   kind: RouteKind;
+}
+
+/**
+ * The routing service answered, and there is no road between the points (an
+ * island without a ferry in the road network). Not an outage: callers that only
+ * catch still fall back as before, the shopping planner drops the producer.
+ */
+export class NoRouteError extends Error {}
+
+/** Mapbox and OSRM say this in `code`; OSRM with HTTP 400, Mapbox with 200. */
+function isNoRoute(data: any): boolean {
+  return data?.code === "NoRoute" || data?.code === "NoSegment";
+}
+
+/** The `legs[].duration` (seconds) of a Mapbox / OSRM route as minutes, or nothing when one is missing. */
+function legMinutesOf(route: any): { legMinutes?: number[] } {
+  const legs: unknown = route?.legs;
+  if (!Array.isArray(legs) || legs.length === 0 || !legs.every((l) => typeof l?.duration === "number")) return {};
+  return { legMinutes: legs.map((l) => l.duration / 60) };
 }
 
 /**
@@ -160,6 +184,7 @@ export function mapboxProvider(token: string, fetchImpl: typeof fetch = fetch): 
       const res = await fetchImpl(url);
       if (!res.ok) throw new Error(`mapbox directions ${res.status}`);
       const data: any = await res.json();
+      if (isNoRoute(data)) throw new NoRouteError(`mapbox directions: ${data.code}`);
       const route = data?.routes?.[0];
       const coords: any[] = route?.geometry?.coordinates || [];
       if (coords.length < 2) throw new Error("mapbox directions: no geometry");
@@ -170,6 +195,7 @@ export function mapboxProvider(token: string, fetchImpl: typeof fetch = fetch): 
         polyline: coords.map((c) => ({ lat: c[1], lng: c[0] })),
         distanceKm: typeof route.distance === "number" ? route.distance / 1000 : null,
         durationMinutes: typeof route.duration === "number" ? route.duration / 60 : null,
+        ...legMinutesOf(route),
         provider: "mapbox",
         kind: "road",
       };
@@ -202,7 +228,11 @@ export function osrmProvider(baseUrl: string, fetchImpl: typeof fetch = fetch): 
         .join(";");
       const url = `${baseUrl.replace(/\/+$/, "")}/route/v1/driving/${pts}?overview=full&geometries=geojson`;
       const res = await fetchImpl(url);
-      if (!res.ok) throw new Error(`osrm route ${res.status}`);
+      if (!res.ok) {
+        const why: any = res.status === 400 ? await res.json().catch(() => null) : null;
+        if (isNoRoute(why)) throw new NoRouteError(`osrm route: ${why.code}`);
+        throw new Error(`osrm route ${res.status}`);
+      }
       const data: any = await res.json();
       const route = data?.routes?.[0];
       const coords: any[] = route?.geometry?.coordinates || [];
@@ -211,6 +241,7 @@ export function osrmProvider(baseUrl: string, fetchImpl: typeof fetch = fetch): 
         polyline: coords.map((c) => ({ lat: c[1], lng: c[0] })),
         distanceKm: typeof route.distance === "number" ? route.distance / 1000 : null,
         durationMinutes: typeof route.duration === "number" ? route.duration / 60 : null,
+        ...legMinutesOf(route),
         provider: "osrm",
         kind: "road",
       };

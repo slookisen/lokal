@@ -1,0 +1,499 @@
+{
+ "_about": "Hand-judged item/product-name pairs from the public catalogue 2026-12-31, judged before the matcher was written. yes = the item, variant = another form a buyer can accept (shown as such), no = another product. Development set: the rules may be tuned on it. The hold-out set is item-match-holdout.json.",
+ "items": {
+  "egg": {
+   "yes": [
+    "Gårdsegg",
+    "Egg fra beitehøns",
+    "ferske, økologiske egg",
+    "Egg",
+    "Egg 30stk",
+    "Egg fra Galåvolden Gård",
+    "Egg fra frittgående høner",
+    "Gardsegg frå Fana (brune)",
+    "Egg (brett 30 stk)",
+    "Økologiske egg",
+    "Ferske egg (frå 15 167 høner)",
+    "Ferske egg fra Fana",
+    "Frittgåande egg",
+    "Egg 10-pakning",
+    "Egg 30-brett M/L",
+    "Sunnmørsegg",
+    "Dagsferske egg",
+    "Egg frå frittgåande høner",
+    "Gårdsegg fra automat",
+    "Egg frå Borre (bakeegg)"
+   ],
+   "variant": [],
+   "no": [
+    "Pålegg",
+    "nøtte- og sjokoladepålegg",
+    "Kjevle svart rilla m/belegg",
+    "Kjevle m/belegg og lager",
+    "Egge gård – Ekte sider 7%",
+    "Norsk Single Malt Egge Gård",
+    "Egge gård Sommerakevitt",
+    "Smørbrød og pålegg",
+    "Påskeegg - Flåklypa",
+    "Egge gård – One (vin)",
+    "Kjøttpålegg",
+    "Spekemat og pålegg",
+    "Eggsalat",
+    "Pålegg og posteier",
+    "Vaktelegg"
+   ]
+  },
+  "melk": {
+   "yes": [
+    "Melk",
+    "Mjølk",
+    "Fersk gårdsmelk",
+    "Jersey-mjølk",
+    "Helmelk (Jersey)",
+    "Økologisk melk",
+    "Økologisk mjølk",
+    "Gardsmjølk (lavpasteurisert)",
+    "Gardsmjølk",
+    "Gårdsmelk fra Lely-robot-mjølking"
+   ],
+   "variant": [
+    "Gardsmjølk – 1 liter/veke abonnement"
+   ],
+   "no": [
+    "Surmelk",
+    "Kulturmelk",
+    "Geitemelksåper",
+    "Geitemelk",
+    "Tjukkmjølk",
+    "Melkebart",
+    "Surmjølk",
+    "Ost (upasteurisert mjølk)",
+    "Røkt smør (geitemjølk)",
+    "Kumelksost",
+    "Melkesjokolade plate",
+    "Kremost (geitemelk)",
+    "Brunostis (geitemelk)",
+    "Kvitost (geitemelk)",
+    "Yoghurt av økologisk kumelk",
+    "Dielam — lam oppfôret på fersk organisk melk",
+    "Halloumi av geitemelk",
+    "Geitmelkssåpe",
+    "Ost av kumelk",
+    "Syrnet melk (upasteurisert)",
+    "Mjølkeprodukt"
+   ]
+  },
+  "smør": {
+   "yes": [
+    "Smør",
+    "hemsmør",
+    "Smør saltet",
+    "Smør usaltet",
+    "monssveensmør",
+    "Røros Smør",
+    "Stølssmør",
+    "Hemsmør med havsalt",
+    "Ost, smør, sauser og majones"
+   ],
+   "variant": [
+    "Røkt smør (geitemjølk)",
+    "Kokt smør (geitemjølk)"
+   ],
+   "no": [
+    "Smørbrød",
+    "Smørbrød og påsmurt",
+    "lauksmør",
+    "Mjuknar Kroppssmør – naturlig kroppssmør for tørr hud",
+    "Smørbrød og sandwicher",
+    "Smørlilja ost",
+    "Smørbar kremost",
+    "Grilla ostesmørbrød",
+    "Skillingsbolle med Rørossmør",
+    "Biff langtidsmørnet",
+    "Kryddersmør til fisk (tidlig høst)",
+    "Smørkinne",
+    "Laksesmørbrød",
+    "Pultost (mild, modnes til smørbar)",
+    "Påsmurt og smørbrød",
+    "Smørkniv av einer (handlaga)",
+    "Åpne smørbrød"
+   ]
+  },
+  "løk": {
+   "yes": [
+    "Løk",
+    "Poteter, gulrot og løk (fra lager store deler av året)",
+    "Edel-løk gul (ferdig skrellet)"
+   ],
+   "variant": [
+    "Rødløk",
+    "Edel-løk rød (ferdig skrellet)",
+    "Sjalottløk (ferdig skrellet)"
+   ],
+   "no": [
+    "Varmrøkt pepperlaks",
+    "Ramsløkpølse",
+    "Løkpølse",
+    "syltet rødløk",
+    "ramsløkpesto",
+    "lauksmør",
+    "Hvitløksbaguett",
+    "Rødkål med løk",
+    "ramslauk",
+    "Tomatsaus med chili, hvitløk og persille",
+    "Løkrull",
+    "Grill-løk i aluminiumsbeger",
+    "Kvit geitost med ramsløk",
+    "Myrdal Ramsløkost",
+    "Gressløkolje",
+    "Rødløkskompott"
+   ]
+  },
+  "gulrøtter": {
+   "yes": [
+    "Økologisk gulrot",
+    "gulrøtter",
+    "Poteter, gulrot og løk (fra lager store deler av året)",
+    "Gulrot",
+    "Gulrot, pastinakk og beter",
+    "Gulrøtter og beter"
+   ],
+   "variant": [],
+   "no": [
+    "SIGNES STUING M/GULROT/KÅLRABI",
+    "Gulrotkake",
+    "Gulrotbrød"
+   ]
+  },
+  "poteter": {
+   "yes": [
+    "poteter",
+    "potet",
+    "Nypoteter",
+    "poteter fra gården",
+    "Matpotet klasse 1, 5 kg sekk",
+    "Mandelpoteter",
+    "Mandelpotet 5 kg sekk",
+    "Storpotet (15 kg sekk)",
+    "Potet Nansen",
+    "Poteter og grønnsaker",
+    "Poteter Pimpernell",
+    "Poteter Asterix",
+    "Poteter 5kg (Oddevald)",
+    "Poteter, gulrot og løk (fra lager store deler av året)"
+   ],
+   "variant": [
+    "Storpotet til bakst (15 kg sekk)"
+   ],
+   "no": [
+    "potetkake",
+    "Potetlefse",
+    "Potetkaker",
+    "Mandelpotetlefse",
+    "Holmen Crisp Potetflatbrød",
+    "Bakt potet (servering torsdager)",
+    "Potetball",
+    "Flatbrød bakt av potet",
+    "Atlungstad Potetbrennevin",
+    "Potetsalat",
+    "Catering — biffgryte med potetmos"
+   ]
+  },
+  "kål": {
+   "yes": [
+    "kål",
+    "Kål (hode, rød, blomkål)",
+    "Hodekål",
+    "Kål (grønnkål, brokkoli, hodekål, rosenkål m.fl.)"
+   ],
+   "variant": [
+    "Kålvekster",
+    "Kålvekstar"
+   ],
+   "no": [
+    "surkål",
+    "SIGNES STUING M/GULROT/KÅLRABI",
+    "Rødkål med løk",
+    "Surkål ukrydret",
+    "Bambus såpeskål – et bærekraftig valg",
+    "Påskeskål - And",
+    "Kopper, servise & skåler",
+    "Kålrot",
+    "Fårikål",
+    "grønnkål",
+    "Blomkål og brokkoli",
+    "Blomkål"
+   ]
+  },
+  "laks": {
+   "yes": [
+    "Laks",
+    "Laksefilet",
+    "Fersk laks",
+    "Villaks",
+    "SALMA® Laks Loin Small",
+    "Svanøylaks"
+   ],
+   "variant": [
+    "Røkelaks",
+    "Røkt laks",
+    "Røykelaks",
+    "Varmrøkt laks",
+    "Gravet laks",
+    "Kaldtrøkt laks",
+    "Varmrøkt laks med koriander og chili",
+    "Whisky-marinert laks",
+    "Lofoten Einerrøkt Laks Skivet 220 g",
+    "krydderlaks"
+   ],
+   "no": [
+    "Lakseburgar",
+    "Lakseburger",
+    "Lofoten Lakserøre Røkt Original 180 g",
+    "Lofoten Lakseburger Naturell 260 g",
+    "Norsk flaksalt og urtesalt",
+    "Laksefiske (sesong)",
+    "Laksesmørbrød"
+   ]
+  },
+  "torsk": {
+   "yes": [
+    "torsk",
+    "Torskefilet (line)",
+    "Torskeloins, skinn- og beinfri",
+    "Fersk fisk (torsk, sei, hyse)",
+    "Fersk torsk",
+    "Kvitfisk (torsk, hyse)",
+    "Torskefile"
+   ],
+   "variant": [
+    "Lettsalta torsk",
+    "Røykt torsk",
+    "Røkt torsk",
+    "Saltet torskefilet"
+   ],
+   "no": [
+    "Hjemmelaget lutefisk av torske loins",
+    "Klippfisk av torsk",
+    "Lofoten Lofotburger 86 % Torsk og Sei 500 g",
+    "Saltfisk av torsk",
+    "Klippfisk (torsk)"
+   ]
+  },
+  "kylling": {
+   "yes": [
+    "Kylling",
+    "økologiske kylling",
+    "Kylling — naturlig oppdrett",
+    "Kylling fra mikro-slakteri på gården",
+    "Økologisk kylling"
+   ],
+   "variant": [
+    "Kyllingfilet",
+    "Kyllinglår",
+    "Kyllingfilet Gourmet stor pakke"
+   ],
+   "no": []
+  },
+  "bacon": {
+   "yes": [
+    "Bacon",
+    "Tørr-saltet bacon",
+    "Bacon uten Svor 400 g",
+    "Baconstykke 400 g",
+    "Tørrsaltet Bacon 110 g",
+    "Bacon Skivet 2x125g 250 g",
+    "Bacon, skivet",
+    "Naturbacon",
+    "Røkt Bacon",
+    "Hjemmelaget pølse og bacon",
+    "Evangerbacon bit",
+    "Bacon ullgris"
+   ],
+   "variant": [
+    "Baconskalker 500 g",
+    "Stekt bacon"
+   ],
+   "no": [
+    "Baconpølse med Ost 240 g",
+    "Bacongrill med Ost 350 g",
+    "Fiskeburger m ost og bacon",
+    "Baconpølse",
+    "Lofoten Fiskeburger Cheesy Bacon 440 g",
+    "Hjortegryte med bacon"
+   ]
+  },
+  "rømme": {
+   "yes": [
+    "Rømme",
+    "Stølsrømme",
+    "gardsrømme",
+    "Sur Rømme",
+    "Røros Rømme",
+    "Lettrømme",
+    "Ekte rømme",
+    "Gårdsrømme"
+   ],
+   "variant": [],
+   "no": [
+    "Rømmegraut",
+    "Rømmebolle",
+    "Rømmebrød",
+    "Rømmegrøtvafler",
+    "Drømmebulle"
+   ]
+  },
+  "yoghurt": {
+   "yes": [
+    "Yoghurt naturell",
+    "Yoghurt",
+    "Røros Yoghurt Fyldig 10% fett",
+    "Yoghurt av økologisk kumelk",
+    "yogurt",
+    "Naturell og smaksatt yoghurt",
+    "Økologisk yoghurt"
+   ],
+   "variant": [
+    "Geityoghurt"
+   ],
+   "no": [
+    "Sur Kjerring (drenert geiteyoghurt)"
+   ]
+  },
+  "kjøttdeig": {
+   "yes": [
+    "Kjøttdeig",
+    "Kjøttdeig 500g",
+    "Kjøttdeig (14%)",
+    "Kjøttdeig av høyrygg",
+    "Økologisk kjøttdeig storfe",
+    "Kjøttdeig og farser",
+    "Kjøttdeig økologisk",
+    "Kjøttdeig storfe",
+    "Kjøttdeig av storfe",
+    "Kjøtdeig",
+    "Kjøttdeig av Fjordfe"
+   ],
+   "variant": [
+    "Karbonadedeig",
+    "Karbonadedeig (5%)",
+    "Hjortekjøttdeig",
+    "Elg kjøttdeig (500g)",
+    "Kjøttdeig lam",
+    "Kjøttdeig av gris",
+    "Biffdeig",
+    "Keto kjøttdeig"
+   ],
+   "no": [
+    "Surdeigsbakst",
+    "Surdeigsbrød",
+    "pizzadeig",
+    "Søte surdeigshorn m/tacokjøttdeig",
+    "Surdeig",
+    "Surdeigsett",
+    "Pizzabunn med surdeig"
+   ]
+  },
+  "epler": {
+   "yes": [
+    "Epler",
+    "Epler Elstar og Rubin",
+    "Eple",
+    "Epler (15 sorter)"
+   ],
+   "variant": [],
+   "no": [
+    "Skvist eplejus",
+    "Heldre eplesider",
+    "Eplemost",
+    "Eplejuice",
+    "EPLEGELÉ 160 g",
+    "Eple og solbær 75 cl",
+    "Eple 75 cl",
+    "Eple 3 liter",
+    "Eple 33 cl",
+    "Eple og Blåbær 33 cl",
+    "Fruktsmekk Eple + Eple (brus)",
+    "Tørkede epleskiver",
+    "Kuli juice (eple/appelsin)",
+    "juice fra epler og pærer",
+    "Agas hage – eple og ingefær",
+    "Eple/aronia-most (flaske)",
+    "Epleknute",
+    "Sjokoladeplate",
+    "Eplepressing (kundens epler)",
+    "Eplecidereddik"
+   ]
+  },
+  "tomater": {
+   "yes": [
+    "tomater",
+    "Stor tomat",
+    "Små tomater",
+    "Piccolotomater",
+    "Mikstomater",
+    "Perletomater",
+    "Tomater og agurker",
+    "Tomater (ulike sorter)",
+    "Cocktailtomater",
+    "Tomat",
+    "Cherrytomater"
+   ],
+   "variant": [],
+   "no": [
+    "Tomatsaus med chili, hvitløk og persille",
+    "Rosso Velluto tomat passata",
+    "Lofoten Makrell i Tomat Spicy 110 g",
+    "Gårdsegg fra automat"
+   ]
+  },
+  "salat": {
+   "yes": [
+    "Salat",
+    "Salat (blandet)",
+    "Urter og salater",
+    "Salat (helårsproduksjon)",
+    "Salat og urter",
+    "Salat (sesong)"
+   ],
+   "variant": [],
+   "no": [
+    "majonesbaserte salater",
+    "Salatdressing",
+    "Salatost",
+    "Eggsalat",
+    "Fruktsalat",
+    "Rekesalat",
+    "Vestkystsalat",
+    "Potetsalat",
+    "Crabsticksalat",
+    "Waldorfsalat",
+    "Bergensk Rekesalat",
+    "Rødbetsalat",
+    "Italiensk salat"
+   ]
+  },
+  "jordbær": {
+   "yes": [
+    "Jordbær",
+    "Jordbær (i sesong)",
+    "Arktiske jordbær",
+    "Bær (bringebær, jordbær, solbær, bjørnebær)",
+    "Jordbær fra Valldal",
+    "Jordbær Saga",
+    "Jordbær og moreller"
+   ],
+   "variant": [
+    "Jordbær (sjølvplukk)"
+   ],
+   "no": [
+    "RYGR Nissepilt BA Sour m. jordbær",
+    "Jordbærsirup Norheim gård",
+    "Jordbærsyltetøy",
+    "Jordbærsorbet (Valldal-bær)",
+    "80% Jordbærsyltetøy (eple, lime & sitron)",
+    "Gårdsis Jordbær"
+   ]
+  }
+ }
+}

@@ -43,6 +43,8 @@ import { stockSoftExpiryBuyerTemplate, stockSoftExpiryEnabled } from "../service
 import { AUTO_CONFIRM_BUYER_NOTICE } from "../services/order-auto-confirm";
 import { isOrderAutoConfirmEnabled } from "../services/order-lifecycle";
 import type { Offer } from "../services/catalog-offers";
+import { SHOPPING_TEXT_MAX_LENGTH } from "../utils/shopping-list-lines";
+import { PLAN_CSS, planPageCopy, planScriptCopy, planStep1, planStep2, shoppingPlannerEnabled, withPlannerScript } from "./handleliste-plan";
 
 export function isHandelisteEnabled(): boolean {
   const v = (process.env.HANDLELISTE_ENABLED || "").trim().toLowerCase();
@@ -696,6 +698,8 @@ export interface HandelistePage {
   description: string;
   content: string;
   extraCss: string;
+  /** The shopping planner's version of the page (handleliste-plan.ts). */
+  planner?: true;
 }
 
 /** Pure: builds the (static, escaped) page content for the given language. */
@@ -779,7 +783,9 @@ export function handelisteOrderHref(agentId: string, lang: Lang): string {
 
 export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect | null): HandelistePage {
   const base = COPY[lang === "en" ? "en" : "no"];
-  const c: Copy = isPaymentsEnabled() ? { ...base, ...PREPAY_COPY[lang === "en" ? "en" : "no"] } : base;
+  const planner = shoppingPlannerEnabled() && !(preselect && preselect.offers.length > 0);
+  const listed: Copy = isPaymentsEnabled() ? { ...base, ...PREPAY_COPY[lang === "en" ? "en" : "no"] } : base;
+  const c: Copy = planner ? { ...listed, ...planPageCopy(lang, isPaymentsEnabled()) } as Copy : listed;
   const payHow = isPaymentsEnabled() ? { __pay_how_href: localizedPath(BETALING_PATH, lang) } : {};
   const pre = preselect && preselect.offers.length > 0
     ? { __preselect: { producer_name: preselect.producer_name, offers: preselect.offers.slice(0, HANDELISTE_MAX_ITEMS) }, __preselect_note: PRESELECT_NOTE[lang === "en" ? "en" : "no"] }
@@ -803,7 +809,7 @@ export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect 
     : {};
   // B2b-1: the soft-expiry buyer text, only with STOCK_SOFT_EXPIRY_ENABLED on — off, the copy is unchanged.
   const softCopy = stockSoftExpiryEnabled() ? { __stock_soft: stockSoftExpiryBuyerTemplate(lang === "en" ? "en" : "no") } : {};
-  const copy = { ...c, ...payHow, ...capCopy, ...softCopy, ...(isOrderAutoConfirmEnabled() ? AUTO_CONFIRM_COPY[lang === "en" ? "en" : "no"] : {}), __lang: lang, __max_items: HANDELISTE_MAX_ITEMS, __initial: HANDELISTE_OFFERS_INITIAL, ...pre };
+  const copy = { ...c, ...payHow, ...capCopy, ...softCopy, ...(isOrderAutoConfirmEnabled() ? AUTO_CONFIRM_COPY[lang === "en" ? "en" : "no"] : {}), __lang: lang, __max_items: HANDELISTE_MAX_ITEMS, __initial: HANDELISTE_OFFERS_INITIAL, ...pre, ...(planner ? { __plan: planScriptCopy(lang), __list_max: SHOPPING_TEXT_MAX_LENGTH } : {}) };
   const e = escapeText;
   const content = `
   <main class="hl-wrap">
@@ -812,15 +818,15 @@ export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect 
     <noscript><div class="hl-msg">${e(c.noscript)}</div></noscript>
     <form id="hl-form" autocomplete="off" novalidate>
       <div id="hl-js" hidden></div>
-      <section class="hl-step" id="hl-s1">
+      ${planner ? planStep1(lang, c, e) : `<section class="hl-step" id="hl-s1">
         <h2>${e(c.step1)}</h2>
         <div id="hl-rows"></div>
         <button type="button" class="hl-btn" id="hl-add">${e(c.add_item)}</button>
         <div class="hl-row" style="margin-top:12px"><label>${e(c.place_label)}<input type="text" id="hl-place" maxlength="80" autocomplete="address-level2" placeholder="${e(c.place_ph)}"></label></div>
         <div id="hl-msg1" class="hl-msg" hidden role="alert"></div>
         <div class="hl-actions"><button type="button" class="hl-btn primary" id="hl-find">${e(c.find)}</button></div>
-      </section>
-      <section class="hl-step" id="hl-s2" hidden>
+      </section>`}
+      ${planner ? planStep2(lang, c, e) : `<section class="hl-step" id="hl-s2" hidden>
         <h2>${e(c.step2)}</h2>
         <div id="hl-offers"></div>
         <div id="hl-msg2" class="hl-msg" hidden role="alert"></div>
@@ -828,7 +834,7 @@ export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect 
           <button type="button" class="hl-btn" id="hl-back1">${e(c.back)}</button>
           <button type="button" class="hl-btn primary" id="hl-next2">${e(c.next_summary)}</button>
         </div>
-      </section>
+      </section>`}
       <section class="hl-step" id="hl-s3" hidden>
         <h2>${e(c.step3)}</h2>
         <div id="hl-summary"></div>
@@ -856,9 +862,9 @@ export function buildHandelistePage(lang: Lang, preselect?: HandelistePreselect 
       </section>
     </form>
     <script type="application/json" id="hl-copy">${serializeJsonForScript(copy)}</script>
-    <script>${capV2 ? HANDELISTE_CLIENT_SCRIPT_CAP_V2 : CLIENT_SCRIPT}</script>
+    <script>${planner ? withPlannerScript(capV2 ? HANDELISTE_CLIENT_SCRIPT_CAP_V2 : CLIENT_SCRIPT).script : capV2 ? HANDELISTE_CLIENT_SCRIPT_CAP_V2 : CLIENT_SCRIPT}</script>
   </main>`;
-  return { title: c.title, description: c.description, content, extraCss: HANDELISTE_CSS };
+  return { title: c.title, description: c.description, content, extraCss: planner ? HANDELISTE_CSS + PLAN_CSS : HANDELISTE_CSS, ...(planner ? { planner: true as const } : {}) };
 }
 
 /** Exposed for tests (syntax check + endpoint-contract assertions). */

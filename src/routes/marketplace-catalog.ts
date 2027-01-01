@@ -38,6 +38,9 @@ import { stockSoftExpiryActiveFor, stockSoftExpiryBuyerTextNb } from "../service
 import { runProductCatalogSync, normalizeName } from "../services/product-catalog-sync";
 import { withAutoConfirmNotices } from "../services/order-auto-confirm";
 import { findOffers, resolveOffersRadiusKm, resolveOffersLimit, offerProducerIdsWithEmail, withOfferEmailsWithheld, webshopShownProducerIds } from "../services/catalog-offers";
+import { planShopping, readPlanItems, shoppingPlannerEnabled, type PlanItemInput } from "../services/shopping-planner";
+import { splitShoppingList } from "../utils/shopping-list-lines";
+import { shoppingPlanLimiter } from "../middleware/security";
 import { recordWebshopLinkShows } from "../services/webshop-link";
 import { rfbEmailHiddenIds } from "../services/contact-form-only";
 import { isValidLatLng } from "../utils/geo-query";
@@ -744,5 +747,53 @@ catalogRouter.get("/offers", async (req: Request, res: Response) => {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     res.status(500).json({ success: false, error: msg });
+  }
+});
+
+// ─────────────────────────────────────────────────────────
+// POST /api/marketplace/catalog/shopping-plan
+// Public, behind SHOPPING_PLANNER_ENABLED (off: the normal 404). A whole
+// shopping list to at most three round trips of local producers
+// (../services/shopping-planner.ts, also behind lokal_plan_shopping).
+//
+// Body: { items: (string | { name, quantity? })[] | text: a pasted list, near? | lat? + lng?,
+//         max_minutes?, max_stops?, fulfilment?: "pickup" | "delivery" }
+//
+// POST, so where the customer is does not end up in addresses and access logs,
+// and no-store, because driving times must not be kept (Mapbox terms).
+// ─────────────────────────────────────────────────────────
+catalogRouter.post("/shopping-plan", (_req, _res, next) => (shoppingPlannerEnabled() ? next() : next("route")), shoppingPlanLimiter, async (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+  const sent: unknown[] | null = Array.isArray(body.items) ? body.items : typeof body.text === "string" ? splitShoppingList(body.text) : null;
+  if (!sent) {
+    res.status(400).json({ success: false, error: "Mangler items (liste over varer) eller text" });
+    return;
+  }
+  // Read a bounded number of lines; the planner itself says how many it left out.
+  const items: PlanItemInput[] = sent.slice(0, 200).flatMap((x: unknown): PlanItemInput[] => {
+    if (typeof x === "string") return [{ name: x }];
+    const o = x as { name?: unknown; quantity?: unknown } | null;
+    if (!o || typeof o !== "object" || typeof o.name !== "string") return [];
+    return [{ name: o.name, quantity: typeof o.quantity === "string" || typeof o.quantity === "number" ? String(o.quantity) : null }];
+  });
+  const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const lat = num(body.lat);
+  const lng = num(body.lng);
+  try {
+    const plan = await planShopping({
+      items,
+      near: typeof body.near === "string" ? capName(body.near.trim()) : null,
+      ...(lat !== null && lng !== null && isValidLatLng(lat, lng) ? { lat, lng } : {}),
+      maxMinutes: num(body.max_minutes),
+      maxStops: num(body.max_stops),
+      fulfilment: body.fulfilment === "delivery" ? "delivery" : "pickup",
+    });
+    // With a pasted text, the items as read come along (/handleliste: a producer per item).
+    res.json({ success: true, ...plan, ...(Array.isArray(body.items) ? {} : { items: readPlanItems(items) }) });
+  } catch (err) {
+    // The list and the place are the customer's: only the error itself is logged.
+    console.error("[shopping-plan] failed:", err instanceof Error ? err.message : String(err));
+    res.status(500).json({ success: false, error: "Kunne ikke lage handleplan" });
   }
 });

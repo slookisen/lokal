@@ -59,6 +59,7 @@ import {
   corridorSearch,
   resolveRouteProvider,
   mapboxProvider,
+  NoRouteError,
   osrmProvider,
   straightLineProvider,
   getPreparedRoute,
@@ -575,6 +576,25 @@ export async function runRouteCorridorTests(opts: { log?: boolean } = {}): Promi
       ok(/osrm\.internal\.example\/route\/v1\/driving\//.test(osrmUrl),
         "r6: osrm provider hits the same-shaped endpoint on the configured host");
       eq(osRoute.polyline.length, 2, "r7: and returns the same RouteResult shape");
+
+      // Shopping planner S2: minutes per leg, and «no road» told apart from an outage.
+      {
+        const answer = (status: number, data: unknown): typeof fetch =>
+          (async () => ({ ok: status === 200, status, json: async () => data }) as unknown as Response) as unknown as typeof fetch;
+        const geometry = { coordinates: [[10, 59], [10, 60]] };
+        const a = { lat: 59, lng: 10 };
+        const b = { lat: 60, lng: 10 };
+        for (const [id, make] of [["mapbox", (f: typeof fetch) => mapboxProvider("TEST-TOKEN-NOT-REAL", f)], ["osrm", (f: typeof fetch) => osrmProvider("https://osrm.internal.example", f)]] as const) {
+          const legs = await make(answer(200, { code: "Ok", routes: [{ duration: 1500, geometry, legs: [{ duration: 600 }, { duration: 900 }] }] })).fetchRoute(a, a, [b]);
+          eq(legs.legMinutes, [10, 15], `r-legs: ${id} gives the minutes of each leg`);
+          const partial = await make(answer(200, { code: "Ok", routes: [{ duration: 1500, geometry, legs: [{ duration: 600 }, {}] }] })).fetchRoute(a, a, [b]);
+          ok(!("legMinutes" in partial), `r-legs: ${id} with a leg missing gives none, never a guess`);
+          const failure = async (f: typeof fetch): Promise<unknown> => { try { await make(f).fetchRoute(a, b); return null; } catch (e) { return e; } };
+          ok(await failure(answer(id === "osrm" ? 400 : 200, { code: "NoRoute", routes: [] })) instanceof NoRouteError, `r-noroute: ${id} says there is no road`);
+          const down = await failure(answer(503, {}));
+          ok(down instanceof Error && !(down instanceof NoRouteError), `r-noroute: ${id} being down is not «no road»`);
+        }
+      }
 
       // ── The no-token path ──
       eq(resolveRouteProvider({ ROUTING_FALLBACK: "refuse" } as any), null,

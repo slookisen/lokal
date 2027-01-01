@@ -220,6 +220,8 @@ export function computeQueryStats(
 export const AI_LOOKUP_MCP_TOOLS = {
   rfb: [
     "lokal_search", "lokal_discover", "lokal_find_offers", "lokal_info", "lokal_stats",
+    // Registered only with SHOPPING_PLANNER_ENABLED on.
+    "lokal_plan_shopping",
     "lokal_bm_next_markets", "lokal_list_umbrellas", "lokal_get_umbrella_members", "lokal_get_producer_affiliations",
   ],
   dental: ["tannlege_search", "tannlege_info", "tannlege_akutt", "tannlege_kjeder", "tannlege_stats"],

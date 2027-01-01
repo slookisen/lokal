@@ -73,6 +73,19 @@ const ORDER_ACTIONS_PREFIX = "ORDER_AGENT_ACTIONS_ENABLED=1";
 const ORDER_ACTION_TOOLS = ["lokal_order_cancel", "lokal_order_picked_up", "lokal_order_message"];
 const ORDER_MESSAGES_FLAG = "ORDER_MESSAGES_ENABLED";
 
+/**
+ * Shopping planner S3: the contract with SHOPPING_PLANNER_ENABLED=1. It adds
+ * lokal_plan_shopping and changes the text of lokal_find_offers and the
+ * instructions; those parts are pinned here, every other part equals the
+ * default freeze. Turning the flag on in production is the planned change
+ * OpenAI and Anthropic are told about.
+ */
+export const RFB_PLANNER_FREEZE_FIXTURE = path.join(__dirname, "../../tests/fixtures/rfb-mcp-contract-freeze-shopping-planner.json");
+const PLANNER_FLAG = "SHOPPING_PLANNER_ENABLED";
+const PLANNER_PREFIX = "SHOPPING_PLANNER_ENABLED=1";
+const isPlannerPart = (k: string): boolean =>
+  k.endsWith(" tools/list") || k.endsWith(" initialize.instructions") || k.endsWith("tools/list#lokal_plan_shopping") || k.endsWith("tools/list#lokal_find_offers");
+
 /** The PAYMENTS_ENABLED values the contract is pinned for (unset = off, as in production today). */
 const PAYMENTS_VARIANTS: ReadonlyArray<{ label: string; value: string | undefined }> = [
   { label: "PAYMENTS_ENABLED=0", value: undefined },
@@ -152,11 +165,14 @@ async function sessionContract(url: string, prefix: string): Promise<LiveContrac
  * is off (the default) unless `orderAgentActions` is set; then each part is
  * prefixed with "ORDER_AGENT_ACTIONS_ENABLED=1 ".
  */
-export async function currentRfbContract(opts: { orderAgentActions?: boolean } = {}): Promise<LiveContract> {
+export async function currentRfbContract(opts: { orderAgentActions?: boolean; shoppingPlanner?: boolean } = {}): Promise<LiveContract> {
   const prevPayments = process.env.PAYMENTS_ENABLED;
   const prevActions = process.env[ORDER_ACTIONS_FLAG];
   const prevMessages = process.env[ORDER_MESSAGES_FLAG];
   delete process.env[ORDER_MESSAGES_FLAG];
+  const prevPlanner = process.env[PLANNER_FLAG];
+  if (opts.shoppingPlanner) process.env[PLANNER_FLAG] = "1";
+  else delete process.env[PLANNER_FLAG];
   // The contract is pinned with automatic confirmation off; on, three tool
   // descriptions get one addition (order-auto-confirm-notice.test.ts, off-04).
   const prevAutoConfirm = process.env.ORDER_AUTO_CONFIRM_ENABLED;
@@ -183,7 +199,7 @@ export async function currentRfbContract(opts: { orderAgentActions?: boolean } =
     for (const variant of PAYMENTS_VARIANTS) {
       if (variant.value === undefined) delete process.env.PAYMENTS_ENABLED;
       else process.env.PAYMENTS_ENABLED = variant.value;
-      const session = await sessionContract(url, opts.orderAgentActions ? `${ORDER_ACTIONS_PREFIX} ${variant.label}` : variant.label);
+      const session = await sessionContract(url, opts.orderAgentActions ? `${ORDER_ACTIONS_PREFIX} ${variant.label}` : opts.shoppingPlanner ? `${PLANNER_PREFIX} ${variant.label}` : variant.label);
       Object.assign(contract.hashes, session.hashes);
       Object.assign(contract.serverInfo, session.serverInfo);
     }
@@ -192,6 +208,8 @@ export async function currentRfbContract(opts: { orderAgentActions?: boolean } =
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
     if (prevPayments === undefined) delete process.env.PAYMENTS_ENABLED;
     else process.env.PAYMENTS_ENABLED = prevPayments;
+    if (prevPlanner === undefined) delete process.env[PLANNER_FLAG];
+    else process.env[PLANNER_FLAG] = prevPlanner;
     if (prevActions === undefined) delete process.env[ORDER_ACTIONS_FLAG];
     else process.env[ORDER_ACTIONS_FLAG] = prevActions;
     if (prevMessages === undefined) delete process.env[ORDER_MESSAGES_FLAG];
@@ -300,6 +318,21 @@ export function runRfbMcpContractFreezeTests(opts: { log?: boolean } = {}): Prom
       for (const [part, hash] of Object.entries(frozenOn.hashes)) {
         assertEq(liveOn.hashes[part], hash, `rfb-cf-8: ${part} is byte-identical to the pinned order-actions contract`);
       }
+
+      // Shopping planner S3: one tool more, two texts changed, nothing else.
+      const frozenPlan = JSON.parse(fs.readFileSync(RFB_PLANNER_FREEZE_FIXTURE, "utf8")) as { hashes: Record<string, string> };
+      const livePlan = await currentRfbContract({ shoppingPlanner: true });
+      const base = (k: string) => k.slice(PLANNER_PREFIX.length + 1);
+      assertEq(Object.keys(livePlan.hashes).map(base).sort(),
+        [...Object.keys(frozen.hashes), ...PAYMENTS_VARIANTS.map((v) => `${v.label} tools/list#lokal_plan_shopping`)].sort(),
+        "rfb-cf-9: with SHOPPING_PLANNER_ENABLED=1 the contract has exactly the default parts plus lokal_plan_shopping");
+      for (const [part, hash] of Object.entries(livePlan.hashes)) {
+        if (!isPlannerPart(part)) assertEq(hash, frozen.hashes[base(part)], `rfb-cf-10: ${part} is unchanged from the default freeze`);
+      }
+      assertEq(Object.keys(frozenPlan.hashes).sort(), Object.keys(livePlan.hashes).filter(isPlannerPart).sort(), "rfb-cf-11: the planner freeze pins what the flag changes");
+      for (const [part, hash] of Object.entries(frozenPlan.hashes)) {
+        assertEq(livePlan.hashes[part], hash, `rfb-cf-12: ${part} is byte-identical to the pinned planner contract`);
+      }
     } catch (err: any) {
       failed++;
       failures.push("rfb-mcp-contract-freeze: unexpected error: " + String(err?.stack || err?.message || err));
@@ -319,6 +352,9 @@ if (require.main === module) {
         k.endsWith(" tools/list") || ORDER_ACTION_TOOLS.some((t) => k.endsWith(`tools/list#${t}`))));
       console.log("\n// " + path.basename(RFB_ORDER_ACTIONS_FREEZE_FIXTURE));
       console.log(JSON.stringify({ hashes: pinned }, null, 2));
+      const plan = await currentRfbContract({ shoppingPlanner: true });
+      console.log("\n// " + path.basename(RFB_PLANNER_FREEZE_FIXTURE));
+      console.log(JSON.stringify({ hashes: Object.fromEntries(Object.entries(plan.hashes).filter(([k]) => isPlannerPart(k))) }, null, 2));
       // Explicit exit: requiring the route modules leaves background timers open.
       process.exit(0);
     })();

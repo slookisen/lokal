@@ -32,7 +32,7 @@ export function handlelisteV2(content: string, lang: SideLang = "no"): string | 
   </main>`;
 }
 
-export const handlelisteV2Shell = () => ({ extraCss: rfbSiderV2Css() + CSS, preloads: nyeForsiderPreloads() });
+export const handlelisteV2Shell = (planner = false) => ({ extraCss: rfbSiderV2Css() + CSS + (planner ? PLAN_CSS_V2 : ""), preloads: nyeForsiderPreloads() });
 
 /** The script scrolls to the step it shows. The first one lies under the heading, so there it is the top of the page. */
 const CSS = `
@@ -70,4 +70,17 @@ const CSS = `
     .hl2 .sd2-topp::before { background: linear-gradient(rgba(4,18,24,.78), rgba(4,18,24,.5) 40%, rgba(4,18,24,.5)); }
     .hl-row label { flex-basis: 100%; } .hl-row > .hl-btn { flex: 1; } .hl-actions { flex-wrap: nowrap; } .hl-actions .hl-btn { padding-inline: 16px; } .hl-actions .primary { flex: 1; min-width: 0; font-size: 17px; }
   }
+`;
+
+/** The shopping planner's parts of the page (handleliste-plan.ts), only while SHOPPING_PLANNER_ENABLED is on. */
+const PLAN_CSS_V2 = `
+  .hl2 select { width: 100%; min-height: 52px; padding: 12px 14px; border: 1px solid #7f8a6c; border-radius: 13px; background: #fffef9; color: var(--blekk); font: inherit; font-size: 18px; font-weight: 400; }
+  .hl2 #hl-list { min-height: 220px; line-height: 1.5; }
+  .hl-plan { margin: 0 0 16px; padding: 20px; border: 1px solid #a9af98; border-radius: 16px; background: #fffef9; } .hl-plan.top { border: 2px solid var(--blad); background: #f3f8ee; } .hl2 .hl-plan h3 { margin: 0 0 4px; }
+  .hl-plan ol { list-style: decimal; margin: 16px 0; padding-left: 26px; } .hl-plan ol > li { margin-bottom: 16px; } .hl-plan ol > li::marker { font-weight: 700; color: var(--gran); } .hl-plan .hl-badge { display: inline-block; margin-left: 10px; }
+  .hl-plan ul, .hl-rest { list-style: disc; margin: 6px 0; padding-left: 20px; font-size: 17px; line-height: 1.5; } .hl-rest li { margin-bottom: 8px; }
+  .hl-how { margin: 20px 0 0; font-size: 15px; } .hl-how a { display: inline-block; padding-block: 11px; color: var(--dus); font-weight: 400; text-decoration: underline; text-underline-offset: 3px; }
+  .hl-links { display: flex; flex-wrap: wrap; gap: 0 20px; } .hl-rest a { display: inline-block; margin-block: -11px; padding-block: 11px; } .hl-links a { display: inline-flex; align-items: center; min-height: 44px; } .hl-links a, .hl-rest a { color: var(--blad); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+  .hl-line { margin: 0 0 16px; } .hl-line label { display: inline-flex; align-items: center; gap: 12px; margin-top: 8px; font-size: 16px; font-weight: 600; } .hl2 .hl-line input[type=number] { width: 104px; }
+  #hl-own { margin-top: 28px; padding-top: 4px; border-top: 1px solid var(--strek); }
 `;

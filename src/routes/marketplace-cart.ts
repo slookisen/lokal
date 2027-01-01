@@ -42,12 +42,14 @@ import {
   orderPaymentMode,
   PAYMENT_MODE_UNKNOWN,
   addCartWish,
+  addCartWishList,
   chooseCartWishOffer,
   deleteCartWish,
   cartServiceDb,
 } from "../services/cart-service";
 import { soldOutChoices, soldOutIdsFromBody, stockSoftExpiryActiveFor } from "../services/stock-soft-expiry";
 import { cartWishesLimiter } from "../middleware/security";
+import { PLAN_ITEMS_MAX, shoppingPlannerEnabled } from "../services/shopping-planner";
 import {
   submitCartWithPayments,
   resolvePaymentsStripeClient,
@@ -247,11 +249,18 @@ cartRouter.delete("/cart/:id/items/:itemId", (req: Request, res: Response) => {
 
 // POST /api/marketplace/cart/:id/wishes
 // Body: { term: string, qty: number, unit_hint?: string, buyer_ref?: string }
+// With SHOPPING_PLANNER_ENABLED also a whole list in one call, all or none:
+//   { wishes: [{ term, qty, unit_hint?, product_id?, agent_id? }] (at most 20), buyer_ref? }
 cartRouter.post("/cart/:id/wishes", cartWishesLimiter, (req: Request, res: Response) => {
   const token = extractToken(req);
   const check = checkCartToken(cartId(req), token);
   if (!check.ok) {
     res.status(check.status).json({ success: false, error: check.error });
+    return;
+  }
+
+  if (shoppingPlannerEnabled() && Array.isArray(req.body?.wishes)) {
+    addWishList(req, res, req.body.wishes);
     return;
   }
 
@@ -273,6 +282,29 @@ cartRouter.post("/cart/:id/wishes", cartWishesLimiter, (req: Request, res: Respo
 
   res.status(201).json({ success: true, wish: result.wish });
 });
+
+/** The list form of POST /wishes. The caller has checked the token and the switch. */
+function addWishList(req: Request, res: Response, sent: unknown[]): void {
+  const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const entries = sent.slice(0, PLAN_ITEMS_MAX + 1).map((x) => {
+    const w = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+    return { term: text(w.term) ?? "", qty: typeof w.qty === "number" ? w.qty : 0, unitHint: text(w.unit_hint), productId: text(w.product_id), agentId: text(w.agent_id) };
+  });
+  if (entries.length === 0 || entries.length > PLAN_ITEMS_MAX) {
+    res.status(400).json({ success: false, error: `wishes must hold 1 to ${PLAN_ITEMS_MAX} entries` });
+    return;
+  }
+  if (entries.some((w) => !w.term || w.term.length > 200 || (w.unitHint?.length ?? 0) > 40 || (!w.productId && !w.agentId))) {
+    res.status(400).json({ success: false, error: "every wish needs a term, and a product_id or an agent_id" });
+    return;
+  }
+  const result = addCartWishList(cartId(req), entries);
+  if (!result.success) {
+    res.status(result.status).json({ success: false, error: result.error });
+    return;
+  }
+  res.status(201).json({ success: true, wishes: result.wishes, notes: result.notes });
+}
 
 // PATCH /api/marketplace/cart/:id/wishes/:wid
 // Body: { product_id?: string, qty?: number, agent_id?: string, mode?: 'contact', buyer_ref?: string }
