@@ -9,9 +9,14 @@ import { OWNER_REPORT_SOURCES_TEXT } from "../services/owner-report-flag";
 
 export const OWNER_REPORT_FIGURES_TEXTS = {
   heading: "Slik ble profilen funnet {period}",
-  /** The e-mail's own sentence (OWNER_REPORT_SOURCES_TEXT) stands before this one. */
-  same: "Dette er de samme tallene som i rapporten på e-post. De andre tallene på siden gjelder andre perioder og er telt på en annen måte.",
-  none: "Det er for lite å vise for denne perioden. Da sender vi heller ingen rapport på e-post.",
+  /**
+   * The e-mail's own sentence (OWNER_REPORT_SOURCES_TEXT) stands before this one. It does not say
+   * that this owner got an e-mail for the period: before the first report, after an unsubscribe and
+   * while an address is held back there is none.
+   */
+  same: "Rapporten på e-post henter tallene fra samme sted. Andre tall i statistikken gjelder andre perioder og er telt på en annen måte.",
+  /** Too small, or unknown (another profile has the address). */
+  none: "Vi har for få tall å vise for denne perioden.",
 } as const;
 
 /** The block's inner HTML with an <h{level}>; "" when there is nothing to show. */

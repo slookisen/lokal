@@ -900,6 +900,8 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       googlePage("search", "/produsent/bakken-gard", 6, 700, "2026-12");
       const before = figures("j-a");
       ok(before?.periodLabel === "oktober–desember 2026" && before.lines.join() === mailed("j-a", "2026-12").lines.map((l) => l.text).join() && before.lines[0].includes("700 ganger"), `F2.5: until the new quarter is final the page shows the one before (got ${JSON.stringify(before)})`);
+      // No report was sent for that quarter, or to an owner who has unsubscribed: the text must not say so.
+      ok(!/(samme tallene som i rapporten|fikk|har sendt|sendte|sender vi)/.test(Object.values(OWNER_REPORT_FIGURES_TEXTS).join(" ")), "F2.5: the page does not claim that an e-mail was sent for the period");
       googlePeriod(MONTH, "ai", settled);
       ok(figures("j-a")?.periodLabel === "januar–mars 2027", "F2.5: final → the new quarter");
 

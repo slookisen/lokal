@@ -21,7 +21,7 @@ type Db = Database.Database;
 export interface OwnerReportFigures {
   /** «januar–mars 2027» */
   periodLabel: string;
-  /** The e-mail's own lines, in its order; [] = too little to show, and no e-mail is sent. */
+  /** The e-mail's own lines, in its order; [] = too little to show, or unknown. */
   lines: string[];
 }
 

@@ -683,7 +683,7 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
     const mailText = /<h2>Tekstversjonen<\/h2><pre>([^<]*)/.exec((await expect200(RFB_HOST, `/testmiljo/rapport/${reportId("Testgården Nyeier")}`, undefined, [])) ?? "")?.[1] ?? "";
     const mailLines = mailText.split("\n").filter((l) => /^- (Vist|Åpnet)/.test(l)).map((l) => `<li>${l.slice(2)}</li>`);
     check(mailLines.length === 3, "tmci-9: the e-mail has its three lines", mailText);
-    for (const [name, want] of [["Testgården Nyeier", mailLines], ["Testgården Nettside", ["Det er for lite å vise for denne perioden."]]] as const) {
+    for (const [name, want] of [["Testgården Nyeier", mailLines], ["Testgården Nettside", ["Vi har for få tall å vise for denne perioden."]]] as const) {
       for (const t of ["/valg", "/statistikk"]) await expect200(RFB_HOST, `/eier/${reportId(name)}${t}`, rfbCookies.get(decodeURIComponent(reportId(name))), ["Slik ble profilen funnet ", ...want]);
     }
 
