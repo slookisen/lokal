@@ -1,15 +1,21 @@
 /**
- * owner-monthly-report-job.test.ts — the monthly owner report's send job
+ * owner-monthly-report-job.test.ts — the quarterly owner report and its send job
  * (A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut).
  *
  *   AK1  the preview shows «Dette spurte folk om da de fant deg» and «Én ting
  *        du kan gjøre» for a profile with searches and a missing field, and
  *        leaves them out for a profile with neither;
- *   AK2  the dry run lists the recipients with numbers, and each number equals
- *        the owner portal's own reader for the same period;
- *   AK3  no owner, notify.report «aldri» and a month of zeros get no e-mail;
+ *   AK2  the dry run lists the recipients with numbers, and the Google numbers
+ *        equal GET /admin/analytics/search-insights?view=owners for the period;
+ *   AK3  no owner, notify.report «aldri» and nothing to show get no e-mail;
  *   AK4  the unsubscribe link in a sent report sets notify.report to «aldri»
  *        with one request;
+ *   F2.3 no edition has the three old lines, a number below its threshold or one
+ *        of our own example texts;
+ *   F2.4 a producer with no line gets no report and is in the dry run as no_lines;
+ *   the period (three whole months, a quarter's end, none before 2027-03), the
+ *   lines, unknown against 0, the assistants' coverage, Google not final, and
+ *   that Google's addresses are looked up once per run;
  *   plus the guards (blocklist, bounce, quarantine, Microsoft hold), the
  *   ledger (never twice), the control copy, the tick's window and the flag.
  *
@@ -30,12 +36,19 @@ import {
   OWNER_REPORT_SEARCHES_HEADING,
   OWNER_REPORT_SUGGESTION_HEADING,
   OWNER_REPORT_SUGGESTIONS,
+  OWNER_REPORT_FIRST_MONTH,
+  OWNER_REPORT_SOURCES_TEXT,
   buildOwnerMonthlyReport,
+  defaultReportMonth,
   osloMonthOf,
+  ownerReportLines,
   parseReportMonth,
+  readOwnerReportSources,
+  type OwnerReportNumbers,
 } from "./owner-monthly-report";
 import {
   OWNER_REPORT_DELIVERY_SLACK_MINUTES,
+  OWNER_REPORT_BEFORE_FIRST,
   OWNER_REPORT_MONTH_NOT_FINISHED,
   OWNER_REPORT_REPLY_TO,
   ownerReportDefaultSender,
@@ -57,7 +70,7 @@ import { resolveOwnerFeatures } from "../owner-features/resolve";
 import { processResendWebhookEvent } from "./resend-webhook";
 import { OWNER_REPORT_DELIVERY_WINDOW_HOURS } from "./owner-monthly-report-job";
 import { renderForProdusenterPage } from "../routes/rfb-for-produsenter";
-import { countContactClicksByKind, getOwnerStats } from "./owner-stats-service";
+import { agentIdOfProfileSlug, ensureProfileGoogleTables, ownersGoogleView } from "./profile-google-numbers";
 import { ownerFeatureRegistryFor } from "../owner-features/registry";
 import { REPORT_ANSWER_ON } from "./owner-report-flag";
 import ownerReportPreviewRouter, { __setOwnerReportPreviewDbForTesting } from "../routes/admin-owner-report-preview";
@@ -71,9 +84,10 @@ export interface TestSummary {
 }
 
 const CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
-// Fixed clock: Saturday 5 Dec 2026, 10:00 UTC = 11:00 in Oslo → the report month is 2026-11, the send window is open.
-const NOW = Date.parse("2026-12-05T10:00:00Z");
-const MONTH = "2026-11";
+// Fixed clock: Saturday 10 April 2027, 10:00 UTC = 12:00 in Oslo → the report is January–March 2027, the first that
+// may be sent, the send window is open, and Google's numbers for it have settled.
+const NOW = Date.parse("2027-04-10T10:00:00Z");
+const MONTH = "2027-03";
 
 export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}): Promise<TestSummary> {
   const log = opts.log ?? false;
@@ -100,7 +114,6 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
   setEnv("ANALYTICS_ADMIN_KEY", undefined);
   setEnv("UNSUBSCRIBE_TOKEN_SECRET", "owner-report-job-test-secret");
   setEnv("APP_URL", "https://report.example.test");
-  setEnv("PROFILE_AI_DELIVERIES_COUNTING_SINCE", "2026-09-01");
   setEnv("ANALYTICS_ROLLUP_READ", undefined);
   setEnv("OUTREACH_SEED_RECIPIENTS", undefined);
   setEnv("OWNER_PAUSE_ENABLED", undefined);
@@ -116,7 +129,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
   try {
     initMod.__setDbForTesting(db as any);
     initMod.__initSchemaForTesting(db as any);
-    __setOwnerReportPreviewDbForTesting(db as any);
+    __setOwnerReportPreviewDbForTesting(db as any, { now: () => NOW });
     __setRapportAvmeldDbForTesting(db as any);
 
     // ── Fixture ──────────────────────────────────────────────────────────
@@ -135,7 +148,6 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     );
     const HOURS = JSON.stringify([{ day: "lørdag", open: "10:00", close: "14:00" }]);
     const PRODUCTS = JSON.stringify([{ name: "Egg" }]);
-    const daily = db.prepare("INSERT INTO agent_view_daily (day, agent_id, view_source, city, view_count) VALUES (?, ?, 'direct', '', ?)");
     const pv = db.prepare(
       `INSERT INTO analytics_page_views (path, source, user_agent_hash, session_id, is_owner, status_code, vertical_id, created_at)
        VALUES (?, 'direct', 'h', ?, 0, 200, 'rfb', ?)`,
@@ -143,45 +155,64 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     const deliv = db.prepare("INSERT INTO profile_ai_deliveries (vertical_id, profile_id, day, channel, ai_vendor, count) VALUES ('rfb', ?, ?, 'mcp', 'chatgpt', ?)");
     const click = db.prepare("INSERT INTO contact_clicks (agent_id, kind, session_id, is_bot, created_at) VALUES (?, ?, ?, 0, ?)");
     const conv = db.prepare("INSERT INTO conversations (id, seller_agent_id, query_text, created_at) VALUES (?, ?, ?, ?)");
-    const active = (id: string, n = 2) => deliv.run(id, "2026-11-12", n);
+    const opens = db.prepare("INSERT INTO confirmed_assistant_opens_daily (vertical_id, profile_id, day, assistant, count) VALUES ('rfb', ?, ?, ?, ?)");
+    const check = db.prepare("INSERT INTO assistant_open_checks_daily (vertical_id, day, assistant, outcome, count) VALUES ('rfb', ?, ?, ?, ?)");
+    /** Enough for one line: six confirmed opens in March. */
+    const active = (id: string, n = 6) => opens.run(id, "2027-03-12", "chatgpt", n);
+    // The assistants have been counted since before the period; one day Claude's list was missing.
+    check.run("2026-12-20", "chatgpt", "not_listed", 1);
+    check.run("2027-03-12", "chatgpt", "confirmed", 60);
+    check.run("2027-02-02", "claude", "no_list", 2);
+    ensureProfileGoogleTables(db as any);
+    const googlePeriod = (month: string, kind: string, fetchedAt: string, start = "2027-01-01", end = "2027-03-31") =>
+      db.prepare("INSERT OR REPLACE INTO profile_google_periods (month, kind, period_start, period_end, fetched_at) VALUES (?, ?, ?, ?, ?)").run(month, kind, start, end, fetchedAt);
+    const googlePage = (kind: string, path: string, clicks: number, impressions: number, month = MONTH) =>
+      db.prepare("INSERT INTO profile_google_pages (month, kind, page, clicks, impressions) VALUES (?, ?, ?, ?, ?)").run(month, kind, `https://rettfrabonden.com${path}`, clicks, impressions);
+    for (const kind of ["search", "ai"]) googlePeriod(MONTH, kind, "2027-04-09T09:00:00.000Z");
 
-    // The raw floor of the views: 1 Oct (the first raw row for anyone).
-    db.prepare("INSERT INTO analytics_agent_views (agent_id, agent_name, created_at) VALUES ('j-a', 'Bakken Gård', '2026-10-01 08:00:00')").run();
-    // The click tracking's first day: long before the month.
-    click.run("j-other", "phone", "c0", "2026-06-01 10:00:00");
-
-    // j-a: owner by a verified claim; views, AI fetches, clicks and searches in November; opening hours missing.
+    // j-a: owner by a verified claim; every number and searches in the period; opening hours missing.
+    googlePage("search", "/produsent/bakken-gard", 8, 2600);
+    googlePage("search", "/en/produsent/bakken-gard", 2, 52);
+    googlePage("ai", "/produsent/bakken-gard", 1, 131);
+    opens.run("j-a", "2027-01-01", "chatgpt", 4);
+    opens.run("j-a", "2027-03-31", "claude", 7);
+    opens.run("j-a", "2027-02-10", "perplexity", 50); // not one of the two the line names
+    opens.run("j-a", "2026-12-31", "chatgpt", 90); // the day before
+    opens.run("j-a", "2027-04-01", "chatgpt", 90); // the day after
+    db.prepare("INSERT INTO confirmed_assistant_opens_daily (vertical_id, profile_id, day, assistant, count) VALUES ('experiences', 'j-a', '2027-02-10', 'chatgpt', 90)").run(); // another site
+    // What the report used to show, and does not any more.
     agent("j-a", "Bakken Gård");
     claim.run("cl-a-old", "j-a", "gammel@bakken.example", "verified", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z");
     claim.run("cl-a-new", "j-a", "Eier@Bakken.example", "verified", "2026-03-01T00:00:00Z", "2026-03-01T00:00:00Z");
-    claim.run("cl-a-pend", "j-a", "annen@bakken.example", "pending", "2026-11-01T00:00:00Z", null);
+    claim.run("cl-a-pend", "j-a", "annen@bakken.example", "pending", "2027-03-01T00:00:00Z", null);
     knowledge.run("j-a", "post@bakken.example", "+47 000 00 001", "Om gården.", "[]", PRODUCTS);
     const pathA = "/produsent/bakken-gard";
-    pv.run(pathA, `s1:${CHROME_UA}`, "2026-11-03 10:00:00");
-    pv.run(pathA, `s1:${CHROME_UA}`, "2026-11-03 10:02:00");
-    pv.run(pathA, `s2:${CHROME_UA}`, "2026-11-20 10:00:00");
-    pv.run(pathA, `s3:${CHROME_UA}`, "2026-11-30 22:00:00");
-    deliv.run("j-a", "2026-11-02", 4);
-    deliv.run("j-a", "2026-11-28", 3);
-    click.run("j-a", "phone", "c1", "2026-11-04 10:00:00");
-    click.run("j-a", "website", "c2", "2026-11-15 10:00:00");
-    conv.run("cv1", "j-a", "rå honning", "2026-11-05 10:00:00");
-    conv.run("cv2", "j-a", "rå honning", "2026-11-06 10:00:00");
-    conv.run("cv3", "j-a", "egg hamar", "2026-11-07 10:00:00");
-    conv.run("cv4", "j-a", "poteter", "2026-10-07 10:00:00"); // October: not this month
-    conv.run("cv5", "j-a", "ring ola 91234567", "2026-11-08 10:00:00"); // a phone number: never shown
-    conv.run("cv6", "j-a", "økologiske egg", "2026-11-09 10:00:00"); // organic claim, no Debio status shown: left out
-    conv.run("cv7", "j-a", "gulrot", "2026-11-10 10:00:00");
-    conv.run("cv8", "j-a", "lammekjøtt", "2026-11-11 10:00:00"); // a fourth term: at most three are shown
+    pv.run(pathA, `s1:${CHROME_UA}`, "2027-03-03 10:00:00");
+    pv.run(pathA, `s1:${CHROME_UA}`, "2027-03-03 10:02:00");
+    pv.run(pathA, `s2:${CHROME_UA}`, "2027-03-20 10:00:00");
+    pv.run(pathA, `s3:${CHROME_UA}`, "2027-03-30 22:00:00");
+    deliv.run("j-a", "2027-03-02", 4);
+    deliv.run("j-a", "2027-03-28", 3);
+    click.run("j-a", "phone", "c1", "2027-03-04 10:00:00");
+    click.run("j-a", "website", "c2", "2027-03-15 10:00:00");
+    conv.run("cv1", "j-a", "rå honning", "2027-03-05 10:00:00");
+    conv.run("cv2", "j-a", "rå honning", "2027-03-06 10:00:00");
+    conv.run("cv3", "j-a", "egg hamar", "2027-01-07 10:00:00"); // the first of the three months
+    conv.run("cv4", "j-a", "poteter", "2026-12-31 10:00:00"); // December: before the three months
+    conv.run("cv5", "j-a", "ring ola 91234567", "2027-03-08 10:00:00"); // a phone number: never shown
+    conv.run("cv6", "j-a", "økologiske egg", "2027-03-09 10:00:00"); // organic claim, no Debio status shown: left out
+    conv.run("cv7", "j-a", "gulrot", "2027-02-10 10:00:00");
+    conv.run("cv8", "j-a", "lammekjøtt", "2027-03-11 10:00:00"); // a fourth term: at most three are shown
 
     // j-full: owner with nothing missing and no searches.
     agent("j-full", "Fullført Gård");
     claim.run("cl-full", "j-full", "eier@fullfort.example", "verified", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z");
     knowledge.run("j-full", "post@fullfort.example", "+47 000 00 002", "Om gården.", HOURS, PRODUCTS);
     active("j-full");
-    daily.run("2026-09-15", "j-full", 9); // before the raw floor, outside the month: never in November's number
+    googlePage("search", "/produsent/fullfort-gard", 4, 30); // four clicks: the click sentence is left out
+    googlePage("ai", "/produsent/fullfort-gard", 0, 9); // below ten
 
-    // AK3: no owner (with activity), notify.report off, a month of zeros.
+    // AK3: no owner (with activity), notify.report off, nothing to show.
     agent("j-noowner", "Uten Eier", { claimedAt: null });
     knowledge.run("j-noowner", "post@uteneier.example", "+47 000 00 003", "Om.", HOURS, PRODUCTS);
     active("j-noowner", 9);
@@ -190,21 +221,23 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     active("j-off");
     db.prepare(
       `INSERT INTO owner_feature_settings (vertical, subject_id, key, value_json, set_by, admin_locked, set_at)
-       VALUES ('rfb', 'j-off', 'notify.report', '"off"', 'owner', 0, '2026-11-01T00:00:00Z')`,
+       VALUES ('rfb', 'j-off', 'notify.report', '"off"', 'owner', 0, '2027-03-01T00:00:00Z')`,
     ).run();
     agent("j-zero", "Stille Gård");
     claim.run("cl-zero", "j-zero", "eier@stille.example", "verified", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z");
-    click.run("j-zero", "phone", "cz", "2026-11-04 10:00:00"); // a click alone is not «activity»
+    click.run("j-zero", "phone", "cz", "2027-03-04 10:00:00"); // visits, clicks and AI fetches are no longer a reason to send
+    pv.run("/produsent/stille-gard", `s9:${CHROME_UA}`, "2027-03-03 10:00:00");
+    deliv.run("j-zero", "2027-03-03", 40);
+    googlePage("search", "/produsent/stille-gard", 4, 4);
 
     // A stored «hvert kvartal». The choice is not open in «Mine valg» yet, so
-    // the default (monthly) applies; the quarterly rule itself is covered with
-    // a live registry in routes/admin-owner-report-preview.test.ts.
+    // the default (monthly) applies; both get the one report a quarter.
     agent("j-quarter", "Kvartal Gård");
     claim.run("cl-quarter", "j-quarter", "eier@kvartal.example", "verified", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z");
     active("j-quarter");
     db.prepare(
       `INSERT INTO owner_feature_settings (vertical, subject_id, key, value_json, set_by, admin_locked, set_at)
-       VALUES ('rfb', 'j-quarter', 'notify.report', '"quarterly"', 'owner', 0, '2026-11-01T00:00:00Z')`,
+       VALUES ('rfb', 'j-quarter', 'notify.report', '"quarterly"', 'owner', 0, '2027-03-01T00:00:00Z')`,
     ).run();
 
     // Guards.
@@ -250,7 +283,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     };
     const changes = () => (db.prepare("SELECT total_changes() AS n").get() as any).n as number;
     const now = new Date(NOW);
-    const nov = parseReportMonth(MONTH, NOW)!;
+    const q1 = parseReportMonth(MONTH, NOW)!;
 
     // ── B1 (review of lokal#1827): «filled» is the owner portal's own answer ──
     {
@@ -313,33 +346,33 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
             .run(`sok-${++n}`, term, `${day} 10:00:00`, extra.traffic_class ?? "external", extra.is_internal ?? 0);
         }
       };
-      ask("ring ola 91234567", "2026-11-03", 6);                       // a phone number
-      ask("ola@example.no honning", "2026-11-03", 6);                  // an e-mail address
-      ask("poteter", "2026-10-20", 6);                                 // the month before
-      ask("jordbær", "2026-12-01", 6);                                 // the month after
-      ask("økologiske egg", "2026-11-04", 6);                          // an organic claim, no Debio status shown
-      ask("billig lån", "2026-11-05", 6, { traffic_class: "spam" });   // a conversation classified as spam
-      ask("intern test", "2026-11-05", 6, { is_internal: 1 });         // an internal conversation
-      ask("gulrot", "2026-11-06", 3);
-      ask("rå honning", "2026-11-07", 2);
-      ask("løk", "2026-11-30", 1);                                     // the last day of the month
-      ask("egg", "2026-11-01", 1);                                     // the first day; a fourth term
-      const sok = buildOwnerMonthlyReport(db as any, "j-sok", nov, { nowMs: NOW, extras: true })!;
+      ask("ring ola 91234567", "2027-03-03", 6);                       // a phone number
+      ask("ola@example.no honning", "2027-03-03", 6);                  // an e-mail address
+      ask("poteter", "2026-12-31", 6);                                 // the day before the period
+      ask("jordbær", "2027-04-01", 6);                                 // the day after
+      ask("økologiske egg", "2027-03-04", 6);                          // an organic claim, no Debio status shown
+      ask("billig lån", "2027-03-05", 6, { traffic_class: "spam" });   // a conversation classified as spam
+      ask("intern test", "2027-03-05", 6, { is_internal: 1 });         // an internal conversation
+      ask("gulrot", "2027-03-06", 3);
+      ask("rå honning", "2027-03-07", 2);
+      ask("løk", "2027-03-31", 1);                                     // the last day of the period
+      ask("egg", "2027-01-01", 1);                                     // the first day; a fourth term
+      const sok = buildOwnerMonthlyReport(db as any, "j-sok", q1, { nowMs: NOW, extras: true })!;
       const listed = (/Dette spurte folk om da de fant deg[^\n]*\n((?:- [^\n]*\n)+)/.exec(sok.text)?.[1] ?? "").trim().split("\n");
       ok(JSON.stringify(listed) === JSON.stringify(["- gulrot", "- rå honning", "- egg"]) || JSON.stringify(listed) === JSON.stringify(["- gulrot", "- rå honning", "- løk"]),
         `searches: exactly the three most asked terms that pass every rule (got ${JSON.stringify(listed)})`);
-      for (const [bad, why] of [["91234567", "a phone number"], ["ola@example.no", "an e-mail address"], ["poteter", "the month before"], ["jordbær", "the month after"],
+      for (const [bad, why] of [["91234567", "a phone number"], ["ola@example.no", "an e-mail address"], ["poteter", "the day before the period"], ["jordbær", "the day after the period"],
         ["økologiske egg", "an organic claim"], ["billig lån", "a spam conversation"], ["intern test", "an internal conversation"]] as const) {
         ok(!sok.text.includes(bad) && !sok.html.includes(bad), `searches: ${why} is not in the e-mail, though it was asked most`);
       }
       ok(listed.length === 3, "searches: a term a rule drops gives its place to the next (three are still shown)");
       for (const t of ["sok-"]) db.prepare("DELETE FROM conversations WHERE id LIKE ?").run(`${t}%`);
       db.prepare("DELETE FROM agent_claims WHERE agent_id = 'j-sok'").run();
-      db.prepare("DELETE FROM profile_ai_deliveries WHERE profile_id = 'j-sok'").run();
+      db.prepare("DELETE FROM confirmed_assistant_opens_daily WHERE profile_id = 'j-sok'").run();
       db.prepare("DELETE FROM agents WHERE id = 'j-sok'").run();
       // The HTML version escapes a term (the reader's own rule refuses markup, so the template is tried directly).
       const escd = renderOwnerMonthlyReport({
-        producerName: "Søk Gård", month: nov, metrics: sok.metrics, previous: sok.previous, mineValgUrl: "https://x.test/valg", unsubscribeUrl: null,
+        producerName: "Søk Gård", numbers: sok.numbers, mineValgUrl: "https://x.test/valg", unsubscribeUrl: null,
         extras: { searches: ["egg <b>&</b> \"ost\""], suggestion: null, frequencyChoice: false },
       } as any);
       ok(escd.html.includes("<li>egg &lt;b&gt;&amp;&lt;/b&gt; &quot;ost&quot;</li>") && !escd.html.includes("<b>&</b>"), "searches: a term is escaped in the HTML version");
@@ -368,13 +401,13 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       at("f1-x5", "Farsund Butikk", "Farsund", 58.09, 6.8, ["other", "sheep"]);
       let n = 0;
       const ask = (id: string, term: string, times: number) => {
-        for (let i = 0; i < times; i++) conv.run(`f1-${++n}`, id, term, "2026-11-10 10:00:00");
+        for (let i = 0; i < times; i++) conv.run(`f1-${++n}`, id, term, "2027-03-10 10:00:00");
       };
-      const shown = (id: string): string[] => buildOwnerMonthlyReport(db as any, id, nov, { nowMs: NOW, extras: true })!.extras!.searches;
+      const shown = (id: string): string[] => buildOwnerMonthlyReport(db as any, id, q1, { nowMs: NOW, extras: true })!.extras!.searches;
       const eq = (got: string[], want: string[], label: string) => ok(JSON.stringify(got) === JSON.stringify(want), `F1: ${label} (got ${JSON.stringify(got)})`);
 
       for (const t of ["reko-ring Gol", "reko-ring Kvam", "reko-ring Rosendal"]) ask("f1-reko", t, 9);
-      const reko = buildOwnerMonthlyReport(db as any, "f1-reko", nov, { nowMs: NOW, extras: true })!;
+      const reko = buildOwnerMonthlyReport(db as any, "f1-reko", q1, { nowMs: NOW, extras: true })!;
       eq(reko.extras!.searches, [], "the three REKO searches for other places are not listed");
       ok(!reko.text.includes(OWNER_REPORT_SEARCHES_HEADING) && !reko.html.includes(OWNER_REPORT_SEARCHES_HEADING), "F1: with no search left the whole section is left out");
       ask("f1-reko", "rå honning tønsberg", 3);
@@ -569,8 +602,11 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
         "lokal_search": [...(source("routes/mcp.ts").match(/Producer name, product query, or location search[^"]*Examples: ([^"]*?)\. May be/)?.[1] ?? "").matchAll(/'([^']+)'/g)].map((m) => m[1]),
         "guide": [...source("routes/seo.ts").matchAll(/<div class="gma-examples">([\s\S]*?)<\/div>/g)].flatMap((m) => [...m[1].matchAll(/<li>["«](.*?)["»]<\/li>/g)].map((x) => x[1])),
         "brand": [...(BRAND_ENTITIES.rfb.exampleQueries)],
+        "manifest": quoted((JSON.parse(source("../mcp-server/manifest.json")).long_description as string).split("Examples:")[1] ?? ""),
+        "custom GPT": [...(source("../custom-gpt-instructions.md").split("## Conversation starters")[1] ?? "").matchAll(/^- (.+)$/gm)].map((m) => m[1].trim()),
+        "setup guide": [...source("../SETUP-GUIDE.md").matchAll(/(?:spørre Claude|Claude:\*\* Spør) "([^"]+)"|Skriv til Claude:\s+```\s+([^\n]+)/g)].map((m) => m[1] ?? m[2]),
       };
-      const least: Record<string, number> = { "agent card": 7, "extended card": 3, "lokal_search": 3, "guide": 10, "brand": 3 };
+      const least: Record<string, number> = { "agent card": 7, "extended card": 3, "lokal_search": 3, "guide": 10, "brand": 3, "manifest": 4, "custom GPT": 4, "setup guide": 3 };
       for (const [where, texts] of Object.entries(published)) {
         ok(texts.length >= least[where], `F2 rule 5: the examples of the ${where} are read (got ${texts.length})`);
         for (const t of texts) ok(isRfbExampleQuery(t), `F2 rule 5: «${t}» (${where}) is in RFB_EXAMPLE_QUERIES`);
@@ -596,7 +632,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       // Rows beyond the first 30 are read, so a real search is found behind many button texts.
       for (let i = 0; i < 40; i++) ask("f1-u1", `${"a".repeat(2 + (i % 20))}${i} bodø`, 2);
       ask("f1-u1", "mandelpotet", 1);
-      eq(getTopQueryTermsInRange(db as any, "f1-u1", { from: "2026-11-01", to: "2026-11-30" }).map((t) => t.term), ["mandelpotet"], "a real search behind 40 texts for another place is found");
+      eq(getTopQueryTermsInRange(db as any, "f1-u1", { from: "2027-03-01", to: "2027-03-30" }).map((t) => t.term), ["mandelpotet"], "a real search behind 40 texts for another place is found");
 
       // The profile's «Hva folk søker etter» follows the same rule.
       eq(getProfileActivity(db as any, "f1-fisk", "/produsent/x").topQueryTerms.map((t) => t.term), ["fersk fisk Hamar", "fisk brumunddal", "fisk hedmarken"], "the profile page shows the same three");
@@ -611,12 +647,12 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(!isOwnerMonthlyReportSendEnabled({ [OWNER_MONTHLY_REPORT_SEND_FLAG]: "0" }) && !isOwnerMonthlyReportSendEnabled({ [OWNER_MONTHLY_REPORT_SEND_FLAG]: "yes" }), "flag: anything else = off");
 
     // ── AK1: the two additions in the template ───────────────────────────
-    const plain = buildOwnerMonthlyReport(db as any, "j-a", nov, { nowMs: NOW })!;
+    const plain = buildOwnerMonthlyReport(db as any, "j-a", q1, { nowMs: NOW })!;
     ok(plain.extras === null && !plain.text.includes(OWNER_REPORT_SEARCHES_HEADING) && !plain.text.includes(OWNER_REPORT_SUGGESTION_HEADING) && !plain.text.includes(OWNER_REPORT_PROMISE),
-      "flag off: the template is the S5-3 one (no additions, no promise line)");
-    const withA = buildOwnerMonthlyReport(db as any, "j-a", nov, { nowMs: NOW, extras: true })!;
+      "flag off: the e-mail without the additions and the promise line");
+    const withA = buildOwnerMonthlyReport(db as any, "j-a", q1, { nowMs: NOW, extras: true })!;
     ok(withA.text.includes(`${OWNER_REPORT_SEARCHES_HEADING}\n- rå honning\n- egg hamar\n- gulrot\n`), "AK1: searches listed, most asked first, at most three");
-    ok(!withA.text.includes("poteter"), "AK1: a search from another month is not listed");
+    ok(!withA.text.includes("poteter"), "AK1: a search from before the three months is not listed");
     ok(!withA.text.includes("91234567") && !withA.html.includes("91234567"), "AK1: a search with a phone number is never shown");
     ok(!withA.text.includes("økologiske egg"), "AK1: a search with an organic claim is left out where the profile shows no Debio status");
     const suggestionText = OWNER_REPORT_SUGGESTIONS.find((x) => x.field === "opening_hours")!.text;
@@ -630,12 +666,12 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(plain.text.includes("/eier/j-a/valg#planlagt-notify.report"), "B2: without the additions the link is as before");
     ok(!withA.text.includes("Endre hvor ofte") && !withA.html.includes("Endre hvor ofte"), "send edition: no «Endre hvor ofte» link while the choice is not open in «Mine valg»");
     ok(withA.text.includes("/rapport-avmeld/") && withA.html.includes("/rapport-avmeld/"), "send edition: the one-click unsubscribe link is there");
-    const withFull = buildOwnerMonthlyReport(db as any, "j-full", nov, { nowMs: NOW, extras: true })!;
+    const withFull = buildOwnerMonthlyReport(db as any, "j-full", q1, { nowMs: NOW, extras: true })!;
     ok(!withFull.text.includes(OWNER_REPORT_SEARCHES_HEADING) && !withFull.text.includes(OWNER_REPORT_SUGGESTION_HEADING), "AK1: a profile with no searches and nothing missing gets neither section");
     ok(withFull.text.includes(OWNER_REPORT_PROMISE), "AK1: ... and still the promise line");
     ok(!/undefined|NaN|null/.test(withA.text + withFull.text), "no undefined/NaN/null in the text");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, "1");
-    ok(buildOwnerMonthlyReport(db as any, "j-a", nov, { nowMs: NOW })!.text.includes(OWNER_REPORT_SEARCHES_HEADING), "flag on: the template is the send edition by default");
+    ok(buildOwnerMonthlyReport(db as any, "j-a", q1, { nowMs: NOW })!.text.includes(OWNER_REPORT_SEARCHES_HEADING), "flag on: the template is the send edition by default");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, undefined);
 
     // ── Recipient ────────────────────────────────────────────────────────
@@ -656,7 +692,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(!row(dry, "j-noowner"), "AK3: a profile without an owner is not on the list at all");
     ok(!row(dry, "j-dental"), "another vertical's owner is not on the list");
     ok(row(dry, "j-off")?.outcome === "skipped" && row(dry, "j-off")?.reason === "notify_report_off", "AK3: notify.report «aldri» → no e-mail");
-    ok(row(dry, "j-zero")?.outcome === "skipped" && row(dry, "j-zero")?.reason === "no_activity", "AK3: no views and no AI fetches → no e-mail (a click alone does not count)");
+    ok(row(dry, "j-zero")?.outcome === "skipped" && row(dry, "j-zero")?.reason === "no_lines", "AK3, F2.4: nothing above a threshold → no e-mail, and the dry run says no_lines (visits, clicks and AI fetches do not count)");
     ok(row(dry, "j-quarter")?.outcome === "would_send" && row(dry, "j-quarter")?.notify_report === "monthly", "a stored «hvert kvartal» is not honoured while the choice is not open: monthly applies");
     ok(row(dry, "j-block")?.reason === "blocklisted", "guard: blocklisted address");
     ok(row(dry, "j-bounce")?.reason === "suppressed", "guard: a hard bounce on the address (any casing)");
@@ -667,23 +703,160 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(row(dry, "j-profile")?.outcome === "would_send" && row(dry, "j-profile")?.address_source === "profile", "ownership without a claim row → would send to the profile's address");
     const a = row(dry, "j-a")!;
     ok(a.outcome === "would_send" && a.recipient === "eier@bakken.example" && a.address_source === "claim", "AK2: the recipient is listed");
-    ok(a.views === 4 && a.ai_deliveries === 7 && a.clicks === 2 && a.searches === 3 && a.suggestion === "opening_hours", "AK2: views 4, AI fetches 7, clicks 2, three searches, one suggestion");
+    ok(a.google_impressions === 2652 && a.google_clicks === 10 && a.google_ai_impressions === 131 && a.assistant_opens === 11 && a.searches === 3 && a.suggestion === "opening_hours",
+      `AK2: shown 2652, clicked 10, in AI answers 131, opened 11 (ChatGPT and Claude on this site, first and last day included), three searches, one suggestion (got ${JSON.stringify(a)})`);
+    ok(JSON.stringify(a.lines) === JSON.stringify(["search_with_clicks", "ai", "assistants"]) && a.assistant_unknown_days === 1 && a.assistant_counted_from === null, "F2.3: the row names the lines the e-mail has, and the one unknown day");
+    const z0 = row(dry, "j-zero")!;
+    ok(z0.google_impressions === 4 && z0.google_clicks === 4 && z0.google_ai_impressions === 0 && z0.assistant_opens === 0 && z0.lines.length === 0, "F2.4: the row without a report still has its raw numbers");
+    ok(!("views" in a) && !("ai_deliveries" in a) && !("clicks" in a), "F2.3: the old numbers are gone from the rows");
+    ok(dry.blocked === undefined && dry.google?.provisional === false && dry.period.from === "2027-01-01" && dry.period.to === "2027-03-31", "dry run: the period, and that Google's numbers are final");
     ok(dry.would_send === 5 && dry.held === 1 && dry.skipped === 7 && dry.already === 0, `dry run: 5 would send, 1 held, 7 skipped (got ${dry.would_send}/${dry.held}/${dry.skipped})`);
     ok(dry.owners === dry.rows.length && dry.rows.length === dry.would_send + dry.held + dry.skipped, "dry run: every owner is on the list with an outcome");
 
-    // AK2: the same numbers as the owner portal's readers for the same period.
-    // All of Bakken Gård's activity lies in November, so the portal's 12-month
-    // numbers on 5 Dec are November's numbers.
-    const portal = getOwnerStats(db as any, "j-a", pathA, NOW);
-    ok(portal.year.humanViews.value === a.views, `AK2: views equal the portal's «Sett» (${portal.year.humanViews.value})`);
-    ok(portal.aiDeliveries.window.total === a.ai_deliveries, `AK2: AI fetches equal the portal's «Med i AI-søk» (${portal.aiDeliveries.window.total})`);
-    const portalClicks = countContactClicksByKind(db as any, "j-a", { from: "2026-11-01", to: "2026-11-30" }).reduce((n, r) => n + r.count, 0);
-    ok(portalClicks === a.clicks, `AK2: clicks equal the portal's click reader for the month (${portalClicks})`);
-    ok(row(dry, "j-full")?.views === 0 && row(dry, "j-full")?.ai_deliveries === 2, "AK2: a stored day outside the month is not in the month's number");
+    // AK2: the same Google numbers as the admin view for the same period.
+    const view = ownersGoogleView(db as any, { month: MONTH, limit: 100 }, dry.rows.map((x) => ({ id: x.agent_id, name: x.producer_name }))).rows;
+    ok(view.length === dry.rows.length && view.every((v) => { const x = row(dry, v.agentId)!; return (v.search?.impressions ?? null) === x.google_impressions && (v.search?.clicks ?? null) === x.google_clicks && (v.ai?.impressions ?? null) === x.google_ai_impressions; }),
+      "AK2: every row has the numbers view=owners has");
 
     const md = ownerReportRunMarkdown(dry);
-    ok(md.includes("tørrkjøring for 2026-11") && md.includes("| Bakken Gård | would_send |") && md.includes("| 4 | 7 | 2 | 3 | opening_hours |"), "dry run: the readable report has the recipients and their numbers");
+    ok(md.includes("tørrkjøring for 2027-03") && md.includes("| Bakken Gård | would_send |") && md.includes("| 2652 | 10 | 131 | 11 |  | 1 | Google-søk med klikk, Googles AI-svar, ChatGPT eller Claude | 3 | opening_hours |"), `dry run: the readable report has the recipients, their numbers and the e-mail's lines (got ${md})`);
+    ok(md.includes("| Stille Gård | skipped | no_lines |") && !/Besøk|Med i AI-søk|Trykk/.test(md), "F2.4: the readable report says why a producer gets none, and has none of the old columns");
     ok(md.includes("Tørrkjøring: ingenting er sendt"), "dry run: the report says nothing was sent");
+
+    // ══ F2.3 and F2.4: the period, the lines and what stops a send ═══════
+    {
+      // The period and the months.
+      ok(q1.from === "2027-01-01" && q1.to === "2027-03-31" && q1.label === "januar–mars 2027", `period: 2027-03 = the three whole months (got ${JSON.stringify(q1)})`);
+      const defaults = [["2027-01-01T00:30:00Z", "2026-12"], ["2027-03-31T12:00:00Z", "2026-12"], ["2027-03-31T22:30:00Z", "2027-03"], ["2027-05-10T12:00:00Z", "2027-03"], ["2027-07-01T12:00:00Z", "2027-06"], ["2027-12-31T12:00:00Z", "2027-09"]];
+      for (const [at, want] of defaults) ok(defaultReportMonth(Date.parse(at)) === want, `period: default on ${at} is ${want} (got ${defaultReportMonth(Date.parse(at))})`);
+      ok(OWNER_REPORT_FIRST_MONTH === "2027-03", "period: the first report is January–March 2027");
+
+      // The e-mail, word for word as approved 2026-12-31.
+      const nbsp = String.fromCharCode(160);
+      const approved = [
+        "Hei!", "", "Slik ble Bakken Gård funnet gjennom Rett fra Bonden de siste tre månedene.", "",
+        `- Vist i Google-søk: 2${nbsp}652 ganger. 10 ganger gikk noen videre til siden din.`,
+        "- Vist i Googles AI-svar: 131 ganger.",
+        "- Åpnet av ChatGPT eller Claude for noen som spurte: 11 ganger.", "",
+        "Tallene kommer fra Google og fra assistenter vi har bekreftet. Andre roboter er ikke med.", "",
+      ].join("\n");
+      ok(withA.subject === "Slik blir Bakken Gård funnet – Rett fra Bonden" && withA.text.startsWith(approved), `F2 text: subject, intro, lines and sources as approved (got ${withA.text.slice(0, 500)})`);
+      ok(approved.split("\n").filter(Boolean).every((l) => withA.html.includes(l.replace(/^- /, "<li>"))), "F2 text: the same in the HTML version");
+
+      // F2.3: no edition of any report has an old line or a number below its threshold.
+      for (const { agent_id: id } of dry.rows) {
+        for (const extras of [true, false]) {
+          const e = buildOwnerMonthlyReport(db as any, id, q1, { nowMs: NOW, extras })!;
+          const all = e.text + e.html;
+          ok(!/Besøk på profilen|Med i treffene|Trykk på telefon|måneden før|Det var stille|ingen tall for denne/.test(all), `F2.3: ${id} (extras ${extras}) has none of the old lines`);
+          const shownCounts = [...e.text.matchAll(/^- (Vist i Google-søk|Vist i Googles AI-svar|Åpnet av [^:]*): ([\d\u00a0]+) ganger/gm)].map((m) => [m[1], Number(m[2].replace(/\u00a0/g, ""))] as const);
+          ok(shownCounts.length === e.lines.length && shownCounts.every(([what, n]) => n >= (what.includes("AI-svar") ? 10 : 5)), `F2.3: ${id} shows no number below its threshold (got ${JSON.stringify(shownCounts)})`);
+          ok(e.wouldSendReason === "no_lines" ? shownCounts.length === 0 && !e.text.includes(OWNER_REPORT_SOURCES_TEXT) : true, `F2.4: ${id}: no_lines means no line at all`);
+        }
+      }
+      const full = buildOwnerMonthlyReport(db as any, "j-full", q1, { nowMs: NOW, extras: true })!;
+      ok(full.text.includes("- Vist i Google-søk: 30 ganger.\n") && !full.text.includes("gikk noen videre") && !full.text.includes("AI-svar") && full.text.includes("for noen som spurte: 6 ganger."),
+        `F2.3: four clicks and nine AI impressions are left out, the rest stands (got ${full.text.slice(0, 400)})`);
+
+      // The thresholds, the order and unknown against 0, one at a time.
+      const N = (o: Partial<OwnerReportNumbers>): OwnerReportNumbers => ({ search: null, ai: null, assistants: null, assistantUnknownDays: 0, ...o });
+      const kinds = (n: OwnerReportNumbers) => ownerReportLines(n).map((l) => l.kind).join(",");
+      const sum = (impressions: number, clicks = 0) => ({ impressions, clicks });
+      const open = (value: number, countedFrom: string | null = null) => ({ value, countedFrom });
+      ok(kinds(N({})) === "" && kinds(N({ search: sum(0), ai: sum(0), assistants: open(0) })) === "", "lines: unknown and 0 give no line");
+      ok(kinds(N({ search: sum(4, 4) })) === "" && kinds(N({ search: sum(5, 4) })) === "search" && kinds(N({ search: sum(5, 5) })) === "search_with_clicks", "lines: search from 5, its click sentence from 5 clicks");
+      ok(kinds(N({ ai: sum(9) })) === "" && kinds(N({ ai: sum(10) })) === "ai", "lines: Google's AI answers from 10");
+      ok(kinds(N({ assistants: open(4) })) === "" && kinds(N({ assistants: open(5) })) === "assistants", "lines: the assistants from 5");
+      ok(kinds(N({ search: sum(20), ai: sum(30), assistants: open(40) })) === "assistants,ai,search" && kinds(N({ search: sum(20, 19), ai: sum(21), assistants: open(5) })) === "ai,search_with_clicks,assistants", "lines: highest main number first");
+      ok(ownerReportLines(N({ search: sum(1550, 10), ai: sum(140) })).map((l) => l.value).join() === "1550,140", "lines: search and AI answers are never added together");
+      ok(ownerReportLines(N({ assistants: open(7, "2027-01-02") }))[0].text === "Åpnet av ChatGPT eller Claude for noen som spurte: 7 ganger (telt fra 2. januar).", "lines: counting started inside the period → «telt fra»");
+
+      // The assistants' coverage, in a database of its own.
+      const mem = new Database(":memory:");
+      try {
+        initMod.__initSchemaForTesting(mem as any);
+        const chk = mem.prepare("INSERT INTO assistant_open_checks_daily (vertical_id, day, assistant, outcome, count) VALUES (?, ?, ?, ?, 1)");
+        const cov = () => readOwnerReportSources(mem as any, q1, () => null).assistants;
+        ok(!cov().counted && cov().unknownDays === 0, "coverage: no check at all → unknown");
+        chk.run("rfb", "2027-01-05", "chatgpt", "no_list");
+        chk.run("rfb", "2027-01-06", "perplexity", "confirmed"); // an assistant the line does not name
+        chk.run("experiences", "2027-01-06", "chatgpt", "confirmed"); // another site
+        chk.run("rfb", "2027-04-01", "chatgpt", "confirmed"); // after the period
+        ok(!cov().counted && cov().unknownDays === 1, "coverage: only missing lists in the period → unknown, and the day is counted as unknown");
+        chk.run("rfb", "2027-01-09", "claude", "not_listed");
+        ok(cov().counted && cov().countingSince === "2027-01-09", "coverage: counting starts at the first day something was checked against a list");
+        chk.run("rfb", "2027-01-09", "claude", "no_list"); // a day with a real check too
+        chk.run("rfb", "2027-02-01", "claude", "no_list");
+        chk.run("rfb", "2027-02-01", "chatgpt", "no_list"); // the same day counts once
+        chk.run("rfb", "2027-02-03", "claude", "no_list");
+        chk.run("rfb", "2027-02-03", "chatgpt", "confirmed"); // Claude's opens that day are still unknown
+        ok(cov().unknownDays === 3, `coverage: days where one of them had only no_list, each once (got ${cov().unknownDays})`);
+        mem.prepare("INSERT INTO agents (id, name, description, provider, contact_email, url, role, api_key, vertical_id, claimed_at, is_active) VALUES ('m', 'Minne Gård', 'd', 'p', '', '', 'producer', 'km', 'rfb', '2026-01-01', 1)").run();
+        mem.prepare("INSERT INTO confirmed_assistant_opens_daily VALUES ('rfb', 'm', '2027-02-03', 'chatgpt', 5)").run();
+        const built = buildOwnerMonthlyReport(mem as any, "m", q1, { nowMs: NOW })!;
+        ok(built.numbers.search === null && built.numbers.ai === null && built.text.includes("spurte: 5 ganger (telt fra 9. januar)."), "coverage: the number is shown as a minimum, with the day it is counted from; Google not stored is unknown, not 0");
+        chk.run("rfb", "2027-01-01", "chatgpt", "not_listed");
+        ok(!buildOwnerMonthlyReport(mem as any, "m", q1, { nowMs: NOW })!.text.includes("telt fra"), "coverage: counted from the period's first day → no «telt fra»");
+      } finally { mem.close(); }
+
+      // Two profiles with one name: the address shows one of them, so the other's Google numbers are unknown, not 0.
+      agent("j-twin", "Bakken gård");
+      claim.run("cl-twin", "j-twin", "eier@tvilling.example", "verified", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z");
+      let lookups = 0;
+      const slugs = new Map<string, number>();
+      const twins = await runOwnerMonthlyReport({
+        trigger: "admin", apply: false, month: MONTH, db: db as any, now, mxResolver, env: {},
+        agentIdOf: (slug) => { lookups++; slugs.set(slug, (slugs.get(slug) ?? 0) + 1); return slug === "bakken-gard" ? "j-a" : agentIdOfProfileSlug(slug); },
+      });
+      const tw = row(twins, "j-twin")!;
+      ok(tw.google_impressions === null && tw.google_clicks === null && tw.google_ai_impressions === null && tw.assistant_opens === 0 && row(twins, "j-a")?.google_impressions === 2652,
+        `twins: the other profile is unknown, never 0 (got ${JSON.stringify(tw)})`);
+      ok(ownerReportRunMarkdown(twins).includes("| – | – | – | 0 |"), "twins: unknown is «–» in the readable report");
+      const listed = (db.prepare("SELECT COUNT(DISTINCT page) AS n FROM profile_google_pages WHERE month = ?").get(MONTH) as any).n as number;
+      ok(lookups <= listed + twins.rows.length, `cost: Google's addresses are looked up once per run, not per producer (${lookups} lookups, ${listed} addresses, ${twins.rows.length} producers)`);
+      db.prepare("DELETE FROM agent_claims WHERE agent_id = 'j-twin'").run();
+      db.prepare("DELETE FROM agents WHERE id = 'j-twin'").run();
+
+      // Only a quarter's last month, and nothing before the first report.
+      const ONQ = { [OWNER_MONTHLY_REPORT_SEND_FLAG]: "1" };
+      const may = new Date("2027-06-10T10:00:00Z");
+      for (const kind of ["search", "ai"]) googlePeriod("2027-05", kind, "2027-06-09T09:00:00.000Z", "2027-03-01", "2027-05-31");
+      const offQuarter = await runOwnerMonthlyReport({ trigger: "admin", apply: true, month: "2027-05", db: db as any, now: may, mxResolver, env: ONQ, send, controlRecipients: ["kontroll@example.test"] });
+      ok(offQuarter.sent === 0 && sentMails.length === 0 && row(offQuarter, "j-a")?.reason === "quarterly_not_due" && row(offQuarter, "j-full")?.reason === "quarterly_not_due", "period: a month inside a quarter is never sent (quarterly_not_due)");
+      db.prepare("DELETE FROM profile_google_periods WHERE month = '2027-05'").run();
+      let early = "";
+      try { await runOwnerMonthlyReport({ trigger: "admin", apply: true, month: "2026-12", db: db as any, now, mxResolver, env: ONQ, send }); } catch (err) { early = err instanceof Error ? err.message : String(err); }
+      ok(early === OWNER_REPORT_BEFORE_FIRST && sentMails.length === 0, `period: a send for a month before the first report is refused in the service too (got «${early}»)`);
+      const rehearsal = await runOwnerMonthlyReport({ trigger: "admin", apply: false, month: "2026-12", db: db as any, now, mxResolver, env: {} });
+      ok(rehearsal.rows.length === dry.rows.length && rehearsal.note.includes("kan ikke sendes"), "period: the dry run takes an earlier month and says it cannot be sent");
+      const tickAt = (iso: string) => tickOwnerMonthlyReport({ db: db as any, now: new Date(iso), env: ONQ, send, mxResolver, controlRecipients: ["kontroll@example.test"] });
+      for (const [iso, why] of [["2027-01-09T10:00:00Z", "December 2026 is before the first report"], ["2027-02-09T10:00:00Z", "January is no quarter's end"], ["2027-05-09T10:00:00Z", "April is no quarter's end: an owner who joined since gets nothing late"], ["2027-06-09T10:00:00Z", "May is no quarter's end"]] as const) {
+        ok((await tickAt(iso)) === null && sentMails.length === 0, `tick: ${iso.slice(0, 10)}: ${why}`);
+      }
+
+      // Google's numbers missing or not final: an apply run sends and reserves nothing, the dry run says it.
+      const settled = "2027-04-09T09:00:00.000Z";
+      const stop = async (label: string, want: RegExp) => {
+        const run = await tickAt("2027-04-10T10:00:00Z");
+        ok(run?.blocked === "google_not_final" && run.sent === 0 && run.rows.length === 0 && want.test(run.note) && run.note.startsWith("Ingenting er sendt."), `google, ${label}: the send is stopped and says why (got ${run?.blocked} «${run?.note}»)`);
+        ok(sentMails.length === 0 && !db.prepare("SELECT 1 FROM owner_report_sends LIMIT 1").get(), `google, ${label}: nothing sent, nothing reserved`);
+        const d = await runOwnerMonthlyReport({ trigger: "admin", apply: false, month: MONTH, db: db as any, now, mxResolver, env: {} });
+        ok(d.blocked === "google_not_final" && d.rows.length === dry.rows.length && want.test(d.note) && ownerReportRunMarkdown(d).includes(d.note), `google, ${label}: the dry run still lists everyone, with the same information`);
+        return d;
+      };
+      googlePeriod(MONTH, "search", "2027-04-05T09:00:00.000Z");
+      await stop("search provisional", /kan fortsatt endre/);
+      googlePeriod(MONTH, "search", settled);
+      googlePeriod(MONTH, "ai", "2027-04-05T09:00:00.000Z");
+      await stop("AI provisional", /kan fortsatt endre/);
+      db.prepare("DELETE FROM profile_google_periods WHERE month = ? AND kind = 'ai'").run(MONTH);
+      const noAi = await stop("AI missing", /mangler tallene fra Googles AI-svar\./);
+      ok(row(noAi, "j-a")?.google_ai_impressions === null && row(noAi, "j-a")?.google_impressions === 2652 && !row(noAi, "j-a")?.lines.includes("ai"), "google, AI missing: unknown (null), and no line");
+      db.prepare("DELETE FROM profile_google_periods WHERE month = ?").run(MONTH);
+      const none = await stop("both missing", /mangler tallene fra Google-søk og tallene fra Googles AI-svar/);
+      ok(none.google === null && row(none, "j-a")?.google_impressions === null && row(none, "j-a")?.outcome === "would_send" && row(none, "j-a")?.lines.join() === "assistants", "google, both missing: the dry run shows what is known");
+      for (const kind of ["search", "ai"]) googlePeriod(MONTH, kind, settled);
+    }
 
     // ── apply needs the flag ─────────────────────────────────────────────
     let refused = false;
@@ -699,11 +872,11 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(ownerReportSendWindowOpen(new Date("2026-12-05T10:00:00Z")), "window: 5 Dec 11:00 Oslo → open");
     ok(!ownerReportSendWindowOpen(new Date("2026-12-01T10:00:00Z")), "window: the 1st → closed");
     ok(ownerReportSendWindowOpen(new Date("2026-12-02T07:00:00Z")) && !ownerReportSendWindowOpen(new Date("2026-12-02T06:59:00Z")), "window: opens 08:00 Oslo on the 2nd");
-    ok(ownerReportSendWindowOpen(new Date("2026-12-10T16:59:00Z")) && !ownerReportSendWindowOpen(new Date("2026-12-10T17:00:00Z")), "window: closes 18:00 Oslo on the 10th");
-    ok(!ownerReportSendWindowOpen(new Date("2026-12-11T10:00:00Z")), "window: the 11th → closed");
+    ok(ownerReportSendWindowOpen(new Date("2026-12-20T16:59:00Z")) && !ownerReportSendWindowOpen(new Date("2026-12-20T17:00:00Z")), "window: closes 18:00 Oslo on the 20th");
+    ok(!ownerReportSendWindowOpen(new Date("2026-12-21T10:00:00Z")), "window: the 21st → closed");
     ok(ownerReportSendWindowOpen(new Date("2026-07-02T06:00:00Z")), "window: summer time, 08:00 Oslo = 06:00 UTC");
     const ON = { [OWNER_MONTHLY_REPORT_SEND_FLAG]: "1" };
-    ok((await tickOwnerMonthlyReport({ db: db as any, now: new Date("2026-12-11T10:00:00Z"), env: ON, send, mxResolver })) === null && sentMails.length === 0, "tick outside the window: does nothing");
+    ok((await tickOwnerMonthlyReport({ db: db as any, now: new Date("2027-04-21T10:00:00Z"), env: ON, send, mxResolver })) === null && sentMails.length === 0, "tick outside the window: does nothing");
 
     // ── The first send ever needs somebody to send the control copy to ───
     const blocked = await runOwnerMonthlyReport({ trigger: "admin", apply: true, month: MONTH, db: db as any, now, mxResolver, env: ON, send });
@@ -717,7 +890,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     });
     ok(first.sent === 1 && first.owners === 1 && first.control_copies === 1 && sentMails.length === 2, "first send: one report and one control copy");
     const mailA = sentMails[0];
-    ok(mailA.to === "eier@bakken.example" && mailA.subject === "Profilen din i november 2026 – Rett fra Bonden", "first send: to the owner, the template's subject");
+    ok(mailA.to === "eier@bakken.example" && mailA.subject === "Slik blir Bakken Gård funnet – Rett fra Bonden", "first send: to the owner, the template's subject");
     ok(mailA.textContent.includes(OWNER_REPORT_SEARCHES_HEADING) && mailA.textContent.includes(OWNER_REPORT_SUGGESTION_HEADING) && mailA.textContent.includes(OWNER_REPORT_PROMISE), "first send: the send edition (both additions and the promise)");
     ok(!!mailA.unsubscribeUrl && mailA.textContent.includes(mailA.unsubscribeUrl!) && mailA.unsubscribeUrl!.startsWith("https://report.example.test/rapport-avmeld/"), "first send: the unsubscribe link is in the mail and in its header value");
     const copy = sentMails[1];
@@ -727,6 +900,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(valgLinks(mailA.textContent).length === 1 && !valgLinks(mailA.textContent)[0].includes("#"), `the owner's mail links to the top of «Mine valg» (got ${JSON.stringify(valgLinks(mailA.textContent))})`);
     ok(JSON.stringify(valgLinks(copy.textContent)) === JSON.stringify(valgLinks(mailA.textContent)) && JSON.stringify(valgLinks(copy.htmlContent)) === JSON.stringify(valgLinks(mailA.htmlContent)),
       `control copy: the same «Mine valg» link as the owner's mail, in text and HTML (got ${JSON.stringify(valgLinks(copy.textContent))})`);
+    ok(ownerReportLines(buildOwnerMonthlyReport(db as any, "j-a", q1, { nowMs: NOW })!.numbers).every((l) => copy.textContent.includes(`- ${l.text}\n`)) && copy.textContent.includes(OWNER_REPORT_SOURCES_TEXT), "control copy: the same lines as the owner's mail");
     ok(copy.textContent.startsWith("Kontrollkopi av rapporten til Bakken Gård."), "control copy: says what it is on the first line");
     const ledgerA = db.prepare("SELECT status, message_id, sent_at FROM owner_report_sends WHERE agent_id = 'j-a' AND month = ?").get(MONTH) as any;
     ok(ledgerA?.status === "sent" && ledgerA.message_id === "<msg-1@rettfrabonden.com>" && !!ledgerA.sent_at, "ledger: the send is recorded with the transport's id");
@@ -737,7 +911,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     // ── The tick: everyone else once, never twice ────────────────────────
     const tick = await tickOwnerMonthlyReport({ db: db as any, now, env: ON, send, mxResolver, controlRecipients: ["kontroll@example.test"] });
     ok(!!tick && tick.month === MONTH && tick.sent === 4 && tick.already === 1 && tick.held === 1 && tick.control_copies === 0, `tick: the four others are sent, Bakken is «already», no second control copy (sent ${tick?.sent}, already ${tick?.already})`);
-    ok(sentMails.length === 6 && !sentMails.slice(2).some((m) => m.to === "eier@bakken.example"), "tick: Bakken Gård does not get November twice");
+    ok(sentMails.length === 6 && !sentMails.slice(2).some((m) => m.to === "eier@bakken.example"), "tick: Bakken Gård does not get the quarter twice");
     ok(!sentMails.some((m) => ["eier@avgard.example", "eier@stille.example", "eier@sperret.example", "eier@retur.example", "eier@skjult.example", "eier.gard@hotmail.com", "post@uteneier.example", "eier@tann.example"].includes(m.to)),
       "AK3: none of the left-out profiles got an e-mail");
     ok(!db.prepare("SELECT 1 FROM owner_report_sends WHERE agent_id = 'j-ms'").get(), "a held recipient is not reserved (a candidate again when the hold is lifted)");
@@ -768,7 +942,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       ok(again.sent === 0 && again.already === 1, "a refused send stays in the ledger: no second try on an unclear failure");
       db.prepare("DELETE FROM owner_report_sends WHERE agent_id = 'j-refused'").run();
       db.prepare("DELETE FROM agent_claims WHERE agent_id = 'j-refused'").run();
-      db.prepare("DELETE FROM profile_ai_deliveries WHERE profile_id = 'j-refused'").run();
+      db.prepare("DELETE FROM confirmed_assistant_opens_daily WHERE profile_id = 'j-refused'").run();
       db.prepare("DELETE FROM agents WHERE id = 'j-refused'").run();
     }
     // N1: an e-mail service without a transport only logs the mail. That is not a send.
@@ -795,7 +969,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     db.prepare("UPDATE rfb_marketing_lane_state SET microsoft_hold = 1").run();
 
     // ── Routes ───────────────────────────────────────────────────────────
-    __setOwnerMonthlyReportAdminForTesting(db as any, send);
+    __setOwnerMonthlyReportAdminForTesting(db as any, send, () => NOW);
     const app = express();
     app.use(express.json());
     app.use("/admin/agents/:id/owner-report-preview", ownerReportPreviewRouter);
@@ -826,12 +1000,12 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       });
 
     // AK1 over the preview route.
-    const prevBase = "/admin/agents/j-a/owner-report-preview?month=2026-11";
+    const prevBase = "/admin/agents/j-a/owner-report-preview?month=2027-03";
     const pOff = await call("GET", `${prevBase}&format=text`);
-    ok(pOff.status === 200 && !pOff.text.includes(OWNER_REPORT_SEARCHES_HEADING), "preview: flag off, no parameter → the S5-3 template");
+    ok(pOff.status === 200 && !pOff.text.includes(OWNER_REPORT_SEARCHES_HEADING), "preview: flag off, no parameter → without the additions");
     const pOn = await call("GET", `${prevBase}&format=text&tillegg=1`);
     ok(pOn.status === 200 && pOn.text.includes(OWNER_REPORT_SEARCHES_HEADING) && pOn.text.includes(OWNER_REPORT_SUGGESTION_HEADING) && pOn.text.includes(OWNER_REPORT_PROMISE), "AK1: preview with tillegg=1 shows both sections and the promise");
-    const pFull = await call("GET", "/admin/agents/j-full/owner-report-preview?month=2026-11&format=text&tillegg=1");
+    const pFull = await call("GET", "/admin/agents/j-full/owner-report-preview?month=2027-03&format=text&tillegg=1");
     ok(pFull.status === 200 && !pFull.text.includes(OWNER_REPORT_SEARCHES_HEADING) && !pFull.text.includes(OWNER_REPORT_SUGGESTION_HEADING), "AK1: preview leaves both sections out for a profile with neither");
     const pJson = await call("GET", `${prevBase}&tillegg=1`);
     ok(pJson.body?.additions?.searches?.length === 3 && pJson.body.additions.suggestion === "opening_hours", "preview: the JSON answer names the additions");
@@ -840,13 +1014,13 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok((await call("GET", `${prevBase}&tillegg=ja`)).status === 400, "preview: invalid tillegg → 400");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, "1");
     ok((await call("GET", `${prevBase}&format=text`)).text.includes(OWNER_REPORT_SEARCHES_HEADING), "preview: flag on → the send edition by default");
-    ok(!(await call("GET", `${prevBase}&format=text&tillegg=0`)).text.includes(OWNER_REPORT_SEARCHES_HEADING), "preview: tillegg=0 shows the S5-3 template");
+    ok(!(await call("GET", `${prevBase}&format=text&tillegg=0`)).text.includes(OWNER_REPORT_SEARCHES_HEADING), "preview: tillegg=0 leaves the additions out");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, undefined);
 
     // The job's admin routes. (The dry-run route does the real MX lookup for
     // a recipient it has to ask about; narrowed to one already-sent producer
     // here, it asks nothing.)
-    const dryBase = "/admin/owner-monthly-report/dry-run?month=2026-11&agent=j-a";
+    const dryBase = "/admin/owner-monthly-report/dry-run?month=2027-03&agent=j-a";
     ok((await call("GET", dryBase, null)).status === 403 && (await call("GET", dryBase, "wrong")).status === 403, "dry-run route: admin key required");
     ok((await call("GET", "/admin/owner-monthly-report/dry-run?month=2026-13")).status === 400, "dry-run route: invalid month → 400");
     ok((await call("GET", `${dryBase}&format=csv`)).status === 400, "dry-run route: invalid format → 400");
@@ -854,7 +1028,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     const dr = await call("GET", dryBase);
     ok(dr.status === 200 && dr.body.apply === false && dr.body.enabled === false && dr.body.rows.length === 1 && dr.body.rows[0].outcome === "already", "dry-run route: works with the flag off; a sent producer reads «already»");
     const drMd = await call("GET", `${dryBase}&format=md`);
-    ok(drMd.status === 200 && drMd.text.startsWith("# Månedsrapport til eiere: tørrkjøring for 2026-11"), "dry-run route: format=md gives the readable report");
+    ok(drMd.status === 200 && drMd.text.startsWith("# Kvartalsrapport til eiere: tørrkjøring for 2027-03"), "dry-run route: format=md gives the readable report");
     ok(changes() === c1, "dry-run route: writes nothing");
     ok((await call("POST", "/admin/owner-monthly-report/run", null, { apply: true })).status === 403, "run route: admin key required");
     ok((await call("POST", "/admin/owner-monthly-report/run", KEY, {})).status === 400, "run route: without apply → 400 (points to the dry run)");
@@ -862,30 +1036,33 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(off.status === 409 && off.body.error === "send_flag_off" && sentMails.length === 6, "run route: flag off → 409, nothing sent");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, "1");
     ok((await call("POST", "/admin/owner-monthly-report/run", KEY, { apply: true, agent_ids: "j-a" })).status === 400, "run route: agent_ids must be a list");
-    // The route reads the real clock, so «the month that is not finished» is
-    // read from the same clock here (a fixed month would pass only until it ends).
-    const thisMonth = osloMonthOf(Date.now());
+    const thisMonth = osloMonthOf(NOW);
     const current = await call("POST", "/admin/owner-monthly-report/run", KEY, { apply: true, month: thisMonth, agent_ids: ["j-a"] });
     ok(current.status === 400 && current.body.error === "month_not_finished" && sentMails.length === 6 && !db.prepare("SELECT 1 FROM owner_report_sends WHERE month = ?").get(thisMonth),
       `N3: a send for the month that is not finished is refused, nothing sent or reserved (got ${current.status} ${current.body?.error})`);
+    const early = await call("POST", "/admin/owner-monthly-report/run", KEY, { apply: true, month: "2026-12", agent_ids: ["j-a"] });
+    ok(early.status === 400 && early.body.error === "before_first_report" && sentMails.length === 6, `run route: a month before the first report → 400 (got ${early.status} ${early.body?.error})`);
+    ok((await call("GET", "/admin/owner-monthly-report/dry-run?month=2026-12&agent=j-a")).status === 200, "dry-run route: an earlier month is accepted");
+    const noMonth = await call("GET", "/admin/owner-monthly-report/dry-run?agent=j-a");
+    ok(noMonth.body.month === MONTH, "dry-run route: default month = the last of the latest finished quarter");
     const onRun = await call("POST", "/admin/owner-monthly-report/run", KEY, { apply: true, month: MONTH, agent_ids: ["j-a"] });
     ok(onRun.status === 200 && onRun.body.sent === 0 && onRun.body.already === 1 && sentMails.length === 6, "run route: flag on, already sent → nothing sent twice");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, undefined);
 
     // ── AK4: the link in the sent report unsubscribes with one request ───
     const unsubPath = new URL(mailA.unsubscribeUrl!).pathname;
-    const before = buildOwnerMonthlyReport(db as any, "j-a", nov, { nowMs: NOW })!;
+    const before = buildOwnerMonthlyReport(db as any, "j-a", q1, { nowMs: NOW })!;
     ok(before.notifyReport === "monthly", "AK4: before the click the choice is «månedlig»");
     const getOff = await call("GET", unsubPath, null);
     ok(getOff.status === 200 && getOff.text.includes("«Mine valg»") && !getOff.text.includes(REPORT_AGAIN_BY_CONTACT), "unsubscribe page, flag off: the «Mine valg» line as before");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, "1");
     const getOn = await call("GET", unsubPath, null);
     ok(getOn.status === 200 && getOn.text.includes(REPORT_AGAIN_BY_CONTACT) && !getOn.text.includes("kan du endre det i"), "unsubscribe page, flag on and the choice not open in «Mine valg»: does not promise a switch that is not there");
-    ok(buildOwnerMonthlyReport(db as any, "j-a", nov, { nowMs: NOW })!.notifyReport === "monthly", "unsubscribe page: a GET writes nothing (a mail scanner following the link does not unsubscribe)");
+    ok(buildOwnerMonthlyReport(db as any, "j-a", q1, { nowMs: NOW })!.notifyReport === "monthly", "unsubscribe page: a GET writes nothing (a mail scanner following the link does not unsubscribe)");
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, undefined);
     const post = await call("POST", unsubPath, null, undefined);
     ok(post.status === 200, `AK4: the one-click request answers 200 (got ${post.status})`);
-    const after = buildOwnerMonthlyReport(db as any, "j-a", nov, { nowMs: NOW })!;
+    const after = buildOwnerMonthlyReport(db as any, "j-a", q1, { nowMs: NOW })!;
     ok(after.notifyReport === "off" && after.wouldSendReason === "notify_report_off", "AK4: notify.report is «aldri» after one request");
     const decA = await runOwnerMonthlyReport({ trigger: "admin", apply: false, month: MONTH, db: db as any, now, mxResolver, env: ON, agentIds: ["j-a"] });
     ok(decA.rows[0]?.reason === "notify_report_off", "AK4: the unsubscribed owner is left out of the next run");
@@ -899,7 +1076,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       type: "email.delivered", created_at: when,
       data: {
         email_id: "4ef9a417-02e9-4d39-ad75-9611e0fcc33c", message_id: "<0102019a5c1d2e3f-aaaa-bbbb@eu-west-1.amazonses.com>",
-        from: "Rett fra Bonden <kontakt@rettfrabonden.com>", to: [to], subject: "Profilen din i november 2026 – Rett fra Bonden", created_at: when,
+        from: "Rett fra Bonden <kontakt@rettfrabonden.com>", to: [to], subject: "Slik blir Bakken Gård funnet – Rett fra Bonden", created_at: when,
       },
     });
     ok(ownerReportMonthStatus(db as any, MONTH).delivered === 0, "B3: no delivery event yet → delivered 0");
@@ -923,9 +1100,9 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     ok(st.delivered === 1 && st.unsubscribed === 1 && st.logged_in_within_7_days === 1, `AK5: delivered 1, unsubscribed 1, logged in within 7 days 1 (got ${st.delivered}/${st.unsubscribed}/${st.logged_in_within_7_days})`);
     ok(st.delivered_note.includes(`${OWNER_REPORT_DELIVERY_WINDOW_HOURS} timer`) && st.logged_in_note.length > 0, "AK5: the answer says how «levert» and «innlogget» are counted");
     ok(st.opened === null && st.opened_note.length > 0, "AK5: opens are not measured, and the answer says so");
-    const stRoute = await call("GET", "/admin/owner-monthly-report/status?month=2026-11");
+    const stRoute = await call("GET", "/admin/owner-monthly-report/status?month=2027-03");
     ok(stRoute.status === 200 && stRoute.body.sent === 4 && stRoute.body.send_enabled === false, "status route: the same numbers");
-    ok(ownerReportMonthStatus(db as any, "2026-10").sent === 0, "status: a month with no send-out reads zeros");
+    ok(ownerReportMonthStatus(db as any, "2026-12").sent === 0, "status: a month with no send-out reads zeros");
 
     // ── The texts that follow the flag ───────────────────────────────────
     const todayOf = () => {
@@ -969,10 +1146,14 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, undefined);
     ok(reportRow("j-a").includes("Vi sender ingen rapport på e-post.") && !reportRow("j-a").includes("meldt deg av rapporten"), "B2: flag off → «Mine valg» is as before for every owner");
     const faqOff = faqPages();
-    ok(faqOff.no.includes("Ikke ennå. En rapport på e-post er planlagt.") && faqOff.en.includes("Not yet. A report by e-mail is planned.") && !faqOff.no.includes("Én gang i måneden får du"),
+    ok(faqOff.no.includes("Ikke ennå. En rapport på e-post er planlagt.") && faqOff.en.includes("Not yet. A report by e-mail is planned.") && !faqOff.no.includes("Én gang i kvartalet får du"),
       "P3-5: flag off → the answer on «For produsenter» is as before");
     ok(REPORT_ANSWER_ON.no.startsWith("Ja, hvis du har tatt over profilen og ikke har meldt deg av.") && REPORT_ANSWER_ON.en.startsWith("Yes, if you have taken over the profile and have not unsubscribed."), "FAQ: the flag-on answer exists in both languages");
-    ok(REPORT_ANSWER_ON.no.includes("med i treffene til AI-assistenter") && !REPORT_ANSWER_ON.no.includes("hentet den"), "FAQ: the AI number is named as the e-mail names it");
+    for (const [lang, words] of [["no", ["kvartal", "Google-søk", "Googles AI-svar", "ChatGPT eller Claude", "for lite å vise"]], ["en", ["quarter", "Google Search", "AI answers from Google", "ChatGPT or Claude", "too little to show"]]] as const) {
+      for (const t of [REPORT_ANSWER_ON[lang], REPORT_TODAY_ON[lang]]) {
+        ok(words.every((w) => t.includes(w)) && !/måned|month|besøk|visits|trykk|taps|treffene/i.test(t), `F2: the text describes the quarterly report with its own numbers («${t.slice(0, 40)}…»)`);
+      }
+    }
     for (const t of [REPORT_ANSWER_ON.no, REPORT_ANSWER_ON.en, REPORT_TODAY_ON.no, REPORT_TODAY_ON.en, REPORT_TODAY_UNSUBSCRIBED.no, REPORT_TODAY_UNSUBSCRIBED.en, REPORT_MICROSOFT_NOTE.no, REPORT_MICROSOFT_NOTE.en,
       ...OWNER_REPORT_SUGGESTIONS.map((x) => x.text), OWNER_REPORT_PROMISE, REPORT_AGAIN_BY_CONTACT]) {
       ok(!/\b(MCP|A2A|protokoll|protocol|agent-kort)\b/i.test(t) && !/[—–]/.test(t), `text rule: no forbidden word and no dash in «${t.slice(0, 40)}…»`);
@@ -986,12 +1167,12 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
     {
       let thrown = "";
       try {
-        await runOwnerMonthlyReport({ trigger: "admin", apply: true, month: "2026-12", db: db as any, now, mxResolver, env: ON, send, agentIds: ["j-full"] });
+        await runOwnerMonthlyReport({ trigger: "admin", apply: true, month: "2027-04", db: db as any, now, mxResolver, env: ON, send, agentIds: ["j-full"] });
       } catch (err) { thrown = err instanceof Error ? err.message : String(err); }
-      ok(thrown === OWNER_REPORT_MONTH_NOT_FINISHED && sentMails.length === mailsBefore && !db.prepare("SELECT 1 FROM owner_report_sends WHERE month = '2026-12'").get(),
+      ok(thrown === OWNER_REPORT_MONTH_NOT_FINISHED && sentMails.length === mailsBefore && !db.prepare("SELECT 1 FROM owner_report_sends WHERE month = '2027-04'").get(),
         `service: a send for the current month is refused, nothing sent or reserved (got «${thrown}»)`);
-      const dryCurrent = await runOwnerMonthlyReport({ trigger: "admin", apply: false, month: "2026-12", db: db as any, now, mxResolver, env: ON, agentIds: ["j-full"] });
-      ok(dryCurrent.month === "2026-12" && dryCurrent.rows.length === 1, "service: the dry run still takes the current month");
+      const dryCurrent = await runOwnerMonthlyReport({ trigger: "admin", apply: false, month: "2027-04", db: db as any, now, mxResolver, env: ON, agentIds: ["j-full"] });
+      ok(dryCurrent.month === "2027-04" && dryCurrent.rows.length === 1, "service: the dry run still takes the current month");
     }
 
     // The reservation: one row per owner and month, and the second one is refused.
@@ -999,11 +1180,11 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       const mem = new Database(":memory:");
       try {
         ensureOwnerReportSendsSchema(mem as any);
-        const r1 = reserveOwnerReportSend(mem as any, "x", "2026-11", now);
-        const r2 = reserveOwnerReportSend(mem as any, "x", "2026-11", now);
+        const r1 = reserveOwnerReportSend(mem as any, "x", "2027-03", now);
+        const r2 = reserveOwnerReportSend(mem as any, "x", "2027-03", now);
         const rows = (mem.prepare("SELECT COUNT(*) AS n FROM owner_report_sends").get() as any).n as number;
         ok(r1 === true && r2 === false && rows === 1, `ledger: the second reservation for the same owner and month is refused (got ${r1}/${r2}, ${rows} rows)`);
-        ok(reserveOwnerReportSend(mem as any, "x", "2026-12", now) === true && reserveOwnerReportSend(mem as any, "y", "2026-11", now) === true, "ledger: another month and another owner are their own reservations");
+        ok(reserveOwnerReportSend(mem as any, "x", "2026-12", now) === true && reserveOwnerReportSend(mem as any, "y", "2027-03", now) === true, "ledger: another month and another owner are their own reservations");
       } finally { mem.close(); }
       ok(reserveOwnerReportSend(db as any, "j-full", MONTH, now) === false, "ledger: the app's own table refuses a second reservation too");
       // Another run reserves the owner between this run's look in the ledger and its own reservation.
@@ -1035,22 +1216,23 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       claim.run("cl-inactive", "j-inactive", "eier@hvilende.example", "verified", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z");
       active("j-inactive");
       db.prepare("UPDATE agents SET is_active = 0 WHERE id = 'j-inactive'").run();
-      const built = buildOwnerMonthlyReport(db as any, "j-inactive", nov, { nowMs: NOW, extras: true });
+      const built = buildOwnerMonthlyReport(db as any, "j-inactive", q1, { nowMs: NOW, extras: true });
       ok(!!built && built.wouldSend === false && built.wouldSendReason === "inactive", `template: an inactive profile would not get the report (got ${built?.wouldSendReason})`);
       const run = await runOwnerMonthlyReport({ trigger: "admin", apply: true, month: MONTH, db: db as any, now, mxResolver, env: ON, send, agentIds: ["j-inactive"] });
       ok(run.sent === 0 && sentMails.length === mailsBefore && !db.prepare("SELECT 1 FROM owner_report_sends WHERE agent_id = 'j-inactive'").get(), "job: an inactive profile is not sent to and not reserved");
     }
 
-    // The month's last day is in the month; the next day is not.
+    // The period's first and last day are in it; the days on either side are not.
     {
       agent("j-last", "Sistedag Gård");
       claim.run("cl-last", "j-last", "eier@sistedag.example", "verified", "2026-02-01T00:00:00Z", "2026-02-01T00:00:00Z");
       active("j-last");
-      conv.run("cvl1", "j-last", "sistedag honning", "2026-11-30 12:00:00");
-      conv.run("cvl2", "j-last", "nestemnd ost", "2026-12-01 12:00:00");
-      conv.run("cvl3", "j-last", "forrigemnd egg", "2026-10-31 12:00:00");
-      const built = buildOwnerMonthlyReport(db as any, "j-last", nov, { nowMs: NOW, extras: true });
-      ok(JSON.stringify(built?.extras?.searches) === JSON.stringify(["sistedag honning"]), `searches: the month's last day counts, the days on either side do not (got ${JSON.stringify(built?.extras?.searches)})`);
+      conv.run("cvl1", "j-last", "sistedag honning", "2027-03-31 12:00:00");
+      conv.run("cvl4", "j-last", "førstedag bær", "2027-01-01 12:00:00");
+      conv.run("cvl2", "j-last", "nestemnd ost", "2027-04-01 12:00:00");
+      conv.run("cvl3", "j-last", "forrigemnd egg", "2026-12-31 12:00:00");
+      const built = buildOwnerMonthlyReport(db as any, "j-last", q1, { nowMs: NOW, extras: true });
+      ok(JSON.stringify(built?.extras?.searches) === JSON.stringify(["førstedag bær", "sistedag honning"]), `searches: the first and the last day of the three months count, the days on either side do not (got ${JSON.stringify(built?.extras?.searches)})`);
     }
 
     // The limit of one run.
@@ -1165,7 +1347,7 @@ export async function runOwnerMonthlyReportJobTests(opts: { log?: boolean } = {}
       const lastAudit = db.prepare("SELECT old_json, new_json, actor FROM owner_feature_audit WHERE subject_id = 'j-a' AND key = 'notify.report' ORDER BY id DESC LIMIT 1").get() as { old_json: string; new_json: string; actor: string } | undefined;
       ok(back.status === 200 && back.body.resubscribed === true && !stored("j-a") && audits("j-a") === nA + 1 && lastAudit?.old_json === '"off"' && lastAudit.new_json !== '"off"' && lastAudit.actor === "cs",
         `resubscribe: the unsubscribe is taken back with one row in the owner's log (got ${back.status} ${JSON.stringify(back.body)} ${JSON.stringify(lastAudit)})`);
-      const builtA = buildOwnerMonthlyReport(db as any, "j-a", nov, { nowMs: NOW, extras: true });
+      const builtA = buildOwnerMonthlyReport(db as any, "j-a", q1, { nowMs: NOW, extras: true });
       ok(!!builtA && builtA.notifyReport !== "off" && builtA.wouldSendReason !== "notify_report_off", "resubscribe: the owner is a recipient again");
       setEnv(OWNER_MONTHLY_REPORT_SEND_FLAG, "1");
       ok(!reportRow("j-a").includes("meldt deg av rapporten") && reportRow("j-a").includes(REPORT_TODAY_ON.no), "resubscribe: «Mine valg» no longer says the owner has unsubscribed");

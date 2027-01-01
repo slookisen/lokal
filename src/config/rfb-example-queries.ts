@@ -5,8 +5,8 @@
 // 2026-12-15-produsentloftet-p3, F2 rule 5).
 //
 // Write a new example here too. owner-monthly-report-job.test.ts reads the two agent cards, lokal_search's
-// query text, the guide and brand-entities.ts, and fails when one of their examples is missing; the other
-// places below are not read. The same words typed by a person cannot be told from the
+// query text, the guide, brand-entities.ts, mcp-server/manifest.json, custom-gpt-instructions.md and
+// SETUP-GUIDE.md, and fails when one of their examples is missing; the other places below are not read. The same words typed by a person cannot be told from the
 // example and are left out with it. Only the whole text counts: «fersk honning Trondheim» is a person's search.
 
 import { CONVERSATION_EXAMPLES } from "./rfb-samtale-eksempler";
@@ -51,6 +51,17 @@ export const RFB_EXAMPLE_QUERIES: readonly string[] = [
   "vegetables in Oslo",
   // SETUP-GUIDE.md
   "finn lokal honning i Oslo",
+  "Finn ferske grønnsaker nær Grünerløkka i Oslo",
+  "finn lokal mat i Bergen",
+  // mcp-server/manifest.json
+  "Hvor finner jeg fersk honning i Oslo?",
+  "organic vegetables near Grunerloekka",
+  "gaardsbutikker i Lofoten",
+  // custom-gpt-instructions.md, the conversation starters
+  "Finn lokalprodusert mat nær meg",
+  "Økologisk honning i Oslo",
+  "Hvor kan jeg kjøpe fersk fisk i Bergen?",
+  "Vis meg gårdsbutikker i Trøndelag",
   // routes/rfb-nye-forsider-tekster.ts, the films (the day's conversation on the front page is added below)
   "Hvem lager ost nær Undredal?",
   "Hvem selger honning nær Melhus?",

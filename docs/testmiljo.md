@@ -49,18 +49,22 @@ Ingen e-post sendes. Alt appen ville sendt, ligger på `/testmiljo/epost`, nyest
 først, med emne, mottaker, innhold og tekstversjon. Lenkene i e-posten peker til
 testmiljøet. Listen ligger i `.testmiljo/outbox.jsonl` og tømmes ved nullstilling.
 
-### Månedsrapporten til eiere
+### Kvartalsrapporten til eiere
 
-`/testmiljo/rapport` viser hvem som får månedsrapporten for forrige måned, med
-tallene hver eier får se, og hvorfor de andre ikke får den. Det er samme
+`/testmiljo/rapport` viser hvem som får rapporten for siste hele kvartal, med
+tallene bak, linjene e-posten har, og hvorfor de andre ikke får den. Det er samme
 tørrkjøring som admin-ruten `GET /admin/owner-monthly-report/dry-run` gir i prod
 (admin-sidene svarer ikke i testmiljøet). «Se e-posten» viser e-posten for én
 produsent uten å sende den. Knappen «Send rapportene til e-postkassen» kjører
 sendejobben; e-postene havner på `/testmiljo/epost`, sammen med én kontrollkopi
 første gang. Avmeldingslenken i e-posten virker (testmiljøet lager en egen
 signeringsverdi ved hver oppstart, så en lenke fra forrige oppstart virker ikke).
-Seedingen gir «Testgården Nyeier» tall, søk og manglende varer, «Testgården
-Varebod» tall uten søk og uten mangler, og «Testgården Nettside» ingen tall.
+Den første rapporten gjelder januar–mars 2027. Før april 2027 viser siden et
+tidligere kvartal, og det kan ikke sendes, så knappen vises ikke.
+Seedingen gir «Testgården Nyeier» alle linjene, søk og manglende varer,
+«Testgården Varebod» bare linjen for Google-søk, og «Testgården Nettside» så små
+tall at den ikke får noen rapport. Gå til nytt kvartal med
+`npm run testmiljo:nullstill`.
 Flagget er `OWNER_MONTHLY_REPORT_SEND_ENABLED` (på i `testmiljo.env`, av i prod).
 
 ## Utgående kall

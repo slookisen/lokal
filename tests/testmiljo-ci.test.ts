@@ -665,6 +665,21 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
       }
     }
 
+    // ── 3b. The quarterly owner report (A2A 2026-12-15-produsentloftet-p3, F2) ──
+    // One seeded owner with every line, one with some, one with none. The seed
+    // dates the numbers in the latest finished quarter, whatever today is.
+    const report = await expect200(RFB_HOST, "/testmiljo/rapport", undefined, ["Kvartalsrapporten til eiere", "<th>Vist i Google-søk</th>"]);
+    const reportRow = (name: string) => (report ?? "").split("<tr>").find((x) => x.includes(`<td>${name}</td>`)) ?? "";
+    check(!(report ?? "").includes("Google-tallene for perioden er ikke klare"), "tmci-9: the seeded Google numbers are final");
+    for (const [name, outcome, lines] of [
+      ["Testgården Nyeier", "Får rapporten", "<td>Google-søk med klikk, Googles AI-svar, ChatGPT eller Claude</td>"],
+      ["Testgården Varebod", "Får rapporten", "<td>Google-søk</td>"],
+      ["Testgården Nettside", "tallene er for små eller ukjente", "<td>ingen</td>"],
+    ]) check(reportRow(name).includes(outcome) && reportRow(name).includes(lines), `tmci-9: ${name}: «${outcome}», ${lines}`, reportRow(name));
+    const reportId = (name: string) => /\/testmiljo\/rapport\/([^"]+)"/.exec(reportRow(name))?.[1] ?? "mangler";
+    await expect200(RFB_HOST, `/testmiljo/rapport/${reportId("Testgården Nyeier")}`, undefined, ["Slik blir Testgården Nyeier funnet", "- Vist i Google-søk:", "ganger gikk noen videre til siden din.", "- Vist i Googles AI-svar:", "- Åpnet av ChatGPT eller Claude for noen som spurte:", "(telt fra 2. ", "Dette spurte folk om da de fant deg", "Én ting du kan gjøre"]);
+    await expect200(RFB_HOST, `/testmiljo/rapport/${reportId("Testgården Nettside")}`, undefined, ["Den blir ikke sendt"]);
+
     // ── 3b. Owner with a withheld badge (punkt 4 A) ─────────────────────
     // dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-eierskifte,
     // slice 6: one seeded owner took over with a rule-1 code to a free-mail

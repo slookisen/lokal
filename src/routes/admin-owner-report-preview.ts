@@ -1,38 +1,47 @@
 // ─── GET /admin/agents/:id/owner-report-preview ─────────────────────────────
 // dev-request 2026-10-22-rfb-mine-valg-eierbrytere, S5-3: admin-only preview
-// of the monthly owner report e-mail (services/owner-monthly-report.ts), so
-// Daniel can read the first edition before anything that sends is built.
+// of the quarterly owner report e-mail (services/owner-monthly-report.ts), so
+// Daniel can read it before anything is sent.
 //
 //   GET /admin/agents/:id/owner-report-preview?month=YYYY-MM&format=json|html|text&tillegg=1|0
-//     month   default: the previous calendar month (Europe/Oslo). 400 when
-//             malformed or in the future.
-//     format  default json (subject, text, html, numbers, would_send); html
+//     month   the last of three whole months; default: the latest finished
+//             quarter (Europe/Oslo). 400 when malformed or in the future.
+//     format  default json (subject, text, html, numbers, lines, would_send); html
 //             serves the e-mail body as a page; text serves the plain part.
 //     tillegg 1 = the send edition (Produsentløftet P3, T9): «Dette spurte folk
 //             om da de fant deg», «Én ting du kan gjøre» and the promise line;
-//             0 = the S5-3 template. Default: follows
-//             OWNER_MONTHLY_REPORT_SEND_ENABLED (off = the S5-3 template).
+//             0 = without them. Default: follows
+//             OWNER_MONTHLY_REPORT_SEND_ENABLED (off = without).
 //   403 without X-Admin-Key, 404 unknown agent.
 //
 // Read only: no INSERT/UPDATE/DELETE, no e-mail, no page-view row (/admin/ is
-// in the analytics skipPaths). There is no job and no sending path;
-// `would_send` is information only. The only public route is the report's
-// unsubscribe (S5-4, routes/rapport-avmeld.ts).
+// in the analytics skipPaths). This route has no sending path (the send job is
+// services/owner-monthly-report-job.ts); `would_send` is about the owner and
+// the numbers only. The only public route is the report's unsubscribe (S5-4, routes/rapport-avmeld.ts).
 
 import { Router, Request, Response } from "express";
 import { getDb } from "../database/init";
 import {
   buildOwnerMonthlyReport,
   defaultReportMonth,
+  ownerReportNumbersView,
   parseReportMonth,
+  readOwnerReportSources,
   OWNER_REPORT_UNSUB_PATH,
 } from "../services/owner-monthly-report";
 
 // Injectable DB seam (tests only), same convention as owner-preview.ts.
 let dbOverrideForTesting: ReturnType<typeof getDb> | null = null;
+let agentIdOfOverride: ((slug: string) => string | null) | undefined;
+let clock: () => number = Date.now;
 /** Test-only. Pass null to clear. */
-export function __setOwnerReportPreviewDbForTesting(db: ReturnType<typeof getDb> | null): void {
+export function __setOwnerReportPreviewDbForTesting(
+  db: ReturnType<typeof getDb> | null,
+  seams: { agentIdOf?: (slug: string) => string | null; now?: () => number } = {},
+): void {
   dbOverrideForTesting = db;
+  agentIdOfOverride = seams.agentIdOf;
+  clock = seams.now ?? Date.now;
 }
 function resolveDb(): ReturnType<typeof getDb> {
   return dbOverrideForTesting ?? getDb();
@@ -72,7 +81,7 @@ router.get("/", (req: Request, res: Response) => {
     return;
   }
   const format = rawFormat as Format;
-  const nowMs = Date.now();
+  const nowMs = clock();
   const monthRaw = req.query.month === undefined ? defaultReportMonth(nowMs) : req.query.month;
   const month = parseReportMonth(monthRaw, nowMs);
   if (!month) {
@@ -88,7 +97,8 @@ router.get("/", (req: Request, res: Response) => {
 
   let report: ReturnType<typeof buildOwnerMonthlyReport>;
   try {
-    report = buildOwnerMonthlyReport(resolveDb(), id, month, { nowMs, ...(rawExtras !== undefined ? { extras: rawExtras === "1" } : {}) });
+    const db = resolveDb();
+    report = buildOwnerMonthlyReport(db, id, month, { nowMs, sources: readOwnerReportSources(db, month, agentIdOfOverride), ...(rawExtras !== undefined ? { extras: rawExtras === "1" } : {}) });
   } catch (err) {
     console.error("[owner-report-preview] build failed:", err instanceof Error ? err.message : "error");
     res.status(500).json({ error: "owner report preview failed" });
@@ -111,13 +121,14 @@ router.get("/", (req: Request, res: Response) => {
     agent_id: report.agentId,
     producer_name: report.producerName,
     month: report.month.month,
-    period: { from: report.month.from, to: report.month.to, days: "UTC" },
+    period: { from: report.month.from, to: report.month.to, days: "Google's own days (Pacific Time) for the Google numbers, UTC for the rest" },
     partial_month: report.partialMonth,
     subject: report.subject,
     text: report.text,
     html: report.html,
-    metrics: report.metrics,
-    previous_month: report.previous,
+    numbers: ownerReportNumbersView(report),
+    // null = not stored; `provisional` = Google may still change the numbers, and nothing is sent.
+    google: report.google,
     links: {
       mine_valg: report.mineValgUrl,
       unsubscribe: report.unsubscribeUrl,
@@ -134,7 +145,7 @@ router.get("/", (req: Request, res: Response) => {
     would_send: report.wouldSend,
     reason: report.wouldSendReason,
     sending: "none",
-    sending_note: "Template preview only. No job, route or tool sends this e-mail; send-outs are Daniel's, via POST /admin/crm/compose.",
+    sending_note: "Preview only: this route sends nothing. The send job is /admin/owner-monthly-report, off while OWNER_MONTHLY_REPORT_SEND_ENABLED is off.",
   });
 });
 

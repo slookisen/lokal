@@ -171,8 +171,8 @@ function isoFromToday(days: number, hour = 12): string {
   return new Date(dayAnchor() + days * 86400000 + hour * 3600000).toISOString();
 }
 
-/** YYYY-MM-DD on `day` of the previous calendar month (Europe/Oslo): the month the monthly owner report covers. */
-function reportMonthDay(day: number): string {
+/** YYYY-MM-DD on `day` of the previous calendar month (Europe/Oslo). */
+function lastMonthDay(day: number): string {
   const [y, m] = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Oslo", year: "numeric", month: "2-digit" })
     .format(new Date()).split("-").map((v) => parseInt(v, 10));
   return new Date(Date.UTC(y, m - 2, day)).toISOString().slice(0, 10);
@@ -587,34 +587,72 @@ function seedRfb(db: BetterSqlite3.Database): void {
   }
 
   // «Produsentløftet» P3 (A2A dev-request 2026-12-15-produsentloftet-p3-
-  // synlighetsrapporten-ut): numbers for the monthly owner report, all dated in
-  // the previous calendar month (the month the report covers today).
-  //   «Testgården Nyeier» (2): 14 visits, 9 AI fetches, 3 clicks, three
-  //     searches (one of them twice), and no products → the report shows
+  // synlighetsrapporten-ut): numbers for the quarterly owner report, all dated
+  // in the latest finished quarter (the period the report covers today), with
+  // Google's numbers fetched after they settled.
+  //   «Testgården Nyeier» (2): every line, the click sentence too; three
+  //     searches (one of them twice) and no products → the report shows
   //     «Dette spurte folk om da de fant deg» and «Én ting du kan gjøre».
-  //   «Testgården Varebod» (3): 6 visits and 4 AI fetches, no searches and
-  //     nothing missing → the report shows neither section.
-  //   «Testgården Nettside» (4): nothing → no report (a month of zeros).
-  // The first click row is on the month's first day, so the click line covers
-  // the whole month. The MX cache rows answer the Microsoft hold's lookup for
-  // the seeded owners' .invalid domains (nothing is looked up from here).
-  insert(db, "agent_view_daily", { day: reportMonthDay(8), agent_id: tid(1, 2), view_source: "direct", city: "", view_count: 9 });
-  insert(db, "agent_view_daily", { day: reportMonthDay(21), agent_id: tid(1, 2), view_source: "google", city: "", view_count: 5 });
-  insert(db, "agent_view_daily", { day: reportMonthDay(12), agent_id: tid(1, 3), view_source: "direct", city: "", view_count: 6 });
-  insert(db, "profile_ai_deliveries", { vertical_id: "rfb", profile_id: tid(1, 2), day: reportMonthDay(9), channel: "mcp", ai_vendor: "chatgpt", count: 6 });
-  insert(db, "profile_ai_deliveries", { vertical_id: "rfb", profile_id: tid(1, 2), day: reportMonthDay(19), channel: "ai_page_profile", ai_vendor: "claude", count: 3 });
-  insert(db, "profile_ai_deliveries", { vertical_id: "rfb", profile_id: tid(1, 3), day: reportMonthDay(14), channel: "mcp", ai_vendor: "claude", count: 4 });
+  //   «Testgården Varebod» (3): only «Vist i Google-søk», without the click
+  //     sentence; the AI answers and the assistants are below their thresholds.
+  //     No searches and nothing missing → neither section.
+  //   «Testgården Nettside» (4): every number below its threshold → no report
+  //     (`no_lines`). The owners Google does not list (0) get none either.
+  // The assistants are counted from the period's second day, so the line says
+  // «telt fra», and one day has only `no_list` (an unknown day).
+  // The MX cache rows answer the Microsoft hold's lookup for the seeded
+  // owners' .invalid domains (nothing is looked up from here).
+  const { defaultReportMonth, parseReportMonth } = require("../../src/services/owner-monthly-report") as typeof import("../../src/services/owner-monthly-report");
+  const { ensureProfileGoogleTables } = require("../../src/services/profile-google-numbers") as typeof import("../../src/services/profile-google-numbers");
+  const period = parseReportMonth(defaultReportMonth())!;
+  /** Day `n` of the period, 1 = its first. */
+  const periodDay = (n: number) => new Date(Date.parse(`${period.from}T00:00:00Z`) + (n - 1) * 86400000).toISOString().slice(0, 10);
+  ensureProfileGoogleTables(db);
+  for (const kind of ["search", "ai"]) {
+    insert(db, "profile_google_periods", {
+      month: period.month, kind, period_start: period.from, period_end: period.to,
+      fetched_at: new Date(Date.parse(`${period.to}T12:00:00Z`) + 15 * 86400000).toISOString(),
+    });
+  }
+  for (const [kind, page, clicks, impressions] of [
+    ["search", "/produsent/testgarden-nyeier", 11, 1184],
+    ["search", "/en/produsent/testgarden-nyeier", 1, 96],
+    ["ai", "/produsent/testgarden-nyeier", 1, 57],
+    ["search", "/produsent/testgarden-varebod", 3, 64],
+    ["ai", "/produsent/testgarden-varebod", 0, 6],
+    ["search", "/produsent/testgarden-nettside", 0, 4],
+    ["ai", "/produsent/testgarden-nettside", 0, 2],
+    ["search", "/produsent/testgarden-uteneier", 2, 71],
+    ["search", "/produsent/testgarden-som-ikke-finnes", 0, 8], // leads to no profile
+  ] as const) {
+    insert(db, "profile_google_pages", { month: period.month, kind, page: `https://rettfrabonden.com${page}`, clicks, impressions });
+  }
+  for (const [n, day, assistant, count] of [[2, 2, "chatgpt", 5], [2, 40, "claude", 4], [3, 12, "chatgpt", 2], [4, 30, "claude", 1]] as const) {
+    insert(db, "confirmed_assistant_opens_daily", { vertical_id: "rfb", profile_id: tid(1, n), day: periodDay(day), assistant, count });
+    insert(db, "assistant_open_checks_daily", { vertical_id: "rfb", day: periodDay(day), assistant, outcome: "confirmed", count });
+  }
+  insert(db, "assistant_open_checks_daily", { vertical_id: "rfb", day: periodDay(25), assistant: "claude", outcome: "no_list", count: 3 });
+  insert(db, "assistant_open_checks_daily", { vertical_id: "rfb", day: periodDay(41), assistant: "chatgpt", outcome: "not_listed", count: 2 });
+
+  // Visits, «Med i AI-søk» and clicks last month, for the owners' statistics
+  // page. The report does not use them.
+  insert(db, "agent_view_daily", { day: lastMonthDay(8), agent_id: tid(1, 2), view_source: "direct", city: "", view_count: 9 });
+  insert(db, "agent_view_daily", { day: lastMonthDay(21), agent_id: tid(1, 2), view_source: "google", city: "", view_count: 5 });
+  insert(db, "agent_view_daily", { day: lastMonthDay(12), agent_id: tid(1, 3), view_source: "direct", city: "", view_count: 6 });
+  insert(db, "profile_ai_deliveries", { vertical_id: "rfb", profile_id: tid(1, 2), day: lastMonthDay(9), channel: "mcp", ai_vendor: "chatgpt", count: 6 });
+  insert(db, "profile_ai_deliveries", { vertical_id: "rfb", profile_id: tid(1, 2), day: lastMonthDay(19), channel: "ai_page_profile", ai_vendor: "claude", count: 3 });
+  insert(db, "profile_ai_deliveries", { vertical_id: "rfb", profile_id: tid(1, 3), day: lastMonthDay(14), channel: "mcp", ai_vendor: "claude", count: 4 });
   [["phone", 1, "00:10:00"], ["website", 9, "11:00:00"], ["email", 20, "15:30:00"]].forEach(([kind, day, time], i) => {
-    insert(db, "contact_clicks", { agent_id: tid(1, 2), kind, session_id: `testmiljo-rapport-${i}`, is_bot: 0, created_at: `${reportMonthDay(day as number)} ${time}` });
+    insert(db, "contact_clicks", { agent_id: tid(1, 2), kind, session_id: `testmiljo-rapport-${i}`, is_bot: 0, created_at: `${lastMonthDay(day as number)} ${time}` });
   });
-  [["ost fra geit", 6], ["ost fra geit", 13], ["melk lillehammer", 16], ["rømme", 22]].forEach(([query, day], i) => {
+  [["ost fra geit", 6], ["ost fra geit", 43], ["melk lillehammer", 66], ["rømme", 82]].forEach(([query, day], i) => {
     insert(db, "conversations", {
       id: `testmiljo-rapport-conv-${i}`,
       seller_agent_id: tid(1, 2),
       status: "open",
       query_text: query,
-      created_at: `${reportMonthDay(day as number)} 12:00:00`,
-      updated_at: `${reportMonthDay(day as number)} 12:00:00`,
+      created_at: `${periodDay(day as number)} 12:00:00`,
+      updated_at: `${periodDay(day as number)} 12:00:00`,
     });
   });
   for (const domain of ["testgard-nyeier.invalid", "testgard-varebod.invalid", "testgard-nettside.invalid", "testgard-gratispost.invalid"]) {

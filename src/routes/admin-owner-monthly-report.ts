@@ -1,21 +1,25 @@
 // ─── /admin/owner-monthly-report ────────────────────────────────────────────
 // A2A dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut (P3-3).
-// Admin routes for the monthly owner report send job
+// Admin routes for the quarterly owner report send job
 // (services/owner-monthly-report-job.ts). All need X-Admin-Key.
 //
 //   GET  /admin/owner-monthly-report/dry-run?month=YYYY-MM&format=json|md&agent=<id>
 //        The dry run: who would get the report for the month, the numbers
 //        each would see, and why everyone else is left out. Sends nothing and
 //        writes nothing. Works with the send flag off. `agent` narrows it to
-//        one producer. month default: the previous calendar month (Oslo).
+//        one producer. month = the last of three whole months; default: the
+//        latest finished quarter (Oslo). `blocked: google_not_final` = a send
+//        now would be stopped.
 //   GET  /admin/owner-monthly-report/status?month=YYYY-MM
-//        What a month's send-out led to: sent, failed, delivered,
+//        What a quarter's send-out led to: sent, failed, delivered,
 //        unsubscribed, owners who logged in within seven days. Read only.
 //   POST /admin/owner-monthly-report/run   {"apply": true, "month"?, "agent_ids"?: [..]}
 //        A run outside the tick (for example a first send to one owner).
 //        `apply: true` is required, and OWNER_MONTHLY_REPORT_SEND_ENABLED
 //        must be on (409 otherwise). Without `apply` it answers 400 and
-//        points to the dry run. A send takes a finished month only.
+//        points to the dry run. A send takes a finished month only, and none
+//        before OWNER_REPORT_FIRST_MONTH (400). Google's numbers not final →
+//        200 with `blocked: google_not_final` and nothing sent.
 //   POST /admin/owner-monthly-report/resubscribe   {"agent_id": "<id>"}
 //        Takes an owner's unsubscribe back when they write in and ask for
 //        the report again. One row in the owner's change log.
@@ -24,7 +28,7 @@
 
 import { Router, Request, Response } from "express";
 import { getDb } from "../database/init";
-import { defaultReportMonth, osloMonthOf, parseReportMonth, undoOwnerReportUnsubscribe } from "../services/owner-monthly-report";
+import { OWNER_REPORT_FIRST_MONTH, defaultReportMonth, osloMonthOf, parseReportMonth, undoOwnerReportUnsubscribe } from "../services/owner-monthly-report";
 import {
   ownerReportMonthStatus,
   ownerReportRunMarkdown,
@@ -36,10 +40,12 @@ import { OWNER_MONTHLY_REPORT_SEND_FLAG, isOwnerMonthlyReportSendEnabled } from 
 // Injectable seams (tests only).
 let dbOverrideForTesting: ReturnType<typeof getDb> | null = null;
 let senderOverrideForTesting: OwnerReportSender | null = null;
+let clock: () => number = Date.now;
 /** Test-only. Pass null to clear. */
-export function __setOwnerMonthlyReportAdminForTesting(db: ReturnType<typeof getDb> | null, send: OwnerReportSender | null = null): void {
+export function __setOwnerMonthlyReportAdminForTesting(db: ReturnType<typeof getDb> | null, send: OwnerReportSender | null = null, now: (() => number) | null = null): void {
   dbOverrideForTesting = db;
   senderOverrideForTesting = send;
+  clock = now ?? Date.now;
 }
 function resolveDb(): ReturnType<typeof getDb> {
   return dbOverrideForTesting ?? getDb();
@@ -74,7 +80,7 @@ router.get("/dry-run", async (req: Request, res: Response) => {
     res.status(400).json({ error: "invalid format", allowed: ["json", "md"] });
     return;
   }
-  const nowMs = Date.now();
+  const nowMs = clock();
   const month = monthFrom(req.query.month, nowMs);
   if (!month) {
     res.status(400).json({ error: "invalid month", expected: "YYYY-MM, not in the future" });
@@ -105,7 +111,7 @@ router.get("/status", (req: Request, res: Response) => {
   if (!requireAdmin(req, res)) return;
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Robots-Tag", "noindex");
-  const month = monthFrom(req.query.month, Date.now());
+  const month = monthFrom(req.query.month, clock());
   if (!month) {
     res.status(400).json({ error: "invalid month", expected: "YYYY-MM, not in the future" });
     return;
@@ -130,17 +136,21 @@ router.post("/run", async (req: Request, res: Response) => {
     res.status(409).json({ error: "send_flag_off", flag: OWNER_MONTHLY_REPORT_SEND_FLAG });
     return;
   }
-  const nowMs = Date.now();
+  const nowMs = clock();
   const month = monthFrom(body.month, nowMs);
   if (!month) {
     res.status(400).json({ error: "invalid month", expected: "YYYY-MM, not in the future" });
     return;
   }
-  // A send uses up the month for the owner (one report per owner and month),
+  // A send uses up the quarter for the owner (one report per owner and month),
   // so it takes a finished month only. The dry run and the preview still
   // accept the current month.
   if (month >= osloMonthOf(nowMs)) {
     res.status(400).json({ error: "month_not_finished", message: "A send takes a finished month. Use the dry run for the current month." });
+    return;
+  }
+  if (month < OWNER_REPORT_FIRST_MONTH) {
+    res.status(400).json({ error: "before_first_report", first_month: OWNER_REPORT_FIRST_MONTH, message: "No report before the first one is ever sent. Use the dry run for earlier months." });
     return;
   }
   let agentIds: string[] | undefined;
