@@ -61,6 +61,8 @@ import {
   type OwnerLevelStatus,
 } from "./changes";
 import type { OwnerStats } from "../services/owner-stats-service";
+import type { OwnerReportFigures } from "../services/owner-report-figures";
+import { ownerReportFiguresHtml } from "../owner-ui/report-figures";
 import {
   OWNER_ANCHOR_FALLBACK,
   OWNER_ANCHOR_LEVEL,
@@ -270,6 +272,8 @@ export interface OwnerPageModel {
    * null = the read failed (the block says so and keeps the link).
    */
   stats?: OwnerPageStats | null;
+  /** The quarterly report's numbers, shown first in the statistics block. None while the report is not sent. */
+  reportFigures?: OwnerReportFigures | null;
   /** The vertical's differences; omitted = Rett fra Bonden. */
   variant?: OwnerPageVariant;
   /** Gårdssalg: the booking.enabled row's check and explanation. */
@@ -1290,9 +1294,10 @@ function statsHtml(m: OwnerPageModel): string {
   if (m.gardssalgStats !== undefined) return gardssalgStatsHtml(m);
   if (m.stats === undefined) return "";
   const link = m.statsHref ? `<div class="ep-form-actions"><a class="ep-btn ep-btn-secondary" href="${esc(m.statsHref)}">Se all statistikk</a></div>` : "";
+  const figures = ownerReportFiguresHtml(m.reportFigures, { level: 3, noteClass: "mv-note", esc });
   const st = m.stats;
   if (st === null) {
-    return `<section class="ep-card" id="statistikk" aria-labelledby="statistikk-h"><h2 id="statistikk-h">Dette har profilen gjort for deg</h2>
+    return `<section class="ep-card" id="statistikk" aria-labelledby="statistikk-h"><h2 id="statistikk-h">Dette har profilen gjort for deg</h2>${figures}
       <p class="mv-note">Statistikken kunne ikke lastes akkurat nå. Prøv igjen senere.</p>${link}</section>`;
   }
   const tile = (value: number, label: string, period: string, extra = "") =>
@@ -1305,7 +1310,7 @@ function statsHtml(m: OwnerPageModel): string {
     : `<p class="mv-note">Tallene er lave ennå, og det er vanlig for en profil som er ny eller lite kjent.</p>
       <p class="mv-check">Tips: ${esc(st.tip)}</p>`;
   return `<section class="ep-card" id="statistikk" aria-labelledby="statistikk-h">
-      <h2 id="statistikk-h">Dette har profilen gjort for deg</h2>
+      <h2 id="statistikk-h">Dette har profilen gjort for deg</h2>${figures}
       <ul class="mv-stats">
         ${tile(st.humanViews.value, "Besøk på profilen", st.humanViews.label)}
         ${tile(st.aiViews.value, "Hentet av AI-assistenter", st.aiViews.label, split)}

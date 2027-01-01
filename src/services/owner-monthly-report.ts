@@ -43,7 +43,7 @@ import { readPathViewGroups } from "./owner-stats-service";
 import { AGENT_VIEW_CLASSIFIED_SINCE, profileYearRawFrom } from "./profile-year-compute";
 import type { ConfirmedAssistant } from "./confirmed-assistant-opens";
 import { assistantOpensCoverage, confirmedOpensOf, type AssistantOpensCoverage } from "./confirmed-assistant-opens-compute";
-import { profileGooglePeriod, readProfileGoogle, type ProfileGoogleReader, type ProfileGoogleSum } from "./profile-google-numbers";
+import { profileGooglePeriod, readProfileGoogle, readProfileGoogleOf, type ProfileGoogleReader, type ProfileGoogleSum } from "./profile-google-numbers";
 import { isAnalyticsRollupReadEnabled } from "./analytics-rollup-boundary";
 import { LEGACY_AGENT_VIEW_SOURCE } from "../database/analytics-sql";
 import { getOwnerFeature, ownerFeatureRegistryFor, ownerFeatureStatus, type OwnerFeatureEntry, type OwnerFeatureStatus } from "../owner-features/registry";
@@ -54,7 +54,7 @@ import { slugify } from "../utils/slug";
 import { getTopQueryTermsInRange } from "./profile-activity-service";
 import { containsOrganicClaim } from "./organic-claims";
 import { debioStatusShown } from "./debio-approval";
-import { isOwnerMonthlyReportSendEnabled } from "./owner-report-flag";
+import { OWNER_REPORT_SOURCES_TEXT, isOwnerMonthlyReportSendEnabled } from "./owner-report-flag";
 
 type Db = Database.Database;
 
@@ -311,11 +311,12 @@ export interface OwnerReportSources {
  * Reads the period's sources once. A run for many producers passes the result
  * to every buildOwnerMonthlyReport: looking up every address Google lists is
  * the expensive part. `agentIdOf` = the profile an address leads to (default:
- * the app's own registry). Read only.
+ * the app's own registry). With `only` the sources are for that producer and
+ * no other, and no other address is looked up. Read only.
  */
-export function readOwnerReportSources(db: Db, period: ReportPeriod, agentIdOf?: (slug: string) => string | null): OwnerReportSources {
+export function readOwnerReportSources(db: Db, period: ReportPeriod, agentIdOf?: (slug: string) => string | null, only?: { id: string; name: string }): OwnerReportSources {
   return {
-    google: readProfileGoogle(db, period.month, agentIdOf),
+    google: only ? readProfileGoogleOf(db, period.month, only, agentIdOf) : readProfileGoogle(db, period.month, agentIdOf),
     assistants: tableExists(db, "assistant_open_checks_daily") && tableExists(db, "confirmed_assistant_opens_daily")
       ? assistantOpensCoverage(db, period, REPORT_ASSISTANTS)
       : { countingSince: null, counted: false, unknownDays: 0 },
@@ -323,11 +324,11 @@ export function readOwnerReportSources(db: Db, period: ReportPeriod, agentIdOf?:
 }
 
 /** Are both Google numbers fetched after Google stopped changing them? A report is sent only then. */
-export function ownerReportGoogleFinal(google: ProfileGoogleReader): boolean {
-  return google.period !== null && !google.period.provisional;
+export function ownerReportGoogleFinal(period: ProfileGoogleReader["period"]): boolean {
+  return period !== null && !period.provisional;
 }
 
-function readOwnerReportNumbers(db: Db, producer: { id: string; name: string }, period: ReportPeriod, sources: OwnerReportSources): OwnerReportNumbers {
+export function readOwnerReportNumbers(db: Db, producer: { id: string; name: string }, period: ReportPeriod, sources: OwnerReportSources): OwnerReportNumbers {
   const { search, ai } = sources.google.of(producer);
   const { countingSince, counted, unknownDays } = sources.assistants;
   return {
@@ -456,8 +457,6 @@ export const OWNER_REPORT_MIN_SEARCH = 5;
 export const OWNER_REPORT_MIN_SEARCH_CLICKS = 5;
 export const OWNER_REPORT_MIN_AI = 10;
 export const OWNER_REPORT_MIN_ASSISTANTS = 5;
-
-export const OWNER_REPORT_SOURCES_TEXT = "Tallene kommer fra Google og fra assistenter vi har bekreftet. Andre roboter er ikke med.";
 
 /** `search_with_clicks` = the search line with its second sentence. */
 export type OwnerReportLineKind = "search" | "search_with_clicks" | "ai" | "assistants";

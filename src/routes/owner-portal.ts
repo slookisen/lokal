@@ -4,6 +4,7 @@ import { badgeWithheldClaimSql } from "../services/claim-domain-rule";
 import { emailService } from "../services/email-service";
 import { slugify } from "../utils/slug";
 import { getOwnerStats } from "../services/owner-stats-service";
+import { ownerReportFigures } from "../services/owner-report-figures";
 import { looksLikeCodeArtifact, organicOwnerGateActive, hasValidDebioStatus } from "../services/description-quality";
 import { containsOrganicClaim } from "../services/organic-claims";
 import { validOwnerOrgNr } from "../services/debio-register-client";
@@ -3031,7 +3032,8 @@ router.get("/eier/:agentId/statistikk", (req: Request, res: Response, next: Next
       console.error("[owner-portal] statistikk page read failed:", e instanceof Error ? e.message : "error");
       stats = null;
     }
-    const body = renderOwnerStatsPageBody({ stats, nowMs: now.getTime() });
+    const reportFigures = ownerReportFigures(db, { id: agentId, name: String(agent.name || "") }, { nowMs: now.getTime() });
+    const body = renderOwnerStatsPageBody({ stats, nowMs: now.getTime(), reportFigures });
     const pageBody = `<style>${OWNER_PORTAL_THEME_CSS}</style>${ownerThemeHtml(body)}`;
     const shell = renderOwnerShellStart({
       agentId, current: "statistikk", profileSlug: slugify(String(agent.name || "")), counts: ownerActionCounts(db, agentId, now),

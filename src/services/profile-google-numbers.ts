@@ -341,9 +341,9 @@ export interface ProfileGoogleUnmatched { pages: number; impressions: number }
  * Sums per producer for a stored period, and what led to no profile. The Norwegian and the English
  * address, and an earlier name, count as the same profile; `agentIdOf` gives null for a slug that
  * leads to no profile. A producer that is not in the map had no page Google lists: 0 when the kind
- * was fetched, else unknown.
+ * was fetched, else unknown. `only` = look at these slugs alone.
  */
-function profileGoogleSums(db: Db, month: string, agentIdOf: (slug: string) => string | null) {
+function profileGoogleSums(db: Db, month: string, agentIdOf: (slug: string) => string | null, only?: ReadonlySet<string>) {
   ensureProfileGoogleTables(db);
   const rows = db
     .prepare("SELECT kind, page, clicks, impressions FROM profile_google_pages WHERE month = ? ORDER BY impressions DESC, kind, page")
@@ -353,7 +353,7 @@ function profileGoogleSums(db: Db, month: string, agentIdOf: (slug: string) => s
   const unmatched: Record<ProfileGoogleKind, ProfileGoogleUnmatched> = { search: { pages: 0, impressions: 0 }, ai: { pages: 0, impressions: 0 } };
   for (const r of rows) {
     const slug = profileSlugOf(r.page);
-    if (!slug) continue;
+    if (!slug || (only && !only.has(slug))) continue;
     if (!ids.has(slug)) ids.set(slug, agentIdOf(slug));
     const id = ids.get(slug);
     if (!id) {
@@ -384,7 +384,7 @@ export function agentIdOfProfileSlug(slug: string): string | null {
 export interface ProfileGoogleReader {
   /** null = the month is not stored: every number is unknown. */
   period: StoredProfileGooglePeriod | null;
-  /** What Google lists that leads to no profile; null = the kind was not fetched. */
+  /** What Google lists that leads to no profile; null = the kind was not fetched, or only one producer was read. */
   unmatched: Record<ProfileGoogleKind, ProfileGoogleUnmatched | null>;
   /**
    * One producer's numbers; null = unknown. Two active profiles can have the same name and so the
@@ -395,13 +395,17 @@ export interface ProfileGoogleReader {
 
 /** Reads a stored period once (every address is looked up here), for any number of producers. No network. */
 export function readProfileGoogle(db: Db, month: string | undefined, agentIdOf: (slug: string) => string | null = agentIdOfProfileSlug): ProfileGoogleReader {
+  return profileGoogleReader(db, month, agentIdOf);
+}
+
+function profileGoogleReader(db: Db, month: string | undefined, agentIdOf: (slug: string) => string | null, only?: ReadonlySet<string>): ProfileGoogleReader {
   const period = storedProfileGooglePeriod(db, month);
   if (!period) return { period, unmatched: { search: null, ai: null }, of: () => ({ search: null, ai: null, pages: [] }) };
-  const { numbers, unmatched } = profileGoogleSums(db, period.month, agentIdOf);
+  const { numbers, unmatched } = profileGoogleSums(db, period.month, agentIdOf, only);
   const fetched = period.fetchedAt;
   return {
     period,
-    unmatched: { search: fetched.search ? unmatched.search : null, ai: fetched.ai ? unmatched.ai : null },
+    unmatched: { search: fetched.search && !only ? unmatched.search : null, ai: fetched.ai && !only ? unmatched.ai : null },
     of: (producer) => {
       const n = numbers.get(producer.id);
       const ownAddress = agentIdOf(slugify(producer.name)) === producer.id;
@@ -409,6 +413,31 @@ export function readProfileGoogle(db: Db, month: string | undefined, agentIdOf: 
       return { search: sum("search"), ai: sum("ai"), pages: n?.pages ?? [] };
     },
   };
+}
+
+/**
+ * Every slug that can lead to one producer: its name, an earlier name, and the same for the
+ * producers merged into it. `agentIdOf` still decides where each one leads.
+ */
+function slugsLeadingTo(db: Db, producer: { id: string; name: string }): Set<string> {
+  const family = `WITH RECURSIVE family(id) AS (
+    SELECT ? UNION SELECT a.id FROM agents a JOIN family f ON a.merged_into = f.id WHERE a.is_active = 0)`;
+  const names = db.prepare(`${family} SELECT name FROM agents WHERE id IN (SELECT id FROM family)`).all(producer.id) as { name: string | null }[];
+  // The registry creates the table at its first lookup.
+  const hasAliases = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_slug_aliases'").get();
+  const aliases = hasAliases
+    ? (db.prepare(`${family} SELECT old_slug FROM agent_slug_aliases WHERE agent_id IN (SELECT id FROM family)`).all(producer.id) as { old_slug: string }[])
+    : [];
+  return new Set([slugify(producer.name), ...names.map((n) => slugify(n.name ?? "")), ...aliases.map((a) => a.old_slug)]);
+}
+
+/**
+ * readProfileGoogle for one producer, for a page request: the same numbers, but only that
+ * producer's own addresses are looked up. Its `of` is for this producer alone, and `unmatched`
+ * is null. No network.
+ */
+export function readProfileGoogleOf(db: Db, month: string, producer: { id: string; name: string }, agentIdOf: (slug: string) => string | null = agentIdOfProfileSlug): ProfileGoogleReader {
+  return profileGoogleReader(db, month, agentIdOf, slugsLeadingTo(db, producer));
 }
 
 /** `view=owners`: the numbers for each producer in `owners`, most seen first. No network. */

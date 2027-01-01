@@ -52,6 +52,7 @@ import {
   parseOwnerFragmentParam, withOwnerFragment,
 } from "../owner-features/anchors";
 import { getOwnerStats } from "../services/owner-stats-service";
+import { ownerReportFigures } from "../services/owner-report-figures";
 import { OWNER_ORDERS_NO_ITEMS, OWNER_ORDERS_NOT_READY_LEAD } from "../owner-features/order-texts";
 import { publicStatsMinViews } from "../services/public-stats-threshold";
 import { slugify } from "../utils/slug";
@@ -661,6 +662,7 @@ router.get("/eier/:agentId/valg", (req: Request, res: Response) => {
           : {}),
       },
       stats: ownerPageStats(agent.id, String(agent.name || ""), db),
+      reportFigures: ownerReportFigures(db, { id: agent.id, name: String(agent.name || "") }),
       // T15d: with the Statistikk page (dashboard active), «Se all statistikk» goes there.
       statsHref: dashboard && ownerStatsPageActiveFor(agentId, true) ? ownerStatsPagePath(agent.id) : ownerStatsHref(agent.id),
       affiliations: ownerPageAffiliations(db, agentId, resolved),

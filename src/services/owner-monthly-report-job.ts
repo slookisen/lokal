@@ -56,6 +56,7 @@ import {
   type ReportPeriod,
 } from "./owner-monthly-report";
 import { OWNER_MONTHLY_REPORT_SEND_FLAG, isOwnerMonthlyReportSendEnabled } from "./owner-report-flag";
+import { storedProfileGooglePeriod } from "./profile-google-numbers";
 import { customerRuleSql } from "./customer-rule";
 import { isAgentPubliclyVisible, isDelistedAgentId } from "./agent-visibility";
 import { createMicrosoftHoldCheck, microsoftHoldReason, type MicrosoftHoldCheck, type MxResolverSeam } from "./outreach-microsoft-hold";
@@ -286,9 +287,7 @@ export async function runOwnerMonthlyReport(opts: {
   const holdOn = ownerReportMicrosoftHoldOn(db);
   const hold: MicrosoftHoldCheck | null = holdOn ? createMicrosoftHoldCheck({ db, persist: apply, now: () => now, ...(opts.mxResolver ? { resolver: opts.mxResolver } : {}) }) : null;
 
-  // Once per run: every address Google lists is looked up here.
-  const sources = readOwnerReportSources(db, month, opts.agentIdOf);
-  const google = sources.google.period;
+  const google = storedProfileGooglePeriod(db, month.month);
 
   const out: OwnerReportRunResult = {
     job: OWNER_REPORT_JOB, month: month.month, period: { from: month.from, to: month.to }, apply, trigger: opts.trigger, enabled, google, microsoft_hold: holdOn,
@@ -301,7 +300,7 @@ export async function runOwnerMonthlyReport(opts: {
 
   // Google's numbers are missing or may still change: nothing is sent and
   // nothing is reserved. The dry run lists everyone and says the same.
-  if (!ownerReportGoogleFinal(sources.google)) {
+  if (!ownerReportGoogleFinal(google)) {
     if (apply && isQuarterEndMonth(month.month)) {
       out.blocked = "google_not_final";
       out.note = `Ingenting er sendt. ${googleNotFinalNote(google)}`;
@@ -316,6 +315,9 @@ export async function runOwnerMonthlyReport(opts: {
   if (!apply && month.month < OWNER_REPORT_FIRST_MONTH) {
     out.note += ` Denne perioden kan ikke sendes: den første rapporten gjelder ${OWNER_REPORT_FIRST_MONTH}.`;
   }
+
+  // Once per run, and only now that the run goes on: every address Google lists is looked up here.
+  const sources = readOwnerReportSources(db, month, opts.agentIdOf);
 
   const only = Array.isArray(opts.agentIds) ? opts.agentIds.map((s) => String(s)).filter((s) => s.length > 0 && s.length <= 200) : null;
   const owners = db.prepare(

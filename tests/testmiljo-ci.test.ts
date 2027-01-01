@@ -679,6 +679,13 @@ export async function runTestmiljoCiTests(opts: { log?: boolean } = {}): Promise
     const reportId = (name: string) => /\/testmiljo\/rapport\/([^"]+)"/.exec(reportRow(name))?.[1] ?? "mangler";
     await expect200(RFB_HOST, `/testmiljo/rapport/${reportId("Testgården Nyeier")}`, undefined, ["Slik blir Testgården Nyeier funnet", "- Vist i Google-søk:", "ganger gikk noen videre til siden din.", "- Vist i Googles AI-svar:", "- Åpnet av ChatGPT eller Claude for noen som spurte:", "(telt fra 2. ", "Dette spurte folk om da de fant deg", "Én ting du kan gjøre"]);
     await expect200(RFB_HOST, `/testmiljo/rapport/${reportId("Testgården Nettside")}`, undefined, ["Den blir ikke sendt"]);
+    // F2.5: the owner finds the e-mail's own lines on «Mine valg» and «Statistikk».
+    const mailText = /<h2>Tekstversjonen<\/h2><pre>([^<]*)/.exec((await expect200(RFB_HOST, `/testmiljo/rapport/${reportId("Testgården Nyeier")}`, undefined, [])) ?? "")?.[1] ?? "";
+    const mailLines = mailText.split("\n").filter((l) => /^- (Vist|Åpnet)/.test(l)).map((l) => `<li>${l.slice(2)}</li>`);
+    check(mailLines.length === 3, "tmci-9: the e-mail has its three lines", mailText);
+    for (const [name, want] of [["Testgården Nyeier", mailLines], ["Testgården Nettside", ["Vi har for få tall å vise for denne perioden."]]] as const) {
+      for (const t of ["/valg", "/statistikk"]) await expect200(RFB_HOST, `/eier/${reportId(name)}${t}`, rfbCookies.get(decodeURIComponent(reportId(name))), ["Slik ble profilen funnet ", ...want]);
+    }
 
     // ── 3b. Owner with a withheld badge (punkt 4 A) ─────────────────────
     // dev-request 2026-11-06-rfb-krav-for-portal-og-okter-ved-eierskifte,

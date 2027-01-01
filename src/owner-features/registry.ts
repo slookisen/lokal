@@ -34,7 +34,7 @@ import { WEBSHOP_LINK_ADAPTER, WEBSHOP_LINK_FLAG } from "../services/webshop-lin
 import { OWNER_DAILY_CAP_DRAFT_TEXTS } from "./order-texts";
 import type { ForProdusenterAnchor } from "../routes/rfb-for-produsenter-anchors";
 import type { ForProdusenterFacts } from "./today-facts";
-import { isOwnerMonthlyReportSendEnabled, reportTodayOn } from "../services/owner-report-flag";
+import { OWNER_MONTHLY_REPORT_SEND_FLAG, isOwnerMonthlyReportSendEnabled, reportTodayOn } from "../services/owner-report-flag";
 
 export const OWNER_FEATURE_KEYS = [
   // Hvem kan finne deg
@@ -1024,7 +1024,12 @@ export const OWNER_FEATURE_REGISTRY: OwnerFeatureEntry[] = [
     key: "notify.report", group: "notify", type: "choice",
     faqAnchor: "statistikk",
     label: t("Rapport om profilen din", "Report about your profile"),
-    description: t("Visninger, med i AI-svar og klikk, sendt på e-post.", "Views, AI-answer mentions and clicks, sent by e-mail."),
+    // F2.5: what the report holds now; until it is sent, the text from before.
+    description: t("Hvor ofte profilen er vist i Google og åpnet av ChatGPT eller Claude, sendt på e-post.", "How often the profile was shown in Google and opened by ChatGPT or Claude, sent by e-mail."),
+    whileFlagOffFlag: OWNER_MONTHLY_REPORT_SEND_FLAG,
+    whileFlagOff: {
+      description: t("Visninger, med i AI-svar og klikk, sendt på e-post.", "Views, AI-answer mentions and clicks, sent by e-mail."),
+    },
     options: [
       { value: "monthly", label: t("Månedlig", "Monthly") },
       { value: "quarterly", label: t("Hvert kvartal", "Quarterly") },
