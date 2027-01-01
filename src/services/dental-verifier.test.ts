@@ -41,6 +41,7 @@ import {
   computeDentalVerifiedRule,
   DENTAL_RICH_FIELDS,
   coreClinicName,
+  findOwnershipSubpages,
   DENTAL_VERIFIER_HOMEPAGE_CACHE_MS,
   type DentalVerifierCandidateRow,
 } from "./dental-verifier";
@@ -171,6 +172,26 @@ export async function runDentalVerifierTests(opts: { log?: boolean } = {}): Prom
   }
   assertEq(coreClinicName("Bjørn Tannlege AS"), "Bjørn Tannlege", "wom-06: coreClinicName strips trailing AS");
   assertEq(coreClinicName("Nordre Tannhelse ENK"), "Nordre Tannhelse", "wom-07: coreClinicName strips trailing ENK");
+
+  // ── findOwnershipSubpages ───────────────────────────────────────────
+  {
+    const at = "https://klinikk.no/";
+    const link = (href: string, text = "x") => `<a class="m" href="${href}">${text}</a>`;
+    assertEq(
+      findOwnershipSubpages(link("/personvern") + link("/om-oss") + link("/priser") + link("/kontakt") + link("/kontakt-skjema"), at),
+      ["https://klinikk.no/kontakt", "https://klinikk.no/om-oss", "https://klinikk.no/personvern"],
+      "sub-01: contact, about and privacy, three at most",
+    );
+    assertEq(
+      findOwnershipSubpages(link("https://annen.no/kontakt") + link("https://annen.no/personvern") + link("mailto:kontakt@klinikk.no") + link("#kontakt") + link("/produkter") + link("/"), at),
+      [],
+      "sub-02: no other host, no mail link, no in-page anchor, no product page",
+    );
+    assertEq(findOwnershipSubpages(link("https://annen.no/personvern") + link("/privacy-policy"), at), ["https://klinikk.no/privacy-policy"], "sub-03: another host's privacy page does not hide our own");
+    assertEq(findOwnershipSubpages(link("/kontakt-personvern"), at), ["https://klinikk.no/kontakt-personvern"], "sub-04: the same page is not listed twice");
+    assertEq(findOwnershipSubpages(link("/logout?next=/personvern") + link("http://[/personvern") + link("/personvern#info"), at), ["https://klinikk.no/personvern"], "sub-06: only the path names a privacy page, and an unusable address is skipped");
+    assertEq(findOwnershipSubpages(link("/kontakt"), "not a url"), [], "sub-05: a broken page address gives nothing, never throws");
+  }
 
   // ── isWebsiteOwnershipCacheFresh ────────────────────────────────────
   {
@@ -476,6 +497,61 @@ export async function runDentalVerifierTests(opts: { log?: boolean } = {}): Prom
       assertEq(row.brreg_status, "active", "int-A-06: brreg_status persisted");
       assertTrue(!!row.last_verified_at, "int-A-07: last_verified_at stamped");
       assertTrue(!!row.website_ownership_checked_at, "int-A-08: website_ownership_checked_at stamped on a real fetch");
+    }
+
+    // ── A2: the homepage does not name the clinic, another page does ──
+    {
+      const at = "https://fjord-eksempel.no/";
+      const menu = '<a href="/kontakt">Kontakt</a> <a href="/om-oss">Om oss</a> <a href="/personvern">Personvern</a>';
+      const page = (html: string, finalUrl: string): FetchPageResult => ({ ok: true, html, status: 200, finalUrl, bytes: html.length, attempts: 1, redirected: false });
+      let orgNo = 922000100;
+      const check = async (pages: Record<string, FetchPageResult | Error>, streak = 0, navn = "Fjord Tannlege AS") => {
+        const orgNr = String(orgNo++);
+        const id = makeClinic(navn, orgNr, { hjemmeside: at, poststed: "Bergen", postnummer: "5003", website_ownership_streak: streak, ...richPatch() });
+        const read: string[] = [];
+        const r = await verifierMod.runDentalVerifierBatch({
+          db: dentalDb,
+          pickFn: () => [readCandidateRow(dentalDb, id)],
+          brregLookupFn: async () => activeBrreg(),
+          fetchPageFn: async (url) => {
+            read.push(url.replace(at, "/"));
+            const p = pages[url.replace(at, "/")] ?? deadFetch();
+            if (p instanceof Error) throw p;
+            return p.ok ? { ...p, html: p.html.replace("ORGNR", orgNr) } : p;
+          },
+          now: () => Date.parse("2026-12-30T08:00:00.000Z"),
+        });
+        const row = readRow(id);
+        return { read, own: row.website_ownership, streak: row.website_ownership_streak, status: r.results[0].new_verification_status, checked: row.website_ownership_checked_at };
+      };
+      const home = page(`Velkommen til oss i Bergen! ${menu}`, at);
+
+      const contact = await check({ "/": home, "/kontakt": page("Fjord Tannlege, 5003 Bergen. Org.nr. ORGNR", `${at}kontakt`) }, 2);
+      assertEq([contact.own, contact.streak, contact.status], ["verified", 0, "verified"], "int-A2-01: org number on the contact page: verified, the counter is reset");
+      assertEq(contact.read, ["/", "/kontakt"], "int-A2-02: stops at the first page that matches");
+
+      const privacy = await check({ "/": home, "/kontakt": page("Ring oss", `${at}kontakt`), "/personvern": page("Behandlingsansvarlig: org.nr. ORGNR", `${at}personvern`) });
+      assertEq([privacy.own, privacy.read], ["verified", ["/", "/kontakt", "/om-oss", "/personvern"]], "int-A2-03: org number on the privacy page, after a page that failed");
+
+      for (const navn of ["Tannlege Kari Nordmann AS", "TANNLEGE KARI NORDMANN", "Kari Nordmann AS"]) {
+        const staff = page("Strandgaten 1, 5003 Bergen. Vi som jobber her: Tannlege Kari Nordmann. Org.nr. 987654321 Sentrum Tannklinikk AS", `${at}om-oss`);
+        const r = await check({ "/": home, "/kontakt": staff, "/om-oss": staff }, 0, navn);
+        assertEq([r.own, r.streak, r.status], ["unverified", 1, "pending_verify"], `int-A2-04: ${navn} does not own the site of the clinic that lists the dentist`);
+      }
+      const moved = "https://ny-eksempel.no/";
+      const redirected = await check({ "/": page(menu, moved), "https://ny-eksempel.no/kontakt": page("Org.nr. ORGNR", `${moved}kontakt`) });
+      assertEq([redirected.own, redirected.read[1]], ["verified", "https://ny-eksempel.no/kontakt"], "int-A2-09: links are read from the address the homepage ended up on");
+
+      const elsewhere = await check({ "/": home, "/kontakt": page("Org.nr. ORGNR", "https://annen-eksempel.no/kontakt") });
+      assertEq(elsewhere.own, "unverified", "int-A2-05: a page that sends us to another host does not count");
+
+      const failing = await check({ "/": home, "/kontakt": new Error("boom"), "/om-oss": transientFetch() });
+      assertEq([failing.own, failing.streak, !!failing.checked], ["unverified", 1, true], "int-A2-06: failing pages leave the result as it was: one strike, not two, and a timestamp");
+
+      const direct = await check({ "/": page(`Fjord Tannlege, 5003 Bergen ${menu}`, at) });
+      assertEq([direct.own, direct.read], ["verified", ["/"]], "int-A2-07: a match on the homepage reads nothing more");
+      const down = await check({ "/": transientFetch() });
+      assertEq([down.own, down.read], [null, ["/"]], "int-A2-08: a homepage that does not load reads nothing more");
     }
 
     // ── B: downgrade rule -- 3 consecutive unverified strikes ────────

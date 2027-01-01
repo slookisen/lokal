@@ -38,7 +38,7 @@
 
 import { getDb } from "../database/db-factory";
 import { verifyOrgNumber, type BrregVerifyResult } from "./brreg-client";
-import { fetchPage, type FetchPageResult } from "./fetch-page";
+import { CONTENT_LINK_SCORE_ABOUT, fetchPage, rankContentLinks, type FetchPageResult } from "./fetch-page";
 import { DENTAL_CLINIC_CLASS_SQL, type DentalCatalogClass } from "./dental-catalog-class";
 import { DENTAL_NOT_SYNTHETIC_PROBE_SQL } from "./dental-contamination";
 import { listSpecialistsForClinic } from "./dental-store";
@@ -78,6 +78,11 @@ export const DENTAL_VERIFIER_FETCH_TIMEOUT_MS = 12_000;
 // still be re-checked every pass regardless (dev-request spec, cache/TTL
 // paragraph).
 export const DENTAL_VERIFIER_HOMEPAGE_CACHE_MS = 7 * 86_400_000;
+
+// Pages read after a homepage that loads without naming the clinic
+// (findOwnershipSubpages). Many sites have the org number only on the privacy
+// or contact page.
+export const DENTAL_VERIFIER_MAX_SUBPAGES = 3;
 
 // Overall re-verify cadence: a clinic checked within this window is not
 // re-picked into a batch at all.
@@ -226,6 +231,39 @@ export function websiteOwnershipMatch(
 
   if (nameOk && locationOk) return { matched: true, reason: "name_location" };
   return { matched: false, reason: null };
+}
+
+/**
+ * The pages that can tell whose site this is when the homepage does not: up to
+ * two contact/about pages, then the privacy page (it names the company behind
+ * the site). Same host only, links from the page itself, no guessed paths. Pure.
+ */
+export function findOwnershipSubpages(html: string, pageUrl: string): string[] {
+  const own = rankContentLinks(html, pageUrl, DENTAL_VERIFIER_MAX_SUBPAGES, { reserveAboutSlotWithin: 2 })
+    .filter((l) => l.score >= CONTENT_LINK_SCORE_ABOUT)
+    .map((l) => l.url);
+  let privacy: string | undefined;
+  for (const m of html.matchAll(/<a\b[^>]*href=["']([^"'#]+)/gi)) {
+    try {
+      const url = new URL(m[1]!, pageUrl);
+      if (/personvern|privacy/i.test(url.pathname) && /^https?:$/.test(url.protocol) && url.host === new URL(pageUrl).host) {
+        privacy = url.toString();
+        break;
+      }
+    } catch {
+      /* not a usable address */
+    }
+  }
+  if (privacy === undefined || own.includes(privacy)) return own;
+  return [...own.slice(0, DENTAL_VERIFIER_MAX_SUBPAGES - 1), privacy];
+}
+
+function sameHost(a: string, b: string): boolean {
+  try {
+    return new URL(a).host === new URL(b).host;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -513,13 +551,29 @@ export async function runDentalVerifierBatch(opts: RunDentalVerifierBatchOpts = 
         streak = streak + 1;
         websiteOwnershipCheckedAt = nowIsoForRow;
       } else {
-        const match = websiteOwnershipMatch(fetched.html, {
+        const clinic: WebsiteOwnershipMatchInput = {
           orgNr: row.org_nr,
           navn: row.navn,
           poststed: row.poststed,
           postnummer: row.postnummer,
-        });
-        if (match.matched) {
+        };
+        let matched = websiteOwnershipMatch(fetched.html, clinic).matched;
+        // Further pages count only when they show the clinic's own org number.
+        // Name and place are not enough there: contact and about pages list the
+        // staff next to the address, so a dentist's own company would own the
+        // site of the clinic the dentist works at. A page that fails, or that
+        // sends us to another host, says nothing.
+        for (const url of matched ? [] : findOwnershipSubpages(fetched.html, fetched.finalUrl)) {
+          const page = await fetchPageFn(url, {
+            userAgent: DENTAL_VERIFIER_USER_AGENT,
+            timeoutMs: DENTAL_VERIFIER_FETCH_TIMEOUT_MS,
+            fetchImpl: opts.fetchImpl,
+          }).catch(() => null);
+          if (!page?.ok || !sameHost(page.finalUrl, fetched.finalUrl)) continue;
+          matched = websiteOwnershipMatch(page.html, clinic).reason === "org_nr";
+          if (matched) break;
+        }
+        if (matched) {
           websiteOwnership = "verified";
           streak = 0; // any success resets the strike counter
         } else {
