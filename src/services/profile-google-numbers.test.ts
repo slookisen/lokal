@@ -6,7 +6,8 @@
  *   U  which addresses are a producer's page
  *   G  the request: dates, final data, search and AI answers apart, 25 000 rows at a time
  *   J  the job: stored once, fetched again after 7 days, a failed fetch leaves what is
- *      stored, search stored when the AI request fails, a list cut short is not stored
+ *      stored, search stored when the AI request fails; an answer without producer pages or
+ *      without numbers, and a list that may be cut short, are failed fetches, never 0
  *   K  old periods are deleted, other months are not
  *   V  the sums per profile are Google's own rows, with the English address and an earlier name
  *   R  the admin view: key, month, site, 0 against unknown, no e-mail address in the answer
@@ -178,6 +179,11 @@ export async function runProfileGoogleNumbersTests(opts: { log?: boolean } = {})
         ["Google answers 500", { query: () => ({ status: 500, body: {} }) }],
         ["the key may not read the numbers (403)", { query: () => ({ status: 403, body: {} }) }],
         ["an answer in another form", { query: () => ({ status: 200, body: { rows: "x" } }) }],
+        ["a 200 answer without rows", { query: () => ({ status: 200, body: {} }) }],
+        ["an empty list", { query: () => ({ status: 200, body: { rows: [] } }) }],
+        ["a list without one producer page", { query: () => ({ status: 200, body: { rows: [api(`${HOST}/oslo`, 9, 900)] } }) }],
+        ["a row without impressions", { query: () => ({ status: 200, body: { rows: [api(`${HOST}/produsent/solbakken-gard`, 7, 1200), { keys: [`${HOST}/produsent/nordre-gard`], clicks: 1 }] } }) }],
+        ["a row with clicks as text", { query: () => ({ status: 200, body: { rows: [{ ...api(`${HOST}/produsent/solbakken-gard`, 7, 1200), clicks: "7" }] } }) }],
         ["no access token", { token: { status: 401, body: { error: "invalid_grant" } } }],
         ["the site is not on the key's list", { sites: { status: 200, body: { siteEntry: [{ siteUrl: "sc-domain:opplevagent.no", permissionLevel: "siteFullUser" }] } } }],
         ["a list that never ends", { query: () => ({ status: 200, body: { rows: Array.from({ length: SEARCH_INSIGHTS_ROW_LIMIT }, () => api(`${HOST}/produsent/lang`, 0, 1)) } }) }],
@@ -189,23 +195,33 @@ export async function runProfileGoogleNumbersTests(opts: { log?: boolean } = {})
       }
       const access = await run(db, google({ query: () => ({ status: 403, body: {} }) }), settled);
       eq(access.kinds?.search, { status: "no_access", reason: "http_403" }, "J15: 403 is «no access», not a passing error");
+      eq(storedProfileGooglePeriod(db)?.fetchedAt.search, NOW.toISOString(), "J18: a failed fetch does not count as the second one");
+      t(storedProfileGooglePeriod(db)?.provisional === true, "J19: and the numbers are still marked as not final");
+      const healed = await run(db, google(), settled);
+      eq([healed.kinds, storedProfileGooglePeriod(db)?.provisional], [{ search: "stored", ai: "stored" }, false], "J20: the next run that gets an answer fetches them, and they are final");
+      const first = newDb();
+      eq([(await run(first, google({ query: () => ({ status: 200, body: {} }) }))).kinds, storedProfileGooglePeriod(first)],
+        [{ search: { status: "error", reason: "no_rows" }, ai: { status: "error", reason: "no_rows" } }, null], "J21: the same the first time: unknown, not a period of zeros");
     }
 
     // ── G: more rows than one answer holds ─────────────────────────────
     {
       const db = newDb();
       const many = Array.from({ length: SEARCH_INSIGHTS_ROW_LIMIT + 7 }, (_, i) => api(`${HOST}/${i % 2 ? "produsent" : "sted"}/p${i}`, 0, 5));
-      const g = google({ query: (b) => (b.scope ? { status: 200, body: {} } : { status: 200, body: { rows: many.slice(b.startRow, b.startRow + b.rowLimit) } }) });
+      const g = google({ query: (b) => (b.scope ? null : { status: 200, body: { rows: many.slice(b.startRow, b.startRow + b.rowLimit) } }) });
       eq((await run(db, g)).kinds, { search: "stored", ai: "stored" }, "G2: a list over 25 000 rows is fetched in parts");
       eq([g.queries.filter((q) => !q.scope).map((q) => q.startRow), (db.prepare("SELECT COUNT(*) AS n, SUM(impressions) AS i FROM profile_google_pages WHERE kind = 'search'").get())],
         [[0, SEARCH_INSIGHTS_ROW_LIMIT], { n: 12_503, i: 62_515 }], "G3: each part starts where the last ended, and no producer page is lost");
-      eq(storedProfileGooglePeriod(db)?.fetchedAt.ai, NOW.toISOString(), "G4: no AI rows at all is a fetched zero, not a failure");
+      const cap = Array.from({ length: 2 * SEARCH_INSIGHTS_ROW_LIMIT }, (_, i) => api(`${HOST}/produsent/p${i}`, 0, 5));
+      const capDb = newDb();
+      eq((await run(capDb, google({ query: (b) => (b.scope ? null : { status: 200, body: { rows: cap.slice(b.startRow, b.startRow + b.rowLimit) } }) }))).kinds?.search,
+        { status: "error", reason: "too_many_rows" }, "G4: exactly 50 000 rows, where Google stops, may be a list that was cut");
 
       const endless = google({ query: (b) => ({ status: 200, body: { rows: many.slice(0, b.rowLimit) } }) });
       const edb = newDb();
       const r = await run(edb, endless);
       eq([r.kinds?.search, endless.queries.filter((q) => !q.scope).length, stored(edb, "search").length, storedProfileGooglePeriod(edb)], [{ status: "error", reason: "too_many_rows" }, PROFILE_GOOGLE_MAX_REQUESTS, 0, null],
-        "G5: a list that does not end is given up after four requests, and nothing is stored");
+        `G5: a list that does not end is given up after ${PROFILE_GOOGLE_MAX_REQUESTS} requests, and nothing is stored`);
     }
 
     // ── K: how long it is kept ─────────────────────────────────────────
@@ -233,7 +249,7 @@ export async function runProfileGoogleNumbersTests(opts: { log?: boolean } = {})
     // ── V: the sums ────────────────────────────────────────────────────
     {
       const db = newDb();
-      const idOf = (slug: string) => ({ "solbakken-gard": "s", "gamle-solbakken": "s", "nordre-gard": "n", "uten-eier": "u" } as Record<string, string>)[slug] ?? null;
+      const idOf = (slug: string) => ({ "solbakken-gard": "s", "gamle-solbakken": "s", "nordre-gard": "n", "uten-eier": "u", "aerlig-gard": "z", "bakken-gard": "b" } as Record<string, string>)[slug] ?? null;
       const owners = [{ id: "n", name: "Nordre Gård" }, { id: "s", name: "Solbakken Gård" }, { id: "z", name: "Ærlig Gård" }, { id: "b", name: "Bakken Gård" }];
       const empty = ownersGoogleView(db, { limit: 10 }, owners, idOf);
       eq([empty.period, empty.rows, empty.total], [null, [], 0], "V1: nothing stored yet: no rows, rather than zeros");
@@ -261,6 +277,12 @@ export async function runProfileGoogleNumbersTests(opts: { log?: boolean } = {})
         "V5: most seen first, then by name in Norwegian order; a producer Google does not list has 0");
       eq([ownersGoogleView(db, { limit: 1 }, owners, idOf).rows.length, ownersGoogleView(db, { limit: 1 }, owners, idOf).total], [1, 4], "V6: limit cuts the list, total does not change");
       t(!view.rows.some((r) => r.agentId === "u"), "V7: a profile without an owner is not in the view");
+      const twin = ownersGoogleView(db, { limit: 9 }, [{ id: "n", name: "Nordre Gård" }, { id: "n2", name: "Nordre gård" }], idOf).rows;
+      eq(twin.map((r) => [r.agentId, r.search?.impressions ?? null, r.ai?.impressions ?? null]), [["n", 40, 0], ["n2", null, null]], "V10: two profiles with one address: the one it does not show is unknown, not 0");
+      const aiOnly = newDb();
+      await run(aiOnly, google({ query: (b) => (b.scope ? null : { status: 500, body: {} }) }));
+      eq(storedProfileGooglePeriod(aiOnly), null, "V11: a month with only the AI numbers is not the newest period");
+      eq(ownersGoogleView(aiOnly, { month: "2026-12", limit: 9 }, owners, idOf).rows.map((r) => [r.search, r.ai?.impressions]), [[null, 0], [null, 0], [null, 140], [null, 0]], "V12: asked for by month, the search numbers are null, never 0");
       db.prepare("DELETE FROM profile_google_periods WHERE kind = 'ai'").run();
       eq(ownersGoogleView(db, { limit: 1 }, owners, idOf).rows[0].ai, null, "V8: AI numbers that were not fetched are null, never 0");
       eq([storedProfileGooglePeriod(db, "2026-11"), ownersGoogleView(db, { month: "2026-11", limit: 9 }, owners, idOf).rows], [null, []], "V9: a month that is not stored gives nothing, not another month");
@@ -282,6 +304,9 @@ export async function runProfileGoogleNumbersTests(opts: { log?: boolean } = {})
         agent.run("u", "Uten Eier", "eier-u@example.no", "k3", 1, null, "rfb");
         agent.run("v", "Venter Gård", "eier-v@example.no", "k4", 1, null, "rfb");
         agent.run("i", "Skjult Gård", "eier-i@example.no", "k5", 0, "2026-12-01", "rfb");
+        agent.run("q", "Ikke Godkjent Gård", "eier-q@example.no", "k6", 1, "2026-12-01", "rfb");
+        db.prepare("UPDATE agents SET is_vetted = 0, origin = 'self' WHERE id = 'q'").run();
+        db.prepare("UPDATE agents SET catalog_hidden = 1 WHERE id = 'q'").run();
         const claim = db.prepare("INSERT INTO agent_claims (id, agent_id, claimant_name, claimant_email, status) VALUES (?, ?, 'Kari Eier', ?, ?)");
         claim.run("c1", "s", "kari@example.no", "verified");
         claim.run("c2", "v", "ola@example.no", "pending");
@@ -311,7 +336,7 @@ export async function runProfileGoogleNumbersTests(opts: { log?: boolean } = {})
         eq(ok.body.rows.map((r: any) => [r.agentId, r.search, r.ai]), [
           ["s", { clicks: 10, impressions: 1550 }, { clicks: 1, impressions: 140 }],
           ["n", { clicks: 0, impressions: 40 }, { clicks: 0, impressions: 0 }],
-        ], "R4: producers with an owner only, also one taken over by link; not a pending claim and not a hidden profile; the earlier name counts");
+        ], "R4: producers with an owner only, also one taken over by link; not a pending claim, a closed or a hidden profile; the earlier name counts");
         t(!/@example\.no|Kari Eier/.test(JSON.stringify(ok.body)), "R5: no owner's name or e-mail address in the answer");
         eq([(await get(`${URL_}&month=2026-12`)).body.rows.length, (await get(`${URL_}&month=2026-09`)).body.rows.length], [2, 0], "R6: a month can be asked for; one that is not stored is empty");
         const bad: number[] = [];

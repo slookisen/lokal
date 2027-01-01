@@ -17,6 +17,10 @@
 // the same rule as the weekly totals. The months are Google's days (Pacific
 // Time), as in the Search Console page, so the two can be compared.
 //
+// A producer is told these numbers, so an answer that may be wrong is a failed
+// fetch and leaves what is stored: a list with no producer page at all, a row
+// without numbers, and a list that may be cut short.
+//
 // Read-only towards Google, same key and switches as search-insights.ts.
 // Nothing is sent and no report reads this yet. Read at
 // GET /admin/analytics/search-insights?view=owners.
@@ -33,6 +37,7 @@ import {
   gscHasAccess,
   hasGscSecret,
   isSearchConsoleWeekOverFor,
+  isSearchConsoleWeekProvisional,
   needsSearchConsoleFetch,
   readGscCredentials,
   redactSecrets,
@@ -40,6 +45,7 @@ import {
 } from "./search-console-fetch";
 import { isSearchInsightsEnabled, pagePath, parseInsightRows, type SearchInsightRow } from "./search-insights";
 import { addDays } from "./traffic-history-compute";
+import { slugify } from "../utils/slug";
 
 type Db = Database.Database;
 
@@ -48,8 +54,11 @@ const RFB = SEARCH_CONSOLE_DOMAINS.find((d) => d.brand === "rfb")!;
 export const PROFILE_GOOGLE_MONTHS = 3;
 /** Periods kept; Google itself keeps 16 months. */
 export const PROFILE_GOOGLE_KEEP_PERIODS = 16;
-/** Requests of SEARCH_INSIGHTS_ROW_LIMIT rows before we say the list is too long to be sure it is whole. */
-export const PROFILE_GOOGLE_MAX_REQUESTS = 4;
+/**
+ * Requests of SEARCH_INSIGHTS_ROW_LIMIT rows before we say the list is too long to be sure it is
+ * whole. Two: Google stops at 50 000 rows, and a list that fills both answers may have been cut there.
+ */
+export const PROFILE_GOOGLE_MAX_REQUESTS = 2;
 
 export type ProfileGoogleKind = "search" | "ai";
 const KINDS: Readonly<Record<ProfileGoogleKind, (typeof SEARCH_INSIGHT_KINDS)["page"]>> = {
@@ -164,9 +173,14 @@ async function fetchPages(token: string, siteUrl: string, period: ProfileGoogleP
     );
     if (!r.ok) return r.failure.reason === "http_403" ? { ok: false, failure: { status: "no_access", reason: "http_403" } } : r;
     const rows = parseInsightRows(r.body, "page");
-    if (!rows) return { ok: false, failure: { status: "error", reason: "unexpected_response" } };
+    // parseInsightRows reads a missing number as 0; here that would be told to a producer as a fact.
+    const counted = (r.body?.rows ?? []).every?.((x: any) => Number.isFinite(x?.clicks) && Number.isFinite(x?.impressions));
+    if (!rows || !counted) return { ok: false, failure: { status: "error", reason: "unexpected_response" } };
     for (const row of rows) if (profileSlugOf(row.page)) byPage.set(row.page, row);
-    if (rows.length < SEARCH_INSIGHTS_ROW_LIMIT) return { ok: true, rows: [...byPage.values()] };
+    if (rows.length < SEARCH_INSIGHTS_ROW_LIMIT) {
+      // Google always lists some of the producer pages; none means the answer says nothing about them.
+      return byPage.size > 0 ? { ok: true, rows: [...byPage.values()] } : { ok: false, failure: { status: "error", reason: "no_rows" } };
+    }
     await yieldToEventLoop();
   }
   return { ok: false, failure: { status: "error", reason: "too_many_rows" } };
@@ -293,6 +307,8 @@ export interface StoredProfileGooglePeriod {
   end: string;
   /** null = not fetched: the number is unknown, not 0. */
   fetchedAt: Record<ProfileGoogleKind, string | null>;
+  /** True until both kinds have been fetched after the month settled: Google may still change the numbers. */
+  provisional: boolean;
 }
 
 /** The stored period ending in `month`, or the newest one that has the search numbers; null when there is none. */
@@ -301,7 +317,10 @@ export function storedProfileGooglePeriod(db: Db, month?: string): StoredProfile
   const wanted = month ?? (db.prepare("SELECT MAX(month) AS m FROM profile_google_periods WHERE kind = 'search'").get() as { m: string | null }).m;
   if (!wanted) return null;
   const at = { search: fetchedAt(db, wanted, "search"), ai: fetchedAt(db, wanted, "ai") };
-  return at.search || at.ai ? { ...profileGooglePeriod(wanted), fetchedAt: at } : null;
+  if (!at.search && !at.ai) return null;
+  const period = profileGooglePeriod(wanted);
+  const provisional = [at.search, at.ai].some((t) => !t || isSearchConsoleWeekProvisional(asWeekStart(period), t));
+  return { ...period, fetchedAt: at, provisional };
 }
 
 /**
@@ -331,7 +350,11 @@ export function profileGoogleNumbers(db: Db, month: string, agentIdOf: (slug: st
   return out;
 }
 
-/** `view=owners`: the numbers for each producer in `owners`, most seen first. No network. */
+/**
+ * `view=owners`: the numbers for each producer in `owners`, most seen first. No network. Two active
+ * profiles can have the same name and so the same address; it shows one of them, and the other's
+ * numbers are unknown, not 0.
+ */
 export function ownersGoogleView(
   db: Db,
   q: { month?: string; limit: number },
@@ -345,11 +368,12 @@ export function ownersGoogleView(
     ? owners
         .map((o) => {
           const n = numbers.get(o.id);
+          const ownAddress = agentIdOf(slugify(o.name)) === o.id;
           return {
             agentId: o.id,
             name: o.name,
-            search: period.fetchedAt.search ? n?.search ?? zero : null,
-            ai: period.fetchedAt.ai ? n?.ai ?? zero : null,
+            search: period.fetchedAt.search && ownAddress ? n?.search ?? zero : null,
+            ai: period.fetchedAt.ai && ownAddress ? n?.ai ?? zero : null,
             pages: n?.pages ?? [],
           };
         })
@@ -361,6 +385,6 @@ export function ownersGoogleView(
     lastRun,
     total: rows.length,
     rows: rows.slice(0, q.limit),
-    note: "whole months in Google's own days (Pacific Time); null = not fetched, 0 = Google lists no page for the profile; an AI impression is counted in `search` too",
+    note: "whole months in Google's own days (Pacific Time); null = unknown (not fetched, or another profile has the address), 0 = Google lists no page for the profile; an AI impression is counted in `search` too",
   };
 }

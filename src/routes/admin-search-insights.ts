@@ -104,11 +104,12 @@ export function producerProfiles(): { bySlug: (slug: string) => ProducerProfile 
   };
 }
 
-/** The producers the owner report is for, by the same rule as services/owner-monthly-report-job.ts. */
+/** The producers the owner report is for, by the same rule as services/owner-monthly-report-job.ts: an owner, and a public profile. */
 function producersWithOwner(): { id: string; name: string }[] {
-  return getDb()
+  const owned = getDb()
     .prepare(`SELECT a.id AS id, a.name AS name FROM agents a WHERE COALESCE(a.vertical_id, 'rfb') = 'rfb' AND a.is_active = 1 AND ${customerRuleSql("a")} ORDER BY a.id`)
     .all() as { id: string; name: string }[];
+  return owned.filter((o) => !marketplaceRegistry.isQuarantinedFromPublicView(o.id));
 }
 
 /** The profile an address leads to today, also from an earlier name. */
