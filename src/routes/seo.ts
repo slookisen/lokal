@@ -143,6 +143,8 @@ import {
   buildPlaceEntries,
   fylkePlaces,
   isRfbPlaceLinksEnabled,
+  isRfbGoodsLinksEnabled,
+  goodsPagesForProducer,
   nearbyPlaces,
   placesInFylke,
   sameGoodsElsewhere,
@@ -2417,6 +2419,7 @@ router.get("/", async (req: Request, res: Response) => {
     if (inNewLook(lang, true) && getsNewPage(req, RFB_FORSIDE_V3_FLAG)) {
       try {
         const v3FaqHtml = renderRfbFrontPageFaqV2(lang);
+        const goodsLinks = nationalGoodsLinks(lang);
         const v3Content = renderRfbForsideV3({
           lang: v3Lang,
           heroTitleHtml: t(lang, "home.hero_title"),
@@ -2437,13 +2440,14 @@ router.get("/", async (req: Request, res: Response) => {
           featured: pickFrontPageProducers(agents, lang),
           verifiedHref: localizedPath("/verifisert-av-eier", lang),
           selgerHref: "/selger",
+          goodsLinksHtml: goodsLinks,
           faqHtml: v3FaqHtml,
         });
         res.send(shell(
           t(lang, "home.title"),
           t(lang, "home.description", { count: totalAgents }),
           v3Content,
-          { canonical: BASE_URL + (v3Lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: (v3FaqHtml ? RFB_FRONT_FAQ_CSS : "") + rfbForsideV3Css(v3Lang), preloads: nyeForsiderPreloads(), lang, pathForAlternate: "/", webmcp: true }
+          { canonical: BASE_URL + (v3Lang === "en" ? "/en" : ""), jsonLd: [jsonLd, orgJsonLd], extraCss: (v3FaqHtml ? RFB_FRONT_FAQ_CSS : "") + rfbForsideV3Css(v3Lang) + (goodsLinks ? pageLinksCss(true) + FRONT_PAGE_LINKS_CSS : ""), preloads: nyeForsiderPreloads(), lang, pathForAlternate: "/", webmcp: true }
         ));
         return;
       } catch (err) {
@@ -5232,12 +5236,14 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
     };
 
     const crumbLabel = lang === "en" ? "Sales channels" : "Salgskanaler";
+    const goodsLinks = nationalGoodsLinks(lang);
     const content = newLook ? renderRfbListeV2({
       ...listPageWords(newLang),
       crumbs: [listHome(newLang), { name: crumbLabel, href: localizedPath("/kategori", lang) }],
       here: name,
       headingHtml: escapeHtml(name),
       lines: [escapeHtml(intro), escapeHtml(countLabel)],
+      afterHtml: goodsLinks,
       beforeHtml: norwegianTextsNote(rows),
       rows,
       emptyHtml: `<p>${emptyText}</p>`,
@@ -5252,7 +5258,7 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
         <div class="sk-count">${escapeHtml(countLabel)}</div>
       </div>
     </section>
-    ${body}`;
+    ${body}${goodsLinks}`;
 
     // GEO: BreadcrumbList JSON-LD (dev-request 2026-09-24-ai-sok-bli-svaret-rfb,
     // slice B3) — mirrors the visible .sk-crumbs nav above exactly: Forside/Home
@@ -5269,7 +5275,7 @@ router.get("/kategori/:slug", (req: Request, res: Response) => {
     res.send(shell(title, metaDesc, content, {
       canonical: BASE_URL + localizedPath("/kategori/" + slug, lang),
       jsonLd: [jsonLd, breadcrumbJsonLd],
-      extraCss: newLook ? rfbListerV2Css() : SALGSKANAL_CSS,
+      extraCss: (newLook ? rfbListerV2Css() : SALGSKANAL_CSS) + (goodsLinks ? pageLinksCss(newLook) : ""),
       lang,
       pathForAlternate: "/kategori/" + slug,
       ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
@@ -5347,6 +5353,12 @@ function matLandingGatedCombos(opts: {
   return out.sort((x, y) => matLandingPath(x.category.slug, x.placeSlug).localeCompare(matLandingPath(y.category.slug, y.placeSlug)));
 }
 
+/** The place in the title of /mat/<vare>/<sted>: the fylke, or the place as its first producer writes it. */
+function matPlaceName(placeSlug: string, producers: readonly any[]): string {
+  const first = producers[0];
+  return fylkeForPlaceSlug(placeSlug) ?? String(first?.city || first?.location?.city || placeSlug);
+}
+
 /** The ids among `agents` with a producer page in the sitemap: a knowledge row or a claim (WO-17). */
 function matLandingListable(agents: readonly any[], knowledgeIds = matLandingKnowledgeIds): Set<string> {
   const known = knowledgeIds(agents.map((a) => a.id));
@@ -5410,7 +5422,7 @@ function placeLinkIndex(): PlaceLinkIndex {
       slugsOf: (a) => placeSlugsForCity(city(a), a.location),
       fylkeOf: fylkeForPlaceSlug,
     }),
-    goods: mat ? matLandingGatedCombos().map((c) => ({ category: c.category, placeSlug: c.placeSlug, producers: c.producers.length })) : [],
+    goods: mat ? matLandingGatedCombos().map((c) => ({ category: c.category, placeSlug: c.placeSlug, placeName: matPlaceName(c.placeSlug, c.producers), producers: c.producers.length })) : [],
     national: mat ? matNationalGated().map((c) => ({ category: c.category, producers: c.producers.length })) : [],
   };
   placeLinkIndexCache = { db, at: Date.now(), index };
@@ -5479,12 +5491,39 @@ const nationalLinks = (i: PlaceLinkIndex, notCategory?: string): PageLink[] =>
     .filter((c) => c.category.slug !== notCategory)
     .map((c) => ({ href: matNationalPath(c.category.slug), text: c.category.label, producers: c.producers }));
 
+/** Links with the goods pages' own titles, without the number, and no heading (B9: no other new text). */
+function goodsTitleLinks(links: ReadonlyArray<{ href: string; text: string }>): string {
+  if (links.length === 0) return "";
+  return `<section class="rl rl-varer"><ul>${links.map((l) => `<li><a href="${escapeHtml(l.href)}">${escapeHtml(l.text)}</a></li>`).join("")}</ul></section>`;
+}
+
+/** /produsent/<slug>: the producer's own goods in its own place or fylke, at most three pages. */
+function producerGoodsLinks(agent: any, lang: Lang): string {
+  if (lang !== "no" || !isRfbGoodsLinksEnabled()) return "";
+  return pageLinks((i) => goodsTitleLinks(goodsPagesForProducer(
+    i.goods,
+    matCategoriesOf(agent.categories).map((c) => c.slug),
+    placeSlugsForCity(agent.city || agent.location?.city || "", agent.location),
+  ).map((g) => ({ href: matLandingPath(g.category.slug, g.placeSlug), text: `${g.category.label} i ${g.placeName}` }))));
+}
+
+/** «/» and /kategori/<slug>: every goods page for the whole country. */
+function nationalGoodsLinks(lang: Lang): string {
+  if (lang !== "no" || !isRfbGoodsLinksEnabled()) return "";
+  return pageLinks((i) => goodsTitleLinks(i.national.map((c) => ({ href: matNationalPath(c.category.slug), text: `${c.category.label} i Norge` }))));
+}
+
 /** The new list pages have a column for the text; on the older ones the block sets its own width. */
 const pageLinksCss = (inColumn: boolean): string => `${inColumn ? "" : `
   .rl { max-width: 1100px; margin: 0 auto; padding: 0 24px 24px; }`}
   .rl h2 { margin: 0 0 12px; } .rl ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr)); gap: 0 20px; margin: 0; padding: 0; list-style: none; }
   .rl a { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 46px; border-top: 1px solid #d9d8c6; color: #2D5016; font-weight: 600; text-decoration: none; } .rl a:hover { text-decoration: underline; text-underline-offset: 4px; }
   .rl small { font-size: 15px; font-weight: 500; color: #46553e; }
+`;
+
+/** On the front page the block stands on its own between two parts, in line with them. */
+const FRONT_PAGE_LINKS_CSS = `
+  .v3 .rl-varer { padding: clamp(32px, 4vw, 56px) var(--kant) 0; }
 `;
 
 /** Pickup/delivery channel counts for the listed producers (agent_salgskanal), one query; zeros on a failed read. */
@@ -5644,8 +5683,7 @@ router.get("/mat/:kategori/:sted", (req: Request, res: Response, next: any) => {
   try {
     const producers = combo.producers;
     const n = producers.length;
-    const first = producers[0];
-    const placeName = fylkeForPlaceSlug(placeSlug) ?? String(first.city || first.location?.city || placeSlug);
+    const placeName = matPlaceName(placeSlug, producers);
     const producerNames = producers.map((a: any) => String(a.name || ""));
     const verifiedCount = producers.filter((a: any) => a.isVerified).length;
     const channels = matLandingChannels(producers.map((a: any) => a.id));
@@ -8828,6 +8866,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
     } catch (e) {
       console.error(`[seo] /produsent/${slug} map neighbours failed:`, e);
     }
+    const goodsLinks = producerGoodsLinks(agent, lang);
     const content = newLook ? renderRfbProfilV2({
       lang: newLang,
       id: agent.id,
@@ -8875,7 +8914,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       ownerHtml: heroClaimHtml || claimBarHtml,
       faqHtml: faqSectionHtml,
       // «Naboene» are the others nearby; a producer that is not on the map gets the list by place instead.
-      othersHtml: [profileOnMap ? "" : relCitySection, relCategorySection].filter(Boolean),
+      othersHtml: [profileOnMap ? "" : relCitySection, relCategorySection, goodsLinks].filter(Boolean),
       map: profileOnMap,
       allKinds: Object.keys(CATEGORY_MAP).map((key) => ({ key, label: catLabel(key, lang) })),
       searchButton: t(lang, "home.search_btn"),
@@ -9004,6 +9043,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
          scripts; PR-30 freshness work targets head/body areas elsewhere). -->
     ${relCitySection}
     ${relCategorySection}
+    ${goodsLinks}
     ${faqSectionHtml}
 
     ${profileScriptHtml}`;
@@ -9027,7 +9067,7 @@ router.get("/produsent/:slug", (req: Request, res: Response) => {
       pageMetaDescription,
       // S-A4: the hidden trap link, only while the switch is on.
       content + (emailView === null ? "" : emailTrapLinkFor("rfb")),
-      { canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, jsonLd: faqJsonLd ? [jsonLd, faqJsonLd, breadcrumbJsonLd] : [jsonLd, breadcrumbJsonLd], extraCss: newLook ? rfbProfilV2Css() : PROFILE_CSS + RELATED_PRODUCERS_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : ""), lang, pathForAlternate: "/produsent/" + slug,
+      { canonical: `${BASE_URL}${localizedPath("/produsent/" + slug, lang)}`, jsonLd: faqJsonLd ? [jsonLd, faqJsonLd, breadcrumbJsonLd] : [jsonLd, breadcrumbJsonLd], extraCss: (newLook ? rfbProfilV2Css() : PROFILE_CSS + RELATED_PRODUCERS_CSS + (faqSectionHtml ? FAQ_SECTION_CSS : "")) + (goodsLinks ? pageLinksCss(newLook) : ""), lang, pathForAlternate: "/produsent/" + slug,
         ...(newLook ? { preloads: nyeForsiderPreloads() } : {}),
         // S2c-2: only set when the owner chose so (byte-identical otherwise).
         ...(ownerNoIndex ? { robots: "noindex" } : {}),

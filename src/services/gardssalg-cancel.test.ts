@@ -495,6 +495,37 @@ export function runGardssalgCancelTests(opts: { log?: boolean } = {}): Promise<T
       assertEq([ip1.ok, ip2.ok ? "ok" : ip2.reason], [true, "not_allowed"], "i3: producerCancel twice with the same stale object: second -> not_allowed");
       assertEq([sent.length, cancelCols(ip.booking_ref).cancel_reason], [1, "Første"], "i4: producer: exactly one e-mail, first reason kept");
 
+      // The answer changes between the read and the write. The stale object
+      // still passes the JS rules and the row is still 'reserved', so only
+      // `pre_status = ?` in the UPDATE stops a cancellation of another state.
+      const rg = book();
+      const rgStale = rowOf(rg.booking_ref);
+      store.producerRespondConfirm(String(rg.respond_token));
+      sent.length = 0;
+      assertEq(c.guestCancelMode(rgStale), "withdraw", "i5: (control) the stale object alone would allow «Trekk»");
+      const rg1 = c.guestCancel(rgStale, "For sent");
+      await sendOnOk(rg1, "guest");
+      const rgRow = rowOf(rg.booking_ref);
+      assertEq(
+        [rg1.ok ? "ok" : rg1.reason, rgRow.status, rgRow.pre_status, cancelCols(rg.booking_ref).cancelled_by, cancelCols(rg.booking_ref).cancel_reason, sent.length],
+        ["not_allowed", "reserved", "provider_confirmed", null, null, 0],
+        "i6: producer confirmed after the guest's read: withdrawal refused, row untouched, no e-mail",
+      );
+      const rg2 = c.guestCancel(rowOf(rg.booking_ref), "Ny lesing");
+      assertEq([rg2.ok ? rg2.mode : rg2.reason, cancelCols(rg.booking_ref).cancel_reason], ["cancel", "Ny lesing"], "i7: after a fresh read the same guest cancels the confirmed visit");
+      const rp = book();
+      store.producerRespondConfirm(String(rp.respond_token));
+      const rpStale = rowOf(rp.booking_ref);
+      db.prepare("UPDATE gardssalg_bookings SET pre_status = 'time_suggested' WHERE booking_ref = ?").run(rp.booking_ref);
+      sent.length = 0;
+      const rp1 = c.producerCancel(rpStale, "Stengt");
+      await sendOnOk(rp1, "producer");
+      assertEq(
+        [rp1.ok ? "ok" : rp1.reason, rowOf(rp.booking_ref).status, cancelCols(rp.booking_ref).cancelled_by, sent.length],
+        ["not_allowed", "reserved", null, 0],
+        "i8: no longer confirmed after the producer's read: cancellation refused, row untouched, no e-mail",
+      );
+
       // ── (s) the 30-day guest-contact sweep ──────────────────────────────
       const sweep = require("./gardssalg-guest-contact-sweep") as typeof import("./gardssalg-guest-contact-sweep");
       const daysAgo = (d: number) => new Date(Date.now() - d * 24 * 3600_000).toISOString();
@@ -586,6 +617,25 @@ export function runGardssalgCancelTests(opts: { log?: boolean } = {}): Promise<T
       // A cancelled row without cancelled_by (not written by O1-5) keeps its old page (AK2).
       const legacyCancelled = await get(svarPathOf(att));
       assertTrue(legacyCancelled.text.includes("Status: <strong>Bekreftet av produsenten</strong>"), "b6: cancelled row without cancelled_by: old svar page unchanged");
+      // The whole page, on both surfaces, with the flag off and on: byte for
+      // byte the one the row had before its status changed. The svar page
+      // differs in one line only, the closed-request banner that is older than
+      // O1-5 (experiences-seo.ts, previsitOpen).
+      const leg = book();
+      store.producerRespondConfirm(String(leg.respond_token));
+      const legPages = async () => [(await get(statusPath(leg))).text, (await get(svarPathOf(leg))).text];
+      const [legStatusBefore, legSvarBefore] = await legPages();
+      const answered = "Denne svarlenken er allerede brukt — forespørselen er besvart.";
+      const closed = "Reservasjonen er kansellert — forespørselen kan ikke lenger besvares.";
+      assertEq(legSvarBefore.split(answered).length, 2, "b7: (control) the banner stands once on the svar page before");
+      const legSvarExpected = legSvarBefore.replace(answered, closed);
+      db.prepare("UPDATE gardssalg_bookings SET status = 'cancelled' WHERE booking_ref = ?").run(leg.booking_ref);
+      for (const flag of ["off", "on"] as const) {
+        if (flag === "on") process.env.GARDSSALG_CANCEL_ENABLED = "true";
+        const [legStatus, legSvar] = await legPages();
+        assertTrue(bytesEq(legStatus, legStatusBefore), `b8: flag ${flag}: cancelled row without cancelled_by: status page byte-identical to before`);
+        assertTrue(bytesEq(legSvar, legSvarExpected), `b9: flag ${flag}: cancelled row without cancelled_by: svar page byte-identical apart from the closed banner`);
+      }
     } catch (err) {
       failed++;
       failures.push(`✗ unexpected throw: ${(err as Error)?.stack || err}`);

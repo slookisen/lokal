@@ -13,13 +13,15 @@
 //
 //   anthropic   POST api.anthropic.com/v1/messages, server tool web_search_20250305
 //               (max_uses 3), output_config.effort. Cited = the text blocks'
-//               web_search_result_location citations. Searches =
+//               web_search_result_location citations; seen = every URL in the
+//               web_search_tool_result blocks. Searches =
 //               usage.server_tool_use.web_search_requests. Cut off = stop_reason
 //               max_tokens / model_context_window_exceeded.
 //   openai      POST api.openai.com/v1/responses, tool web_search (max_tool_calls 3,
 //               store false), reasoning.effort. Cited = output_text url_citation
-//               annotations. Searches = the web_search_call items. Cut off = status
-//               incomplete.
+//               annotations; seen = web_search_call.action.sources (asked for with
+//               include) and the pages it opened. Searches = the web_search_call
+//               items. Cut off = status incomplete.
 //   perplexity  POST api.perplexity.ai/v1/sonar (Sonar chat shape; Perplexity now serves
 //               it through its Agent API), search context low, no effort setting.
 //               Cited = `citations` (else search_results[].url). Cost =
@@ -84,6 +86,11 @@ export const AI_CITATION_REQUEST_TIMEOUT_MS = 120_000;
 export const ANSWER_SNIPPET_MAX_CHARS = 300;
 /** At most this many distinct cited URLs are kept per answer. */
 export const MAX_CITED_URLS = 40;
+/**
+ * At most this many distinct seen URLs are kept per answer. Well above what a few searches
+ * return (ChatGPT listed up to 45 per answer on 2026-12-31), so our own page is not cut off.
+ */
+export const MAX_SEEN_URLS = 200;
 const MAX_URL_CHARS = 1000;
 
 /**
@@ -107,6 +114,12 @@ export interface CitationAnswer {
    * are redirect links). Absent: the runner takes the domains from citedUrls.
    */
   citedDomains?: string[];
+  /**
+   * Distinct http(s) URLs the engine looked at for the answer, cited or not (A2A dev-request
+   * 2026-09-24-ai-sok-bli-svaret-rfb, B8). Absent: the engine did not report them, which is
+   * unknown and not "none"; an answer without a search is an empty list.
+   */
+  seenUrls?: string[];
   /** The answer text, whitespace collapsed, at most ANSWER_SNIPPET_MAX_CHARS. */
   answerSnippet: string;
   costUsd: number;
@@ -300,8 +313,8 @@ export function answerSnippetOf(text: string): string {
   return chars.length <= ANSWER_SNIPPET_MAX_CHARS ? flat : chars.slice(0, ANSWER_SNIPPET_MAX_CHARS).join("");
 }
 
-/** Distinct http(s) URLs (trimmed, at most MAX_URL_CHARS long), in order, at most MAX_CITED_URLS. */
-export function cleanCitedUrls(list: readonly unknown[]): string[] {
+/** Distinct http(s) URLs (trimmed, at most MAX_URL_CHARS long), in order, at most `max` (MAX_CITED_URLS). */
+export function cleanCitedUrls(list: readonly unknown[], max: number = MAX_CITED_URLS): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of list) {
@@ -317,7 +330,7 @@ export function cleanCitedUrls(list: readonly unknown[]): string[] {
     if ((u.protocol !== "https:" && u.protocol !== "http:") || !u.hostname) continue;
     seen.add(s);
     out.push(s);
-    if (out.length >= MAX_CITED_URLS) break;
+    if (out.length >= max) break;
   }
   return out;
 }
@@ -390,7 +403,7 @@ async function postJson(url: string, headers: Record<string, string>, body: unkn
  * not reported) and the cost the API reports, if it does.
  */
 type ParsedCall = (
-  | { ok: true; citedUrls: string[]; citedDomains?: string[]; answerSnippet: string }
+  | { ok: true; citedUrls: string[]; citedDomains?: string[]; seenUrls?: string[] | null; answerSnippet: string }
   | { ok: false; reason: string }
 ) & { usage: CitationUsage | null; reportedCostUsd?: number | null };
 
@@ -441,6 +454,7 @@ function bindEngine(def: CitationEngineDef, model: string | null, price: Citatio
         ok: true,
         citedUrls: p.citedUrls,
         ...(p.citedDomains ? { citedDomains: p.citedDomains } : {}),
+        ...(p.seenUrls ? { seenUrls: p.seenUrls } : {}),
         answerSnippet: p.answerSnippet,
         costUsd,
       };
@@ -457,6 +471,8 @@ export interface AnthropicParsed {
   /** The answer: the text after the last search (any preamble before it is dropped), else all text. */
   text: string;
   citedUrls: string[];
+  /** Every URL the searches returned, cited or not. */
+  seenUrls: string[];
   searches: number;
   inputTokens: number;
   outputTokens: number;
@@ -478,6 +494,7 @@ export function parseAnthropicAnswer(body: any): AnthropicParsed | null {
   const all: string[] = [];
   const after: string[] = [];
   const urls: unknown[] = [];
+  const seen: unknown[] = [];
   let toolError = false;
   blocks.forEach((block, i) => {
     if (block?.type === "text" && typeof block.text === "string") {
@@ -486,14 +503,16 @@ export function parseAnthropicAnswer(body: any): AnthropicParsed | null {
       if (Array.isArray(block.citations)) {
         for (const c of block.citations) if (c?.type === "web_search_result_location") urls.push(c.url);
       }
-    } else if (block?.type === "web_search_tool_result" && !Array.isArray(block.content)) {
-      toolError = true;
+    } else if (block?.type === "web_search_tool_result") {
+      if (!Array.isArray(block.content)) toolError = true;
+      else for (const r of block.content) if (r?.type === "web_search_result") seen.push(r.url);
     }
   });
   const u = body.usage ?? {};
   return {
     text: (after.length > 0 ? after : all).join(""),
     citedUrls: cleanCitedUrls(urls),
+    seenUrls: cleanCitedUrls(seen, MAX_SEEN_URLS),
     searches: num(u.server_tool_use?.web_search_requests),
     inputTokens: num(u.input_tokens) + num(u.cache_creation_input_tokens) + num(u.cache_read_input_tokens),
     outputTokens: num(u.output_tokens),
@@ -537,7 +556,7 @@ const anthropicDef: CitationEngineDef = {
     if (p.stopReason === "pause_turn") return { ok: false, reason: "pause_turn", usage };
     if (p.stopReason !== null && ANTHROPIC_CUT_OFF.includes(p.stopReason)) return { ok: false, reason: "incomplete", usage };
     if (p.toolError && p.citedUrls.length === 0) return { ok: false, reason: "search_tool_error", usage };
-    return { ok: true, citedUrls: p.citedUrls, answerSnippet: answerSnippetOf(p.text), usage };
+    return { ok: true, citedUrls: p.citedUrls, seenUrls: p.seenUrls, answerSnippet: answerSnippetOf(p.text), usage };
   },
 };
 
@@ -549,6 +568,11 @@ const OPENAI_MAX_SEARCHES = 3;
 export interface OpenAiParsed {
   text: string;
   citedUrls: string[];
+  /**
+   * The searches' sources and the pages opened, cited or not; null when a search came back
+   * without its sources (the list is then unknown, not empty).
+   */
+  seenUrls: string[] | null;
   searches: number;
   inputTokens: number;
   /** Reasoning included. */
@@ -563,9 +587,19 @@ export function parseOpenAiAnswer(body: any): OpenAiParsed | null {
   if (!body || !Array.isArray(body.output)) return null;
   const texts: string[] = [];
   const urls: unknown[] = [];
+  const seen: unknown[] = [];
+  let seenKnown = true;
   let searches = 0;
   for (const item of body.output) {
-    if (item?.type === "web_search_call") searches++;
+    if (item?.type === "web_search_call") {
+      searches++;
+      const action = item.action;
+      if (Array.isArray(action?.sources)) for (const s of action.sources) seen.push(s?.url);
+      // open_page / find_in_page read one page and have no sources.
+      else if (action?.type === "open_page" || action?.type === "find_in_page") seen.push(action.url);
+      // A failed search returned nothing; any other call without sources leaves the list unknown.
+      else if (item.status !== "failed") seenKnown = false;
+    }
     if (item?.type !== "message" || !Array.isArray(item.content)) continue;
     for (const part of item.content) {
       if (part?.type !== "output_text" || typeof part.text !== "string") continue;
@@ -579,6 +613,7 @@ export function parseOpenAiAnswer(body: any): OpenAiParsed | null {
   return {
     text: texts.join(""),
     citedUrls: cleanCitedUrls(urls),
+    seenUrls: seenKnown ? cleanCitedUrls(seen, MAX_SEEN_URLS) : null,
     searches,
     inputTokens: num(u.input_tokens),
     outputTokens: num(u.output_tokens),
@@ -600,6 +635,8 @@ const openAiDef: CitationEngineDef = {
       input: prompt,
       tools: [{ type: "web_search", user_location: { type: "approximate", country: "NO" } }],
       max_tool_calls: OPENAI_MAX_SEARCHES,
+      // Every URL the searches returned, not only the ones the answer cites.
+      include: ["web_search_call.action.sources"],
       // A reasoning model spends this on reasoning first; at the limit it stops, maybe before any text.
       max_output_tokens: price.maxOutputTokens,
       ...(price.effort ? { reasoning: { effort: price.effort } } : {}),
@@ -611,7 +648,7 @@ const openAiDef: CitationEngineDef = {
     if (!p) return null;
     const usage = p.usageKnown ? { inputTokens: p.inputTokens, outputTokens: p.outputTokens, searches: p.searches } : null;
     if (p.status === "incomplete") return { ok: false, reason: "incomplete", usage };
-    return { ok: true, citedUrls: p.citedUrls, answerSnippet: answerSnippetOf(p.text), usage };
+    return { ok: true, citedUrls: p.citedUrls, seenUrls: p.seenUrls, answerSnippet: answerSnippetOf(p.text), usage };
   },
 };
 

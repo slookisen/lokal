@@ -37,7 +37,8 @@ const createSchema = z.object({
   threadId: z.string().min(1).max(200).nullable().optional(),
   requesterEmail: z.string().email(),
   kind: z.enum(["profile_update", "removal"]),
-  changes: z.record(z.string(), z.string().max(4000)).optional(),
+  // A list only for the RFB list fields (categories, tags, specialties); checked by the service.
+  changes: z.record(z.string(), z.union([z.string().max(4000), z.array(z.string().min(1).max(200)).max(50)])).optional(),
   // RFB: remove / rename / add named products; checked in full by the service.
   products: z
     .array(

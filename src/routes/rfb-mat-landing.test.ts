@@ -510,6 +510,75 @@ export async function runRfbMatLandingTests(opts: { log?: boolean } = {}): Promi
       check(!(await get("/mat/meieri")).handled && !noMat.body.includes('href="/mat/') && noMat.body.includes("Steder i nærheten"), "h20: with the /mat pages off, no link to them, and the places stay");
       process.env.RFB_MAT_LANDING_ENABLED = "1";
       seoMod.__resetPlaceLinkIndexForTesting();
+
+      // ── (i) slice B9: profiles, the front page and /kategori/<slug> link to the goods pages ──
+      const goodsLinks = (html: string) => {
+        const m = /<section class="rl rl-varer"><ul>([\s\S]*?)<\/ul><\/section>/.exec(html);
+        return m ? [...m[1].matchAll(/<a href="([^"]+)">([^<]*)<\/a>/g)].map((l) => `${l[1]} ${l[2]}`) : [];
+      };
+      const looks = ["RFB_PROFIL_V2_ENABLED", "RFB_LISTER_V2_ENABLED", "RFB_FORSIDE_V3_ENABLED", "RFB_VARELENKER_ENABLED"] as const;
+      const before = looks.map((k) => process.env[k]);
+      const profile = "/produsent/fjellost-gard";
+      try {
+        for (const k of looks) delete process.env[k];
+        for (const u of [profile, "/kategori/gardsbutikk"]) {
+          const page = await get(u);
+          check(page.handled && page.status === 200 && !page.body.includes("rl-varer") && !page.body.includes('href="/mat/'), `i1: switch off, ${u} has no link to a goods page (status ${page.status})`);
+        }
+        process.env.RFB_VARELENKER_ENABLED = "1";
+        for (const look of ["0", "1"]) {
+          process.env.RFB_PROFIL_V2_ENABLED = process.env.RFB_LISTER_V2_ENABLED = look;
+          const own = goodsLinks((await get(profile)).body);
+          check(own.join() === "/mat/meieri/bergen Meieriprodukter i Bergen,/mat/meieri/vestland Meieriprodukter i Vestland", `i2: look ${look}: own goods, own place first, then the fylke: ${own.join()}`);
+          const channel = await get("/kategori/gardsbutikk");
+          const national = goodsLinks(channel.body);
+          check(national.includes("/mat/meieri Meieriprodukter i Norge") && national.includes("/mat/egg Egg i Norge") && !national.some((l) => l.startsWith("/mat/fisk")), `i3: look ${look}: /kategori/<slug> links to the goods pages that exist: ${national.join()}`);
+          check(channel.body.includes(".rl a"), `i4: look ${look}: the links have their styles`);
+        }
+        process.env.RFB_FORSIDE_V3_ENABLED = "1";
+        const front = await get("/");
+        check(front.status === 200 && front.body.includes('id="v3"') && goodsLinks(front.body).includes("/mat/meieri Meieriprodukter i Norge"), `i5: the front page links to the goods pages: ${front.status} ${goodsLinks(front.body).join()}`);
+
+        // Every link answers 200, and its text is the start of that page's own title.
+        const seen = new Set<string>();
+        for (const u of [profile, "/produsent/vossabakeren", "/produsent/morgenegg-oslo", "/produsent/eggegarden-oslo", "/produsent/vossaost", "/"]) {
+          const links = goodsLinks((await get(u)).body);
+          if (u !== "/") check(links.length >= 1 && links.length <= 3, `i6: ${u} has one to three links: ${links.join()}`);
+          for (const l of links) seen.add(l);
+        }
+        for (const l of seen) {
+          const [href, ...text] = l.split(" ");
+          const target = await get(href);
+          check(target.status === 200 && target.body.includes(`<title>${text.join(" ")} — `), `i7: ${href} answers 200 and is called «${text.join(" ")}» (status ${target.status})`);
+        }
+
+        check(goodsLinks((await get("/produsent/havfisk-bergen")).body).length === 0, "i8: a producer whose goods have no page gets no block");
+        for (const u of [profile, "/kategori/gardsbutikk", "/"]) {
+          const en = await get(u, { lang: "en" });
+          check(en.status === 200 && !en.body.includes("rl-varer"), `i9: nothing on the English ${u} (status ${en.status})`);
+        }
+        process.env.RFB_STEDSLENKER_ENABLED = "0";
+        check(goodsLinks((await get(profile)).body).length === 0, "i10: RFB_STEDSLENKER_ENABLED=0 takes these links away too");
+        delete process.env.RFB_STEDSLENKER_ENABLED;
+        delete process.env.RFB_MAT_LANDING_ENABLED;
+        seoMod.__resetPlaceLinkIndexForTesting();
+        check(!(await get(profile)).body.includes("rl-varer"), "i11: with the /mat pages off, no link to them");
+        process.env.RFB_MAT_LANDING_ENABLED = "1";
+        seoMod.__resetPlaceLinkIndexForTesting();
+      } finally {
+        looks.forEach((k, n) => { if (before[n] === undefined) delete process.env[k]; else process.env[k] = before[n]; });
+        delete process.env.RFB_STEDSLENKER_ENABLED;
+        process.env.RFB_MAT_LANDING_ENABLED = "1";
+      }
+
+      // Which pages are chosen, without the database.
+      const links = require("../services/rfb-place-links") as typeof import("../services/rfb-place-links");
+      const page = (category: string, placeSlug: string) => ({ category: svc.matCategoryBySlug(category)!, placeSlug, placeName: placeSlug, producers: 2 });
+      const all = [page("egg", "voss"), page("egg", "vestland"), page("kjott", "vestland"), page("honning", "voss"), page("honning", "vestland"), page("frukt", "voss"), page("egg", "oslo")];
+      const pick = (cats: string[], places: string[]) => links.goodsPagesForProducer(all, cats, places).map((g) => `${g.category.slug}/${g.placeSlug}`).join();
+      check(pick(["egg", "kjott", "honning", "frukt"], ["voss", "vestland"]) === "egg/voss,kjott/vestland,honning/voss", `i12: one page for each of the goods, at most three: ${pick(["egg", "kjott", "honning", "frukt"], ["voss", "vestland"])}`);
+      check(pick(["egg", "fisk"], ["voss", "vestland"]) === "egg/voss,egg/vestland" && pick(["egg"], []) === "" && pick([], ["voss"]) === "", "i13: the fylke fills up; no goods or no place gives no link");
+      check(!links.isRfbGoodsLinksEnabled({}) && !links.isRfbGoodsLinksEnabled({ RFB_VARELENKER_ENABLED: "0" }) && links.isRfbGoodsLinksEnabled({ RFB_VARELENKER_ENABLED: "true" }), "i14: off unless switched on");
     }
 
     // ── (g) wrong host ──
