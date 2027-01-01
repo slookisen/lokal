@@ -47118,6 +47118,25 @@ runSerial(async () => {
   }
 });
 
+// Google's numbers per producer page for three whole months, search and AI
+// answers apart (A2A dev-request
+// 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut, F2.1). Swaps getDb()
+// and admin keys (restored in finally), so serial. No network.
+runSerial(async () => {
+  console.log("\n── profile-google-numbers: Google's numbers per producer page ──");
+  try {
+    const { runProfileGoogleNumbersTests } = require("../src/services/profile-google-numbers.test") as typeof import("../src/services/profile-google-numbers.test");
+    const r = await runProfileGoogleNumbersTests({ log: false });
+    passed += r.passed;
+    failed += r.failed;
+    for (const f of r.failures) failures.push("profile-google-numbers: " + f);
+    console.log(`  profile-google-numbers: ${r.passed} passed, ${r.failed} failed`);
+  } catch (err: any) {
+    failed++;
+    failures.push("profile-google-numbers: unexpected error: " + String(err?.message || err));
+  }
+});
+
 runSerial(async () => {
   // A2A dev-request 2026-10-16-siteringspanel, S5a+S5b: the AI citation panel — engine
   // adapters, questions, own-domain matching, ai_citation_results, the weekly job behind

@@ -7,6 +7,9 @@
 //   ?view=gaps                     queries where we are past the first ten
 //   ?view=producers                rfb profiles that are seen but lack something, or have something
 //                                  visibly wrong; &minImpressions=0 for the ones nobody sees yet too
+//   ?view=owners                   each rfb producer with an owner: shown and clicked in Google, and
+//                                  shown in Google's AI answers, over three whole months;
+//                                  &month=YYYY-MM is the last of them (default: the newest stored)
 //   ?view=indexing                 the weekly sample of addresses checked for indexing
 //   &domain=rettfrabonden.com      required for every view but summary
 //   &week=YYYY-MM-DD               Monday of a stored week (default: the newest)
@@ -25,6 +28,7 @@ import { ownerProfileFieldBlank } from "../owner-features/blank-field";
 import { customerRuleSql } from "../services/customer-rule";
 import { marketplaceRegistry } from "../services/marketplace-registry";
 import { ownerReportMissingFields } from "../services/owner-monthly-report";
+import { isProfileGoogleMonth, ownersGoogleView } from "../services/profile-google-numbers";
 import { profileFaults } from "../services/rfb-profile-faults";
 import {
   SEARCH_INSIGHT_VIEWS,
@@ -100,6 +104,19 @@ export function producerProfiles(): { bySlug: (slug: string) => ProducerProfile 
   };
 }
 
+/** The producers the owner report is for, by the same rule as services/owner-monthly-report-job.ts: an owner, and a public profile. */
+function producersWithOwner(): { id: string; name: string }[] {
+  const owned = getDb()
+    .prepare(`SELECT a.id AS id, a.name AS name FROM agents a WHERE COALESCE(a.vertical_id, 'rfb') = 'rfb' AND a.is_active = 1 AND ${customerRuleSql("a")} ORDER BY a.id`)
+    .all() as { id: string; name: string }[];
+  return owned.filter((o) => !marketplaceRegistry.isQuarantinedFromPublicView(o.id));
+}
+
+/** The profile an address leads to today, also from an earlier name. */
+function agentIdOfSlug(slug: string): string | null {
+  return (marketplaceRegistry.getAgentBySlugIncludingUmbrellas(slug) ?? marketplaceRegistry.resolveAgentSlugAlias(slug))?.id ?? null;
+}
+
 function intParam(raw: unknown, fallback: number, min: number, max: number): number | null {
   if (raw === undefined) return fallback;
   if (typeof raw !== "string" || !/^\d{1,9}$/.test(raw)) return null;
@@ -125,6 +142,11 @@ router.get("/", (req: Request, res: Response) => {
     res.status(400).json({ error: "week must be a date YYYY-MM-DD (any day of the week; its Monday is used)" });
     return;
   }
+  const month = req.query.month;
+  if (month !== undefined && (typeof month !== "string" || !isProfileGoogleMonth(month))) {
+    res.status(400).json({ error: "month must be YYYY-MM (the last of the three months)" });
+    return;
+  }
   const limit = intParam(req.query.limit, 100, 1, 2000);
   const minImpressions = intParam(req.query.minImpressions, 10, 0, 1_000_000_000);
   if (limit === null || minImpressions === null) {
@@ -147,6 +169,14 @@ router.get("/", (req: Request, res: Response) => {
       case "producers": {
         const profiles = producerProfiles();
         res.json(producersView(db, q, profiles.bySlug, q.domain === "rettfrabonden.com" ? profiles.all : undefined));
+        return;
+      }
+      case "owners": {
+        if (q.domain !== "rettfrabonden.com") {
+          res.status(400).json({ error: "view=owners is for rettfrabonden.com only" });
+          return;
+        }
+        res.json(ownersGoogleView(db, { month: month as string | undefined, limit }, producersWithOwner(), agentIdOfSlug));
         return;
       }
       case "indexing": res.json(indexingView(db, q)); return;

@@ -21,6 +21,7 @@ import { isNameFtsEnabled, syncAgentsNameFts } from "./services/name-search-fts"
 import { createOffsiteBackupTick, getOffsiteBackupHealth, offsiteBackupStaleWarning, OFFSITE_TICK_MS } from "./services/offsite-backup";
 import { getSearchConsolesHealth, startSearchConsoleScheduler } from "./services/search-console-fetch";
 import { startSearchInsightsScheduler } from "./services/search-insights";
+import { startProfileGoogleScheduler } from "./services/profile-google-numbers";
 import { startAiCitationPanelScheduler } from "./services/ai-citation/panel-job";
 import { loadConfigsAtBoot } from "./config/vertical-config";
 import {
@@ -2009,6 +2010,13 @@ app.listen(Number(PORT), HOST, async (listenErr?: Error) => {
   // after boot, then every 24 h. SEARCH_INSIGHTS_ENABLED=0 (or the switch
   // above) turns it off. Read at /admin/analytics/search-insights.
   startSearchInsightsScheduler({ getDb: () => getDb() });
+
+  // ─── Google numbers per profile (A2A dev-request 2026-12-15-produsentloftet-p3, F2.1)
+  // Same source, key and switches: every /produsent/ page for the last three
+  // whole months, for the owner report. 13 min after boot, then every 24 h;
+  // calls Google only when the period is missing. Read at
+  // /admin/analytics/search-insights?view=owners.
+  startProfileGoogleScheduler({ getDb: () => getDb() });
 
   // ─── AI citation panel (A2A dev-request 2026-10-16-siteringspanel, S5b)
   // Weekly: ~50 Norwegian questions to the AI engines whose key is set, cited

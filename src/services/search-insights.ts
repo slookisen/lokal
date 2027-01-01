@@ -641,7 +641,7 @@ export function startSearchInsightsScheduler(opts: {
 
 // ── Views for the admin GET ───────────────────────────────────────────
 
-export const SEARCH_INSIGHT_VIEWS = ["summary", "queries", "pages", "opportunities", "gaps", "producers", "ai", "indexing"] as const;
+export const SEARCH_INSIGHT_VIEWS = ["summary", "queries", "pages", "opportunities", "gaps", "producers", "owners", "ai", "indexing"] as const;
 export type SearchInsightView = (typeof SEARCH_INSIGHT_VIEWS)[number];
 
 export interface InsightQuery {
