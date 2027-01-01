@@ -87,6 +87,7 @@ export async function runHandelistePlanTests(opts: { log?: boolean } = {}): Prom
     const en = page.buildHandelistePage("en");
     ok(["hl-list", "hl-place", "hl-drive", "hl-find", "hl-plans", "hl-own-btn", "hl-offers", "hl-next2", "hl-summary", "hl-submit"].every((id) => on.content.split(`id="${id}"`).length === 2 && en.content.split(`id="${id}"`).length === 2), "flag on: every field and button once, in both languages");
     ok(/href="\/slik-rangerer-vi"/.test(on.content) && /href="\/en\//.test(en.content) && /Lag handleplan/.test(on.content) && /Make a shopping plan/.test(en.content), "both languages, with a link to how plans are made");
+    ok(on.content.indexOf('href="/slik-rangerer-vi"') > on.content.indexOf('id="hl-next2"') && on.content.split('href="/slik-rangerer-vi"').length === 2, "and that link is the last thing in the step, once");
     ok(/Ingen betaling skjer her/.test(on.content), "no payment, and it says so");
     process.env.PAYMENTS_ENABLED = "1";
     ok(!/Ingen betaling skjer her/.test(page.buildHandelistePage("no").content), "with prepayment on it does not say that");
@@ -94,8 +95,8 @@ export async function runHandelistePlanTests(opts: { log?: boolean } = {}): Prom
     const v2 = require("./rfb-handleliste-v2") as typeof import("./rfb-handleliste-v2");
     const moved = v2.handlelisteV2(on.content);
     ok(!!moved && moved.includes('id="hl-plans"') && v2.handlelisteV2Shell(true).extraCss.includes(".hl-plan.top") && !v2.handlelisteV2Shell().extraCss.includes(".hl-plan"), "the new look carries it, with its own styles");
-    const named = [...new Set(`${on.content}${on.extraCss}`.match(/hl-(?:plan|rest|line|links)\b/g) ?? [])];
-    ok(named.length === 4 && named.every((n) => v2.handlelisteV2Shell(true).extraCss.includes(`.${n}`)), "every new name has a style in the new look");
+    const named = [...new Set(`${on.content}${on.extraCss}`.match(/hl-(?:plan|rest|line|links|how)\b/g) ?? [])];
+    ok(named.length === 5 && named.every((n) => v2.handlelisteV2Shell(true).extraCss.includes(`.${n}`)), "every new name has a style in the new look");
 
     // ── The real routers, behind the real limiters ──
     const app = express();

@@ -19,6 +19,8 @@
  *   and `drive_note` says so. When a stop is placed at a town and not at an
  *   address, the time is rounded to 5 minutes and marked approximate,
  *   and left out when the stops are in the start's own area;
+ * - a price the producer has chosen to hide only on a row the customer can order
+ *   here, where it must be seen before ordering;
  * - no e-mail addresses (the profile and lokal_info have them, with their own
  *   guard), and nothing is ordered here.
  *
@@ -36,7 +38,7 @@ import {
   type ItemCandidate, type OffersGeocodeFn, type OrderDetails,
 } from "./catalog-offers";
 import type { OwnerVisibilityAudience } from "./agent-visibility";
-import { publicFieldChoicesForMany } from "../owner-features/enforce";
+import { hidesPrices, productWithoutPrice, publicFieldChoicesForMany } from "../owner-features/enforce";
 import { haversineDistanceKm } from "./geo-distance";
 import { isExactPrecision } from "./geo-precision";
 import { NoRouteError, resolveRouteProvider, type RouteProvider } from "./route-corridor-service";
@@ -55,7 +57,11 @@ export const PLAN_MINUTES_MAX = 240;
 export const PLAN_ROUTES_MAX = 8;
 /** The planner's share of the monthly routing allowance; the rest is left for /reise. */
 export const PLAN_BUDGET_SHARE = 0.7;
+/** How far ahead of the calendar that share may be used: one busy day, or one client, cannot use up the month. */
+const PLAN_BUDGET_DAYS_AHEAD = 3;
 const ROUTE_TIMEOUT_MS = 2500;
+/** For all the routes of one answer together. Past it, the answer is made with what is known. */
+const ROUTES_TOTAL_MS = 3000;
 const ASK_PER_ITEM = 2;
 const DROPPED_NAMED_MAX = 30;
 
@@ -82,7 +88,7 @@ export interface PlanLine extends OrderDetails {
   item: string;
   quantity?: string;
   product: string;
-  /** For one `unit`, not for the amount in the list. */
+  /** For one `unit`, not for the amount in the list. Absent also when the producer hides its prices. */
   price_nok?: number;
   unit?: string;
   /** The producer has confirmed the row itself. Absent: listed, not confirmed. */
@@ -150,6 +156,8 @@ export interface PlanShoppingDeps {
   now?: Date;
   /** Injectable for tests. null: no routing service. */
   route?: RouteProvider | null;
+  /** Injectable for tests. Default ROUTES_TOTAL_MS. */
+  routesTotalMs?: number;
 }
 
 /** A shorter round trip than this to a stop known only by its town says nothing about the drive. */
@@ -162,7 +170,7 @@ const NOTES = {
   no_delivery: "Ingen produsent som nevner levering eller frakt, har varene oppført. Henting kan gi flere treff. / No producer that mentions delivery or shipping lists the items. Pickup may find more.",
   listed: "Varene er oppført hos produsenten, ikke bekreftet på lager. Ring før dere kjører. / The items are listed by the producer, not confirmed in stock. Call before driving.",
   delivery: "Produsentene nevner levering eller frakt selv. Avtal vilkår og pris med dem. / The producers mention delivery or shipping themselves. Agree terms and price with them.",
-  no_drive: "Kjøretiden er ikke kjent akkurat nå. / The driving time is not known right now.",
+  no_drive: "Kjøretiden er ikke kjent akkurat nå, så turen kan bli lengre enn grensen. / The driving time is not known right now, so the trip can be longer than the limit.",
   same_area: "Kjøretiden er ikke beregnet: stoppene ligger i samme område som startstedet, og minst ett er bare kjent på stedsnivå. / No driving time: the stops are in the same area as the start, and at least one is only known by its town.",
   approximate: "Omtrentlig: minst ett stopp er bare kjent på stedsnivå. / Approximate: at least one stop is only known by its town.",
 } as const;
@@ -215,11 +223,14 @@ export function readPlanItems(items: readonly PlanItemInput[]): Array<{ item: st
   return readLines(items).lines.map((l) => ({ item: l.label, ...(l.quantity ? { quantity: l.quantity } : {}) }));
 }
 
-function driveWith(provider: RouteProvider | null, home: { lat: number; lng: number }): DriveTrip | null {
+function driveWith(provider: RouteProvider | null, home: { lat: number; lng: number }, totalMs: number): DriveTrip | null {
   if (!provider || provider.kind !== "road") return null;
+  const until = Date.now() + totalMs;
   return async (stops) => {
+    const left = Math.min(ROUTE_TIMEOUT_MS, until - Date.now());
+    if (left <= 0) return null;
     let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), ROUTE_TIMEOUT_MS); });
+    const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), left); });
     try {
       const route = await Promise.race([provider.fetchRoute(home, home, stops.map(({ lat, lng }) => ({ lat, lng }))), timeout]);
       // A straight line (monthly cap reached) has no driving time.
@@ -232,13 +243,19 @@ function driveWith(provider: RouteProvider | null, home: { lat: number; lng: num
   };
 }
 
+/** How many of the month's `cap` routes may be used by now for the planner to ask for another. It opens day by day (UTC, as the count). */
+export function planRoutesByNow(cap: number, now: Date): number {
+  const days = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
+  return Math.floor(cap * PLAN_BUDGET_SHARE * Math.min(1, (now.getUTCDate() + PLAN_BUDGET_DAYS_AHEAD) / days));
+}
+
 /** The routing service, within the planner's share of the allowance (mapbox-budget.ts). */
 function defaultProvider(): RouteProvider | null {
   return resolveRouteProvider(process.env, fetch, {
     consumeBudget: () => {
       const { mapboxBudgetState, tryConsumeMapboxCall } = require("./mapbox-budget") as typeof import("./mapbox-budget");
       const { used, cap } = mapboxBudgetState();
-      return used < cap * PLAN_BUDGET_SHARE && tryConsumeMapboxCall();
+      return used < planRoutesByNow(cap, new Date()) && tryConsumeMapboxCall();
     },
   });
 }
@@ -303,7 +320,7 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
     if (reachable > 0 && (hour ? bitCount(hour.exact) : 0) * 2 < reachable) { maxMinutes = PLAN_MINUTES_SPARSE; extended = true; }
   }
   const provider = deps.route !== undefined ? deps.route : defaultProvider();
-  const drive = delivery ? null : driveWith(provider, position);
+  const drive = delivery ? null : driveWith(provider, position, deps.routesTotalMs ?? ROUTES_TOTAL_MS);
   let { trips, routes } = await planTrips(kept, leg, drive, { maxMinutes, maxStops }, PLAN_ROUTES_MAX);
   if (!trips.recommended && !delivery && !ownLimit && !extended && routes < PLAN_ROUTES_MAX) {
     // The roads were slower than the estimate: nothing within the hour after all.
@@ -313,14 +330,21 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
   }
 
   // ── The answer ──
-  const lineOf = (i: number, c: ItemCandidate): PlanLine => ({
-    item: lines[i]!.label,
-    ...(lines[i]!.quantity ? { quantity: lines[i]!.quantity! } : {}),
-    product: c.product_name,
-    ...(c.price_nok != null ? { price_nok: c.price_nok } : {}),
-    ...(c.price_nok != null && c.unit ? { unit: c.unit } : {}),
-    ...(c.producer_confirmed ? { confirmed: true as const } : {}),
-  });
+  const hidden = (c: ItemCandidate): boolean => hidesPrices(choices.get(c.agent_id));
+  // A hidden price can also be in the name («Salami – kr 275/kg»).
+  const nameOf = (c: ItemCandidate): string => (hidden(c) ? String(productWithoutPrice(c.product_name)) : c.product_name);
+  const lineOf = (i: number, c: ItemCandidate, order: OrderDetails | null = null): PlanLine => {
+    const price = c.price_nok != null && (order || !hidden(c)) ? c.price_nok : null;
+    return {
+      item: lines[i]!.label,
+      ...(lines[i]!.quantity ? { quantity: lines[i]!.quantity! } : {}),
+      product: nameOf(c),
+      ...(price !== null ? { price_nok: price } : {}),
+      ...(price !== null && c.unit ? { unit: c.unit } : {}),
+      ...(c.producer_confirmed ? { confirmed: true as const } : {}),
+      ...(order ? { can_order: true as const, product_id: c.product_id, ...order } : {}),
+    };
+  };
   const planOf = (goal: TripGoal, trip: PlannedTrip): ShoppingPlan => {
     // Each item at one stop only: the confirmed row first, then one with a price, then driving order.
     // No stop ends up empty: each has an item the others do not (shopping-trip.ts).
@@ -337,8 +361,7 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
       });
       const items = at.flatMap((c, i): PlanLine[] => {
         if (!c || c.agent_id !== id) return [];
-        const order = p.can_order ? orderDetailsOf(db, c, now) : null;
-        return [{ ...lineOf(i, c), ...(order ? { can_order: true as const, product_id: c.product_id, ...order } : {}) }];
+        return [lineOf(i, c, p.can_order ? orderDetailsOf(db, c, now) : null)];
       });
       return {
         producer_id: id, name: p.name, place: p.city,
@@ -352,7 +375,8 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
     });
     const approximate = trip.stops.some((id) => !isExactPrecision(anyRow(id).geo_precision));
     const sameArea = trip.driven && approximate && trip.minutes < SAME_AREA_MINUTES;
-    const minutes = !trip.driven || sameArea ? null : approximate ? Math.round(trip.minutes / 5) * 5 : Math.round(trip.minutes);
+    // Rounding never takes the shown time past the limit the trip is within.
+    const minutes = !trip.driven || sameArea ? null : Math.min(maxMinutes, approximate ? Math.round(trip.minutes / 5) * 5 : Math.round(trip.minutes));
     return {
       best_for: [goal],
       items_covered: bitCount(trip.exact),
@@ -387,7 +411,7 @@ export async function planShopping(params: PlanShoppingParams, deps: PlanShoppin
     const listed = usable.filter((c) => c.verdict === "exact");
     // Nearest first (itemCandidatesNear).
     const producers = (listed.length ? listed.slice(0, 1) : usable.slice(0, ASK_PER_ITEM)).map((c) => ({
-      producer_id: c.agent_id, name: c.agent_name, place: c.city, product: c.product_name, profile_url: producerOf(c.agent_id).profile_url,
+      producer_id: c.agent_id, name: c.agent_name, place: c.city, product: nameOf(c), profile_url: producerOf(c.agent_id).profile_url,
     }));
     if (producers.length === 0) return [{ item: l.label, reason: "not_listed" }];
     return [{ item: l.label, reason: listed.length ? "outside_plan" : "ask_producer", producers }];

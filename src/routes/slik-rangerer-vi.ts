@@ -829,11 +829,14 @@ export const RANKING_CODE_DOCUMENTED = {
       "shoppingPlanLimiter"
     ],
     "routes/mcp.ts": [
+      "PLAN_SHOPPING_LIMIT",
+      "PLAN_SHOPPING_TOOLS",
       "RFB_PLAN_SENTENCE",
       "lokal_plan_shopping",
       "pay_at_pickup",
       "plan",
       "planShopping",
+      "planShoppingKey",
       "plans",
       "resolvePaymentsStripeClient"
     ],

@@ -58,7 +58,7 @@ export async function runShoppingPlannerTests(opts: { log?: boolean } = {}): Pro
     add("frakt", 10, ["Lynghonning 500g"], { delivery: "Sender med posten i hele landet" });
     add("tettsted", 8, ["Rugbrød"], { precision: "city" });
 
-    const { planShopping, PLAN_ITEMS_MAX, PLAN_MINUTES_SPARSE } = require("./shopping-planner") as typeof import("./shopping-planner");
+    const { planShopping, planRoutesByNow, PLAN_ITEMS_MAX, PLAN_MINUTES_SPARSE } = require("./shopping-planner") as typeof import("./shopping-planner");
     const { haversineDistanceKm } = require("./geo-distance") as typeof import("./geo-distance");
     let routes = 0;
     const roadAt = (minPerKm: number): RouteProvider => ({
@@ -140,7 +140,46 @@ export async function runShoppingPlannerTests(opts: { log?: boolean } = {}): Pro
     const order = (await plan(["rømme", "salami"])).plans[0]!.stops[0]!;
     eq([order.producer_id, order.can_order, order.items.map((l) => l.product_id ?? null)], ["bestill", true, ["bestill-0", null]], "only the producer's own row can be ordered");
     ok(JSON.stringify(order.items[0]?.food_info?.allergens ?? null).includes("melk"), `allergens follow a row that can be ordered (${JSON.stringify(order.items[0]?.food_info)})`);
+
+    // Review of lokal#2037, B2: a price the producer hides is not in the plan, except on a row that can be ordered here.
+    const { OWNER_FEATURE_REGISTRY } = require("../owner-features/registry") as typeof import("../owner-features/registry");
+    const { setOwnerFeatureValue } = require("../owner-features/resolve") as typeof import("../owner-features/resolve");
+    const enforce = require("../owner-features/enforce") as typeof import("../owner-features/enforce");
+    const live = OWNER_FEATURE_REGISTRY.map((e) => (e.key === "products.show_prices" ? { ...e, status: "live" as const } : e));
+    db.prepare("UPDATE products SET price_nok = 99, unit = 'kg', name = 'Salami – kr 99/kg' WHERE id = 'bestill-1'").run();
+    process.env.OWNER_FEATURES_ENFORCE = "1";
+    process.env.OWNER_FEATURES_ALLOWED_SUBJECTS = "rfb:bestill";
+    enforce.__setEnforceRegistryForTesting(live);
+    try {
+      const priceOf = async (): Promise<unknown[]> => (await plan(["rømme", "salami"])).plans[0]!.stops[0]!.items.map((l) => [l.item, l.price_nok ?? null, l.unit ?? null, /99/.test(l.product), l.can_order ?? false]);
+      eq(await priceOf(), [["rømme", 45, null, false, true], ["salami", 99, "kg", true, false]], "prices shown: both rows have theirs");
+      setOwnerFeatureValue("rfb", "bestill", "products.show_prices", false, { actor: "owner" }, { db, registry: live });
+      eq(await priceOf(), [["rømme", 45, null, false, true], ["salami", null, null, false, false]], "prices hidden: only the row the customer can order here has one, and the name has none either");
+      const outside = await plan(["salami"], { maxMinutes: 10 }, roadAt(9));
+      ok(outside.not_covered[0]?.producers?.[0]?.producer_id === "bestill" && !/99/.test(JSON.stringify(outside)), `nor where it is named outside the plan (${JSON.stringify(outside.not_covered)})`);
+    } finally {
+      enforce.__setEnforceRegistryForTesting(null);
+    }
     db.prepare("DELETE FROM products WHERE agent_id = 'bestill'").run();
+
+    // N1: 8 km out and back at 4.6 min per km is 73.6, which rounds to 75.
+    const edge = (await plan(["brød"], { maxMinutes: 74 }, roadAt(4.6))).plans[0]!;
+    eq([edge.drive_minutes, edge.drive_approximate], [74, true], "a rounded time is never shown as longer than the limit");
+    ok(/lengre enn grensen/.test(noRoad.plans[0]!.drive_note!) && /longer than the limit/.test(noRoad.plans[0]!.drive_note!), "N2: without a driving time it says the trip can be longer than the limit");
+    // N3: roads slower than our guess need several rounds of questions, 60 ms each. The deadline is for all of them together.
+    let asked = 0;
+    const slow: RouteProvider = { id: "slow", kind: "road", async fetchRoute(...a) { asked++; await new Promise((r) => setTimeout(r, 60)); return roadAt(4).fetchRoute(...a); } };
+    const many = { items: ["poteter", "gulrot", "egg", "smør", "ost", "brød", "honning"].map((name) => ({ name })), ...HOME };
+    const inAll = await planShopping(many, { db, route: slow });
+    const askedInAll = asked;
+    asked = 0;
+    const cut = await planShopping(many, { db, route: slow, routesTotalMs: 90 });
+    ok(inAll.status === "ok" && cut.status === "ok" && asked > 0 && asked < askedInAll, `slow roads: no new round after the deadline, and still a plan (${asked} of ${askedInAll} routes)`);
+    const none = await planShopping(many, { db, route: slow, routesTotalMs: 20 });
+    eq([none.status, none.plans[0]?.drive_minutes], ["ok", null], "no answer in time: a plan without a driving time");
+    // N4: the month's share opens day by day.
+    const by = (d: string): number => planRoutesByNow(80_000, new Date(d));
+    eq([by("2027-01-01T00:00:00Z"), by("2027-01-15T12:00:00Z"), by("2027-01-28T12:00:00Z"), by("2027-01-31T23:59:59Z"), by("2027-02-25T00:00:00Z")], [7225, 32516, 56000, 56000, 56000], "one busy day cannot use the month's routes");
 
     routes = 0;
     await plan(["poteter", "gulrot", "egg", "smør", "ost", "brød", "honning", "eplejuice"]);
@@ -182,7 +221,7 @@ export async function runShoppingPlannerTests(opts: { log?: boolean } = {}): Pro
     server?.close();
     console.log = prevLog;
     console.error = prevError;
-    for (const k of ["SHOPPING_PLANNER_ENABLED", "ROUTING_PROVIDER"]) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
+    for (const k of ["SHOPPING_PLANNER_ENABLED", "ROUTING_PROVIDER", "OWNER_FEATURES_ENFORCE", "OWNER_FEATURES_ALLOWED_SUBJECTS"]) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
     __setDbForTesting(prevDb as any);
     db.close();
   }

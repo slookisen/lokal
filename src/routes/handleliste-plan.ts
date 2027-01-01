@@ -61,9 +61,8 @@ const PLAN_COPY: Record<"no" | "en", Record<string, string>> = {
     stops: "{n} stopp",
     drive: "{n} min kjøring tur–retur",
     drive_about: "omtrent {n} min kjøring tur–retur",
-    drive_unknown: "Kjøretiden er ikke kjent akkurat nå.",
+    drive_unknown: "Kjøretiden er ikke kjent akkurat nå. Turen kan bli lengre enn du valgte.",
     same_area: "I samme område som du oppga. Vi kjenner ikke nøyaktig adresse, så kjøretiden er ikke beregnet.",
-    about_note: "Minst ett stopp er bare kjent på stedsnivå, så kjøretiden er omtrentlig.",
     ask: "Spør om: ",
     ask_line: "{item} (oppført som «{product}»)",
     missing: "Ikke med: ",
@@ -79,7 +78,6 @@ const PLAN_COPY: Record<"no" | "en", Record<string, string>> = {
     dropped: "Listen var for lang. Disse er ikke med: {items}",
     how: "Slik lager vi planen",
     own_h: "Vil du heller velge selv?",
-    own_p: "Se opptil fem produsenter for hver vare, sortert på avstand.",
     own_btn: "Velg produsent per vare",
     you_wrote: "Du skrev «{amount}». Sjekk antallet.",
   },
@@ -102,9 +100,8 @@ const PLAN_COPY: Record<"no" | "en", Record<string, string>> = {
     stops: "{n} stops",
     drive: "{n} min driving, round trip",
     drive_about: "about {n} min driving, round trip",
-    drive_unknown: "The driving time is not known right now.",
+    drive_unknown: "The driving time is not known right now. The trip can be longer than you chose.",
     same_area: "In the same area as you entered. We do not know the exact address, so there is no driving time.",
-    about_note: "At least one stop is only known by its town, so the driving time is approximate.",
     ask: "Ask about: ",
     ask_line: "{item} (listed as “{product}”)",
     missing: "Not included: ",
@@ -120,7 +117,6 @@ const PLAN_COPY: Record<"no" | "en", Record<string, string>> = {
     dropped: "The list was too long. These are not included: {items}",
     how: "How we make the plan",
     own_h: "Rather choose yourself?",
-    own_p: "See up to five producers for each item, sorted by distance.",
     own_btn: "Choose a producer per item",
     you_wrote: "You wrote “{amount}”. Check the quantity.",
   },
@@ -156,10 +152,8 @@ export function planStep2(lang: Lang, c: Record<string, string>, e: Escape): str
   return `<section class="hl-step" id="hl-s2" hidden>
         <h2>${e(c.step2!)}</h2>
         <div id="hl-plans"></div>
-        <p class="hl-hint"><a href="${localizedPath(SLIK_RANGERER_VI_PATH, lang)}">${e(p.how!)}</a></p>
         <div id="hl-own">
           <h3>${e(p.own_h!)}</h3>
-          <p class="hl-hint">${e(p.own_p!)}</p>
           <button type="button" class="hl-btn" id="hl-own-btn">${e(p.own_btn!)}</button>
         </div>
         <div id="hl-offers"></div>
@@ -168,6 +162,7 @@ export function planStep2(lang: Lang, c: Record<string, string>, e: Escape): str
           <button type="button" class="hl-btn" id="hl-back1">${e(c.back!)}</button>
           <button type="button" class="hl-btn primary" id="hl-next2" hidden>${e(c.next_summary!)}</button>
         </div>
+        <p class="hl-how"><a href="${localizedPath(SLIK_RANGERER_VI_PATH, lang)}">${e(p.how!)}</a></p>
       </section>`;
 }
 
@@ -182,6 +177,8 @@ export const PLAN_CSS = `
   .hl-plan li{margin:0 0 10px}
   .hl-plan ul,.hl-rest{list-style:disc;margin:4px 0;padding-left:18px;font-size:.9rem}
   .hl-line{margin:0 0 10px}
+  .hl-how{margin:18px 0 0;font-size:.78rem}
+  .hl-how a{color:#6b766e;font-weight:400}
   .hl-line label{display:inline-flex;align-items:center;gap:8px;font-size:.85rem;margin-top:4px}
   .hl-line input[type=number]{width:80px}
 `;
@@ -283,7 +280,6 @@ const SCRIPT_PLAN = String.raw`  // ── step 2: plans (shopping planner) ─�
     if (!delivery && plan.drive_minutes != null) facts.push(fill(plan.drive_approximate ? P.drive_about : P.drive, { n: plan.drive_minutes }));
     var card = mk('div', { cls: 'hl-plan' + (i === 0 ? ' top' : '') }, [mk('h3', { text: title }), mk('div', { cls: 'hl-meta', text: facts.join(' · ') })]);
     if (!delivery && plan.drive_minutes == null) card.appendChild(mk('div', { cls: 'hl-meta', text: plan.same_area ? P.same_area : P.drive_unknown }));
-    if (!delivery && plan.drive_approximate) card.appendChild(mk('div', { cls: 'hl-meta', text: P.about_note }));
     var stops = mk('ol');
     plan.stops.forEach(function(s){
       var li = mk('li', null, [

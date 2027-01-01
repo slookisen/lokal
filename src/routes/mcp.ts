@@ -18,6 +18,7 @@ import { mcpPackageVersion } from "../config/mcp-versions";
 import { withProducerInstructions } from "../services/produsent-ai-flater";
 import { isRfbAiSjekkEnabled } from "../services/veier-inn-flags";
 import { Router, Request, Response } from "express";
+import rateLimit from "express-rate-limit";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -32,6 +33,7 @@ import { areGenericCategoryNames, isGenericCategoryName, isCategoryLabel } from 
 import { openingHoursText } from "../utils/opening-hours";
 import { addAiUtmParams, aiClientFromHeaders, detectAiClient, sourceClientLabel } from "../utils/url-utm";
 import { tagMcpToolResults } from "../middleware/ai-profile-links";
+import { googleRangesAwareMax, isSideEffectToolCall, mcpPrimaryKey, sendMcpRateLimited } from "../middleware/mcp-rate-limit";
 import { getDb } from "../database/init";
 import { isDisplayablePhone } from "../services/contact-normalizer";
 import { isJunkDescription, normalizeProse, stripHtmlTags } from "../services/description-quality";
@@ -2988,6 +2990,27 @@ async function getOrCreateSession(
 }
 
 // ─── Routes ─────────────────────────────────────────────────
+
+// Shopping planner: lokal_plan_shopping has its own quota on top of the chain in
+// index.ts, the same number as shoppingPlanLimiter (the web page's). One answer
+// can use up to 8 driving routes. Keyed like the primary quota: per session, so
+// the users behind one ChatGPT address do not share it. In the protocol version
+// without sessions they do, and get five times as many, as in MODERN_ERA_MAX.
+// Skipped for every other request. What the planner may use of the month's
+// routes, whoever asks, is in services/shopping-planner.ts (planRoutesByNow).
+export const PLAN_SHOPPING_LIMIT = { windowMs: 60 * 60 * 1000, max: 60, sharedMax: 300 } as const;
+const PLAN_SHOPPING_TOOLS: ReadonlySet<string> = new Set(["lokal_plan_shopping"]);
+const planShoppingKey = (req: Request): string => mcpPrimaryKey(req, hasMcpSession);
+router.use(rateLimit({
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { trustProxy: false, creationStack: false },
+  handler: sendMcpRateLimited,
+  windowMs: PLAN_SHOPPING_LIMIT.windowMs,
+  max: googleRangesAwareMax((req) => (planShoppingKey(req).startsWith("modern:") ? PLAN_SHOPPING_LIMIT.sharedMax : PLAN_SHOPPING_LIMIT.max), planShoppingKey),
+  keyGenerator: planShoppingKey,
+  skip: (req) => !shoppingPlannerEnabled() || !isSideEffectToolCall(req.body, PLAN_SHOPPING_TOOLS),
+}));
 
 // POST /mcp — Main MCP message handler (JSON-RPC over HTTP)
 router.post("/", async (req: Request, res: Response) => {
