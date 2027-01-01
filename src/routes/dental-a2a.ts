@@ -31,6 +31,7 @@ import {
   type ListFilter,
 } from "../services/dental-store";
 import { isDentalSyntheticProbeId } from "../services/dental-contamination";
+import { isHiddenImportRow } from "../services/dental-import-display";
 import {
   isDentalQueryParserDisabled,
   parseDentalQuery,
@@ -370,7 +371,8 @@ export function handleDentalMessageSend(
     try {
       const found = getDentalAgentByOrgnr(orgNr);
       // The synthetic schema-probe row (org_nr 999999999) is not a clinic.
-      const clinic = found && !isDentalSyntheticProbeId(found.id) ? found : null;
+      // Nor is one the public lists leave out (dental-import-display.ts).
+      const clinic = found && !isDentalSyntheticProbeId(found.id) && !isHiddenImportRow(found) ? found : null;
       if (!clinic) {
         return rpcOk(id, {
           taskId: `dental-info-${Date.now()}`,

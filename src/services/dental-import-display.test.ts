@@ -165,7 +165,7 @@ export async function runDentalImportDisplayTests(opts: { log?: boolean } = {}):
         eq(imp.isHiddenImportRow(row), expected, `T2 isHiddenImportRow (switch on): ${label}`);
         eq(imp.isHiddenImportRow(row, false), false, `T3 switch off shows it: ${label}`);
       }
-      ok(imp.dentalPublicRowSql() === imp.DENTAL_PUBLIC_ROW_SQL && imp.dentalPublicRowSql(false) === "1" &&
+      ok(imp.dentalPublicRowSql().startsWith(`(${imp.DENTAL_PUBLIC_ROW_SQL} AND `) && imp.dentalPublicRowSql(false) === "1" &&
         imp.DENTAL_PUBLIC_ROW_SQL === `NOT ${imp.DENTAL_IMPORT_ONLY_ROW_SQL}`, "T4: the public clause follows the switch («1» while off)");
       imp.__setImportValuesHiddenForTesting(false);
       ok(imp.importValuesHidden() === false && imp.isHiddenImportRow(none) === false && imp.dentalPublicRowSql() === "1", "T5: the test override turns the switch off");

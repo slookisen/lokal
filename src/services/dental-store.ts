@@ -58,7 +58,18 @@ import { countRichFields, dentalVerifiedClaimSql } from "./dental-verified-claim
 // Every public query below ANDs dentalPublicRowSql() next to its
 // verification_status != 'rejected' (dental-import-display.test.ts checks
 // each one). The module imports no store.
-import { dentalPublicRowSql, importValuesHidden } from "./dental-import-display";
+// A2A dev-request 2026-12-30-dental-orgnr-fra-brreg-underenheter: a public
+// query that filters, counts or sorts on a column also asks whether the clinic
+// shows it (dentalSubUnitShowsSql; always true but for a clinic that got its
+// org.nr. from a Brreg sub-unit).
+import {
+  dentalPublicRowSql,
+  dentalShownColumnSql,
+  dentalSubUnitShowsSql,
+  importValuesHidden,
+  isSubUnitRow,
+  SUB_UNIT_ACUTE_VALUE_SQL,
+} from "./dental-import-display";
 // A2A dev-request 2026-12-28-cs-endringsvei-mangler-for-dental: the columns a
 // clinic itself has corrected, which updateDentalAgent and Stage V leave
 // alone. The module imports nothing.
@@ -615,9 +626,10 @@ function pushSpecialtyClause(
   where: string[],
   params: Record<string, unknown>,
   specialty: string,
-  name = "specialty"
+  name = "specialty",
+  shownOnly = false
 ): void {
-  const m = specialtyMatch(specialty, name);
+  const m = specialtyMatch(specialty, name, shownOnly);
   where.push(m.sql);
   Object.assign(params, m.params);
 }
@@ -626,8 +638,9 @@ function pushSpecialtyClause(
 // getAvailableSpecialties() (the /sok dropdown), so a specialty the dropdown
 // offers always returns the clinics it counted. Params are named
 // `<prefix>`, `<prefix>Person`, `<prefix>Canon`, `<prefix>CanonPerson`,
-// `<prefix>Title<i>`.
-function specialtyMatch(specialty: string, prefix: string): { sql: string; params: Record<string, unknown> } {
+// `<prefix>Title<i>`. `shownOnly` (every public caller): a column the clinic's
+// page does not show matches nothing.
+function specialtyMatch(specialty: string, prefix: string, shownOnly = false): { sql: string; params: Record<string, unknown> } {
   // dev-request 2026-10-16-tannlege-sok-naturlig-sprak (S2): a slug or a
   // synonym from the vocabulary ("kjeveortoped", "orthodontist", A2A's
   // "oral kirurgi") also matches the stored name it stands for. The clauses
@@ -636,9 +649,10 @@ function specialtyMatch(specialty: string, prefix: string): { sql: string; param
   const names = entry && entry.canonical !== specialty.toLowerCase() ? [specialty, entry.canonical] : [specialty];
   const parts: string[] = [];
   const params: Record<string, unknown> = {};
+  const shown = (clause: string, column: string): string => (shownOnly ? `(${clause} AND ${dentalSubUnitShowsSql(column)})` : clause);
   names.forEach((name, i) => {
     const p = i === 0 ? prefix : `${prefix}Canon`;
-    parts.push(`available_specialties LIKE @${p}`, `specialists LIKE @${p}Person`);
+    parts.push(shown(`available_specialties LIKE @${p}`, "available_specialties"), shown(`specialists LIKE @${p}Person`, "specialists"));
     // available_specialties: ["oral kirurgi og oral medisin"]  → match %"<value>"%
     params[p] = `%"${name}"%`;
     // specialists: [{"name":"...","specialty":"oral kirurgi og oral medisin"}]
@@ -666,7 +680,7 @@ function specialtyMatch(specialty: string, prefix: string): { sql: string; param
   // vocabulary (specialtyTitleWords), which the clinic cards read titles
   // with too (dev-request 2026-10-17-dental-d3-rettelser, D3d).
   specialtyTitleWords(names, entry).forEach((w, i) => {
-    parts.push(`nb_lower(specialists) LIKE @${prefix}Title${i}`);
+    parts.push(shown(`nb_lower(specialists) LIKE @${prefix}Title${i}`, "specialists"));
     params[`${prefix}Title${i}`] = `%"title":"%${w}%`;
   });
   return { sql: `(${parts.join(" OR ")})`, params };
@@ -800,6 +814,19 @@ export function dentalPublicFilterClauses(filter: ListFilter, prefix: string): {
   return { sql: where.length > 0 ? `(${where.join(" AND ")})` : "1", params };
 }
 
+// The akutt, Helfo and «Verifisert» claims as a public surface counts and
+// filters on them: the claim's own SQL, and the clinic shows what it rests on.
+const publicAcuteClaimSql = `(${DENTAL_ACUTE_CLAIM_SQL} AND ${dentalSubUnitShowsSql("acute_claim", SUB_UNIT_ACUTE_VALUE_SQL)})`;
+const publicAcuteVaktSql = `(${DENTAL_ACUTE_VAKT_SQL} AND ${dentalSubUnitShowsSql("acute_vakt_claim", SUB_UNIT_ACUTE_VALUE_SQL)})`;
+const publicHelfoClaimSql = `(${dentalHelfoClaimSql()} AND ${dentalSubUnitShowsSql("helfo_agreement")})`;
+const publicVerifiedClaimSql = (): string =>
+  `(${dentalVerifiedClaimSql()} AND (website_ownership IS 'verified' OR ${dentalSubUnitShowsSql("directory_url")}))`;
+/** The same three for services/dental-area-facts.ts. */
+export const dentalPublicClaimSql = { acute: publicAcuteClaimSql, helfo: publicHelfoClaimSql, verified: publicVerifiedClaimSql };
+/** ORDER BY: clinics that show a website or a phone first. */
+const contactFirstSql =
+  `CASE WHEN (hjemmeside IS NOT NULL AND ${dentalSubUnitShowsSql("hjemmeside")}) OR (telefon IS NOT NULL AND ${dentalSubUnitShowsSql("telefon")}) THEN 0 ELSE 1 END ASC`;
+
 // The clauses for the field filters, AND-ed into `where`. `p` prefixes every
 // parameter name ("" for the top level), so the branches of `natural` can
 // carry the same fields without a name clash.
@@ -810,6 +837,10 @@ function pushFieldClauses(
   opts: DentalWhereOptions,
   p: string
 ): void {
+  // A visitor's or a keyless caller's answer: a filter matches only a value
+  // the answer shows. The admin and enrichment queries read the columns.
+  const shownOnly = !!(opts.publicOnly || opts.excludeImportOnly || opts.sourcedClaims);
+  const andShown = (column: string): string => (shownOnly ? ` AND ${dentalSubUnitShowsSql(column)}` : "");
   if (f.fylke) {
     // Input folded to the canonical 2024 name ("vestland", "Hordaland" ->
     // "Vestland"). The raw value stays in the IN list, so a value stored
@@ -819,7 +850,7 @@ function pushFieldClauses(
     pushEqualsAny(where, params, "fylke", `${p}fylke`, [canonical, f.fylke]);
   }
   if (f.chain_brand) {
-    where.push(`chain_brand = @${p}chain_brand`);
+    where.push(`chain_brand = @${p}chain_brand${andShown("chain_brand")}`);
     params[`${p}chain_brand`] = f.chain_brand;
   }
   if (f.verification_status && !(opts.publicOnly && f.verification_status === "rejected")) {
@@ -830,7 +861,7 @@ function pushFieldClauses(
     // status (F2-S7 addendum, sourcedClaims), so its filter follows it too.
     // GET /agents with the key (admin, enrichment) keeps the column, as does
     // every other status value.
-    const claim = dentalVerifiedClaimSql();
+    const claim = shownOnly ? publicVerifiedClaimSql() : dentalVerifiedClaimSql();
     const shownStatus = opts.publicOnly || opts.sourcedClaims;
     if (shownStatus && f.verification_status === "verified") {
       where.push(claim);
@@ -843,7 +874,7 @@ function pushFieldClauses(
     }
   }
   if (f.specialty) {
-    pushSpecialtyClause(where, params, f.specialty, `${p}specialty`);
+    pushSpecialtyClause(where, params, f.specialty, `${p}specialty`, shownOnly);
   }
   // PR-109 / PR-105 additive filters
   if (f.q) {
@@ -858,12 +889,12 @@ function pushFieldClauses(
     // enrichment) keeps the column, as does every surface with the switch off.
     const sourced = (opts.publicOnly || opts.sourcedClaims) && HELFO_CLAIM_REQUIRES_SOURCE;
     if (sourced && f.helfo_agreement === "true") {
-      where.push(DENTAL_HELFO_CLAIM_SQL);
+      where.push(publicHelfoClaimSql);
     } else if (sourced && f.helfo_agreement === "unknown") {
-      where.push(`(helfo_agreement = @${p}helfo_agreement OR (helfo_agreement = 'true' AND NOT ${DENTAL_HELFO_CLAIM_SQL}))`);
+      where.push(`(helfo_agreement = @${p}helfo_agreement OR (helfo_agreement = 'true' AND NOT ${publicHelfoClaimSql}) OR NOT ${dentalSubUnitShowsSql("helfo_agreement")})`);
       params[`${p}helfo_agreement`] = f.helfo_agreement;
     } else {
-      where.push(`helfo_agreement = @${p}helfo_agreement`);
+      where.push(`helfo_agreement = @${p}helfo_agreement${andShown("helfo_agreement")}`);
       params[`${p}helfo_agreement`] = f.helfo_agreement;
     }
   }
@@ -874,20 +905,20 @@ function pushFieldClauses(
     // tannlege_akutt and `akutt`, /sok?akutt=1, the query parser, A2A's
     // keyword reading and message.data) gets it. GET /agents (admin,
     // enrichment) keeps the raw column, as does acute_vakt 0.
-    where.push(DENTAL_ACUTE_CLAIM_SQL);
+    where.push(publicAcuteClaimSql);
   } else if (f.acute_vakt === 1 && opts.sourcedClaims) {
     // F2-S7: GET /agents without the admin key answers acute_vakt 1 only
     // where the card says «Akuttvakt» (publicAcuteVakt), so its filter lists
     // just those rows: the vakt twin, not the whole claim (a clinic with akutt
     // only in patient_focus answers acute_vakt null). acute_vakt 0 is
     // answered as stored, so it keeps the column below.
-    where.push(DENTAL_ACUTE_VAKT_SQL);
+    where.push(publicAcuteVaktSql);
   } else if (f.acute_vakt !== undefined) {
-    where.push(`acute_vakt = @${p}acute_vakt`);
+    where.push(`acute_vakt = @${p}acute_vakt${andShown("acute_vakt")}`);
     params[`${p}acute_vakt`] = f.acute_vakt;
   }
   if (f.acute_claim === "vakt") {
-    where.push(DENTAL_ACUTE_VAKT_SQL);
+    where.push(publicAcuteVaktSql);
   }
   if (f.enrichment_state !== undefined) {
     where.push(`enrichment_state = @${p}enrichment_state`);
@@ -1724,9 +1755,9 @@ export function listPublicDentalAgents(
     ` WHERE ${where.join(" AND ")}` +
     " ORDER BY" +
     orderFirst.map((o) => ` ${o},`).join("") +
-    `  CASE WHEN ${dentalVerifiedClaimSql()} THEN 0 ELSE 1 END ASC,` +
+    `  CASE WHEN ${publicVerifiedClaimSql()} THEN 0 ELSE 1 END ASC,` +
     "  CASE enrichment_state WHEN 'enriched' THEN 0 ELSE 1 END ASC," +
-    "  CASE WHEN hjemmeside IS NOT NULL OR telefon IS NOT NULL THEN 0 ELSE 1 END ASC," +
+    `  ${contactFirstSql},` +
     "  navn ASC" +
     " LIMIT @limit OFFSET @offset";
 
@@ -1766,7 +1797,7 @@ export function getAvailableSpecialties(candidates: string[]): string[] {
   const statements = _specialtyStatements.get(db) ?? new Map();
   _specialtyStatements.set(db, statements);
   return candidates.filter((name) => {
-    const m = specialtyMatch(name, "s");
+    const m = specialtyMatch(name, "s", true);
     const sql = `SELECT 1 FROM dental_agents
        WHERE verification_status != 'rejected'
          AND ${dentalPublicRowSql()}
@@ -1815,7 +1846,10 @@ export function countHonestDentalClinics(): number {
 /** How many of those clinics can be contacted, and how (KPI «Profiler med kontaktvei», kpi-catalog.ts). */
 export function countHonestDentalContact(): import("./kpi-catalog").ContactCounts {
   const { contactCountsSelect } = require("./kpi-catalog") as typeof import("./kpi-catalog");
-  const select = contactCountsSelect({ website: "hjemmeside", phone: "COALESCE(NULLIF(TRIM(telefon), ''), mobil)", email: "epost", booking: "online_booking_url" });
+  const shown = (column: string): string => `(${dentalShownColumnSql(column)})`;
+  const select = contactCountsSelect({
+    website: shown("hjemmeside"), phone: `COALESCE(NULLIF(TRIM(${shown("telefon")}), ''), ${shown("mobil")})`, email: shown("epost"), booking: shown("online_booking_url"),
+  });
   return getDb("dental").prepare(`${select} ${dentalHonestBaseSql()}`).get() as import("./kpi-catalog").ContactCounts;
 }
 
@@ -1824,7 +1858,7 @@ export function countHonestDentalContact(): import("./kpi-catalog").ContactCount
  * what is not in Norway). A clinic registered at its owner's home (isPrivateEnkAddress) is not among them.
  */
 export function listHonestDentalPlaces(): Array<{ lat: number; lng: number }> {
-  const rows = getDb("dental").prepare(`SELECT lat, lng, adresse, organisasjonsform ${dentalHonestBaseSql()} AND lat IS NOT NULL AND lng IS NOT NULL`)
+  const rows = getDb("dental").prepare(`SELECT lat, lng, adresse, organisasjonsform ${dentalHonestBaseSql()} AND lat IS NOT NULL AND lng IS NOT NULL AND ${dentalSubUnitShowsSql("lat")}`)
     .all() as Array<{ lat: number; lng: number; adresse: string | null; organisasjonsform: string | null }>;
   return rows.filter((row) => !isPrivateEnkAddress(row)).map(({ lat, lng }) => ({ lat, lng }));
 }
@@ -1851,11 +1885,11 @@ export function getDentalStats(): DentalStats {
   // (F2-S6): the Helfo claim (dentalHelfoClaimSql: 'true' with a source),
   // the same rows /sok?helfo=1 and MCP `helfo` list.
   const helfo_count = (db.prepare(
-    `SELECT COUNT(*) AS n ${base} AND ${dentalHelfoClaimSql()}`
+    `SELECT COUNT(*) AS n ${base} AND ${publicHelfoClaimSql}`
   ).get() as { n: number }).n;
 
   const chain_count = (db.prepare(
-    `SELECT COUNT(*) AS n ${base} AND is_chain_member = 1`
+    `SELECT COUNT(*) AS n ${base} AND is_chain_member = 1 AND ${dentalSubUnitShowsSql("chain_brand")}`
   ).get() as { n: number }).n;
 
   // A2A dev-request 2026-10-17-dental-d3-rettelser (D3a): the akutt claim
@@ -1863,7 +1897,7 @@ export function getDentalStats(): DentalStats {
   // publicOnly WHERE, so this is countPublicDentalAgents({ acute_vakt: 1 }):
   // the same number as MCP tannlege_akutt's `count` and /sok?akutt=1.
   const acute_count = (db.prepare(
-    `SELECT COUNT(*) AS n ${base} AND ${DENTAL_ACUTE_CLAIM_SQL}`
+    `SELECT COUNT(*) AS n ${base} AND ${publicAcuteClaimSql}`
   ).get() as { n: number }).n;
 
   // specialist_clinic_count: clinics whose card shows at least one specialty,
@@ -1873,7 +1907,7 @@ export function getDentalStats(): DentalStats {
   // ("Tannlege", "Tannhelsesekretær"), and such a clinic shows no specialty.
   // SQL only pre-filters the rows that have either column filled.
   const specialist_clinic_count = (db.prepare(
-    `SELECT available_specialties, specialists ${base} AND (
+    `SELECT ${dentalShownColumnSql("available_specialties")} AS available_specialties, ${dentalShownColumnSql("specialists")} AS specialists ${base} AND (
        (specialists IS NOT NULL AND specialists != '[]' AND specialists != '') OR
        (available_specialties IS NOT NULL AND available_specialties != '[]' AND available_specialties != '')
      )`
@@ -2103,6 +2137,15 @@ export function listSpecialistsForClinic(
   }));
 }
 
+/**
+ * The specialists a public answer names for the clinic: none for a clinic that
+ * got its org.nr. from a Brreg sub-unit, as no official source gave them
+ * (dental-import-display.ts, rule (c)). `stored` as stored.
+ */
+export function listShownSpecialistsForClinic(stored: Pick<DentalAgentRow, "id" | "field_provenance">): ReturnType<typeof listSpecialistsForClinic> {
+  return importValuesHidden() && isSubUnitRow(stored) ? [] : listSpecialistsForClinic(stored.id);
+}
+
 /** A chain read from the clinics' chain_brand is listed from this many public clinics. */
 export const DENTAL_CHAIN_MIN_LOCATIONS = 2;
 
@@ -2139,7 +2182,7 @@ export function listChains(): DentalChain[] {
     .prepare("SELECT id, chain_brand, parent_orgnr, website, num_locations_advertised, tier, confidence FROM dental_chains")
     .all() as Array<Record<string, unknown>>;
   const spellings = db
-    .prepare(`SELECT chain_brand, COUNT(*) AS n ${dentalHonestBaseSql()} AND chain_brand IS NOT NULL GROUP BY chain_brand`)
+    .prepare(`SELECT chain_brand, COUNT(*) AS n ${dentalHonestBaseSql()} AND chain_brand IS NOT NULL AND ${dentalSubUnitShowsSql("chain_brand")} GROUP BY chain_brand`)
     .all() as Array<{ chain_brand: string; n: number }>;
 
   // Folded name -> clinics per trimmed spelling.
@@ -2714,9 +2757,9 @@ export function listRelatedClinics(
       ${catalogClassClause}
       AND ${DENTAL_NOT_SYNTHETIC_PROBE_SQL}
     ORDER BY
-      CASE WHEN ${dentalVerifiedClaimSql()} THEN 0 ELSE 1 END ASC,
+      CASE WHEN ${publicVerifiedClaimSql()} THEN 0 ELSE 1 END ASC,
       CASE enrichment_state WHEN 'enriched' THEN 0 ELSE 1 END ASC,
-      CASE WHEN hjemmeside IS NOT NULL OR telefon IS NOT NULL THEN 0 ELSE 1 END ASC,
+      ${contactFirstSql},
       navn ASC
     LIMIT ?
   `).all(agent.poststed, agent.id, Math.max(1, Math.min(20, limit))) as Array<Record<string, unknown>>;
@@ -2796,7 +2839,7 @@ export function getDentalAgentsForSitemap(): Array<{ org_nr: string; navn: strin
   const rows = db.prepare(`
     SELECT org_nr, navn, updated_at,
            adresse, telefon, mobil, hjemmeside, opening_hours, field_provenance, stage_v_pending_correction,
-           organisasjonsform, website_ownership
+           organisasjonsform, website_ownership, postnummer
     FROM dental_agents
     WHERE verification_status != 'rejected'
       AND ${dentalPublicRowSql()}
@@ -2809,7 +2852,7 @@ export function getDentalAgentsForSitemap(): Array<{ org_nr: string; navn: strin
   `).all() as Array<
     { org_nr: string; navn: string; updated_at: string | null } &
       Record<
-        "adresse" | "telefon" | "mobil" | "hjemmeside" | "opening_hours" | "field_provenance" | "stage_v_pending_correction" | "organisasjonsform" | "website_ownership",
+        "adresse" | "telefon" | "mobil" | "hjemmeside" | "opening_hours" | "field_provenance" | "stage_v_pending_correction" | "organisasjonsform" | "website_ownership" | "postnummer",
         string | null
       >
   >;
@@ -2827,6 +2870,7 @@ export function getDentalAgentsForSitemap(): Array<{ org_nr: string; navn: strin
           organisasjonsform: r.organisasjonsform,
           org_nr: r.org_nr,
           website_ownership: r.website_ownership,
+          postnummer: r.postnummer,
         })
       )
     )
@@ -2894,7 +2938,7 @@ export function getDentalAggregateLastmods(opts: { specialties: readonly string[
     const columns: string[] = [];
     const params: Record<string, unknown> = {};
     opts.specialties.forEach((name, i) => {
-      const m = specialtyMatch(name, `sp${i}_`);
+      const m = specialtyMatch(name, `sp${i}_`, true);
       columns.push(`MAX(CASE WHEN ${m.sql} THEN updated_at END) AS s${i}`);
       Object.assign(params, m.params);
     });

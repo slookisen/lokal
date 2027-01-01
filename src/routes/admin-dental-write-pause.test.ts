@@ -14,6 +14,7 @@
  *   - POST /admin/dental/hjemmeside-cleanup-sweep     (dry_run:false)
  *   - POST /admin/dental/offentlig-klinikk-...        (dry_run:false)
  *   - POST /admin/dental/brreg-address-sweep          (write:true, correct_mixed apply:true)
+ *   - POST /admin/dental/brreg-underenhet-match       (dry_run:false)
  *   - POST /admin/dental/hjemmeside-discovery-approve (apply:true)
  *   - geocodeTick() holds back under pause.
  */
@@ -118,6 +119,7 @@ export function runAdminDentalWritePauseTests(opts: { log?: boolean } = {}): Pro
       require.resolve("./admin-dental-hjemmeside-cleanup"),
       require.resolve("./admin-dental-offentlig-klinikk-hjemmeside-korrigering"),
       require.resolve("./admin-dental-brreg-address-sweep"),
+      require.resolve("./admin-dental-brreg-underenhet-match"),
       require.resolve("./admin-dental-hjemmeside-discovery"),
     ];
     const restoreModuleCache = (require("../../tests/module-cache") as typeof import("../../tests/module-cache")).swapOutModules(cachePaths);
@@ -169,6 +171,7 @@ export function runAdminDentalWritePauseTests(opts: { log?: boolean } = {}): Pro
       const cleanup = (require("./admin-dental-hjemmeside-cleanup") as any).default;
       const korr = (require("./admin-dental-offentlig-klinikk-hjemmeside-korrigering") as any).default;
       const brreg = (require("./admin-dental-brreg-address-sweep") as any).default;
+      const sub = (require("./admin-dental-brreg-underenhet-match") as any).default;
       const disc = discMod.default as any;
 
       // Any network use under the pause is a bug: the fence precedes it.
@@ -178,6 +181,7 @@ export function runAdminDentalWritePauseTests(opts: { log?: boolean } = {}): Pro
         throw new Error("no network in test");
       }) as unknown as typeof fetch;
       (require("./admin-dental-brreg-address-sweep") as any).__setBrregAddressSweepFetchForTesting(countingFetch);
+      (require("./admin-dental-brreg-underenhet-match") as any).__setSubUnitMatchFetchForTesting(countingFetch);
 
       const expect423 = (r: RouteResult, label: string) => {
         assertEq(r.status, svc.ENRICHMENT_WRITE_PAUSE_HTTP_STATUS, `${label}: 423`);
@@ -202,6 +206,7 @@ export function runAdminDentalWritePauseTests(opts: { log?: boolean } = {}): Pro
           await callRoute(brreg, { path: "/brreg-address-sweep", headers: H, body: { mode: "correct_mixed", apply: true } }),
           "brreg correct_mixed apply",
         );
+        expect423(await callRoute(sub, { path: "/brreg-underenhet-match", headers: H, body: { dry_run: false } }), "sub-unit match write");
         expect423(
           await callRoute(disc, {
             path: "/hjemmeside-discovery-approve",

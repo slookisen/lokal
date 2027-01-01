@@ -22,6 +22,7 @@
 
 export const BRREG_BASE_URL = "https://data.brreg.no/enhetsregisteret/api";
 export const BRREG_SEARCH_PATH = "/enheter";
+export const BRREG_SUB_UNIT_PATH = "/underenheter";
 const REQUEST_TIMEOUT_MS = 15000;
 
 export type BrregHit = {
@@ -278,7 +279,8 @@ export function brregVerifyCacheSize(): number {
 
 /**
  * verifyOrgNumber(orgNr) — direct Brreg lookup by org-nr (GET /enheter/{orgNr}).
- * A 404 means the org-nr doesn't exist in Brreg. Never throws: any
+ * On a 404 there the number is looked up as a sub-unit (verifySubUnit); a 404
+ * there too means the org-nr doesn't exist in Brreg. Never throws: any
  * network/parse error or 404 resolves to the safe default result
  * (`exists: false`, `flag: "no_orgnr"`).
  *
@@ -308,9 +310,9 @@ export async function verifyOrgNumber(
   }
 
   if (res.status === 404) {
-    const result = { ...SAFE_DEFAULT_VERIFY_RESULT };
-    verifyCache.set(cleanOrgNr, result);
-    return { ...result };
+    const result = await verifySubUnit(cleanOrgNr, fetchImpl);
+    if (result) verifyCache.set(cleanOrgNr, result);
+    return { ...(result ?? SAFE_DEFAULT_VERIFY_RESULT) };
   }
   if (!res.ok) {
     return { ...SAFE_DEFAULT_VERIFY_RESULT };
@@ -352,6 +354,58 @@ export async function verifyOrgNumber(
   };
   verifyCache.set(cleanOrgNr, result);
   return { ...result };
+}
+
+type RawUnderenhetDetail = RawUnderenhet & Pick<RawEnhetDetail,
+  "navn" | "registreringsdatoEnhetsregisteret" | "naeringskode1" | "naeringskode2" | "naeringskode3" | "antallAnsatte">;
+
+/**
+ * verifyOrgNumber's answer for a number /enheter does not know: a sub-unit
+ * (underenhet) has its own org.nr., which only GET /underenheter/{orgNr}
+ * knows (A2A dev-request 2026-12-30-dental-orgnr-fra-brreg-underenheter). A
+ * closed one is "dissolved". A sub-unit has no bankruptcy or deletion of its
+ * own from its owner's, so a bankrupt or deleted main unit makes the sub-unit
+ * so too. The safe default when neither register has the number; null (not
+ * cached) when Brreg did not give a definite answer about the sub-unit or its
+ * main unit.
+ */
+async function verifySubUnit(orgNr: string, fetchImpl: typeof fetch): Promise<BrregVerifyResult | null> {
+  let json: RawUnderenhetDetail;
+  try {
+    const res = await fetchWithTimeout(`${BRREG_BASE_URL}${BRREG_SUB_UNIT_PATH}/${encodeURIComponent(orgNr)}`, REQUEST_TIMEOUT_MS, fetchImpl);
+    if (res.status === 404) return { ...SAFE_DEFAULT_VERIFY_RESULT };
+    if (!res.ok) return null;
+    json = (await res.json()) as RawUnderenhetDetail;
+  } catch (err) {
+    console.warn("[brreg-client] verifyOrgNumber sub-unit lookup failed:", err instanceof Error ? err.message : err);
+    return null;
+  }
+  if (!json || typeof json.organisasjonsnummer !== "string") return null;
+
+  let slettetDato = trimOrNull(json.nedleggelsesdato) ?? trimOrNull(json.slettedato);
+  let flag: BrregFlag = slettetDato ? "dissolved" : null;
+  const parentOrgNr = trimOrNull(json.overordnetEnhet);
+  if (!flag && parentOrgNr) {
+    const parent = await lookupBrregEnhet(parentOrgNr, fetchImpl);
+    if (parent.kind !== "found") return null;
+    if (parent.slettet) {
+      flag = "dissolved";
+      slettetDato = parent.slettetDato;
+    } else if (parent.konkurs) {
+      flag = "bankrupt";
+    }
+  }
+  return {
+    exists: true,
+    active: flag === null,
+    name: typeof json.navn === "string" ? json.navn : null,
+    nace: [json.naeringskode1?.kode, json.naeringskode2?.kode, json.naeringskode3?.kode]
+      .filter((k): k is string => typeof k === "string" && k.length > 0),
+    registrertDato: json.registreringsdatoEnhetsregisteret ?? null,
+    slettetDato,
+    flag,
+    employees: typeof json.antallAnsatte === "number" ? json.antallAnsatte : null,
+  };
 }
 
 // ─── Activity-description fallback (dev-request ────────────────────────
@@ -615,6 +669,7 @@ function toStructuredAddress(addr: RawBrregAddress | null | undefined): BrregStr
 
 type RawUnderenhet = {
   organisasjonsnummer?: string;
+  overordnetEnhet?: string | null;
   beliggenhetsadresse?: RawBrregAddress | null;
   nedleggelsesdato?: string | null;
   slettedato?: string | null;
@@ -692,6 +747,75 @@ export async function fetchBrregAddressEvidence(
   return base;
 }
 
+// ─── Every unit with an industry code (A2A dev-request ──────────────────
+//     2026-12-30-dental-orgnr-fra-brreg-underenheter) ────────────────────
+//
+// fetchBrregUnitsByNace() pages through GET /underenheter or /enheter with
+// ?naeringskode=. The caller concludes from what is NOT in the list («exactly
+// one»), so anything but the whole list is { ok: false }: a page that fails or
+// is short, a total that changes on the way, a unit given twice, no units at
+// all, or more than Brreg's paging reaches (10 000). No cache. Never throws.
+
+export type BrregListedUnit = {
+  orgNr: string;
+  navn: string;
+  orgForm: string | null;
+  naeringskode1: string | null;
+  /** The main unit's org.nr.; null for a main unit. */
+  parentOrgNr: string | null;
+  /** beliggenhetsadresse (sub-unit) or forretningsadresse (main unit). */
+  address: BrregStructuredAddress | null;
+  /** Closed, deleted, bankrupt or being wound up. */
+  inactive: boolean;
+};
+
+export const BRREG_LIST_PAGE_SIZE = 1000;
+const BRREG_LIST_MAX = 10_000;
+const LIST_TIMEOUT_MS = 30_000;
+
+export async function fetchBrregUnitsByNace(
+  kind: "underenheter" | "enheter",
+  naeringskode: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true; units: BrregListedUnit[] } | { ok: false; reason: string }> {
+  const fail = (reason: string) => ({ ok: false as const, reason: `${kind} ${naeringskode}: ${reason}` });
+  const units = new Map<string, BrregListedUnit>();
+  let total = -1;
+  for (let page = 0; total === -1 || page * BRREG_LIST_PAGE_SIZE < total; page++) {
+    let json: { _embedded?: Record<string, unknown>; page?: { totalElements?: unknown } };
+    try {
+      const url = `${BRREG_BASE_URL}/${kind}?naeringskode=${encodeURIComponent(naeringskode)}&size=${BRREG_LIST_PAGE_SIZE}&page=${page}`;
+      const res = await fetchWithTimeout(url, LIST_TIMEOUT_MS, fetchImpl);
+      if (!res.ok) return fail(`page ${page} answered HTTP ${res.status}`);
+      json = (await res.json()) as typeof json;
+    } catch (err) {
+      return fail(`page ${page} failed (${err instanceof Error ? err.message : String(err)})`);
+    }
+    const pageTotal = json?.page?.totalElements;
+    if (typeof pageTotal !== "number" || pageTotal <= 0) return fail(`page ${page} has no total`);
+    if (pageTotal > BRREG_LIST_MAX) return fail(`${pageTotal} units is more than Brreg's paging reaches`);
+    if (total !== -1 && pageTotal !== total) return fail("the total changed while the list was read");
+    total = pageTotal;
+    const list = json._embedded?.[kind];
+    const expected = Math.min(BRREG_LIST_PAGE_SIZE, total - page * BRREG_LIST_PAGE_SIZE);
+    if (!Array.isArray(list) || list.length !== expected) return fail(`page ${page} has ${Array.isArray(list) ? list.length : 0} of ${expected} units`);
+    for (const raw of list as Array<RawUnderenhet & RawEnhetDetail & { organisasjonsform?: { kode?: string } | null }>) {
+      const orgNr = trimOrNull(raw?.organisasjonsnummer);
+      if (!orgNr) return fail(`page ${page} has a unit without an org.nr.`);
+      units.set(orgNr, {
+        orgNr,
+        navn: trimOrNull(raw.navn) ?? "",
+        orgForm: trimOrNull(raw.organisasjonsform?.kode)?.toUpperCase() ?? null,
+        naeringskode1: trimOrNull(raw.naeringskode1?.kode),
+        parentOrgNr: kind === "underenheter" ? trimOrNull(raw.overordnetEnhet) : null,
+        address: toStructuredAddress(kind === "underenheter" ? raw.beliggenhetsadresse : raw.forretningsadresse),
+        inactive: !!(trimOrNull(raw.nedleggelsesdato) || trimOrNull(raw.slettedato) || raw.konkurs || raw.underAvvikling || raw.underTvangsavviklingEllerTvangsopplosning),
+      });
+    }
+  }
+  return units.size === total ? { ok: true, units: [...units.values()] } : fail(`${units.size} different units of ${total}`);
+}
+
 // ─── Full unit lookup for gårdssalg self-registration (dev-request ─────
 //     2026-11-01-opplevagent-drikkeprodusent-selvregistrering, skive 1) ───
 //
@@ -716,6 +840,8 @@ export type BrregEnhetLookup =
       underAvvikling: boolean;
       underTvangsavvikling: boolean;
       slettet: boolean;
+      /** The date Brreg gives for the deletion; null when it gives none (HTTP 410). */
+      slettetDato: string | null;
       /** Not konkurs, not under (tvangs)avvikling, not deleted. */
       active: boolean;
       /** naeringskode1 (the primary code), or null. */
@@ -753,7 +879,7 @@ export async function lookupBrregEnhet(
   if (res.status === 410) {
     return {
       kind: "found", orgNr: cleanOrgNr, ...empty,
-      konkurs: false, underAvvikling: false, underTvangsavvikling: false, slettet: true, active: false,
+      konkurs: false, underAvvikling: false, underTvangsavvikling: false, slettet: true, slettetDato: null, active: false,
     };
   }
   if (!res.ok) return { kind: "error" };
@@ -782,6 +908,7 @@ export async function lookupBrregEnhet(
     underAvvikling,
     underTvangsavvikling,
     slettet,
+    slettetDato: trimOrNull(json.slettedato),
     active: !konkurs && !underAvvikling && !underTvangsavvikling && !slettet,
     naeringskode1: trimOrNull(json.naeringskode1?.kode),
     nace,

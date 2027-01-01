@@ -20,7 +20,8 @@
  * nor for the other, and a company the site does not show counts for nobody.
  */
 import { getDb } from "../database/db-factory";
-import { mayBeSoleProprietorship, shownDentalAgent, type DentalPlacesRow } from "./dental-places-display";
+import { dentalShownColumnSql, dentalSubUnitShowsSql, subUnitHiddenColumns } from "./dental-import-display";
+import { mayBeSoleProprietorship, shownDentalAgent, SUB_UNIT_FORMS, type DentalPlacesRow } from "./dental-places-display";
 import { buildDentalWhere, ListFilterSchema, type ListFilter } from "./dental-store";
 import { dentalStreetKey } from "./dental-street";
 
@@ -34,6 +35,7 @@ export interface DentalMapRow {
   organisasjonsform?: string | null;
   postnummer?: string | null;
   poststed?: string | null;
+  field_provenance?: unknown;
 }
 
 export interface DentalMapEntry extends DentalMapPoint { id: string; org_nr: string | null; navn: string; poststed: string | null; fylke: string | null }
@@ -58,7 +60,7 @@ type AddressRow = DentalPlacesRow & { id: string; postnummer: string | null; lat
 function sharingNow(db: ReturnType<typeof getDb>): Map<string, Middle> {
   const { where, params } = buildDentalWhere(ListFilterSchema.parse({}), { publicOnly: true });
   const rows = db.prepare(
-    `SELECT id, org_nr, organisasjonsform, adresse, postnummer, lat, lng, telefon, hjemmeside, opening_hours, field_provenance, website_ownership
+    `SELECT id, org_nr, organisasjonsform, adresse, postnummer, ${dentalShownColumnSql("lat")} AS lat, ${dentalShownColumnSql("lng")} AS lng, telefon, hjemmeside, opening_hours, field_provenance, website_ownership
        FROM dental_agents WHERE adresse <> '' AND postnummer <> '' AND ${where.join(" AND ")} ORDER BY id`,
   ).all(params) as AddressRow[];
   const companies = new Map<string, Middle>();
@@ -86,7 +88,7 @@ function middlesNow(): NonNullable<typeof middles> {
   const rows = db.prepare(
     `SELECT postnummer, poststed, lat, lng FROM dental_agents
       WHERE lat IS NOT NULL AND lng IS NOT NULL
-        AND upper(trim(coalesce(organisasjonsform, ''))) NOT IN ('ENK', '') AND verification_status != 'rejected'`,
+        AND upper(trim(coalesce(organisasjonsform, ''))) NOT IN ('ENK', '', ${SUB_UNIT_FORMS.map((f) => `'${f}'`).join(", ")}) AND ${dentalSubUnitShowsSql("lat")} AND verification_status != 'rejected'`,
   ).all() as DentalMapRow[];
   const collect = (key: (r: DentalMapRow) => string): Map<string, Middle> => {
     const at = new Map<string, Array<[number, number]>>();
@@ -103,7 +105,8 @@ function middlesNow(): NonNullable<typeof middles> {
 
 /** The clinic's point, or null when the map cannot say where it is. */
 export function dentalMapPoint(row: DentalMapRow): DentalMapPoint | null {
-  if (!mayBeSoleProprietorship(row) && inNorway(row.lat, row.lng)) return { lat: round(row.lat!, 4), lng: round(row.lng!, 4), approx: false };
+  const positionShown = !mayBeSoleProprietorship(row) && !subUnitHiddenColumns(row).includes("lat");
+  if (positionShown && inNorway(row.lat, row.lng)) return { lat: round(row.lat!, 4), lng: round(row.lng!, 4), approx: false };
   const { byPostnummer, byDistrict, byPlace, sharing } = middlesNow();
   const shared = row.id && mayBeSoleProprietorship(row) ? sharing.get(row.id) : undefined;
   if (shared) return { lat: shared[0], lng: shared[1], approx: false };
@@ -115,7 +118,7 @@ export function dentalMapPoint(row: DentalMapRow): DentalMapPoint | null {
 export function dentalMapEntries(filter: ListFilter, limit: number): DentalMapEntry[] {
   const { where, params } = buildDentalWhere(ListFilterSchema.parse(filter), { publicOnly: true });
   const rows = getDb("dental").prepare(
-    `SELECT id, org_nr, navn, poststed, fylke, postnummer, organisasjonsform, lat, lng FROM dental_agents WHERE ${where.join(" AND ")} LIMIT @kart_limit`,
+    `SELECT id, org_nr, navn, poststed, fylke, postnummer, organisasjonsform, ${dentalShownColumnSql("lat")} AS lat, ${dentalShownColumnSql("lng")} AS lng FROM dental_agents WHERE ${where.join(" AND ")} LIMIT @kart_limit`,
   ).all({ ...params, kart_limit: limit }) as Array<DentalMapRow & { id: string; org_nr: string | null; navn: string; fylke: string | null }>;
   const out: DentalMapEntry[] = [];
   for (const r of rows) {

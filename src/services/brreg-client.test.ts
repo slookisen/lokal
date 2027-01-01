@@ -15,6 +15,8 @@
 import {
   verifyOrgNumber,
   __clearBrregVerifyCacheForTesting,
+  brregVerifyCacheSize,
+  fetchBrregUnitsByNace,
   pickBrregActivityDescription,
   fetchBrregActivityDescription,
   __clearBrregActivityDescriptionCacheForTesting,
@@ -184,6 +186,88 @@ export async function runBrregClientTests(opts: { log?: boolean } = {}): Promise
     assertEq(r.name, null, "404: name === null");
     assertEq(r.nace, [], "404: nace === []");
     assertEq(r.flag, "no_orgnr", "404: flag === 'no_orgnr' (safe default)");
+  }
+
+  // ── (d2) Sub-units: only /underenheter/{orgnr} knows them (A2A dev-request
+  // 2026-12-30-dental-orgnr-fra-brreg-underenheter, AC1). Shapes as
+  // data.brreg.no gave them that day.
+  {
+    const SUB = "974600001", MAIN = "932300001";
+    const sub = {
+      organisasjonsnummer: SUB, navn: "FIKTIV TANNKLINIKK", overordnetEnhet: MAIN, antallAnsatte: 40,
+      organisasjonsform: { kode: "BEDR" }, naeringskode1: { kode: "86.230" }, registreringsdatoEnhetsregisteret: "1995-08-10",
+    };
+    const main = { organisasjonsnummer: MAIN, navn: "FIKTIV FYLKESKOMMUNE", konkurs: false, underAvvikling: false, naeringskode1: { kode: "84.120" } };
+    const verify = async (subAnswer: [number, unknown], mainAnswer: [number, unknown] = [200, main]) => {
+      __clearBrregVerifyCacheForTesting();
+      const asked: string[] = [];
+      const r = await verifyOrgNumber(SUB, makeFetch((url) => {
+        asked.push(url.replace(/^.*\/api/, ""));
+        if (url.endsWith(`/enheter/${SUB}`)) return jsonResponse(404, {});
+        if (url.endsWith(`/underenheter/${SUB}`)) return jsonResponse(...subAnswer);
+        return jsonResponse(...mainAnswer);
+      }));
+      return { r, asked };
+    };
+    const { r, asked } = await verify([200, sub]);
+    assertEq(r, { exists: true, active: true, name: "FIKTIV TANNKLINIKK", nace: ["86.230"], registrertDato: "1995-08-10", slettetDato: null, flag: null, employees: 40 },
+      "sub-unit: active, with its own name and NACE (not the main unit's 84.120)");
+    assertEq(asked, [`/enheter/${SUB}`, `/underenheter/${SUB}`, `/enheter/${MAIN}`], "sub-unit: asked after the 404 from /enheter, and then its main unit");
+    const closed = await verify([200, { organisasjonsnummer: SUB, navn: "FIKTIV TANNKLINIKK", nedleggelsesdato: "2026-11-01", slettedato: "2026-11-02", respons_klasse: "SlettetUnderEnhet" }]);
+    assertEq([closed.r.exists, closed.r.active, closed.r.flag, closed.r.slettetDato], [true, false, "dissolved", "2026-11-01"], "sub-unit: closed (nedleggelsesdato) -> dissolved");
+    const bankrupt = await verify([200, sub], [200, { ...main, konkurs: true }]);
+    assertEq([bankrupt.r.active, bankrupt.r.flag, bankrupt.r.name], [false, "bankrupt", "FIKTIV TANNKLINIKK"], "sub-unit: a bankrupt main unit makes it bankrupt");
+    const deleted = await verify([200, sub], [200, { ...main, slettedato: "2026-10-01" }]);
+    assertEq([deleted.r.active, deleted.r.flag, deleted.r.slettetDato], [false, "dissolved", "2026-10-01"], "sub-unit: a deleted main unit makes it dissolved");
+    assertEq((await verify([200, sub], [410, {}])).r.flag, "dissolved", "sub-unit: a main unit Brreg answers 410 for is deleted");
+    for (const [label, answer] of [["sub-unit lookup 503", [[503, {}], undefined]], ["main unit lookup 503", [[200, sub], [503, {}]]]] as Array<[string, [[number, unknown], [number, unknown] | undefined]]>) {
+      const unsure = await verify(answer[0], answer[1]);
+      assertEq([unsure.r.exists, unsure.r.flag, brregVerifyCacheSize()], [false, "no_orgnr", 0], `sub-unit: ${label} -> the safe default, not cached`);
+    }
+    const nowhere = await verify([404, {}]);
+    assertEq([nowhere.r, brregVerifyCacheSize()], [{ exists: false, active: false, name: null, nace: [], registrertDato: null, slettetDato: null, flag: "no_orgnr", employees: null }, 1],
+      "404 in both registers: as before, and cached");
+    // A number /enheter knows never asks for a sub-unit.
+    __clearBrregVerifyCacheForTesting();
+    const urls: string[] = [];
+    await verifyOrgNumber(MAIN, makeFetch((url) => { urls.push(url); return jsonResponse(200, main); }));
+    assertEq(urls.length, 1, "a main unit: one request, as before");
+    for (const status of [500, 410]) {
+      __clearBrregVerifyCacheForTesting();
+      urls.length = 0;
+      const other = await verifyOrgNumber(MAIN, makeFetch((url) => { urls.push(url); return jsonResponse(status, {}); }));
+      assertEq([other.exists, urls.length], [false, 1], `HTTP ${status} from /enheter: no sub-unit lookup, as before`);
+    }
+    __clearBrregVerifyCacheForTesting();
+  }
+
+  // ── fetchBrregUnitsByNace: the whole list, or no list ───────────────────
+  {
+    const unit = (i: number) => ({ organisasjonsnummer: String(970000000 + i), navn: `KLINIKK ${i}`, organisasjonsform: { kode: "BEDR" }, overordnetEnhet: "932300001",
+      naeringskode1: { kode: "86.230" }, beliggenhetsadresse: { adresse: ["2. etasje", "Storgata 5"], postnummer: "0155", poststed: "OSLO" } });
+    const TOTAL = 1003;
+    type Page = { units?: unknown[]; total?: number; status?: number };
+    const read = (alter: (page: number, p: Page) => Page = (_n, p) => p) => fetchBrregUnitsByNace("underenheter", "86.230", makeFetch((url) => {
+      const n = Number(new URL(url).searchParams.get("page"));
+      const all = Array.from({ length: TOTAL }, (_, i) => unit(i));
+      const p = alter(n, { units: all.slice(n * 1000, (n + 1) * 1000), total: TOTAL });
+      return jsonResponse(p.status ?? 200, { _embedded: { underenheter: p.units }, page: { totalElements: p.total } });
+    }));
+    const whole = await read();
+    assertEq(whole.ok && [whole.units.length, whole.units[1002]], [TOTAL, { orgNr: "970001002", navn: "KLINIKK 1002", orgForm: "BEDR", naeringskode1: "86.230", parentOrgNr: "932300001",
+      address: { adresse: "2. etasje, Storgata 5", postnummer: "0155", poststed: "OSLO", land: null, landkode: null }, inactive: false }], "list: every page is read");
+    const broken: Array<[string, (n: number, p: Page) => Page]> = [
+      ["a page that fails", (n, p) => (n === 1 ? { ...p, status: 503 } : p)],
+      ["a short page", (n, p) => (n === 1 ? { ...p, units: p.units!.slice(1) } : p)],
+      ["a total that changes", (n, p) => (n === 1 ? { ...p, total: TOTAL + 1 } : p)],
+      ["a unit given twice", (n, p) => (n === 1 ? { ...p, units: [unit(0), unit(1001), unit(1002)] } : p)],
+      ["no units", () => ({ units: [], total: 0 })],
+      ["no total", (_n, p) => ({ units: p.units })],
+      ["more than the paging reaches", (_n, p) => ({ ...p, total: 10_001 })],
+    ];
+    for (const [label, alter] of broken) assertEq((await read(alter)).ok, false, `list: ${label} -> not ok`);
+    const thrown = await fetchBrregUnitsByNace("enheter", "86.230", (async () => { throw new Error("down"); }) as unknown as typeof fetch);
+    assertEq(thrown, { ok: false, reason: "enheter 86.230: page 0 failed (down)" }, "list: a network error -> not ok, never throws");
   }
 
   // ── (e) Network error ────────────────────────────────────────────────────

@@ -53,9 +53,7 @@
 // modules for a fresh in-memory DB never reads another DB's numbers.
 
 import { createSwrCache, type SwrCache } from "./offthread-stats";
-import { DENTAL_ACUTE_CLAIM_SQL } from "./dental-acute-claim";
-import { dentalVerifiedClaimSql } from "./dental-verified-claim";
-import { dentalHelfoClaimSql } from "./dental-helfo-claim";
+import { dentalShownColumnSql } from "./dental-import-display";
 import { clinicSpecialties } from "../config/dental-search-vocabulary";
 import { resolveKommuneFromPostnummer } from "./norway-postnummer";
 import { DENTAL_STATS_TTL_MS } from "./dental-search-gazetteer";
@@ -197,13 +195,13 @@ export function computeDentalAreaFacts(db: DbHandle): DentalAreaFacts {
   // Raw rows (arrays, in this column order): one scan, no object per row.
   const rows = db.prepare(
     "SELECT poststed, fylke, id, postnummer," +
-    ` CASE WHEN ${dentalVerifiedClaimSql()} THEN 1 ELSE 0 END,` +
-    ` CASE WHEN ${dentalHelfoClaimSql()} THEN 1 ELSE 0 END,` +
-    ` CASE WHEN ${DENTAL_ACUTE_CLAIM_SQL} THEN 1 ELSE 0 END,` +
+    ` CASE WHEN ${store.dentalPublicClaimSql.verified()} THEN 1 ELSE 0 END,` +
+    ` CASE WHEN ${store.dentalPublicClaimSql.helfo} THEN 1 ELSE 0 END,` +
+    ` CASE WHEN ${store.dentalPublicClaimSql.acute} THEN 1 ELSE 0 END,` +
     ` CASE WHEN ${DATED_UPDATED_AT_SQL} THEN updated_at END,` +
     ` CASE WHEN ${SPECIALTY_CANDIDATE_SQL} THEN 1 ELSE 0 END,` +
-    ` CASE WHEN ${SPECIALTY_CANDIDATE_SQL} THEN available_specialties END,` +
-    ` CASE WHEN ${SPECIALTY_CANDIDATE_SQL} THEN specialists END` +
+    ` CASE WHEN ${SPECIALTY_CANDIDATE_SQL} THEN ${dentalShownColumnSql("available_specialties")} END,` +
+    ` CASE WHEN ${SPECIALTY_CANDIDATE_SQL} THEN ${dentalShownColumnSql("specialists")} END` +
     facetColumns.join("") +
     ` FROM dental_agents WHERE ${where.join(" AND ")}`
   ).raw(true).all(params) as Array<[

@@ -21,7 +21,7 @@ import {
   listPublicDentalAgents,
   countPublicDentalAgents,
   listPoststeder,
-  listSpecialistsForClinic,
+  listShownSpecialistsForClinic,
   listChains,
   updateDentalAgent,
   DentalAgentSchema,
@@ -178,9 +178,10 @@ function withoutGoogleRating<T extends { rating?: unknown; rating_count?: unknow
 // shownVerificationStatus, 'verified' only when the «Verifisert» rule passes,
 // else 'pending_verify'). With the key: the stored values.
 function restDentalAgent(agent: DentalAgentRow, adminView: boolean) {
-  const base = withoutDentalSideColumns(withoutGoogleRating(adminView ? agent : shownDentalAgent(agent)));
+  const shownAgent = adminView ? agent : shownDentalAgent(agent);
+  const base = withoutDentalSideColumns(withoutGoogleRating(shownAgent));
   if (adminView) return base;
-  const row = restClaimsRequireSource() ? withRestVerificationStatus(withRestClaims(base, agent), agent) : base;
+  const row = restClaimsRequireSource() ? withRestVerificationStatus(withRestClaims(base, shownAgent), shownAgent) : base;
   if (!placesDisplayPolicyEnabled()) return { ...row, field_provenance: shownDentalFieldProvenance(agent) };
   const { field_provenance: _provenance, ...shown } = row;
   return shown;
@@ -439,7 +440,7 @@ router.get("/agents/:id/specialists", (req: Request, res: Response) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  const specialists = listSpecialistsForClinic(id);
+  const specialists = listShownSpecialistsForClinic(agent);
   res.json({ count: specialists.length, specialists });
 });
 
@@ -774,9 +775,9 @@ router.get("/discover", (req: Request, res: Response) => {
       count: agents.length,
       total: plan.count,
       ...(plan.tolkning ? { tolkning: plan.tolkning } : {}),
-      results: agents.map((a) => ({
+      results: agents.map((stored) => shownDentalAgent(stored)).map((a) => ({
         // The card first (honest phone, akutt, badges, profil_url ...); the
-        // keys /discover has always returned keep their stored values.
+        // keys /discover has always returned keep the values the page shows.
         ...toDentalClinicCard(a, "search"),
         id: a.id,
         chain_brand: a.chain_brand,
