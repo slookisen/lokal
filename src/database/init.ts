@@ -7602,6 +7602,37 @@ function initSchema(db: Database.Database): void {
     console.error("Migration profile_ai_deliveries failed:", err);
   }
 
+  // ─── confirmed_assistant_opens_daily + assistant_open_checks_daily
+  // (dev-request 2026-12-15-produsentloftet-p3-synlighetsrapporten-ut, F2.2) ───
+  // Profile pages opened by an assistant for someone who asked, counted only
+  // when the address is on the assistant's own published list. The first table
+  // is per profile; the second says, per assistant and day, how many opens were
+  // checked and with which outcome (confirmed | not_listed | no_list), without
+  // any profile. Daily sums only: no IP, user agent or session. Written in
+  // batches by confirmed-assistant-opens.ts. Additive; never pruned.
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS confirmed_assistant_opens_daily (
+        vertical_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        assistant TEXT NOT NULL,
+        count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (vertical_id, profile_id, day, assistant)
+      );
+      CREATE TABLE IF NOT EXISTS assistant_open_checks_daily (
+        vertical_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        assistant TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (vertical_id, day, assistant, outcome)
+      );
+    `);
+  } catch (err) {
+    console.error("Migration confirmed_assistant_opens_daily failed:", err);
+  }
+
   // ─── profile_ai_clicks (dev-request 2026-10-14-klikk-fra-ai-svar-per-profil, slice 2) ───
   // «Klikk fra AI-svar»: how many people came to each profile page from an AI
   // assistant's answer, per UTC day x AI (chatgpt | claude | perplexity |

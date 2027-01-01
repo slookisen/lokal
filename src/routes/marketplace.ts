@@ -4648,6 +4648,8 @@ router.delete("/agents/:id", (req: Request, res: Response) => {
       // Its AI-assistant bucket (agent_ai_view_daily, dev-request
       // 2026-10-22-statistikk-samme-tall-12-mnd S0) goes with it, same reason.
       db.prepare("DELETE FROM agent_ai_view_daily WHERE agent_id = ?").run(agentId);
+      // Confirmed assistant opens (confirmed-assistant-opens.ts) too, same reason.
+      db.prepare("DELETE FROM confirmed_assistant_opens_daily WHERE vertical_id = 'rfb' AND profile_id = ?").run(agentId);
       // EN/SV profile translations + their audit rows are derived from the
       // agent's own prose, so they go with it (slettefrist slice B).
       deleteAgentProfileTranslations(db, agentId);

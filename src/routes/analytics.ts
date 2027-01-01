@@ -1,3 +1,4 @@
+import { computeConfirmedAssistantOpens } from "../services/confirmed-assistant-opens";
 import { Router, Request, Response } from "express";
 import { readBotFloor } from "../services/bot-view-retention";
 import path from "path";
@@ -309,6 +310,22 @@ router.get("/utm", (req: Request, res: Response) => {
     timestamp: new Date().toISOString(),
     utm: analyticsService.getUtmBreakdown(hours, parseVertical(req)),
   });
+});
+
+/**
+ * GET /admin/analytics/confirmed-assistants?days=30&vertical=
+ * Profile pages opened by ChatGPT, Claude, Perplexity or DuckDuckGo for someone
+ * who asked, confirmed against the assistant's own address list, and how many
+ * opens were checked with which outcome (confirmed-assistant-opens.ts).
+ */
+router.get("/confirmed-assistants", (req: Request, res: Response) => {
+  try {
+    const days = parseInt(req.query.days as string) || 30;
+    res.json({ timestamp: new Date().toISOString(), ...computeConfirmedAssistantOpens(getDb(), days, parseVertical(req), Date.now()) });
+  } catch (err) {
+    console.error("[analytics] confirmed-assistants error:", err);
+    res.status(500).json({ error: "confirmed-assistants failed" });
+  }
 });
 
 /**

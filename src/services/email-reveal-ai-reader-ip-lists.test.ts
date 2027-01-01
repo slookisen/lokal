@@ -205,7 +205,7 @@ export async function runEmailRevealAiReaderIpListsTests(opts: { log?: boolean }
         "Perplexity-User": "/perplexity-user.json", PerplexityBot: "/perplexitybot.json",
       }, "R3: one list per fetcher (OpenAI, Perplexity); Anthropic's one list for its three bots");
       const hosts = new Set(Object.values(AI_READER_IP_LISTS).map((s) => { const u = new URL(s.url); return u.protocol + "//" + u.host; }));
-      eq([...hosts].sort(), ["https://claude.com", "https://openai.com", "https://www.perplexity.ai"], "R4: https only, on the operators' own hosts");
+      eq([...hosts].sort(), ["https://claude.com", "https://duckduckgo.com", "https://openai.com", "https://www.perplexity.ai"], "R4: https only, on the operators' own hosts");
     }
 
     // ── S: per-fetcher selection ─────────────────────────────────────────
