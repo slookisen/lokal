@@ -381,6 +381,7 @@ export async function runA2aSpamGuardTests(opts: { log?: boolean } = {}): Promis
       ins.run("sg-row-spam", "紫薇社区邀约 ——Hermes紫薇", 0, "spam");
       ins.run("sg-row-probe", "Reply with the single word OK", 0, "probe");
       ins.run("sg-row-internal", "honning intern sjekk", 1, "external");
+      ins.run("sg-row-goods", "fersk honning i Oslo", 0, "external");
       ins.run("sg-row-pii", "egg til 91234567", 0, "external");
       ins.run("sg-row-junk", "ping", 0, "external");
       for (const n of ["", "-2", "-3"]) ins.run(`sg-row-ad${n}`, "Hello. We list company AI agents at https://example.com/directory, and yours is listed there.", 0, "external");
@@ -425,7 +426,8 @@ export async function runA2aSpamGuardTests(opts: { log?: boolean } = {}): Promis
 
       const { getProfileActivity } = require("../services/profile-activity-service") as typeof import("../services/profile-activity-service");
       const terms = getProfileActivity(db as any, "sg-honning-1", "/produsent/oslo-honningbu").topQueryTerms.map(t => t.term);
-      assertTrue(terms.includes("honning i Oslo"), "(k) «Aktivitet» top terms keep the real query");
+      assertTrue(terms.includes("fersk honning i Oslo"), `(k) «Aktivitet» top terms keep the real query (got ${JSON.stringify(terms)})`);
+      assertTrue(!terms.includes("honning i Oslo"), "(k) …and leave out «honning i Oslo», which is our own example (searched-terms-rule.ts)");
       assertTrue(!terms.some(t => /紫薇|Reply|ping|91234567|intern/.test(t)), `(k) «Aktivitet» top terms drop spam/probe/internal/junk/PII (got ${JSON.stringify(terms)})`);
     }
   } finally {
