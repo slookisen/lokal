@@ -671,6 +671,18 @@ primary_region = 'arn'
   # Rollback: set it to 'false' or remove the line; the English pages are byte
   # for byte as before on the next deploy. No database change.
   RFB_ENGELSK_V2_ENABLED = '1'
+  # Links to the goods pages, /mat/<goods> and /mat/<goods>/<place> (A2A
+  # dev-request 2026-09-24-ai-sok-bli-svaret-rfb, B9). On from 2027-01-01:
+  # Daniel saw them on the phone and the computer and said yes. Almost no page
+  # linked to the goods pages, and the robot behind ChatGPT's search read
+  # hardly any of them.
+  #   The front page and /kategori/<slug> link to the page for each kind of
+  #   goods («Honning i Norge»); a producer's profile links to at most three
+  #   pages for its own goods where it is («Honning i Oslo»). The words are the
+  #   pages' own titles. Norwegian pages only.
+  # Rollback: set it to 'false' or remove the line; the pages are as before on
+  # the next deploy. No database change.
+  RFB_VARELENKER_ENABLED = '1'
   # Finn-tannlege's new look, «porselen, gull og speil» (A2A dev-request
   # 2026-12-25-finn-tannlege-porselen-ny-nettside). On from 2026-12-25: Daniel
   # approved the new texts word for word and said yes to turning it on that day
